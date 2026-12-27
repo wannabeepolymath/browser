@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, type WebContents, webContents } from "electron";
 
 const dir = process.env.POOL_SMOKE_DIR;
 const url = process.env.POOL_FIXTURE;
 assert(dir && url);
+const root = mkdtempSync(join(dir, "agents-"));
+const fallback = mkdtempSync(join(dir, "fallback-"));
 app.setActivationPolicy("accessory");
 app.dock?.hide();
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
 for (const path of ["userData", "sessionData", "downloads", "crashDumps"] as const)
-  app.setPath(path, dir);
+  app.setPath(path, path === "downloads" ? fallback : dir);
 function fail(error: unknown) {
   console.error(error);
   app.exit(1);
@@ -56,7 +58,9 @@ async function signIn(wc: WebContents, user: string) {
   assert.equal(wc.getURL(), `${url}/auth/account`);
 }
 
-async function checkNetwork(create: typeof import("./hosted/windows").createHostedSession) {
+async function checkNetwork(
+  create: (options?: import("./hosted/network").NetworkOptions) => Hosted,
+) {
   const source = process.env.POOL_SOURCE;
   const sink = process.env.POOL_SINK;
   assert(source && sink);
@@ -172,7 +176,10 @@ async function checkFiles(host: Hosted) {
   const run = (code: string) => wc.executeJavaScript(code, true);
   await wc.loadURL(`${url}/files`);
   const pickers = ["showOpenFilePicker", "showDirectoryPicker", "showSaveFilePicker"];
-  for (const name of pickers) assert.equal(await run(`typeof window.${name}`), "undefined");
+  for (const name of pickers) {
+    assert.equal(await run(`typeof window.${name}`), "undefined");
+    assert.equal(await run(`try { window.${name}() } catch(e) { e.name }`), "TypeError");
+  }
   async function choose(gesture: () => Promise<unknown>) {
     const previous = pendingFiles(page)?.id;
     await gesture();
@@ -202,6 +209,8 @@ async function checkFiles(host: Hosted) {
   const current = await choose(() => run("single.click()"));
   await assert.rejects(answerFiles(page, old.id, [path]), /Stale/);
   await assert.rejects(answerFiles(page, current.id, [dir]), /individual/);
+  await assert.rejects(answerFiles(page, current.id, ["relative.txt"]), /individual/);
+  await assert.rejects(answerFiles(page, current.id, [path, path]), /individual/);
   await answerFiles(page, current.id, [path]);
   await assert.rejects(answerFiles(page, current.id, null), /Stale/);
   assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
@@ -221,6 +230,7 @@ async function checkFiles(host: Hosted) {
   await answerFiles(page, nested.id, [path]);
   assert.equal(await child.executeJavaScript("single.files[0].name"), "approved.txt");
   const last = await choose(() => run("multiple.webkitdirectory=true; multiple.click()"));
+  await assert.rejects(answerFiles(page, last.id, [dir]), /individual/);
   await page.destroy();
   await assert.rejects(answerFiles(page, last.id, [path]), /Stale/);
   assert(!page.failure);
@@ -229,6 +239,50 @@ async function checkFiles(host: Hosted) {
   await until(() => lost.webContents.isDestroyed());
   assert.match(String(lost.failure), /detached/);
   console.log("PASS file chooser, upload binding, lifecycle");
+}
+
+async function checkDownloads(a: Hosted, b: Hosted, left: WebContents, right: WebContents) {
+  await right.loadURL(`${url}/files`);
+  await Promise.all(
+    [left, right].map((w) => w.executeJavaScript("get('attachment').click()", true)),
+  );
+  const run = (code: string) => left.executeJavaScript(code, true);
+  await run("get('download').click()");
+  for (const href of ["URL.createObjectURL(new Blob(['blob']))", "'data:text/plain,data'"])
+    await run(
+      `{ const a=document.createElement("a"); a.download="../escape.txt";a.href=${href};a.click() }`,
+    );
+  await until(
+    () =>
+      a.downloads.length === 4 &&
+      b.downloads.length === 1 &&
+      [...a.downloads, ...b.downloads].every((d) => d.state === "completed"),
+  );
+  const files = [...a.downloads, ...b.downloads];
+  assert.equal(new Set(files.map((d) => basename(d.path))).size, 5);
+  for (const record of files) {
+    assert.equal(record.size, statSync(record.path).size);
+    assert.match(basename(record.path), /^[a-f0-9-]{36}$/);
+    assert.equal(record.origin, readFileSync(record.path, "utf8") === "data" ? "null" : url);
+  }
+  for (const host of [a, b]) {
+    const folder = dirname(host.downloads[0]?.path ?? "");
+    assert.deepEqual(
+      readdirSync(folder).sort(),
+      host.downloads.map((d) => basename(d.path)).sort(),
+    );
+    assert(host.downloads.some((d) => d.name === "attachment.txt"));
+  }
+  assert.deepEqual(files.map((d) => readFileSync(d.path, "utf8")).sort(), [
+    "North pier, sample 42\n",
+    "Station report\n",
+    "Station report\n",
+    "blob",
+    "data",
+  ]);
+  await run(`location.href="${process.env.POOL_SOURCE}/slow-file"`);
+  await until(() => a.downloads.length === 5 && a.downloads[4]?.state === "progressing");
+  console.log("PASS contained download names, origins and bytes");
 }
 
 async function check() {
@@ -248,8 +302,12 @@ async function check() {
   const { createHostedSession } = await import("./hosted/windows.ts");
   hooks.deregister();
   assert(url);
-  const a = createHostedSession({ localOrigins: [url] });
-  const b = createHostedSession({ localOrigins: [url] });
+  const create = (options?: import("./hosted/network").NetworkOptions) =>
+    createHostedSession(join(root, crypto.randomUUID()), options);
+  assert.throws(() => createHostedSession("relative"), /absolute/);
+  assert.throws(() => createHostedSession(root), /EEXIST/);
+  const a = create({ localOrigins: [url, String(process.env.POOL_SOURCE)] });
+  const b = create({ localOrigins: [url] });
   const first = await a.openPage();
   const wc = first.webContents;
   const win = BrowserWindow.fromWebContents(wc);
@@ -363,19 +421,12 @@ async function check() {
   assert.equal(wc.getURL(), `${url}/article`);
   await wc.loadURL(`${url}/files`);
   await checkFiles(a);
-  const download = new Promise<boolean>((resolve) =>
-    wc.session.once("will-download", (e) => {
-      resolve(e.defaultPrevented);
-      e.preventDefault();
-    }),
-  );
-  await run("get('attachment').click()");
-  assert(await download);
+  await checkDownloads(a, b, wc, other);
   await wc.loadURL(`${url}/media`);
   assert.equal(await run("document.hasFocus()"), false);
   assert.equal(await attempt("read", "status"), "Failed: NotAllowedError");
   assert.equal(await attempt("write", "status"), "Failed: NotAllowedError");
-  console.log("PASS refused UI, external protocols, permissions and download, ordinary link works");
+  console.log("PASS refused UI, external protocols and permissions, ordinary link works");
 
   await run("get('audio').loop = true; get('audio').play()");
   assert(await run("!get('audio').paused"));
@@ -413,7 +464,11 @@ async function check() {
   for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
-  await checkNetwork(createHostedSession);
+  assert.equal(a.downloads[4]?.state, "cancelled");
+  await checkNetwork(create);
+  assert.deepEqual(readdirSync(root), []);
+  assert.deepEqual(readdirSync(fallback), []);
+  console.log("PASS cancelled slow download and removed private directories");
 }
 app
   .whenReady()

@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import executablePath from "electron";
@@ -41,8 +41,24 @@ function networkFixtures() {
   });
   const source = Bun.serve({
     ...local,
-    fetch(req) {
+    fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname === "/slow-file") {
+        server.timeout(req, 0);
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(new Uint8Array(65536));
+            },
+          }),
+          {
+            headers: {
+              "Content-Disposition": 'attachment; filename="slow.bin"',
+              "Content-Type": "application/octet-stream",
+            },
+          },
+        );
+      }
       if (pathname === "/first" || pathname.startsWith("/first/"))
         return Response.redirect(pathname.replace("/first", "/last"), 307);
       if (pathname.startsWith("/last/"))
@@ -75,6 +91,8 @@ function checkSink(hits) {
   console.log("PASS sink received exactly the allowed requests", hits.length);
 }
 
+const downloadCount = () => readdirSync(join(homedir(), "Downloads")).length;
+const before = downloadCount();
 delete process.env.ELECTRON_RUN_AS_NODE;
 const { source, sink, hits } = networkFixtures();
 const fixture = await startFixtureServer();
@@ -139,6 +157,7 @@ try {
   console.log("PASS desktop safety", samples.length, "samples");
   console.log("Sink", hits);
   assert.equal(status, 0);
+  assert.equal(downloadCount(), before);
   if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
   probe.stdin.end();
