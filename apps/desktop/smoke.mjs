@@ -213,6 +213,23 @@ try {
   );
   const child = local.frame({ url: other });
   assert.ok(child);
+  const fixture = (dest) => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `
+      <a id="privateLink" target="_blank" rel="noopener noreferrer" href="${dest}private"><span>Private link</span></a>
+      <a id="normal" href="${dest}normal">Normal</a>
+      <form action="${dest}form" target="_blank"><button id="submit">Submit</button></form>
+      <form method="post" action="${dest}post" target="_blank"><input name="test" value="1"><button id="post">Post</button></form>
+      <button id="handler">Open</button><button id="timer">Later</button>`,
+    );
+    document.querySelector("#handler").onclick = () => window.open(`${dest}handler`);
+    document.querySelector("#timer").onclick = () =>
+      setTimeout(() => window.open(`${dest}timer`), 0);
+  };
+  await child.evaluate(fixture, url);
+  await child.locator("#privateLink").click();
+  await child.locator("#handler").click();
   const openChild = () =>
     child.evaluate(() => {
       window.open("/two");
@@ -225,6 +242,8 @@ try {
     "PASS stable bounds, early, held and repeated input ignored, deliberate Allow remembered",
   );
   await openChild();
+  await child.locator("#privateLink").click();
+  await child.locator("#handler").click();
   await child.evaluate(() => {
     window.open("mailto:reader@example.com");
   });
@@ -267,9 +286,32 @@ try {
   console.log(
     "PASS cross-origin popup, external links and download refused, same-origin external links prompt",
   );
-  await openPopup();
+  // Reset the cancelled mailto navigation before driving more clicks.
+  await local.reload({ timeout: 5000 });
+  local.setDefaultTimeout(5000);
+  await local.evaluate(fixture, other);
+  const clickTab = async (selector, expected, options) => {
+    await local.locator(selector).click(options);
+    await tabCount(2);
+    assert.equal(await tray.count(), 0);
+    const tab = page.locator(".tab").last();
+    assert.equal(await tab.getAttribute("data-active"), options ? "false" : "true");
+    await tab.getByRole("button", { name: "Local library", exact: true }).waitFor();
+    assert.ok(app.windows().some((p) => p.url() === expected));
+    await send("close", await tab.getAttribute("data-tab"));
+    await tabCount(1);
+  };
+  await clickTab("#privateLink span", `${other}private`);
+  await clickTab("#normal", `${other}normal`, { button: "middle" });
+  await clickTab("#normal", `${other}normal`, { modifiers: ["ControlOrMeta"] });
+  await clickTab("a[href='/two']", `${url}two`);
+  await clickTab("#submit", `${other}form?`);
+  await clickTab("#handler", `${other}handler`);
+  await local.locator("#post").click();
+  await local.locator("#timer").click();
   await tray.waitFor();
   assert.equal(await page.locator(".tab").count(), 1);
+  assert.ok((await tray.textContent()).includes(new URL(url).origin));
   await tray.locator(".primary:enabled").waitFor();
   await send("answer", "00000000-0000-4000-8000-000000000001", "allow");
   assert.equal(await tray.count(), 1);
@@ -280,6 +322,11 @@ try {
   await delay(100);
   assert.equal(await tray.count(), 0);
   assert.equal(await page.locator(".tab").count(), 1);
+  await clickTab("#privateLink span", `${other}private`);
+  await clickTab("#handler", `${other}handler`);
+  console.log(
+    "PASS trusted link, modified clicks, GET and handler open tabs even with Block, timer prompts",
+  );
   await send("navigate", "mailto:reader@example.com");
   await tray.waitFor();
   assert.ok(await tray.getByRole("button", { name: "Open" }).isDisabled());
