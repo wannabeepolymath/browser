@@ -487,6 +487,41 @@ test("takeover refuses a changed choice or a replaced select at the same point",
   expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
 });
 
+for (const mode of ["handback", "transfer", "released"] as const) {
+  test(`${mode} leaves no pressed human inputs and sends each release once`, async () => {
+    const { s, id } = await visit("/form");
+    const h = human(s, id);
+    await h.page.setContent(`<button data-testid="target">Continue</button>
+      <script>
+        window.releases = [];
+        addEventListener("keyup", e => releases.push(e.key));
+        addEventListener("mouseup", e => releases.push(e.button));
+        addEventListener("mousemove", e => window.lastMove = [e.shiftKey, e.ctrlKey, e.buttons]);
+      </script>`);
+    const { generation } = await s.takeover(id);
+    const point = { x: 200, y: 80 };
+    for (const key of ["Shift", "Control"]) await h.send({ kind: "keyDown", key });
+    await h.send({ kind: "down", ...point });
+    if (mode === "released") {
+      await h.send({ kind: "up", ...point });
+      for (const key of ["Shift", "Control"]) await h.send({ kind: "keyUp", key });
+    } else {
+      await expect(
+        s.humanInput(id, { kind: "up", ...point }, generation - 1),
+      ).rejects.toMatchObject({ code: "stale" });
+    }
+    const next = mode === "transfer" ? s.transfer(id, a) : await s.handback(id, generation);
+    const back = client(s, id, a, next);
+    await back.run({ kind: "hover", ref: (await back.observe())("target") });
+    expect(await h.page.evaluate(() => Reflect.get(window, "lastMove"))).toEqual([false, false, 0]);
+    expect(await h.page.evaluate(() => Reflect.get(window, "releases").sort())).toEqual([
+      0,
+      "Control",
+      "Shift",
+    ]);
+  });
+}
+
 test("takeover drains the running action, cancels queued edits and submits human form input", async () => {
   const { s, id, run, ref, fill } = await visit("/form");
   const h = human(s, id);
