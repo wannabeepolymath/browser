@@ -65,6 +65,20 @@ function isolated() {
     };
   }
   function query(root: unknown, key: string): Element | null {
+    if (key.startsWith("select:")) {
+      const [x, y] = key.slice(7).split(",").map(Number);
+      const el = document.elementFromPoint(x ?? 0, y ?? 0);
+      return el instanceof HTMLSelectElement && !el.matches(":disabled") ? el : null;
+    }
+    if (key === "options" && root instanceof HTMLSelectElement)
+      return metadata(
+        Array.from(root.options, (o) => ({
+          label: o.label,
+          value: o.value,
+          selected: o.selected,
+          disabled: o.matches(":disabled"),
+        })),
+      );
     if (key === "extras") {
       // AI snapshots omit image-map links, zero-size status outputs and some labels.
       nodes.clear();

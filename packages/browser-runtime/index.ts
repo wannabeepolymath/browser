@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@pool/core";
 import {
   type Agent,
@@ -15,6 +16,7 @@ import {
   type BrowserContext,
   type CDPSession,
   chromium,
+  type FileChooser,
   type Page,
 } from "playwright-core";
 import { contain, downloads } from "./containment";
@@ -23,7 +25,13 @@ import { capture, Elements, registered } from "./page";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
+
+import { type FileRequest, type HumanInput, sendInput } from "./input";
+
+export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type Options = {
+  onCancelTooLate?: (signal: AbortSignal) => void;
+  onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
   dialogs?: "accept" | "dismiss";
   classifyClick?: (url: string, testId: string | null) => "browse" | Consequence;
@@ -79,13 +87,17 @@ export class Runtime {
         acceptDownloads: false,
         serviceWorkers: "block",
       });
-      const clipboard = await contain(context, options.dialogs ?? "dismiss");
+      const writable = new Set<Page>();
+      const clipboard = await contain(context, options.dialogs ?? "dismiss", (page) =>
+        writable.has(page),
+      );
       stop.throwIfAborted();
       const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
       const session = new AgentSession(
         context,
         this.cdp,
         clipboard,
+        writable,
         { ...agent },
         this.scheduler,
         this.#previews,
@@ -126,6 +138,8 @@ class AgentTab {
   readonly elements: Elements;
   readonly queue = new Slots(1);
   pending = new AbortController();
+  needsObservation = false;
+  chooser: { id: string; chooser: FileChooser } | undefined;
   constructor(
     readonly page: Page,
     agent: Agent,
@@ -137,8 +151,10 @@ class AgentTab {
 
 export class AgentSession {
   readonly id = crypto.randomUUID();
+  #listeners = new Set<() => void>();
   #tabs = new Map<string, AgentTab>();
   #stop = new AbortController();
+  #rejected: Review | undefined;
   #approvals = new Approvals();
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
@@ -147,6 +163,7 @@ export class AgentSession {
     private context: BrowserContext,
     private cdp: CDPSession,
     private clipboard: Awaited<ReturnType<typeof contain>>,
+    private writable: Set<Page>,
     private agent: Agent,
     private scheduler: Scheduler,
     private previews: Previews,
@@ -190,40 +207,70 @@ export class AgentSession {
     return tab;
   }
 
-  #track(page: Page, release: () => void, agent: Agent) {
-    const tab = new AgentTab(page, agent);
+  onTabsChanged(listener: () => void) {
+    this.#listeners.add(listener);
+    return () => {
+      this.#listeners.delete(listener);
+    };
+  }
+  #notify() {
+    for (const listener of this.#listeners) listener();
+  }
+  #track(page: Page, release: () => void, owner: Ownership["controller"]) {
+    const tab = new AgentTab(page, owner === "human" ? this.agent : owner);
+    if (owner === "human") tab.control.transfer("human");
+    else this.writable.add(page);
+    page.on("filechooser", (chooser) => {
+      if (tab.control.ownership.controller !== "human" || !this.options.onFileChooser) {
+        void chooser.setFiles([]).catch(() => {});
+        return;
+      }
+      const id = crypto.randomUUID();
+      tab.chooser = { id, chooser };
+      this.options.onFileChooser({ tabId: tab.id, id, multiple: chooser.isMultiple() });
+    });
+    page.on("framenavigated", () => {
+      tab.chooser = undefined;
+    });
     this.#tabs.set(tab.id, tab);
     page.once("close", () => {
       tab.pending.abort();
       this.#tabs.delete(tab.id);
+      this.writable.delete(page);
       release();
+      this.#notify();
     });
     page.once("crash", () => this.#fail());
     page.on("popup", (popup) => {
       const owner = tab.control.ownership.controller;
       const slot =
-        owner !== "human" && this.#state === "running"
+        (owner === "human" || this.#state === "running") && !this.#stop.signal.aborted
           ? this.scheduler.pages.tryAcquire()
           : undefined;
-      if (slot && owner !== "human") this.#track(popup, slot, owner);
+      if (slot) this.#track(popup, slot, owner);
       else {
         void popup.close().catch(() => {});
         if (this.#state === "running") this.#state = transition(this.#state, "paused");
       }
     });
+    this.#notify();
     return tab.id;
   }
 
-  async open() {
+  async open(signal?: AbortSignal) {
     this.#running();
-    const release = await this.#acquire(this.scheduler.pages, this.#stop.signal);
+    const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
+    const release = await this.#acquire(this.scheduler.pages, stop);
     let page: Page | undefined;
     try {
       this.#running();
+      stop.throwIfAborted();
       page = await this.context.newPage();
       await downloads(this.cdp, page, this.directory);
       this.#running();
-      return this.#track(page, release, this.agent);
+      const id = this.#track(page, release, this.agent);
+      if (signal?.aborted) this.options.onCancelTooLate?.(signal);
+      return id;
     } catch (error) {
       await page?.close().catch(() => {});
       release();
@@ -248,12 +295,64 @@ export class AgentSession {
     tab.pending.abort();
     tab.pending = new AbortController();
     tab.elements.reset();
+    if (tab.control.ownership.controller === "human") tab.needsObservation = true;
+    tab.chooser = undefined;
+    if (owner === "human") this.writable.delete(tab.page);
+    else this.writable.add(tab.page);
     const generation = tab.control.transfer(owner, observers);
     if (this.#state === "waiting_approval" && this.pending?.request.tabId === id) {
       this.#approvals = new Approvals();
       this.#state = transition(this.#state, "running");
     }
     return generation;
+  }
+  async takeover(id: string) {
+    const generation = this.transfer(id, "human");
+    const tab = this.#tab(id);
+    try {
+      const release = await tab.queue.acquire(
+        AbortSignal.any([tab.pending.signal, AbortSignal.timeout(2000)]),
+        true,
+      );
+      release();
+      return { generation, settled: tab.control.ownership.generation === generation };
+    } catch {
+      return { generation, settled: false };
+    }
+  }
+  async #human<T>(id: string, act: (tab: AgentTab) => Promise<T>) {
+    const tab = this.#tab(id);
+    if (tab.control.ownership.controller !== "human")
+      throw new Refusal("denied", "Take control first");
+    const signal = tab.pending.signal;
+    const release = await tab.queue.acquire(
+      AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+      true,
+    );
+    try {
+      signal.throwIfAborted();
+      return await act(tab);
+    } finally {
+      release();
+    }
+  }
+  humanInput(id: string, input: HumanInput) {
+    return this.#human(id, (tab) => sendInput(tab.page, input));
+  }
+  answerFiles(id: string, requestId: string, paths: string[] | null) {
+    return this.#human(id, async (tab) => {
+      if (tab.chooser?.id !== requestId) throw new Refusal("stale", "File chooser expired");
+      const { chooser } = tab.chooser;
+      tab.chooser = undefined;
+      await chooser.setFiles(paths ?? []);
+    });
+  }
+  reject(review: Review) {
+    if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
+      throw new Refusal("denied", "Review changed");
+    this.#rejected = this.pending;
+    this.#approvals = new Approvals();
+    this.#state = transition(this.#state, "running");
   }
   approve(review: Review, expiresAt: number) {
     if (this.#state !== "waiting_approval") throw new Refusal("denied", "No pending review");
@@ -262,7 +361,14 @@ export class AgentSession {
   }
 
   // Only run() accepts agent requests. Lifecycle, transfer and approval are trusted host methods.
-  async run(agent: Agent, input: unknown) {
+  async run(agent: Agent, input: unknown, cancel?: AbortSignal) {
+    const result = await this.#execute(agent, input, cancel);
+    // A late abort must preserve the real outcome, especially for approved submissions.
+    if (cancel?.aborted) this.options.onCancelTooLate?.(cancel);
+    return result;
+  }
+
+  async #execute(agent: Agent, input: unknown, cancel?: AbortSignal) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
     const { tabId, generation, action } = parsed.data;
@@ -270,12 +376,15 @@ export class AgentSession {
     const { page, elements } = tab;
     const mode = ["snapshot", "text", "screenshot"].includes(action.kind) ? "read" : "browse";
     const check = () => {
+      cancel?.throwIfAborted();
       this.#running();
       tab.control.check(agent, generation, mode);
+      if (tab.needsObservation && action.kind !== "snapshot")
+        throw new Refusal("stale", "Observe after handback");
       if (policy(mode, true) !== "allow") throw new Refusal("denied", mode);
     };
     check();
-    const { signal } = tab.pending;
+    const signal = cancel ? AbortSignal.any([cancel, tab.pending.signal]) : tab.pending.signal;
     const done = await this.#acquire(tab.queue, signal);
     try {
       check();
@@ -298,6 +407,8 @@ export class AgentSession {
         case "snapshot": {
           const snapshot = await elements.snapshot(action.ref);
           tab.control.observed(agent, generation);
+          const owner = tab.control.ownership.controller;
+          if (owner !== "human" && owner.id === agent.id) tab.needsObservation = false;
           return snapshot;
         }
       }
@@ -315,7 +426,9 @@ export class AgentSession {
             const release = await this.#acquire(this.scheduler.screenshots, signal);
             try {
               check();
-              return await capture(page, action, node);
+              const image = await capture(page, action, node);
+              tab.control.check(agent, generation, "read");
+              return image;
             } finally {
               release();
             }
@@ -339,6 +452,13 @@ export class AgentSession {
             // Image-map areas have no layout box of their own.
             const activate = () => (area ? node.dispatchEvent("click") : node.click());
             if (operation === "browse") return await activate();
+            if (
+              this.#rejected?.agentId === agent.id &&
+              isDeepStrictEqual(this.#rejected.request, parsed.data)
+            ) {
+              this.#rejected = undefined;
+              throw new Refusal("denied", "Action rejected");
+            }
             try {
               this.#approvals.require(
                 {

@@ -431,3 +431,176 @@ test("preview drops frames while the host is busy without resizing or focusing t
   await low();
   await high();
 });
+
+async function point(
+  page: ReturnType<ReturnType<typeof contextOf>["pages"]>[number],
+  name: string,
+) {
+  const box = await page.getByTestId(name).boundingBox();
+  if (!box) throw Error(name);
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+function human(s: AgentSession, id: string) {
+  const page = contextOf(s).pages()[0];
+  if (!page) throw Error("missing page");
+  const send = (input: import("../packages/browser-runtime").HumanInput) => s.humanInput(id, input);
+  return {
+    page,
+    send,
+    click: async (name: string) => {
+      const at = await point(page, name);
+      for (const kind of ["move", "down", "up"] as const) await send({ kind, ...at });
+    },
+  };
+}
+
+test("takeover drains the running action, cancels queued edits and submits human form input", async () => {
+  const { s, id, run, ref, fill } = await visit("/form");
+  const h = human(s, id);
+  await expect(h.send({ kind: "text", text: "early" })).rejects.toMatchObject({ code: "denied" });
+  let settled = false;
+  const running = run({ kind: "wait", ms: 180 }).then(() => {
+    settled = true;
+  });
+  await Bun.sleep(40);
+  const queued = fill(ref("name"), "queued").catch((error) => error);
+  const result = await s.takeover(id);
+  expect(result.settled && Boolean(settled)).toBe(true);
+  await running;
+  expect(await queued).toMatchObject({ code: "closed" });
+  await expect(client(s, id, a, result.generation).text()).rejects.toMatchObject({
+    code: "denied",
+  });
+  const events: unknown[] = [];
+  const off = s.onTabsChanged(() => events.push(s.tabs));
+  await h.click("name");
+  await h.send({ kind: "text", text: "private name" });
+  await h.send({ kind: "keyDown", key: "Tab" });
+  await h.send({ kind: "keyUp", key: "Tab" });
+  await h.send({ kind: "paste", text: "private@example.org" });
+  await h.click("next");
+  await h.page.waitForURL("**/form?step=2");
+  const at = await point(h.page, "workshop");
+  expect(await h.send({ kind: "options", ...at })).toContainEqual({
+    label: "Bird count",
+    value: "birds",
+    selected: false,
+    disabled: false,
+  });
+  await expect(h.send({ kind: "select", index: 9, ...at })).rejects.toMatchObject({
+    code: "denied",
+  });
+  await h.send({ kind: "select", index: 1, ...at });
+  await h.click("review");
+  await h.page.waitForURL("**/form?step=3");
+  const response = h.page.waitForResponse("**/form/api/register");
+  await h.click("submit");
+  const r = await response;
+  expect(r.status()).toBe(201);
+  expect(r.request().postDataJSON()).toEqual({
+    name: "private name",
+    email: "private@example.org",
+    workshop: "birds",
+  });
+  await h.page.waitForURL("**/form?step=confirmed");
+  const c = client(s, id, a, s.transfer(id, a));
+  await expect(c.text()).rejects.toMatchObject({ code: "stale" });
+  expect(await c.run({ kind: "snapshot" })).toMatchObject({
+    text: expect.stringContaining("Registration confirmed"),
+  });
+  await expect(c.click(ref("next"))).rejects.toMatchObject({ code: "stale" });
+  expect(JSON.stringify([events, s.tabs, s.pending])).not.toContain("private");
+  off();
+});
+test("takeover reports a timeout and waits for dispatch before enabling input", async () => {
+  const c = await visit("/canvas");
+  const wait = c.run({ kind: "wait", ms: 2300 });
+  await Bun.sleep(60);
+  expect((await c.s.takeover(c.id)).settled).toBe(false);
+  const h = human(c.s, c.id);
+  await h.send({ kind: "wheel", x: 50, y: 60, deltaX: 0, deltaY: 10 });
+  await wait;
+});
+test("the human keeps popups and receives tab changes", async () => {
+  const c = await visit("/popup");
+  const counts: number[] = [];
+  const off = c.s.onTabsChanged(() => counts.push(c.s.tabs.length));
+  await c.s.takeover(c.id);
+  await human(c.s, c.id).click("open-one");
+  await until(() => c.s.tabs.length === 2);
+  const popup = c.s.tabs[1];
+  if (!popup) throw Error("missing popup");
+  expect(popup.ownership.controller).toBe("human");
+  await expect(client(c.s, popup.id, a, popup.ownership.generation).text()).rejects.toMatchObject({
+    code: "denied",
+  });
+  await c.s.closeTab(popup.id);
+  off();
+  await c.s.closeTab(c.id);
+  expect(counts).toEqual([2, 1]);
+});
+test("only the host can answer a current human file chooser", async () => {
+  const requests: import("../packages/browser-runtime").FileRequest[] = [];
+  const s = await runtime.session(a, { onFileChooser: (req) => requests.push(req) });
+  sessions.push(s);
+  const id = await s.open();
+  await client(s, id, a).goto(`${server.url}/files`);
+  const h = human(s, id);
+  await expect(s.answerFiles(id, "old", null)).rejects.toMatchObject({ code: "denied" });
+  await s.takeover(id);
+  const choose = async (paths: string[] | null) => {
+    await h.click("single");
+    await until(() => requests.length > 0);
+    const req = requests.shift();
+    if (!req) throw Error("missing chooser");
+    expect(req.multiple).toBe(false);
+    await s.answerFiles(id, req.id, paths);
+    await expect(s.answerFiles(id, req.id, null)).rejects.toMatchObject({ code: "stale" });
+  };
+  await choose(null);
+  expect(await h.page.getByTestId("single").inputValue()).toBe("");
+  const file = `${s.directory}/approved.txt`;
+  await Bun.write(file, "approved");
+  await choose([file]);
+  await h.click("send-single");
+  await until(async () =>
+    (await h.page.getByTestId("single-result").innerText()).includes("approved.txt"),
+  );
+});
+test("cancellation stops queued work and leaves dispatched outcomes intact", async () => {
+  const late: AbortSignal[] = [];
+  const s = await runtime.session(a, { onCancelTooLate: (signal) => late.push(signal) });
+  sessions.push(s);
+  const id = await s.open(),
+    tab = client(s, id, a);
+  await tab.goto(`${server.url}/form`);
+  const c = { ...tab, s, id, ref: await tab.observe() };
+  const cancel = new AbortController();
+  const req = (action: unknown) =>
+    c.s.run(a, { tabId: c.id, generation: 0, action }, cancel.signal);
+  const wait = req({ kind: "wait", ms: 160 });
+  await Bun.sleep(40);
+  const queued = req({ kind: "fill", ref: c.ref("name"), value: "cancelled" }).catch(
+    (error) => error,
+  );
+  cancel.abort();
+  expect(await queued).toMatchObject({ code: "closed" });
+  expect(await wait).toBeUndefined();
+  expect(late).toEqual([cancel.signal]);
+  await expect(c.s.open(cancel.signal)).rejects.toThrow();
+  expect(c.s.tabs.length).toBe(1);
+  await c.fill(c.ref("name"), "valid");
+  expect(await human(c.s, c.id).page.getByTestId("name").inputValue()).toBe("valid");
+});
+test("rejecting a review denies that action and prevents approval", async () => {
+  const c = await visit("/form", a, true);
+  const submit = () => c.click(c.ref("next"));
+  await expect(submit()).rejects.toMatchObject({ code: "approval_required" });
+  const review = c.s.pending;
+  if (!review) throw Error("missing review");
+  expect(() => c.s.reject({ ...review, details: "changed" })).toThrow();
+  c.s.reject(review);
+  expect(() => c.s.approve(review, Date.now() + 5000)).toThrow();
+  await expect(submit()).rejects.toMatchObject({ code: "denied" });
+  expect(await c.text()).toContain("Contact details");
+});

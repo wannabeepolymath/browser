@@ -1,6 +1,10 @@
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 
-export async function contain(context: BrowserContext, dialogs: "accept" | "dismiss") {
+export async function contain(
+  context: BrowserContext,
+  dialogs: "accept" | "dismiss",
+  canWrite: (page: Page) => boolean,
+) {
   context.setDefaultTimeout(5000);
   await context.grantPermissions([]);
   // Browser-side interception covers routable navigations across the entire context.
@@ -10,14 +14,10 @@ export async function contain(context: BrowserContext, dialogs: "accept" | "dism
     (route) => route.abort("blockedbyclient"),
   );
   context.on("dialog", (dialog) => void dialog[dialogs]().catch(() => {}));
-  context.on("page", (page) => {
-    page.on("filechooser", (chooser) => void chooser.setFiles([]).catch(() => {}));
-  });
-
   let clipboard: { origin: string; text: string } | undefined;
   const binding = `__write_${crypto.randomUUID().replaceAll("-", "")}`;
   await context.exposeBinding(binding, ({ page, frame }, text: unknown) => {
-    if (frame !== page.mainFrame() || typeof text !== "string") return false;
+    if (!canWrite(page) || frame !== page.mainFrame() || typeof text !== "string") return false;
     clipboard = { origin: new URL(frame.url()).origin, text };
     return true;
   });
