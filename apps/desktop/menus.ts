@@ -1,0 +1,118 @@
+import { type MenuItemConstructorOptions as Item, Menu } from "electron";
+import type { Command } from "./contract.ts";
+
+export function menus(run: (command: Command) => void, select: (index: number) => void) {
+  const item = (label: string, command: Command, accelerator?: string): Item => ({
+    label,
+    click: () => run(command),
+    ...(accelerator ? { accelerator } : {}),
+  });
+  const sep: Item = { type: "separator" };
+  const file = [
+    item("New Tab", "new", "CmdOrCtrl+T"),
+    item("New Window", "window", "CmdOrCtrl+N"),
+    item("New Private Window", "private", "CmdOrCtrl+Shift+N"),
+    item("New Workspace…", "workspace"),
+    sep,
+    item("Reopen Closed Tab", "reopen", "CmdOrCtrl+Shift+T"),
+    item("Close Tab", "close", "CmdOrCtrl+W"),
+    { label: "Close Window", role: "close", accelerator: "CmdOrCtrl+Shift+W" } as Item,
+  ];
+  const view = [
+    item("Reload", "reload", "CmdOrCtrl+R"),
+    item("Stop", "stop", "Esc"),
+    item("Toggle Sidebar", "sidebar", "CmdOrCtrl+S"),
+    item("Show Bookmarks Bar", "bar", "CmdOrCtrl+Shift+B"),
+    sep,
+    item("Actual Size", "zoomReset", "CmdOrCtrl+0"),
+    item("Zoom In", "zoomIn", "CmdOrCtrl+Plus"),
+    item("Zoom Out", "zoomOut", "CmdOrCtrl+-"),
+    sep,
+    item("View Source", "source", "CmdOrCtrl+Alt+U"),
+    item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),
+  ];
+  const library = [
+    item("Bookmark This Page", "bookmark", "CmdOrCtrl+D"),
+    item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
+    item("History", "history", "CmdOrCtrl+Y"),
+    item("Downloads", "downloads", "CmdOrCtrl+Shift+J"),
+  ];
+  const settings = item("Settings…", "settings", "CmdOrCtrl+,");
+  const palette = item("Command Palette…", "palette", "CmdOrCtrl+K");
+  const print = item("Print…", "print", "CmdOrCtrl+P");
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      {
+        label: "Pool",
+        submenu: [
+          settings,
+          sep,
+          { role: "hide" },
+          { role: "hideOthers" },
+          { role: "unhide" },
+          sep,
+          { role: "quit" },
+        ],
+      },
+      { label: "File", submenu: [...file, sep, print] },
+      {
+        label: "Edit",
+        submenu: [
+          { role: "undo" },
+          { role: "redo" },
+          sep,
+          { role: "cut" },
+          { role: "copy" },
+          { role: "paste" },
+          { role: "selectAll" },
+          sep,
+          item("Find…", "find", "CmdOrCtrl+F"),
+          item("Find Next", "findNext", "CmdOrCtrl+G"),
+          item("Find Previous", "findPrevious", "CmdOrCtrl+Shift+G"),
+        ],
+      },
+      { label: "View", submenu: [...view, { role: "togglefullscreen" }] },
+      {
+        label: "Go",
+        submenu: [
+          palette,
+          item("Open Location…", "address", "CmdOrCtrl+L"),
+          item("Back", "back", "CmdOrCtrl+["),
+          item("Forward", "forward", "CmdOrCtrl+]"),
+          sep,
+          ...library,
+        ],
+      },
+      {
+        label: "Tab",
+        submenu: [
+          item("Previous Tab", "previous", "CmdOrCtrl+Alt+Left"),
+          item("Next Tab", "next", "CmdOrCtrl+Alt+Right"),
+          item("Duplicate", "duplicate"),
+          item("Toggle Pin", "pin"),
+          item("Toggle Mute", "mute"),
+          sep,
+          ...Array.from({ length: 9 }, (_, i) => ({
+            label: i === 8 ? "Last Tab" : `Tab ${i + 1}`,
+            accelerator: `CmdOrCtrl+${i + 1}`,
+            click: () => select(i),
+          })),
+        ],
+      },
+      { role: "windowMenu" },
+    ]),
+  );
+  return () =>
+    Menu.buildFromTemplate([
+      palette,
+      sep,
+      ...file.slice(0, 4),
+      sep,
+      ...library,
+      sep,
+      print,
+      ...view.slice(4, 7),
+      sep,
+      settings,
+    ]);
+}
