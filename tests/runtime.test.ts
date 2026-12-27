@@ -146,6 +146,99 @@ test("file selection is cancelled, downloads are private and removed on close", 
 // biome-ignore lint/complexity/useLiteralKeys: independent browser observations in tests
 const contextOf = (s: AgentSession) => s["context"];
 
+for (const target of ["link", "form", "method", "origin", "fragment", "post"]) {
+  for (const moment of ["unchanged", "before", "mouseenter", "mousedown", "click"]) {
+    if (
+      (target === "post" && moment !== "unchanged") ||
+      (target === "origin" && moment !== "click")
+    )
+      continue;
+    test(`approved native destination: ${target} at ${moment}`, async () => {
+      const sent: string[] = [];
+      const sink = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          sent.push(`${req.method} ${new URL(req.url).pathname}`);
+          return target === "post" && req.method === "POST"
+            ? Response.redirect("/done", 303)
+            : new Response("ok");
+        },
+      });
+      try {
+        const origin = sink.url.origin;
+        const facts: string[] = [];
+        const s = await runtime.session(a, {
+          localOrigins: [server.url, origin],
+          classifyClick: (_url, _id, info) => {
+            facts.push(info.destination);
+            return "submit";
+          },
+        });
+        sessions.push(s);
+        const id = await s.open();
+        const c = client(s, id, a);
+        await c.goto(`${server.url}/article`);
+        const page = human(s, id).page;
+        const fragment = target === "fragment";
+        const link = ["link", "origin", "fragment"].includes(target);
+        const old = fragment
+          ? `${server.url}/article#findings`
+          : `${target === "origin" ? server.url : origin}/send`;
+        const next = fragment
+          ? `${server.url}/article#changed`
+          : origin + (target === "method" || target === "origin" ? "/send" : "/changed");
+        await page.setContent(
+          link
+            ? `<a data-testid="go" href="${old}">Go</a>`
+            : `<form method="${target === "post" ? "post" : "get"}" action="${old}"><input name="name" value="Ada"><button data-testid="go">Go</button></form>`,
+        );
+        const button = page.getByTestId("go");
+        await button.evaluate(
+          (el, { target, moment, next }) => {
+            el.addEventListener(moment, () => {
+              if (target === "method") el.closest("form")?.setAttribute("method", "post");
+              else if (el instanceof HTMLAnchorElement) el.href = next;
+              else el.closest("form")?.setAttribute("action", next);
+            });
+          },
+          { target, moment, next },
+        );
+        const ref = (await c.observe())("go");
+        const click = () => c.click(ref);
+        await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+        const review = s.pending;
+        if (!review) throw Error("missing review");
+        expect(review.destination).toBe(old);
+        s.approve(review, Date.now() + 5000);
+        if (moment === "before") await button.dispatchEvent("before");
+        const outcome = await click().then(
+          () => "ok",
+          (e) => e.code,
+        );
+        expect(facts).toHaveLength(2);
+        if (moment === "unchanged" || (fragment && ["mousedown", "click"].includes(moment))) {
+          expect(outcome).toBe("ok");
+          if (fragment) expect(page.url()).toBe(moment === "unchanged" ? old : next);
+          else
+            expect(sent).toEqual(target === "post" ? ["POST /send", "GET /done"] : ["GET /send"]);
+        } else {
+          expect(sent).toEqual([]);
+          if (moment === "before" || moment === "mouseenter")
+            expect(outcome).toBe("approval_required");
+          else {
+            expect(outcome).toBe("denied");
+            await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+          }
+          expect(s.pending?.destination).toBe(next);
+        }
+      } finally {
+        await sink.stop(true);
+      }
+    });
+  }
+}
+
 test("snapshot and review read DOM state in an isolated world", async () => {
   const c = await visit("/article", a, true);
   const page = contextOf(c.s).pages()[0];

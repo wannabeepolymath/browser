@@ -364,6 +364,39 @@ describe("service", () => {
     }
   });
 
+  for (const moment of ["mouseenter", "click"]) {
+    test(`native ${moment} changes cannot reuse the approved destination or grant scope`, async () => {
+      const source = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () =>
+          new Response(
+            `<form action="/send"><button data-testid="send" on${moment}="this.form.action='${site.url}/article'">Submit</button></form>`,
+            { headers: { "content-type": "text/html" } },
+          ),
+      });
+      try {
+        const a = await agent();
+        const p = await page(a, "/", source.url.origin, [source.url.origin, site.url]);
+        const ref = (await p.observe())("send");
+        const pending = await p.pending(ref);
+        expect((await human.approvals_list())[0]?.review.grantableOrigin).toBe(source.url.origin);
+        await human.approval_decide({ ...pending, decision: "approve_once" });
+        if (moment === "click") {
+          await refused(p.run({ kind: "click", ref }), "permission_denied");
+          expect((await a.approval_status(pending)).status).toBe("consumed");
+        }
+        await p.pending(ref);
+        expect((await human.approvals_list())[0]?.review).toMatchObject({
+          destination: `${site.url}/article`,
+          grantableOrigin: null,
+        });
+      } finally {
+        await source.stop(true);
+      }
+    });
+  }
+
   test("a site grant cannot override a rejected submit, even after one explicit approval", async () => {
     const site = Bun.serve({
       hostname: "127.0.0.1",
