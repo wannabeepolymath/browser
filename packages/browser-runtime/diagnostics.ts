@@ -27,16 +27,16 @@ const message = (s: string) =>
     .slice(0, 1024);
 
 export function diagnostics(page: Page, visible: () => boolean) {
-  const log: Diagnostics = { console: [], errors: [], network: [] };
-  const pending = new WeakMap<Request, NetworkEntry>();
+  let log: Diagnostics | undefined = { console: [], errors: [], network: [] };
+  let pending = new WeakMap<Request, NetworkEntry>();
   page.on("console", (m) => {
-    if (visible()) append(log.console, { type: m.type(), text: message(m.text()) });
+    if (log && visible()) append(log.console, { type: m.type(), text: message(m.text()) });
   });
   page.on("pageerror", (e) => {
-    if (visible()) append(log.errors, message(e.message));
+    if (log && visible()) append(log.errors, message(e.message));
   });
   page.on("request", (r) => {
-    if (visible())
+    if (log && visible())
       pending.set(r, {
         url: sanitized(r.url()),
         method: r.method(),
@@ -50,13 +50,20 @@ export function diagnostics(page: Page, visible: () => boolean) {
     if (entry) entry.status = r.status();
   });
   const finish = (r: Request) => {
+    if (!log || !visible()) return;
     const entry = pending.get(r);
-    if (!entry || !visible()) return;
+    if (!entry) return;
     entry.failure = r.failure()?.errorText ?? null;
     entry.durationMs = Math.max(0, Math.round(r.timing().responseEnd));
     append(log.network, entry);
   };
   page.on("requestfinished", finish);
   page.on("requestfailed", finish);
-  return () => structuredClone(log);
+  return {
+    read: () => structuredClone(log),
+    stop() {
+      log = undefined;
+      pending = new WeakMap();
+    },
+  };
 }

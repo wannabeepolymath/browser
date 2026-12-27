@@ -687,7 +687,7 @@ test("identity state survives restart only for the reserved directory and allowe
   }
 });
 
-test("diagnostics are bounded copies and omit URL secrets, headers, bodies and human input", async () => {
+test("diagnostics are bounded copies and omit URL secrets, headers and bodies", async () => {
   const c = await visit("/slow?token=private#fragment");
   const h = human(c.s, c.id);
   const log = () => c.s.diagnostics(c.id);
@@ -712,19 +712,157 @@ test("diagnostics are bounded copies and omit URL secrets, headers, bodies and h
   expect(JSON.stringify(log())).not.toMatch(/private|fragment|X-Test/);
   log().errors.length = 0;
   expect(log().errors).toContain("Probe failure");
-  await c.goto(`${server.url}/form`);
-  await h.page.evaluate(() =>
-    document.addEventListener("input", (e) => console.log((e.target as HTMLInputElement).value)),
-  );
-  await c.s.takeover(c.id);
-  await h.click("name");
-  await h.send({ kind: "text", text: "human secret" });
-  await h.page.evaluate(async () => {
-    await fetch("/human-secret");
+});
+
+async function checkLiveDiagnostics(s: AgentSession, id: string) {
+  const { page } = human(s, id);
+  await page.evaluate(async () => {
+    console.log("checking workshop");
+    setTimeout(() => {
+      throw Error("Workshop unavailable");
+    }, 0);
+    await (await fetch("/shop/api/orders")).json();
   });
-  const back = client(c.s, c.id, a, c.s.transfer(c.id, a));
-  expect(JSON.stringify(await back.run({ kind: "snapshot" }))).not.toContain("human secret");
-  expect(JSON.stringify(log())).not.toMatch(/human.secret/);
+  await until(() => {
+    const log = s.diagnostics(id);
+    return (
+      log.errors.includes("Workshop unavailable") &&
+      log.network.some((r) => r.url.endsWith("/shop/api/orders"))
+    );
+  });
+  expect(s.diagnostics(id).console).toContainEqual({ type: "log", text: "checking workshop" });
+}
+
+test("pointer-only takeover leaves diagnostics available after handback", async () => {
+  const { s, id } = await visit("/slow");
+  const h = human(s, id);
+  await expect(h.send({ kind: "text", text: "early" })).rejects.toMatchObject({ code: "denied" });
+  await s.takeover(id);
+  await h.send({ kind: "wheel", x: 50, y: 60, deltaX: 0, deltaY: 10 });
+  await h.click("error");
+  await h.page.getByTestId("error-result").filter({ hasText: "500" }).waitFor();
+  s.transfer(id, a);
+  await checkLiveDiagnostics(s, id);
+  expect(s.diagnostics(id).network.some((r) => r.url.endsWith("/slow/api/error"))).toBe(false);
+});
+
+function expectDiagnosticsDenied(s: AgentSession, id: string) {
+  expect(() => s.diagnostics(id)).toThrow(expect.objectContaining({ code: "denied" }));
+}
+
+test("diagnostics withhold buffered entries and delayed console, errors and paths after input", async () => {
+  const { s, id } = await visit("/form");
+  const h = human(s, id);
+  await h.page.evaluate(() => {
+    document.addEventListener("input", (e) => {
+      const value = (e.target as HTMLInputElement).value;
+      console.log("during", value);
+      window.addEventListener("release", () => {
+        console.log("after", value);
+        void fetch(`/echo/${value}`);
+        throw Error(`Invalid ${value}`);
+      });
+    });
+  });
+  await checkLiveDiagnostics(s, id);
+  await s.takeover(id);
+  await h.click("name");
+  await h.send({ kind: "text", text: "orchid427" });
+  s.transfer(id, a);
+  await Promise.all([
+    h.page.waitForEvent("console", (m) => m.text() === "after orchid427"),
+    h.page.waitForEvent("pageerror", (e) => e.message === "Invalid orchid427"),
+    h.page.waitForEvent("requestfinished", (r) => r.url().endsWith("/echo/orchid427")),
+    h.page.evaluate(() => window.dispatchEvent(new Event("release"))),
+  ]);
+  expectDiagnosticsDenied(s, id);
+  await s.closeTab(id);
+  expectDiagnosticsDenied(s, await s.open());
+});
+
+test("diagnostics stop on sibling tabs before a human paste reaches storage listeners", async () => {
+  const { s, id } = await visit("/form");
+  const h = human(s, id);
+  const sibling = await s.open();
+  await client(s, sibling, a).goto(`${server.url}/form`);
+  const other = contextOf(s).pages()[1];
+  if (!other) throw Error("missing sibling");
+  await other.evaluate(() => window.addEventListener("storage", (e) => console.log(e.newValue)));
+  await h.page.evaluate(() =>
+    document.addEventListener("input", (e) =>
+      localStorage.setItem("draft", (e.target as HTMLInputElement).value),
+    ),
+  );
+  await s.takeover(id);
+  await h.click("name");
+  const logged = other.waitForEvent("console", (m) => m.text() === "orchid427");
+  await h.send({ kind: "paste", text: "orchid427" });
+  await logged;
+  expectDiagnosticsDenied(s, sibling);
+  s.transfer(id, a);
+  expectDiagnosticsDenied(s, sibling);
+});
+
+for (const kind of ["keyDown", "keyUp", "select"] as const) {
+  test(`diagnostics stop when the first human input is ${kind}`, async () => {
+    const { s, id } = await visit("/form");
+    const h = human(s, id);
+    await s.takeover(id);
+    if (kind === "select") {
+      await h.page.evaluate(() => {
+        document.querySelectorAll("fieldset")[1]?.removeAttribute("hidden");
+      });
+      const at = await point(h.page, "workshop");
+      await h.send({ kind: "options", ...at });
+      expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
+      await h.send({ kind, index: 1, ...at });
+    } else {
+      await h.click("name");
+      await h.send({ kind, key: "a" });
+    }
+    s.transfer(id, a);
+    expectDiagnosticsDenied(s, id);
+  });
+}
+
+test("handback masks copies before truncation and releases the next registration document", async () => {
+  const { s, id, fill, ref } = await visit("/form");
+  const h = human(s, id);
+  await fill(ref("email"), "visitor@example.org");
+  await s.takeover(id);
+  await h.click("name");
+  await h.send({ kind: "text", text: "OrchidWinter" });
+  await h.page.evaluate(() => {
+    const label = document.createElement("label");
+    const value = (document.getElementById("name") as HTMLInputElement).value;
+    label.dataset.testid = `${"i".repeat(94)}${value}0123456789`;
+    label.textContent = `${"l".repeat(94)}${value}0123456789`;
+    document.body.append(label);
+  });
+  const back = client(s, id, a, s.transfer(id, a));
+  const snapshot = await back.run({ kind: "snapshot" });
+  expect(JSON.stringify(snapshot)).not.toContain("Orchid");
+  expect(snapshot).toMatchObject({
+    text: expect.stringContaining(`label ${"l".repeat(94)}…01234 [ref=`),
+    elements: expect.arrayContaining([
+      expect.objectContaining({
+        testId: `${"i".repeat(94)}…01234`,
+        label: `${"l".repeat(94)}…01234`,
+      }),
+    ]),
+  });
+  expect(await back.text()).not.toContain("Orchid");
+  await expect(back.run({ kind: "screenshot" })).rejects.toMatchObject({ code: "denied" });
+  await back.click((await back.observe())("next"));
+  await h.page.waitForURL("**/form?step=2");
+  await back.run({ kind: "select", ref: (await back.observe())("workshop"), value: "birds" });
+  await back.click((await back.observe())("review"));
+  await h.page.waitForURL("**/form?step=3");
+  // A later document may intentionally show the submitted name so the agent can continue.
+  expect(await back.text()).toContain("OrchidWinter");
+  expect(JSON.stringify(await back.run({ kind: "snapshot" }))).toContain("OrchidWinter");
+  expect(Buffer.isBuffer(await back.run({ kind: "screenshot" }))).toBe(true);
+  expectDiagnosticsDenied(s, id);
 });
 
 test("normal sessions refuse private destinations and unsafe schemes, development permits only named origins", async () => {
