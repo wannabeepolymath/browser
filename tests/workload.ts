@@ -31,6 +31,7 @@ export async function workload() {
       const tasks = await Promise.all(
         agents.map(async (agent) => {
           const session = await runtime.session(agent, {
+            localOrigins: [server.url],
             classifyClick: (url, id) =>
               url === `${server.url}/form` && id === "next" ? "browse" : "submit",
           });
