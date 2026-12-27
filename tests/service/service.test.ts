@@ -9,6 +9,7 @@ import {
   type Observation,
 } from "../../packages/protocol";
 import { type Client, connect } from "../../packages/sdk";
+import { openStore } from "../../packages/storage";
 import { until } from "../client";
 import { startFixtureServer } from "../fixtures/server";
 
@@ -118,6 +119,24 @@ describe("service", () => {
     expect(await a.tab_list(by)).toEqual([]);
     await a.task_complete({ taskId: x.sessionId });
     expect((await human.tasks_list()).find((t) => t.id === x.sessionId)?.state).toBe("completed");
+  });
+
+  test("closing tabs and sessions removes only their persisted tabs", async () => {
+    const a = await agent();
+    const { id: sessionId } = await a.session_create();
+    const one = await a.tab_create({ sessionId });
+    const two = await a.tab_create({ sessionId });
+    const db = openStore(`${dir}/pool.sqlite`);
+    try {
+      expect(db.tabs.get(one.id)).toEqual(one);
+      await a.tab_close({ tabId: one.id });
+      expect(db.tabs.get(one.id)).toBeNull();
+      expect(db.tabs.get(two.id)).toEqual(two);
+      await a.session_close({ sessionId });
+      expect(db.tabs.get(two.id)).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 
   test("token gates human reads, identity and grant management and subscriptions", async () => {
@@ -437,6 +456,8 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     const c = await ready();
     const { id: sessionId } = await c.session_create();
     const { id: other } = await c.session_create();
+    const { id: paused } = await c.session_create();
+    await c.session_pause({ sessionId: paused });
     const { id: tabId } = await c.tab_create({ sessionId });
     const run = (action: Action) => c.action_run({ tabId, generation: 0, action });
     await run({ kind: "goto", url: `http://127.0.0.1:${form.port}` });
@@ -460,11 +481,14 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     const tasks = await recovered.tasks_list();
     expect(tasks.find((t) => t.id === sessionId)?.state).toBe("outcome_unknown");
     expect(tasks.find((t) => t.id === other)?.state).toBe("recovering");
+    expect(tasks.find((t) => t.id === paused)?.state).toBe("paused");
+    expect((await recovered.events_list({ taskId: paused })).at(-1)?.state).toBe("paused");
     expect(await recovered.session_list()).toEqual([]);
     expect(submits).toBe(1);
     expect(site.bookingAttempts).toBe(1);
     expect((await bookings()).length).toBe(1);
     await recovered.stop_all();
+    expect((await recovered.tasks_list()).find((t) => t.id === paused)?.state).toBe("cancelled");
     expect((await recovered.tasks_list()).find((t) => t.id === sessionId)?.state).toBe(
       "outcome_unknown",
     );

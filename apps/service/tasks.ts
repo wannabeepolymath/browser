@@ -41,6 +41,7 @@ const limits = { tasks: 5, pages: 20, screenshots: 2 };
 const uuid = () => crypto.randomUUID();
 type Live = {
   browser: AgentSession;
+  generations: Map<string, number>;
   task: Task;
   review?: StoredApproval;
   paused: boolean;
@@ -80,28 +81,30 @@ export async function createHost(
     store.tasks.update(task.id, state);
     event(task);
   }
+  // Recovery belongs to the store. Paused and queued tasks retain their state.
+  const inactive = ["paused", "human_controlled", "created", "queued", "recovering"];
   for (const task of store.tasks.list()) {
-    if (["paused", "human_controlled", "created", "queued"].includes(task.state)) {
-      task.state = "recovering";
-      store.tasks.update(task.id, task.state);
-    }
-    if (["recovering", "outcome_unknown"].includes(task.state))
+    if (inactive.includes(task.state) || task.state === "outcome_unknown")
       event(task, { operation: "restart" });
   }
   for (const a of store.approvals.list()) {
     if (a.status === "pending" || a.status === "approved") store.approvals.update(a.id, "denied");
   }
 
-  function sync(s: Live) {
-    const tabs = s.browser.tabs;
+  function sync(s: Live, tabs = s.browser.tabs) {
+    const current = new Map(tabs.map((t) => [t.id, t.ownership.generation]));
+    for (const tabId of s.generations.keys()) {
+      if (!current.has(tabId) && store.tabs.delete(tabId))
+        event(s.task, { operation: "tab_close", tabId });
+    }
     for (const t of tabs) {
-      const old = store.tabs.get(t.id);
-      if (!old) {
+      const old = s.generations.get(t.id);
+      if (old === undefined) {
         store.tabs.create(t);
         event(s.task, { operation: "tab_create", tabId: t.id });
-      } else if (old.ownership.generation !== t.ownership.generation)
-        store.tabs.update(t.id, t.ownership);
+      } else if (old !== t.ownership.generation) store.tabs.update(t.id, t.ownership);
     }
+    s.generations = current;
     return tabs;
   }
   function state(s: Live) {
@@ -175,6 +178,7 @@ export async function createHost(
     if (!live.delete(s.task.id)) return;
     reviewStatus(s, "denied");
     const closing = s.browser.close();
+    sync(s, []);
     const result = s.browser.state;
     change(
       s.task,
@@ -193,7 +197,7 @@ export async function createHost(
   function stopTask(task: Task) {
     const s = live.get(task.id);
     if (s) return close(s);
-    if (task.state === "recovering") change(task, "cancelled");
+    if (inactive.includes(task.state)) change(task, "cancelled");
   }
   async function stopAll() {
     stop.abort(new Fault("cancelled"));
@@ -316,7 +320,7 @@ export async function createHost(
       event(task);
       change(task, "queued");
       change(task, "running");
-      const s = { task, browser, paused: false, inFlight: 0 };
+      const s: Live = { task, browser, generations: new Map(), paused: false, inFlight: 0 };
       live.set(task.id, s);
       return info(s);
     },
@@ -352,7 +356,7 @@ export async function createHost(
       if (t.ownership.controller === "human") throw new Fault("not_owner");
       running(s);
       await s.browser.closeTab(tabId);
-      event(s.task, { operation: "tab_close", tabId });
+      if (live.has(s.task.id)) sync(s);
     },
     action_run: run,
     approval_request({ sessionId }, ctx) {
