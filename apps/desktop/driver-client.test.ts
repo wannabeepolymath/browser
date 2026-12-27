@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -314,4 +315,67 @@ test("loss in the same turn as a creation reply closes owned pages and rejects t
   expect(losses()).toBe(1);
   expect(lost).toBe(1);
   expect(client.available).toBe(false);
+});
+
+test("session loss settles its calls and releases all 64 slots before late replies", async () => {
+  const { client, sessionId, open, reply, send, last, sent } = await pair();
+  const other = client.session([], () => {});
+  reply();
+  const opening = (await other).openPage(() => {});
+  reply();
+  const sibling = await opening;
+  const page = await open();
+  const { signal } = new AbortController();
+  const first = sent.length;
+  const failures: string[] = [];
+  void page
+    .execute(0, { kind: "reload" }, undefined, undefined, signal)
+    .catch((e) => failures.push(e.code));
+  for (let i = 1; i < 64; i++)
+    void page.execute(0, { kind: "text" }).catch((e) => failures.push(e.code));
+  const late = sent.slice(first);
+  expect(late).toHaveLength(64);
+  expect(getEventListeners(signal, "abort")).toHaveLength(1);
+  await expect(sibling.execute(0, { kind: "text" })).rejects.toMatchObject({ code: "busy" });
+  send({ event: "sessionLost", sessionId, sequence: 1 });
+  await Bun.sleep(0);
+  expect(failures.filter((code) => code === "outcome_unknown")).toHaveLength(1);
+  expect(failures.filter((code) => code === "engine_unavailable")).toHaveLength(63);
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  const read = sibling.execute(0, { kind: "text" });
+  const { id } = last();
+  for (const msg of late) send({ id: msg.id, dispatched: false, error: "cancelled" });
+  send({ id, dispatched: false, result: "ok" });
+  expect(await read).toBe("ok");
+  expect(client.available).toBe(true);
+  client.close();
+});
+
+test("aborted setControl keeps the last written chooser generation", async () => {
+  const { session, reply, last, send, sent } = await pair();
+  const events: string[] = [];
+  const opening = session.openPage((e) => events.push(e.type));
+  const chooser = {
+    pageId: last().pageId,
+    event: "chooser",
+    requestId: "f",
+    multiple: false,
+    extensions: [],
+  };
+  reply();
+  const page = await opening;
+  const control = page.setControl(1, true);
+  reply();
+  await control;
+  await expect(page.setControl(2, false, AbortSignal.abort())).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(sent.filter((m) => m.op === "setControl")).toHaveLength(1);
+  send({ ...chooser, generation: 1, sequence: 1 });
+  expect(events).toEqual(["chooser"]);
+  const handback = page.setControl(2, false);
+  reply();
+  await handback;
+  send({ ...chooser, generation: 1, sequence: 2 });
+  expect(events).toEqual(["chooser"]);
 });
