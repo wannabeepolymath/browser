@@ -79,6 +79,11 @@ export async function checkTakeover(
       "NotAllowedError",
     );
   });
+  await run("get('email').focus()");
+  await input({ kind: "text", text: "private-canary" });
+  await run(`const custom=document.createElement(get('email').value);
+    custom.setAttribute('role','button');custom.dataset.testid='custom';
+    custom.textContent="Continue"; document.body.append(custom)`);
   await input({ kind: "wheel", ...point, deltaX: 0, deltaY: 80 });
   assert.equal(
     await run(
@@ -95,6 +100,9 @@ export async function checkTakeover(
   await assert.rejects(input({ kind: "text", text: "late" }), { code: "stale" });
   await assert.rejects(page.act({ kind: "scroll", x: 0, y: 10 }), { code: "stale" });
   const masked = await page.snapshot();
+  assert.equal(masked.elements.find((el) => el.testId === "email")?.tag, "input");
+  assert.equal(masked.elements.find((el) => el.testId === "custom")?.tag, "…");
+  assert.doesNotMatch(JSON.stringify(masked), /private-canary/);
   assert.doesNotMatch(JSON.stringify(masked), /humana|Orchid/);
   assert.match(masked.text, /Public …/);
   const button = masked.elements.find((el) => el.testId === "i".repeat(94) + "…01234");

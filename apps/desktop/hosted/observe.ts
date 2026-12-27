@@ -266,7 +266,7 @@ export function observations(wc: WebContents) {
       current.set(ref, node);
       info.push(
         facts(node, "info").then(({ tag, testId }) => {
-          el.tag = tag;
+          el.tag = dom.redact(tag, secrets).slice(0, 100);
           el.testId = testId === null ? null : dom.redact(testId, secrets).slice(0, 100);
         }),
       );
