@@ -22,8 +22,9 @@ const expected = z.strictObject({ details: text, destination: text, method: text
 const facts = expected.extend({
   site: text,
   name: text,
-  url: text,
-  testId: text.nullable(),
+  // Only frame origin affects grants. The exact destination still binds the approval.
+  url: text.refine((url) => url === "about:blank" || URL.parse(url)?.origin === url),
+  testId: z.null(),
   ambiguous: bool,
   link: bool,
   submits: bool,
@@ -35,13 +36,13 @@ const action = actionRequest.shape.action.refine((a) => a.kind !== "click" && a.
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
-    options: operations.session_create.input.omit({ identity: true, identityId: true }),
+    options: operations.session_create.input.pick({ localOrigins: true }),
   }),
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
   page.extend({ op: z.literal("execute"), action }),
   page.extend({ op: z.literal("inspectClick"), ref: id }),
-  page.extend({ op: z.literal("activate"), ref: id, expected }),
+  page.extend({ op: z.literal("activate"), ref: id, expected: expected.optional() }),
   page.extend({ op: z.literal("setControl"), human: bool }),
   page.extend({ op: z.literal("humanInput"), input: operations.human_input.input.shape.input }),
   page.extend({
@@ -54,7 +55,8 @@ const request = z.discriminatedUnion("op", [
     subscriptionId: id,
     options: operations.preview_subscribe.input.omit({ tabId: true }),
   }),
-  z.strictObject({ v, op: z.enum(["stopPreview", "ack"]), subscriptionId: id }),
+  z.strictObject({ v, op: z.literal("stopPreview"), id, subscriptionId: id }),
+  z.strictObject({ v, op: z.literal("ack"), subscriptionId: id }),
   z.strictObject({ v, op: z.literal("cancel"), id }),
 ]);
 
@@ -66,27 +68,32 @@ const snapshot = z.strictObject({
   elements: z.array(z.strictObject({ ref: id, tag: text, label: text, testId: text.nullable() })),
 });
 const event = z.strictObject({ v, sequence: generation, pageId: id });
+const reply = z.strictObject({ v, id, dispatched: bool });
+const changed = z.strictObject({ changed: facts });
+const screenshot = z.strictObject({ base64: text });
+const paste = z.strictObject({ sourceOrigin: text, targetOrigin: text });
 const response = z.union([
-  z.strictObject({ v, id, error: errorCode }),
-  z.strictObject({
-    v,
-    id,
-    result: z.union([
-      z.null(),
-      text,
-      snapshot,
-      z.strictObject({ base64: text }),
-      z.strictObject({ sourceOrigin: text, targetOrigin: text }),
-      facts,
-      z.strictObject({ changed: facts }),
-      operations.human_input.output,
-      operations.diagnostics.output,
-    ]),
+  reply.extend({ error: errorCode }),
+  // A native navigation can be blocked after page click handlers have run.
+  reply.extend({
+    dispatched: z.literal(true),
+    error: z.literal("permission_denied"),
+    destinationChanged: z.literal(true),
   }),
+  reply.extend({
+    dispatched: z.literal(false),
+    result: z.union([z.null(), text, snapshot, screenshot, facts, changed]),
+  }),
+  reply.extend({
+    dispatched: z.literal(true),
+    result: z.union([paste, operations.human_input.output]),
+  }),
+  z.strictObject({ v, sequence: generation, event: z.literal("sessionLost"), sessionId: id }),
   event.extend({ event: z.enum(["closed", "lost"]) }),
   event.extend({ event: z.literal("navigation"), origin: text }),
   event.extend({
     event: z.literal("chooser"),
+    generation,
     requestId: id,
     multiple: bool,
     extensions: z.array(text),
@@ -101,7 +108,9 @@ const response = z.union([
 
 export const fromService = { schema: request, limit: maxRequestBytes };
 export const fromDesktop = { schema: response, limit: maxResponseBytes };
-type Message = z.infer<typeof request> | z.infer<typeof response>;
+export type DriverRequest = z.infer<typeof request>;
+export type DriverResponse = z.infer<typeof response>;
+type Message = DriverRequest | DriverResponse;
 type Codec<T extends Message> = { schema: z.ZodType<T>; limit: number };
 
 // The first line remains the original raw token or ready marker. Never log rejected
