@@ -1,0 +1,273 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { cli } from "../../apps/cli/setup";
+import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client";
+import { startService } from "../../apps/service";
+import { Runtime } from "../../packages/browser-runtime";
+import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
+import { type Client, connect } from "../../packages/sdk";
+import { until } from "../client";
+
+const url = "http://127.0.0.1:9000";
+const hosted = { engine: "hosted" } as const;
+function fake() {
+  const sessions = new Set<() => void>();
+  return {
+    available: true,
+    origins: [] as readonly string[],
+    clicks: 0,
+    loseOnClick: false,
+    disconnect() {
+      this.available = false;
+      for (const lose of sessions) lose();
+    },
+    async session(origins: readonly string[], lost: () => void): Promise<SessionDriver> {
+      this.origins = origins;
+      const pages = new Set<(e: PageEvent) => void>();
+      const close = async () => {
+        sessions.delete(lose);
+        for (const receive of pages) receive({ type: "closed" });
+        pages.clear();
+      };
+      const lose = () => {
+        void close();
+        lost();
+      };
+      sessions.add(lose);
+      return {
+        close,
+        stopDiagnostics: async () => {},
+        openPage: async (receive) => {
+          pages.add(receive);
+          return {
+            async close() {
+              if (pages.delete(receive)) receive({ type: "closed" });
+            },
+            execute: async (_, action) =>
+              action.kind === "snapshot"
+                ? { url, title: "Visit", text: "Book", truncated: false, elements: [] }
+                : "Visit",
+            inspectClick: async () => ({
+              url,
+              site: url,
+              name: "Book visit",
+              destination: url,
+              testId: null,
+              details: "09:00",
+              submits: true,
+              ambiguous: false,
+              link: false,
+              method: "post",
+              implicitWrite: false,
+              payment: false,
+              password: false,
+            }),
+            activate: async (_, _ref, _expected, before) => {
+              before?.();
+              this.clicks++;
+              if (this.loseOnClick) this.disconnect();
+              return null;
+            },
+            setControl: async () => {},
+            humanInput: async () => undefined,
+            answerFiles: async () => {},
+            preview: async () => async () => {},
+            diagnostics: async () => ({ console: [], errors: [], network: [] }),
+          };
+        },
+      };
+    },
+  };
+}
+
+let desktop: ReturnType<typeof fake>, headless: ReturnType<typeof fake>;
+let c: Client, human: Client, service: Awaited<ReturnType<typeof startService>>, dir: string;
+let stopHeadless: () => void, restore: () => void;
+async function start(withDesktop = true) {
+  desktop = fake();
+  headless = fake();
+  dir = mkdtempSync("/tmp/pool-hosted-");
+  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  const launch = spyOn(Runtime, "start").mockImplementation(
+    async (scheduler) =>
+      ({
+        onDisconnect(fn: () => void) {
+          stopHeadless = fn;
+        },
+        retire: async () => {},
+        close: async () => {},
+        session: (...args: Parameters<Runtime["session"]>) =>
+          Runtime.createSession(scheduler, headless, ...args),
+      }) as unknown as Runtime,
+  );
+  restore = () => launch.mockRestore();
+  service = await startService({ ...options, ...(withDesktop && { hosted: desktop }) });
+  human = await connect({ ...options, name: "human" });
+  c = await connect({ socketPath: options.socketPath, name: "agent" });
+}
+afterEach(async () => {
+  restore();
+  await c?.close();
+  await human?.close();
+  await service?.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("standalone service never falls back for a hosted request", async () => {
+  await start(false);
+  expect((await c.status()).hostedAvailable).toBe(false);
+  await expect(c.session_create(hosted)).rejects.toMatchObject({ code: "engine_unavailable" });
+  await c.session_create();
+  expect((await c.session_list()).map((s) => s.engine)).toEqual(["headless"]);
+});
+test("hosted options are explicit, scoped to live sessions and independent of headless recovery", async () => {
+  await start();
+  for (const unsupported of [
+    { identity: "id" },
+    { identityId: "id" },
+    { viewport: { width: 800, height: 600 } },
+    { dialogs: "accept" as const },
+  ])
+    await expect(c.session_create({ ...hosted, ...unsupported })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  const { id: sessionId } = await c.session_create({
+    engine: "headless",
+    viewport: { width: 800, height: 600 },
+    dialogs: "accept",
+  });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  expect(await c.diagnostics({ tabId })).toHaveProperty("network");
+  await c.session_close({ sessionId });
+  stopHeadless();
+  const s = await c.session_create({ ...hosted, dialogs: "dismiss", localOrigins: [url] });
+  expect(desktop.origins).toEqual([url]);
+  expect((await c.session_list()).map((s) => s.engine)).toEqual(["hosted"]);
+  expect(await c.status()).toMatchObject({ engine: "stopped", hostedAvailable: true });
+  const t = await c.tab_create({ sessionId: s.id });
+  await expect(c.diagnostics({ tabId: t.id })).rejects.toMatchObject({
+    code: "permission_denied",
+    reason: "hosted_diagnostics",
+  });
+});
+test("mixed engines share admission and release slots after hosted loss", async () => {
+  await start();
+  const { limits } = await c.status();
+  const { id: sessionId } = await c.session_create();
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const s = await c.session_create(hosted);
+  for (let i = 2; i < limits.tasks; i++) await c.session_create(hosted);
+  for (let i = 1; i < limits.pages; i++) await c.tab_create({ sessionId: s.id });
+  await expect(c.tab_create({ sessionId })).rejects.toMatchObject({ code: "busy" });
+  await expect(c.session_create()).rejects.toMatchObject({ code: "busy" });
+  await expect(c.session_create(hosted)).rejects.toMatchObject({
+    code: "busy",
+    capacity: { resource: "sessions", limit: limits.tasks },
+  });
+  await expect(c.tab_create({ sessionId: s.id })).rejects.toMatchObject({ code: "busy" });
+  desktop.disconnect();
+  await until(async () => (await c.session_list()).length === 1);
+  expect((await c.status()).hostedAvailable).toBe(false);
+  await expect(c.session_create(hosted)).rejects.toMatchObject({ code: "engine_unavailable" });
+  expect(await c.action_run({ tabId, generation: 0, action: { kind: "text" } })).toBe("Visit");
+  for (let i = 1; i < limits.pages; i++) await c.tab_create({ sessionId });
+  for (let i = 1; i < limits.tasks; i++) await c.session_create();
+  expect((await human.tasks_list()).find((t) => t.id === s.id)?.state).toBe("failed");
+});
+test.each([false, true])(
+  "hosted takeover and one-shot approval with loss during dispatch %s",
+  async (loss) => {
+    await start();
+    const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const { generation } = await human.takeover({ tabId });
+    const action = { kind: "click", ref: "book" } as const;
+    await expect(c.action_run({ tabId, generation, action })).rejects.toMatchObject({
+      code: "not_owner",
+    });
+    const back = await human.handback({ tabId, generation });
+    const byTab = { tabId, generation: back.generation };
+    const click = () => c.action_run({ ...byTab, action });
+    await expect(click()).rejects.toMatchObject({ code: "stale_snapshot" });
+    await c.action_run({ ...byTab, action: { kind: "snapshot" } });
+    await expect(click()).rejects.toMatchObject({
+      code: "approval_required",
+      approvalId: expect.any(String),
+    });
+    const approval = await c.approval_request({ sessionId });
+    await human.approval_decide({ ...approval, decision: "approve_once" });
+    desktop.loseOnClick = loss;
+    if (loss) {
+      await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+      expect((await human.tasks_list()).find((t) => t.id === sessionId)?.state).toBe(
+        "outcome_unknown",
+      );
+    } else {
+      await click();
+      expect((await c.approval_status(approval)).status).toBe("consumed");
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+    }
+    expect(desktop.clicks).toBe(1);
+    expect(headless.clicks).toBe(0);
+  },
+);
+
+test("loss while opening never publishes a failed session", async () => {
+  await start();
+  const open = desktop.session.bind(desktop);
+  desktop.session = async (origins, lost) => {
+    const driver = await open(origins, lost);
+    desktop.disconnect();
+    return driver;
+  };
+  await expect(c.session_create(hosted)).rejects.toMatchObject({ code: "engine_unavailable" });
+  expect(await c.session_list()).toEqual([]);
+  expect(await human.tasks_list()).toEqual([]);
+  await c.session_create();
+});
+
+test("CLI and MCP select hosted and explain unavailable in-app diagnostics", async () => {
+  await start();
+  const env = { POOL_SOCKET: `${dir}/pool.sock` };
+  const proc = Bun.spawn(
+    [process.execPath, cli, "--json", "call", "session_create", JSON.stringify(hosted)],
+    { env, stdout: "pipe" },
+  );
+  expect(await proc.exited).toBe(0);
+  const session = await new Response(proc.stdout).json();
+  expect(await human.session_list()).toMatchObject([{ id: session.id, engine: "hosted" }]);
+  const client = new Mcp(
+    { name: "test", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  const call = async (name: string, args: object) =>
+    (await client.callTool({ name, arguments: { ...args } })).structuredContent as {
+      result: { id: string };
+    };
+  try {
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args: [cli, "mcp"], env }),
+    );
+    const tools = (await client.listTools()).tools;
+    expect(tools.find((t) => t.name === "session_create")?.description).toMatch(
+      /headless.*hostedAvailable.*dismiss.*identity.*viewport/,
+    );
+    for (const engine of ["hosted", "headless"]) {
+      const {
+        result: { id: sessionId },
+      } = await call("session_create", { engine });
+      const {
+        result: { id: tabId },
+      } = await call("tab_create", { sessionId });
+      const response = await call("diagnostics", { tabId });
+      if (engine === "hosted")
+        expect(response).toMatchObject({
+          code: "permission_denied",
+          message: expect.stringContaining("not available for in-app sessions"),
+        });
+      else expect(response).toMatchObject({ result: { network: [] } });
+    }
+  } finally {
+    await client.close();
+  }
+});

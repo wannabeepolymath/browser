@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { HostedDriver } from "@pool/browser-runtime";
 import {
   type ActionRequest,
   type Agent,
@@ -38,6 +39,7 @@ type Options = {
   controlToken?: string | undefined;
   graceMs?: number;
   approvalMs?: number;
+  hosted?: HostedDriver;
 };
 type Peer = Principal & { id: string; token: string };
 type Id = number | string;
@@ -45,7 +47,7 @@ function validId(id: unknown): id is Id {
   return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 256);
 }
 function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault) {
-  const data = { code, approvalId: fault?.approvalId, capacity: fault?.capacity };
+  const data = { code, ...fault?.details };
   return { jsonrpc: "2.0", id, error: { code: number, message: code, data } };
 }
 
@@ -54,6 +56,7 @@ export async function startService({
   controlToken,
   graceMs = 30000,
   approvalMs = 60000,
+  hosted,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
   const directory = dirname(socketPath);
@@ -337,7 +340,8 @@ export async function startService({
     rmSync(socketPath, { force: true });
     store = openStore(join(directory, "pool.sqlite"));
     store.recoverAfterRestart();
-    host = await createHost(store, directory, approvalMs, notify, () => sockets.size, track);
+    const connections = () => sockets.size;
+    host = await createHost(store, directory, approvalMs, notify, connections, track, hosted);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);

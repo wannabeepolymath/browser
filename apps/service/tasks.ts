@@ -5,6 +5,7 @@ import {
   type AgentSession,
   type ClickInfo,
   DestinationChanged,
+  type HostedDriver,
   type HumanInput,
   Runtime,
 } from "@pool/browser-runtime";
@@ -12,8 +13,8 @@ import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
   Agent,
-  Capacity,
   ErrorCode,
+  ErrorDetails,
   Input,
   Operation,
   Output,
@@ -30,8 +31,7 @@ import { classifyClick } from "./policy";
 export class Fault extends Error {
   constructor(
     readonly code: ErrorCode,
-    readonly approvalId?: string,
-    readonly capacity?: Capacity,
+    readonly details: ErrorDetails = {},
   ) {
     super(code);
   }
@@ -66,6 +66,7 @@ function grantableOrigin(frameUrl: string, info: ClickInfo) {
 }
 type Live = {
   browser: AgentSession;
+  engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
   controlWaits: Set<() => void>;
   task: Task;
@@ -93,6 +94,7 @@ export async function createHost(
   notify: (e: ServiceEvent) => void,
   connections: () => number,
   track: (work: Promise<void>) => void,
+  hosted?: HostedDriver,
 ) {
   const scheduler = new Scheduler(limits);
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -284,7 +286,8 @@ export async function createHost(
   }
   function running(s: Live) {
     state(s);
-    if (s.task.state === "waiting_approval") throw new Fault("approval_required", s.review?.id);
+    if (s.task.state === "waiting_approval")
+      throw new Fault("approval_required", { approvalId: s.review?.id });
     if (s.task.state !== "running") throw new Fault("session_paused");
   }
   function info(s: Live) {
@@ -453,7 +456,7 @@ export async function createHost(
         store.approvals.create({ ...a, review: displayReview });
         s.review = a;
         event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
-        throw new Fault(code, a.id);
+        throw new Fault(code, { approvalId: a.id });
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       throw new Fault(code);
@@ -467,11 +470,10 @@ export async function createHost(
   function admit(slots: Scheduler["tasks"]) {
     const release = slots.tryAcquire();
     if (!release)
-      throw new Fault(
-        "busy",
-        undefined,
-        slots === scheduler.tasks ? { resource: "sessions", limit: limits.tasks } : undefined,
-      );
+      throw new Fault("busy", {
+        capacity:
+          slots === scheduler.tasks ? { resource: "sessions", limit: limits.tasks } : undefined,
+      });
     release();
   }
 
@@ -479,7 +481,14 @@ export async function createHost(
     return opening.has(id) || store.sessions.list().some((s) => s.held && s.identityId === id);
   }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
-    const { dialogs, viewport, localOrigins } = input;
+    const { dialogs, viewport, localOrigins, engine = "headless" } = input;
+    let owner: Pick<Runtime, "session"> | undefined;
+    if (engine === "hosted") {
+      if (!hosted?.available) throw new Fault("engine_unavailable");
+      if (input.identity || input.identityId || viewport || dialogs === "accept")
+        throw new Fault("invalid_request");
+      owner = { session: Runtime.createSession.bind(Runtime, scheduler, hosted) };
+    }
     if (input.identity && input.identityId && input.identity !== input.identityId)
       throw new Fault("invalid_request");
     const identityId = input.identity ?? input.identityId ?? null;
@@ -501,7 +510,7 @@ export async function createHost(
     }
     try {
       let s: Live;
-      const owner = runtime ?? (await recover());
+      owner ??= runtime ?? (await recover());
       signal.throwIfAborted();
       const browser = await owner.session(
         agent,
@@ -535,6 +544,7 @@ export async function createHost(
       const task: Task = { id: browser.id, agent, state: "created" };
       try {
         signal.throwIfAborted();
+        if (browser.state === "failed") throw new Fault("engine_unavailable");
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
         store.tasks.create(task, humanOnly);
@@ -546,6 +556,7 @@ export async function createHost(
         s = {
           task,
           browser,
+          engine,
           grantableOrigin: null,
           generations: new Map(),
           controlWaits: new Set(),
@@ -572,6 +583,7 @@ export async function createHost(
   const handlers = {
     status: () => ({
       healthy: true,
+      hostedAvailable: hosted?.available ?? false,
       engine,
       pid: process.pid,
       limits,
@@ -623,7 +635,7 @@ export async function createHost(
       (ctx.principal.human
         ? [...live.values()]
         : owned(ctx.principal.agent).filter((s) => !s.humanOnly)
-      ).map(info),
+      ).map((s) => ({ ...info(s), engine: s.engine })),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
@@ -668,6 +680,8 @@ export async function createHost(
     diagnostics({ tabId }, ctx) {
       const { s, t } = tab(tabId, ctx);
       if (t.ownership.controller === "human") throw new Fault("not_owner");
+      if (s.engine === "hosted")
+        throw new Fault("permission_denied", { reason: "hosted_diagnostics" });
       return s.browser.diagnostics(tabId);
     },
     async human_input({ tabId, input, generation }) {
