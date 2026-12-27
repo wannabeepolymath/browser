@@ -168,10 +168,10 @@ async function until(test: () => boolean) {
   assert(test(), "Condition not met");
 }
 
-async function addFrame(wc: WebContents, src: string) {
+async function addFrame(wc: WebContents, src: string, allow = "") {
   await wc.executeJavaScript(`new Promise(resolve=>{
     const f=document.createElement('iframe'); f.onload=()=>resolve();
-    f.src=${JSON.stringify(src)}; document.body.append(f)
+    f.allow=${JSON.stringify(allow)}; f.src=${JSON.stringify(src)}; document.body.append(f)
   })`);
   const child = wc.mainFrame.frames.find((frame) => frame.url === src);
   assert(child);
@@ -740,9 +740,22 @@ async function checkSitePolicy(
   const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint } = process.env;
   assert(source && sink && hint);
   // Allow loopback for all fixtures so only allowedSites distinguishes the two sites.
-  const host = create({ localOrigins: [source, sink, hint], allowedSites: [source] });
+  const other = source.replace("127.0.0.1", "localhost");
+  const host = create({ localOrigins: [source, sink, hint, other], allowedSites: [source, other] });
   try {
     const wc = (await host.openPage()).webContents;
+    const policy =
+      '[document.pictureInPictureEnabled,document.featurePolicy.allowsFeature("picture-in-picture")]';
+    for (const kind of ["none", "valid", "legacy", "bad"]) {
+      await wc.loadURL(`${source}/pip/${kind}`);
+      const frame = await addFrame(wc, `${other}/pip/${kind}`, "picture-in-picture");
+      if (kind === "valid") {
+        const camera = await wc.executeJavaScript('document.featurePolicy.allowsFeature("camera")');
+        assert.equal(camera, false);
+      }
+      for (const doc of [wc.mainFrame, frame])
+        assert.deepEqual(await doc.executeJavaScript(policy), [false, false], doc.url);
+    }
     const blocked = new Set<string>();
     wc.session.webRequest.onErrorOccurred(({ url, error }) => {
       if (error === "net::ERR_BLOCKED_BY_CLIENT") blocked.add(url);
