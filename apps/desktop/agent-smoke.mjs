@@ -87,6 +87,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     agent = await connect({ name: "Shop helper", socketPath });
     const { pid } = await agent.status();
     assert.ok(tree(app.process().pid).includes(pid));
+    // Record the private service's own tagged Chromium child at launch.
+    const engine = tree(pid)[1];
+    assert.ok(engine);
+    const launchTag = () => {
+      const row = execFileSync("ps", ["-ww", "-p", String(engine), "-o", "ppid=,command="], {
+        encoding: "utf8",
+      });
+      assert.equal(Number(row.trim().split(/\s+/)[0]), pid);
+      return row.match(/ --pool-launch-id=[a-f0-9-]{36}(?=\s|$)/)?.[0];
+    };
+    const tag = launchTag();
+    assert.ok(tag);
     // Check only this temporary service. Never include the environment in failure output.
     const launchInfo = (flags) =>
       execFileSync("ps", [flags, "-p", String(pid), "-o", "command="], { encoding: "utf8" });
@@ -556,6 +568,25 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     console.log(
       "PASS grant creation and revocation, filter, pause, resume, stop, stop all and shortcut",
     );
+    const lost = await agent.session_create(shop);
+    await agent.tab_create({ sessionId: lost.id });
+    const old = tree(engine);
+    assert.equal(launchTag(), tag);
+    process.kill(engine, "SIGKILL");
+    await page.getByText(/The agent browser stopped/).waitFor();
+    await gone(old);
+    assert.equal((await agent.status()).engine, "stopped");
+    await page.locator(`[data-task="${lost.id}"] .agent-status`).getByText("Failed").waitFor();
+    const starting = page.getByText("Starting the agent browser…");
+    const [next] = await Promise.all([agent.session_create(shop), starting.waitFor()]);
+    await starting.waitFor({ state: "detached" });
+    assert.equal((await agent.status()).engine, "running");
+    await assert.rejects(agent.session_status({ sessionId: lost.id }), {
+      code: "session_not_found",
+    });
+    await agent.tab_create({ sessionId: next.id });
+    await agent.session_close({ sessionId: next.id });
+    console.log("PASS agent browser stopped, starting, running with only new work");
     await draft();
     const crash = await agent.session_create();
     const recovered = page.locator(`[data-task="${crash.id}"]`);

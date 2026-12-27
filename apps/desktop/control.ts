@@ -17,6 +17,7 @@ import {
   type ListedTask,
   type LiveEvent,
   pending,
+  recordActivity,
   type Status,
   siteAccess,
   siteDuration,
@@ -49,21 +50,24 @@ const empty = (): Centre => ({
 // "from" is inclusive. Skip only the records already counted in the last
 // millisecond, since several state changes can have the same timestamp.
 async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): Promise<Card> {
-  const events = await c.events_list({ taskId: task.id, from: old?.last?.at ?? 0 });
-  const last = events.at(-1) ?? old?.last ?? null;
+  const events = await c.events_list({ taskId: task.id, from: old?.lastAt ?? 0 });
+  const lastAt = events.at(-1)?.at ?? old?.lastAt ?? 0;
+  const recent = [...(old?.recent ?? [])];
   const tabs = new Set(old?.tabs);
   let tail = 0;
   for (const e of events.slice(old?.tail ?? 0)) {
+    recordActivity(recent, e);
     if (e.operation === "tab_create" && e.tabId) tabs.add(e.tabId);
     if (e.operation === "tab_close" && e.tabId) tabs.delete(e.tabId);
   }
-  for (let i = events.length - 1; i >= 0 && events[i]?.at === last?.at; i--) tail++;
+  for (let i = events.length - 1; i >= 0 && events[i]?.at === lastAt; i--) tail++;
   return {
     ...task,
     live,
     tabs: live ? [...tabs] : [],
     start: old?.start || events[0]?.at || 0,
-    last,
+    lastAt,
+    recent,
     tail,
     revision: (old?.revision ?? 0) + events.length - (old?.tail ?? 0),
   };
