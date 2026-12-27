@@ -586,7 +586,7 @@ test("only the host can answer a current human file chooser", async () => {
   const id = await s.open();
   await client(s, id, a).goto(`${server.url}/files`);
   const h = human(s, id);
-  await h.page.getByTestId("single").click();
+  await Promise.all([h.page.waitForEvent("filechooser"), h.page.getByTestId("single").click()]);
   expect(requests).toHaveLength(0);
   await expect(s.answerFiles(id, "old", null, 0)).rejects.toMatchObject({ code: "stale" });
   const { generation } = await s.takeover(id);
@@ -1172,4 +1172,18 @@ test("a scoped canvas capture matches the target pixels at the requested height"
     [21, 84, 69, 255],
     [227, 238, 235, 255],
   ]);
+});
+
+test("headless and hosted fixtures expose the same named actions", async () => {
+  const { checkActions, search } = await import("../apps/desktop/hosted/cases");
+  for (const name of ["form", "shop", "article"] as const) {
+    const c = await visit(`/${name}`);
+    const page = contextOf(c.s).pages()[0];
+    if (!page) throw Error("Missing fixture");
+    if (name === "article") await page.evaluate(search);
+    checkActions(
+      (await c.run({ kind: "snapshot" })) as import("../packages/protocol").Observation,
+      name,
+    );
+  }
 });

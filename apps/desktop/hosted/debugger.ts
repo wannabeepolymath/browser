@@ -15,6 +15,7 @@ export async function attachDebugger(wc: WebContents, fail: (error: Error) => vo
   const installClipboard = await watchClipboard(wc);
   async function intercept(session?: string) {
     await send("Page.enable", {}, session);
+    await send("Accessibility.enable", {}, session);
     await installClipboard(session);
     await send("Page.setInterceptFileChooserDialog", { enabled: true, cancel: true }, session);
     await send(

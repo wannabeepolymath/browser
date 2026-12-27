@@ -6,9 +6,12 @@ import { clearClipboard } from "./clipboard.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { attachDebugger } from "./debugger.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { downloads } from "./files.ts";
+import { cleanup, downloads } from "./files.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
+
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { observations } from "./observe.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
@@ -24,6 +27,19 @@ export function createHostedSession(directory: string, options: NetworkOptions =
   const files = downloads(partition, directory);
 
   const pages = new Set<() => Promise<void>>();
+  const clear = cleanup(async () => {
+    clearClipboard(partition);
+    await partition.clearData();
+  });
+  const finish = cleanup(async () => {
+    const closed = await Promise.allSettled([
+      files.destroy(),
+      ...Array.from(pages, (close) => close()),
+    ]);
+    const [cleared] = await Promise.allSettled([clear()]);
+    for (const result of [...closed, cleared])
+      if (result.status === "rejected") throw result.reason;
+  });
   let destroyed = false;
   return {
     downloads: files.records,
@@ -70,6 +86,7 @@ export function createHostedSession(directory: string, options: NetworkOptions =
         return closed;
       }
       pages.add(destroy);
+      const elements = observations(wc);
       try {
         await attachDebugger(wc, (error) => {
           if (closing || wc.isDestroyed()) return;
@@ -82,17 +99,16 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
+        ...elements,
         destroy,
         get failure() {
           return failure;
         },
       };
     },
-    async destroy() {
+    destroy() {
       destroyed = true;
-      await Promise.all([files.destroy(), ...Array.from(pages, (close) => close())]);
-      clearClipboard(partition);
-      await partition.clearData();
+      return finish();
     },
   };
 }

@@ -455,6 +455,86 @@ async function checkClipboard(
   );
 }
 
+async function checkObservations(page: Awaited<ReturnType<Hosted["openPage"]>>, baseline: unknown) {
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { checkActions, search } = await import("./hosted/cases.ts");
+  const { webContents: wc, snapshot, resolve } = page;
+  const run = (script: string) => wc.executeJavaScript(script);
+  const stale = { code: "stale" };
+  const load = (path: string) => wc.loadURL(`${url}/${path}`);
+  for (const name of ["form", "shop", "article"] as const) {
+    await load(name);
+    if (name === "article") await run(search);
+    checkActions(await snapshot(), name);
+  }
+  assert.deepEqual(await run("[navigator.webdriver,navigator.userAgent]"), baseline);
+  const ref = async (id = "findings-link") => {
+    const match = (await snapshot()).elements.find((e) => e.testId === id);
+    assert(match, id);
+    return match.ref;
+  };
+  const first = await ref();
+  const exact = await resolve(first);
+  assert.equal((await resolve(first)).backendNodeId, exact.backendNodeId);
+  await run(`get("findings-link").setAttribute("aria-label","Current report");
+    Object.defineProperty(HTMLAnchorElement.prototype, "href", {get:()=>"/fake"});
+    Element.prototype.getAttribute=()=> "fake";
+    Element.prototype.closest=()=>null; JSON.stringify=()=> "fake";
+    window.pool = {query:()=>null}; void 0;`);
+  const link = await resolve(first);
+  assert.equal(link.destination, `${url}/article#findings`);
+  assert.equal(link.name, "Current report");
+  assert.equal(link.backendNodeId, exact.backendNodeId);
+  const updated = await ref();
+  await assert.rejects(resolve(first), stale);
+  await run("get('findings-link').replaceWith(get('findings-link').cloneNode(true))");
+  await assert.rejects(resolve(updated), stale);
+  for (const change of [
+    () => run("history.pushState({},'', '#changed')"),
+    () => navigate(wc, "location.reload()"),
+    () => load("form"),
+  ]) {
+    const old = await ref();
+    await change();
+    await assert.rejects(resolve(old), stale);
+  }
+  await run(
+    `get("next").formAction="/submit"; Object.defineProperty(HTMLButtonElement.prototype,"formAction",{get:()=>"/fake"}); void 0;`,
+  );
+  assert.equal((await resolve(await ref("next"))).destination, `${url}/submit`);
+  await run("get('name').value='Typed value'");
+  const field = await resolve(await ref("name"));
+  assert(field.editable && field.name === "Full name");
+  assert(!(await snapshot()).text.includes("Typed value"));
+  await load("shop");
+  await addFrame(wc, `${url}/form`);
+  await addFrame(wc, `${crossSite}/form`);
+  const children = (await snapshot()).elements.filter((e) => e.testId === "next");
+  assert.equal(children.length, 2);
+  const [left, right] = await Promise.all(children.map((e) => resolve(e.ref)));
+  assert(left && right && children[0]);
+  assert.notEqual(left.frameId, right.frameId);
+  assert.deepEqual(
+    [left.destination, right.destination].sort(),
+    [url, crossSite].map((o) => `${o}/form`).sort(),
+  );
+  await assert.rejects(resolve(children[0].ref, right.frameId), stale);
+  await load("shop");
+  await run(`document.body.innerHTML = '<button hidden>Hidden</button><div inert><button>Inert</button></div>' +
+    '<button data-testid="long">'+'A'.repeat(200)+'</button>' +
+    '<button>Item</button>'.repeat(3000) + 'z'.repeat(30000)`);
+  const start = Date.now();
+  const large = await snapshot();
+  assert(Date.now() - start < 10000);
+  assert(large.truncated && large.text.length <= 16000 && large.elements.length < 100);
+  assert.equal(large.elements.find((e) => e.testId === "long")?.label.length, 100);
+  assert.doesNotMatch(large.text, /Hidden|Inert/);
+  console.log(
+    "PASS observation roles, trusted facts, exact refs, frames and bounds",
+    Date.now() - start,
+  );
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -600,7 +680,8 @@ async function check() {
   await run("get('audio').loop = true; get('audio').play()");
   assert(await run("!get('audio').paused"));
   assert(wc.audioMuted && !human.webContents.audioMuted);
-  console.log("PASS muted playback without muting the human window");
+  console.log("PASS mute state during playback: hosted page muted, human-like page unmuted");
+  await checkObservations(first, baseline);
 
   await wc.loadURL(`${url}/popup`);
   assert.equal(await attempt("beforeunload"), "armed");
