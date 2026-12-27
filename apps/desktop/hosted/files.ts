@@ -49,6 +49,18 @@ export async function answerFiles({ webContents: wc }: Page, id: string, paths: 
   );
 }
 
+// Share in-flight and completed work, but allow a failed cleanup to be retried.
+export function cleanup(run: () => Promise<void>) {
+  let pending: Promise<void> | undefined;
+  return () =>
+    (pending ??= Promise.resolve()
+      .then(run)
+      .catch((error) => {
+        pending = undefined;
+        throw error;
+      }));
+}
+
 export function downloads(partition: Session, directory: string) {
   // Only take ownership of a fresh directory. Never remove a caller's existing files.
   if (!isAbsolute(directory)) throw Error("Expected an absolute download directory");
@@ -84,15 +96,17 @@ export function downloads(partition: Session, directory: string) {
       resolve();
     });
   });
+  const remove = cleanup(async () => {
+    const stopped = [...active.values()];
+    for (const item of active.keys()) item.cancel();
+    await Promise.all(stopped);
+    await rm(directory, { recursive: true, force: true });
+  });
   return {
     records,
-    async destroy() {
-      if (closed) return;
+    destroy() {
       closed = true;
-      const stopped = [...active.values()];
-      for (const item of active.keys()) item.cancel();
-      await Promise.all(stopped);
-      await rm(directory, { recursive: true, force: true });
+      return remove();
     },
   };
 }
