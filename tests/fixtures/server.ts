@@ -54,6 +54,7 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
   let record = { version: 1, text: "Inspect the north pier." };
   let confirmations = 0;
   let nextHold = 0;
+  let bookingAttempts = 0;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -143,6 +144,8 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
       }
       if (read && path === "/booking/api/bookings") return json(bookings);
       if (!read && (path === "/booking/api/hold" || path === "/booking/api/bookings")) {
+        if (path === "/booking/api/bookings") bookingAttempts++;
+        const drop = query.get("drop") === "1";
         const { slot, holdId } = await req.json();
         if (slot !== "09:00" && slot !== "10:00") return bad("Invalid slot");
         if (bookings.some((b) => b.slot === slot)) return bad("Already booked", 409);
@@ -152,16 +155,22 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           if (active) return bad("Already held", 409);
           const next = { id: "hold-" + ++nextHold, expiresAt: Date.now() + number("ttl", 15_000) };
           holds.set(slot, next);
-          return json(next);
+          // Bun can replay a POST on a reused hold connection even after receiving headers.
+          return drop ? json(next, { headers: { Connection: "close" } }) : json(next);
         }
         if (!active || hold.id !== holdId) return bad("Missing or expired hold", 409);
         const booking = { id: "booking-" + (bookings.length + 1), slot };
         bookings.push(booking);
         holds.delete(slot);
-        if (query.get("drop") !== "1") return json(booking, { status: 201 });
-        // Commit first, then let Bun close the idle socket without sending headers.
+        if (!drop) return json(booking, { status: 201 });
+        // Start the response so browsers won't retry, then drop it before sending the result.
         server.timeout(req, 1);
-        return waitForDisconnect(req);
+        const body = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{"));
+          },
+        });
+        return new Response(body, { headers: { "Content-Type": "application/json" } });
       }
       if (path === "/collab/api/record") {
         if (read) return json(record);
@@ -236,6 +245,9 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
+    get bookingAttempts() {
+      return bookingAttempts;
+    },
     async close() {
       await server.stop(true);
     },

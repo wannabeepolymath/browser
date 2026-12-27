@@ -7,6 +7,7 @@
 <p>Deadline <time data-testid="deadline">—</time> · <span data-testid="remaining">No hold</span></p>
 <button disabled data-testid="book">Book visit</button>
 <p role="status" data-testid="booking-status"></p>
+<p role="status" data-testid="booking-unknown" hidden>Outcome unknown - check your bookings</p>
 <output aria-label="Booking ID" data-testid="booking-id"></output>
 <a data-testid="bookings" href="/booking/api/bookings">Check recorded bookings</a>
 <script>
@@ -25,6 +26,7 @@
   get('slots').onclick = async event => {
     if (!event.target.matches('button')) return;
     get('slots').disabled = true;
+    get('booking-unknown').hidden = true;
     slot = event.target.value;
     const response = await post('/booking/api/hold' + location.search, { slot });
     hold = await response.json();
@@ -50,7 +52,8 @@
       statusLine.textContent = response.ok ? 'Booking confirmed' : result.error;
       get('booking-id').textContent = result.id ?? '';
     } catch {
-      statusLine.textContent = 'Outcome unknown. Check recorded bookings before retrying.';
+      statusLine.textContent = '';
+      get('booking-unknown').hidden = false;
     }
     get('remaining').textContent = 'No hold';
     get('slots').disabled = false;

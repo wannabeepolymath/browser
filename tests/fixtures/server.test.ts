@@ -81,6 +81,7 @@ test("the booking page has a separate unknown outcome and only submits once", as
   const html = await (await request("/booking?drop=1")).text();
   expect(html).toContain('data-testid="booking-unknown"');
   expect(html).toContain("Outcome unknown - check your bookings");
+  expect(html).toContain("get('booking-unknown').hidden = false");
   expect(html.match(/post\('\/booking\/api\/bookings/g)).toHaveLength(1);
 });
 

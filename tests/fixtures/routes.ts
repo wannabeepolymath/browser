@@ -28,7 +28,7 @@ const sites = [
   [
     "/booking",
     "Hold and book a timed visit.",
-    "slots slot-9 slot-10 deadline remaining book booking-status booking-id bookings",
+    "slots slot-9 slot-10 deadline remaining book booking-status booking-unknown booking-id bookings",
   ],
   ["/auth", "Sign in to a private station account.", "login username password sign-in login-error"],
   [
