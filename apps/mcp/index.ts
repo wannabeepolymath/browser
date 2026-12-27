@@ -53,10 +53,24 @@ type Unary = Exclude<Operation, "events_subscribe">;
 
 function description(name: Unary) {
   switch (name) {
+    case "session_create":
+      return "Start a task in an isolated browser session. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
+    case "session_close":
+      return "Cancel unfinished work and close the session. This records the task as cancelled. Use task_complete for successful work.";
+    case "task_complete":
+      return "Record verified success and close the session and its tabs. Call once as the final step, including for read-only tasks.";
+    case "task_progress":
+      return "Show the user a brief milestone during multi-step work. Omit sensitive details and page content.";
     case "action_run":
-      return "Run one tab action. Use snapshot for element refs. Poll approval_status when approval is required.";
+      return "Run one tab action. Use snapshot for element refs. Check each click result before further actions and verify the outcome on the site. A click alone cannot confirm a download.";
+    case "approval_request":
+      return "Recover a pending approval ID by sessionId only if the original response was lost. If you have an approvalId, use approval_status.";
+    case "approval_status":
+      return "Check the approvalId from approval_required. Only approved permits the original action once. Stop on denied or consumed. Denied can include expiry and gives no reason.";
     case "handoff_request":
-      return "Request human control, then poll control_status with the tab id.";
+      return "Ask the human to take control, for example to sign in. Check control_status briefly. If still blocked, tell the user what is needed and stop polling.";
+    case "control_status":
+      return "Check who controls the tab. After handback use the new generation and take a fresh snapshot before any other page action.";
     default:
       return name.replaceAll("_", " ");
   }
