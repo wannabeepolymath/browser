@@ -22,7 +22,9 @@ func outputs() -> [UInt32]? {
     return active
 }
 
-while readLine() != nil {
+// Sample independently of the workload. A byte or EOF on stdin stops the probe.
+var input = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+repeat {
     autoreleasepool {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]],
@@ -39,4 +41,4 @@ while readLine() != nil {
         let data = try! JSONSerialization.data(withJSONObject: sample)
         FileHandle.standardOutput.write(data + Data([10]))
     }
-}
+} while poll(&input, 1, 90) == 0

@@ -139,3 +139,5 @@ export async function workload() {
     await server.close();
   }
 }
+
+if (import.meta.main) console.log(JSON.stringify(await workload()));

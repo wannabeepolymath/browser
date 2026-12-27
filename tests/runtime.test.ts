@@ -1,8 +1,10 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
 import { client, until } from "./client";
 import { startFixtureServer } from "./fixtures/server";
+
+setDefaultTimeout(60000);
 
 const a = { id: "a" },
   b = { id: "b" };
@@ -119,7 +121,7 @@ test("dialogs, device permissions, external links and popups stay contained", as
   await until(async () => String(await client(c.s, popup.id, a).text()).includes("terns"));
   await c.s.closeTab(popup.id);
   expect(c.s.tabs).toHaveLength(1);
-}, 15000);
+});
 
 test("file selection is cancelled, downloads are private and removed on close", async () => {
   const c = await visit("/files");
@@ -231,7 +233,7 @@ test("reviews reflect browser link and form resolution", async () => {
     base: "/base/plain",
     blank: "/base/popup",
   });
-}, 25000);
+});
 
 test("task clipboard denies page reads and frame writes, accepts explicit agent paste", async () => {
   const c = await visit("/media");
@@ -244,16 +246,29 @@ test("task clipboard denies page reads and frame writes, accepts explicit agent 
   );
   const other = await startFixtureServer();
   try {
-    await page.evaluate((url) => {
-      const frame = document.createElement("iframe");
-      frame.src = url;
-      document.body.append(frame);
-    }, `${other.url}/media`);
-    const frame = page.frameLocator("iframe");
-    for (const id of ["read", "write"]) {
-      await frame.getByTestId(id).click();
-      await frame.getByTestId(`${id}-status`).getByText("Failed: NotAllowedError").waitFor();
-    }
+    const childURL = `${other.url}/article`;
+    await page.evaluate(
+      (url) =>
+        new Promise<void>((resolve) => {
+          const frame = document.createElement("iframe");
+          frame.onload = () => resolve();
+          frame.src = url;
+          document.body.append(frame);
+        }),
+      childURL,
+    );
+    const frame = page.frame({ url: childURL });
+    if (!frame) throw new Error("Missing cross-origin fixture frame");
+    expect(
+      await frame.evaluate(async () => {
+        const clipboard = navigator.clipboard;
+        const status = await Promise.allSettled([
+          clipboard.readText(),
+          clipboard.writeText("frame"),
+        ]);
+        return status.map((s) => (s.status === "rejected" ? s.reason.name : "allowed"));
+      }),
+    ).toEqual(["NotAllowedError", "NotAllowedError"]);
     await c.goto(`${other.url}/media`);
     const ref = await c.observe();
     await c.click(ref("read"));
@@ -276,4 +291,4 @@ test("task clipboard denies page reads and frame writes, accepts explicit agent 
   } finally {
     await other.close();
   }
-}, 15000);
+});

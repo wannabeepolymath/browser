@@ -28,21 +28,19 @@ export class Probe {
     stdout: "pipe",
     stderr: "inherit",
   });
-  #reader = this.#swift.stdout.pipeThrough(new TextDecoderStream()).getReader();
+  #reader = this.#swift.stdout.getReader();
   #owned = new Set<number>();
   #desktop: Desktop[] = [];
   #usage: { rss: number; cpu: number; loaded: boolean }[] = [];
   loaded = false;
   async sample(pid?: number) {
-    this.#swift.stdin.write("\n");
-    await this.#swift.stdin.flush();
     let line = "";
     while (!line.endsWith("\n")) {
       const { done, value } = await this.#reader.read();
       assert(!done, "Desktop probe failed");
-      line += value;
+      line += new TextDecoder().decode(value);
     }
-    this.#desktop.push(JSON.parse(line));
+    for (const sample of line.trim().split("\n")) this.#desktop.push(JSON.parse(sample));
     if (!pid) return;
     const rows = ps();
     const tree = new Set([pid]);
@@ -62,6 +60,7 @@ export class Probe {
     if (this.#usage.length % 5 === 0) memoryCheck();
   }
   async close() {
+    this.#swift.stdin.write("stop");
     this.#swift.stdin.end();
     await this.#swift.exited;
   }
