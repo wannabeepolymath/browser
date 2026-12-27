@@ -145,6 +145,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await live();
     const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
     const other = { tabId: otherTab.id };
+    assert.ok(await agent.diagnostics(other));
     const take = button("Take over", preview);
     const back = button("Hand back to agent", preview);
     await take.click();
@@ -190,7 +191,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok(snapshot.text.includes("Choose a workshop"));
     await actOther({ kind: "scroll", x: 0, y: 10 });
     const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
-    assert.ok(!JSON.stringify([log, await agent.diagnostics(other)]).includes("ada@example.test"));
+    assert.ok(!JSON.stringify(log).includes("ada@example.test"));
+    await assert.rejects(agent.diagnostics(other), { code: "permission_denied" });
     console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
     await take.click();
     await back.waitFor();

@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import type { Client } from "@pool/sdk";
+import { type Client, PoolError } from "@pool/sdk";
+import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
 import { agentAction, promptDelay, remote } from "./contract";
-import { Preview } from "./control";
+import { Control, Preview } from "./control";
 import { resolve } from "./model";
 
 test("preview input carries its original control period and maps the displayed image", () => {
@@ -212,4 +213,156 @@ test("review text and binding stay intact, including unexpected, page-controlled
     JSON.stringify([text, digest, "additional"]),
   ])
     expect(reviewText(details)).toEqual({ text: details, digest: null });
+});
+
+async function connected() {
+  const control = new Control("", () => {});
+  const tabId = crypto.randomUUID();
+  const owner = {};
+  const generation = 7;
+  const agent = { id: crypto.randomUUID(), name: "Survey" };
+  const task = {
+    agent,
+    state: "human_controlled",
+    id: crypto.randomUUID(),
+    currentOrigin: "https://survey.test",
+  };
+  let checks = 0,
+    closed = false;
+  const notices: unknown[] = [];
+  const ownership = { controller: "human", generation };
+  const list = async () => [];
+  const client = {
+    close: () => {
+      closed = true;
+    },
+    onPreview: () => () => {},
+    preview_subscribe: async () => ({ subscriptionId: "stream" }),
+    preview_unsubscribe: list,
+    approvals_list: list,
+    grants_list: list,
+    identity_list: list,
+    agents_list: async () => [agent],
+    session_list: async () => [task],
+    tasks_list: async () => [task],
+    events_list: async () => [{ operation: "tab_create", tabId, at: 1 }],
+    tab_list: async () => {
+      checks++;
+      return [{ id: tabId, ownership }];
+    },
+    takeover: async () => ({ ...ownership, settled: true }),
+    handback: async () => null,
+    human_input: async () => null,
+    files_answer: async () => null,
+  };
+  Object.assign(control, { client, status: "connected" });
+  const refresh = async () => {
+    await control.act(["refresh"]);
+    await Bun.sleep(0);
+  };
+  await refresh();
+  control.watch(owner, tabId, (v) => notices.push(v));
+  await control.remote(owner, ["takeover", { tabId }]);
+  return {
+    control,
+    client,
+    owner,
+    ownership,
+    notices,
+    period: { tabId, generation },
+    refresh,
+    closed: () => closed,
+    checks: () => checks,
+  };
+}
+
+const busy = async () => {
+  throw new PoolError("busy");
+};
+test("a refused handback, key or file cancellation rechecks control without replay", async () => {
+  for (const op of ["handback", "human_input", "files_answer"] as const) {
+    const { control, owner, client, period, checks, notices } = await connected();
+    const request = { ...period, requestId: crypto.randomUUID(), paths: null };
+    const key = { ...period, input: { kind: "keyDown" as const, key: "Enter" } };
+    let calls = 0;
+    client[op] = async () => {
+      calls++;
+      return busy();
+    };
+    const attempt = () =>
+      op === "handback"
+        ? control.remote(owner, [op, period])
+        : op === "human_input"
+          ? control.remote(owner, [op, key])
+          : control.remote(owner, [op, request]);
+    await attempt();
+    await Bun.sleep(0);
+    expect(checks()).toBeGreaterThan(0);
+    expect(notices).not.toContain("released");
+    expect(calls).toBe(1);
+    client[op] = async () => null;
+    expect(await attempt()).toBe(op === "human_input" ? null : true);
+    await control.close();
+  }
+});
+
+test("a changed owner or stale generation ends input, a busy ownership check does not", async () => {
+  for (const stale of [true, false]) {
+    const { control, client, owner, period, ownership, notices, refresh } = await connected();
+    const input = () =>
+      control.remote(owner, ["human_input", { ...period, input: { kind: "text", text: "Ada" } }]);
+    expect(await input()).toBeNull();
+    const original = client.tab_list;
+    client.tab_list = busy;
+    await refresh();
+    expect(notices).not.toContain("released");
+    client.tab_list = original;
+    if (stale) {
+      client.human_input = async () => {
+        throw new PoolError("stale_snapshot");
+      };
+      await input();
+    } else {
+      ownership.generation++;
+      await refresh();
+    }
+    expect(notices).toContain("released");
+    client.human_input = async () => null;
+    expect(await input()).toBeFalse();
+    await control.close();
+  }
+});
+
+test("a busy refresh preserves the last state and retries without ending the service", async () => {
+  const { control, client, refresh, closed } = await connected();
+  const good = client.tasks_list;
+  client.tasks_list = busy;
+  await refresh();
+  expect(closed()).toBeFalse();
+  expect(control.state(true).centre?.cards).toHaveLength(1);
+  expect(control.state(true).centre).toMatchObject({ stale: true });
+  client.tasks_list = good;
+  for (let n = 0; n < 100 && control.state(true).centre?.stale; n++) await Bun.sleep(20);
+  expect(control.state(true).centre).toMatchObject({ stale: false });
+  await control.close();
+  expect(closed()).toBeTrue();
+});
+
+test("slow pointer moves keep only the latest and never delay or overtake a press", async () => {
+  const slow = Promise.withResolvers<void>();
+  const calls: string[] = [];
+  const send = model.forwardInput(async (input) => {
+    calls.push(input.kind === "move" ? String(input.x) : input.kind);
+    await slow.promise;
+  });
+  for (let x = 0; x < 128; x++) send({ kind: "move", x, y: 4 });
+  expect(calls).toEqual(["0"]);
+  slow.resolve();
+  await Bun.sleep(0);
+  expect(calls).toEqual(["0", "127"]);
+  for (const kind of ["move", "move", "down", "up"] as const) send({ kind, x: 4, y: 5 });
+  send({ kind: "text", text: "A" });
+  send({ kind: "keyDown", key: "Enter" });
+  await Bun.sleep(0);
+  expect(calls.slice(2)).toEqual(["4", "down", "up", "text", "keyDown"]);
 });
