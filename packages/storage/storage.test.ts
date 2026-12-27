@@ -53,6 +53,7 @@ const review: Review = {
   details: "Tea, $12",
 };
 const action = { id: "pay", taskId: task.id, request: review.request, consequential: true };
+const unknown = { code: "outcome_unknown", message: "Lost payment response" } as const;
 function seed(db: Store) {
   db.agents.create(agent);
   db.tasks.create(task);
@@ -159,6 +160,92 @@ test("restart separates unknown sends from safe recovery and leaves finished wor
   expect(next.actions.get(action.id)).toEqual({ ...action, dispatchedAt: 10, outcome: null });
   expect(next.tasks.get("done")?.state).toBe("completed");
   expect(next.actions.get("paid")?.outcome).toBe("completed");
+});
+
+test("restart blocks a recorded unknown payment even if another action finished", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  db.actions.create(action);
+  db.actions.dispatch(action.id);
+  expect(db.actions.recordOutcome(action.id, unknown)).toBe(true);
+  db.actions.create({ ...action, id: "receipt" });
+  db.actions.dispatch("receipt");
+  db.actions.recordOutcome("receipt", "completed");
+  close(db);
+
+  const next = open(path);
+  next.recoverAfterRestart();
+  expect(next.tasks.get(task.id)?.state).toBe("outcome_unknown");
+  expect(next.tasks.update(task.id, "running")).toBe(false);
+});
+
+for (const terminal of ["completed", "failed", "cancelled"] as const) {
+  test(`task updates allow pause and resume but cannot restart ${terminal} work`, () => {
+    const db = open();
+    seed(db);
+    expect(db.tasks.update(task.id, "paused")).toBe(true);
+    expect(db.tasks.update(task.id, "running")).toBe(true);
+    expect(db.tasks.update(task.id, terminal)).toBe(true);
+    expect(db.tasks.update(task.id, "running")).toBe(false);
+    expect(db.tasks.get(task.id)?.state).toBe(terminal);
+  });
+}
+
+test("task updates cannot skip the queue or complete a pending approval", () => {
+  const db = open();
+  seed(db);
+  db.tasks.create({ ...task, id: "new", state: "created" });
+  expect(db.tasks.update("new", "running")).toBe(false);
+  expect(db.tasks.update("new", "queued")).toBe(true);
+  expect(db.tasks.update(task.id, "waiting_approval")).toBe(true);
+  expect(db.tasks.update(task.id, "completed")).toBe(false);
+});
+
+for (const recorded of [false, true]) {
+  test(`unresolved payment prevents deletion (unknown recorded: ${recorded})`, () => {
+    const db = open();
+    seed(db);
+    db.actions.create(action);
+    db.actions.dispatch(action.id);
+    if (recorded) db.actions.recordOutcome(action.id, unknown);
+    expect(() => db.tasks.delete(task.id)).toThrow(/unresolved consequential action/i);
+    expect(db.actions.get(action.id)?.outcome).toEqual(recorded ? unknown : null);
+    expect(db.actions.recordOutcome(action.id, "completed")).toBe(true);
+    expect(db.tasks.delete(task.id)).toBe(true);
+    expect(db.actions.get(action.id)).toBeNull();
+    expect(db.tasks.delete(task.id)).toBe(false);
+  });
+}
+
+test("an unresolved snapshot and a denied purchase still allow recovery and deletion", () => {
+  const db = open();
+  seed(db);
+  db.actions.create({
+    ...action,
+    id: "view",
+    consequential: false,
+    request: { ...action.request, action: { kind: "snapshot" } },
+  });
+  db.actions.dispatch("view");
+  db.actions.create(action);
+  db.actions.dispatch(action.id);
+  db.actions.recordOutcome(action.id, { code: "denied", message: "Payment declined" });
+  expect(db.actions.recordOutcome(action.id, "completed")).toBe(false);
+  db.recoverAfterRestart();
+  expect(db.tasks.get(task.id)?.state).toBe("recovering");
+  expect(db.tasks.delete(task.id)).toBe(true);
+});
+
+test("closing one tab preserves its session and sibling", () => {
+  const db = open();
+  seed(db);
+  const other = { ...tab, id: "details" };
+  db.tabs.create(other);
+  expect(db.tabs.delete(tab.id)).toBe(true);
+  expect(db.tabs.delete(tab.id)).toBe(false);
+  expect(db.tabs.list()).toEqual([other]);
+  expect(db.sessions.get(session.id)?.held).toBe(true);
 });
 
 test("a failed unlock rolls back recovery of tasks and connections", () => {
