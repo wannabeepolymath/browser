@@ -65,20 +65,24 @@ test("two identical orders remain visible only on the original server", async ()
 const hold = "/booking/api/hold";
 const bookings = "/booking/api/bookings";
 const slot = "09:00";
-test("a dropped response loses the connection after committing the booking", async () => {
-  const { id } = await (await post(hold, { slot })).json();
-  // Bun retries a POST on a reused socket when it closes before the headers.
-  const submission = request(bookings + "?drop=1", {
-    method: "POST",
-    keepalive: false,
-    body: JSON.stringify({ slot, holdId: id }),
-    headers: { "Content-Type": "application/json" },
-  });
-  await expect(submission).rejects.toMatchObject({ code: "ECONNRESET" });
+test("a dropped booking response loses the body without replaying the POST", async () => {
+  const { id } = await (await post(hold + "?drop=1", { slot })).json();
+  const submission = await post(bookings + "?drop=1", { slot, holdId: id });
+  expect(submission.status).toBe(200);
+  await expect(submission.text()).rejects.toMatchObject({ code: "ECONNRESET" });
+  expect(server.bookingAttempts).toBe(1);
   expect(await (await request(bookings)).json()).toEqual([{ id: "booking-1", slot }]);
-  expect((await post(bookings, { slot, holdId: id })).status).toBe(409);
+  expect((await post(bookings + "?drop=1", { slot, holdId: id })).status).toBe(409);
+  expect(server.bookingAttempts).toBe(2);
   expect((await post(hold, { slot })).status).toBe(409);
 }, 12000);
+
+test("the booking page has a separate unknown outcome and only submits once", async () => {
+  const html = await (await request("/booking?drop=1")).text();
+  expect(html).toContain('data-testid="booking-unknown"');
+  expect(html).toContain("Outcome unknown - check your bookings");
+  expect(html.match(/post\('\/booking\/api\/bookings/g)).toHaveLength(1);
+});
 
 test("a fresh hold replaces an expired one and excludes competing holds", async () => {
   const expired = await (await post(hold + "?ttl=1", { slot })).json();
