@@ -192,3 +192,61 @@ test("snapshot and review read DOM state in an isolated world", async () => {
   expect(c.s.pending?.destination).toBe(`${server.url}/article#findings`);
   expect(await page.evaluate(() => Array.from(Reflect.get(window, "reads")))).toEqual([]);
 });
+test("reviews reflect browser link and form resolution", async () => {
+  const c = await visit("/article", a, true);
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw new Error("missing page");
+  await page.setContent(`<base href="/base/">
+    <form id="f" action="order">
+      <button data-testid="override" formaction="checkout">Pay</button>
+      <button data-testid="ordinary" type="button" formaction="unused">Help</button>
+      <input data-testid="image" type="image" alt="Order" formaction="image">
+    </form>
+    <button data-testid="outside" form="f">Buy</button>
+    <map name="map"><area data-testid="area" shape="default" href="area"></map>
+    <img alt="map" usemap="#map" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
+    <svg width="100" height="60"><a data-testid="svg" href="vector"><text y="25">Visit</text></a></svg>
+    <a href="link"><button data-testid="nested" form="f">Submit</button></a>
+    <a data-testid="base" href="plain">Browse</a>
+    <a data-testid="blank" href="popup" target="_blank">Open</a>`);
+  const ref = await c.observe();
+  const requests: string[] = [];
+  await contextOf(c.s).route("**/base/**", async (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ status: 204 });
+  });
+  const results: Record<string, string> = {};
+  for (const id of [
+    "override",
+    "ordinary",
+    "image",
+    "outside",
+    "area",
+    "svg",
+    "nested",
+    "base",
+    "blank",
+  ]) {
+    await expect(c.click(ref(id))).rejects.toMatchObject({ code: "approval_required" });
+    const review = c.s.pending;
+    if (!review) throw new Error("Missing review");
+    results[id] = new URL(review.destination).pathname;
+    c.s.approve(review, Date.now() + 5000);
+    await c.click(ref(id));
+    if (id !== "ordinary") {
+      await until(() => requests.length > 0);
+      expect(requests.shift()).toBe(results[id]);
+    }
+  }
+  expect(results).toEqual({
+    override: "/base/checkout",
+    ordinary: "/article",
+    image: "/base/image",
+    outside: "/base/order",
+    area: "/base/area",
+    svg: "/base/vector",
+    nested: "/base/order",
+    base: "/base/plain",
+    blank: "/base/popup",
+  });
+}, 25000);

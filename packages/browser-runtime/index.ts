@@ -303,10 +303,14 @@ export class AgentSession {
           case "hover":
             return await node.hover();
           case "click": {
-            const { url, testId, destination, details } = await elements.clickTarget(action.ref);
+            const { area, url, testId, destination, details } = await elements.clickTarget(
+              action.ref,
+            );
             check();
             const operation = this.options.classifyClick?.(url, testId) ?? "submit";
-            if (operation === "browse") return await node.click();
+            // Image-map areas have no layout box of their own.
+            const activate = () => (area ? node.dispatchEvent("click") : node.click());
+            if (operation === "browse") return await activate();
             try {
               this.#approvals.require(
                 {
@@ -325,7 +329,7 @@ export class AgentSession {
             }
             this.#dispatching = true;
             try {
-              await node.click();
+              await activate();
             } catch {
               this.#fail();
               throw new Refusal("outcome_unknown", "Click result lost");
