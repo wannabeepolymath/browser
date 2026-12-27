@@ -2,6 +2,8 @@ import { BrowserWindow, session } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { attachDebugger } from "./debugger.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
@@ -20,7 +22,7 @@ export function createHostedSession(options: NetworkOptions = {}) {
   const pages = new Set<() => Promise<void>>();
   let destroyed = false;
   return {
-    openPage() {
+    async openPage() {
       if (destroyed) throw Error("Hosted session closed");
       const win = new BrowserWindow({
         show: false,
@@ -35,6 +37,7 @@ export function createHostedSession(options: NetworkOptions = {}) {
           contextIsolation: true,
           nodeIntegration: false,
           disableDialogs: true,
+          disableBlinkFeatures: "FileSystemAccessLocal",
           disableHtmlFullscreenWindowResize: true,
         },
       });
@@ -52,12 +55,33 @@ export function createHostedSession(options: NetworkOptions = {}) {
           resolve();
         }),
       );
+      let failure: Error | undefined;
+      let closing = false;
       function destroy() {
+        if (closing) return closed;
+        closing = true;
+        if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
         if (!win.isDestroyed()) win.destroy();
         return closed;
       }
       pages.add(destroy);
-      return { webContents: wc, destroy };
+      try {
+        await attachDebugger(wc, (error) => {
+          if (closing || wc.isDestroyed()) return;
+          failure = error;
+          void destroy();
+        });
+      } catch (error) {
+        await destroy();
+        throw error;
+      }
+      return {
+        webContents: wc,
+        destroy,
+        get failure() {
+          return failure;
+        },
+      };
     },
     async destroy() {
       destroyed = true;
