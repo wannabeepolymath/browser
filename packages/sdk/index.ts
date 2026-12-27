@@ -2,7 +2,6 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  type Capacity,
   type ErrorCode,
   type ErrorDetails,
   type Input,
@@ -26,13 +25,12 @@ export function defaultSocketPath() {
 export class PoolError extends Error {
   readonly code: ErrorCode;
   readonly approvalId: string | undefined;
-  readonly capacity: Capacity | undefined;
+  readonly capacity?: ErrorDetails["capacity"];
   readonly reason?: ErrorDetails["reason"];
-  constructor(code: ErrorCode, approvalId?: string, capacity?: Capacity) {
+  constructor(code: ErrorCode, approvalId?: string) {
     super(code);
     this.code = code;
     this.approvalId = approvalId;
-    this.capacity = capacity;
   }
 }
 

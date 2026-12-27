@@ -188,12 +188,14 @@ export class Runtime {
     options: Options = {},
     stop = new AbortController().signal,
   ) {
-    const owner = source instanceof Runtime ? source : undefined;
+    const headless = source instanceof Runtime;
     const start = performance.now();
     stop.throwIfAborted();
     const policy = destinations(options.localOrigins, options.identity?.allowedSites);
     const identity =
-      options.identity && owner && (await reserve(options.identity.profileDir, owner.#identities));
+      headless && options.identity
+        ? await reserve(options.identity.profileDir, source.#identities)
+        : undefined;
     let slot: (() => void) | undefined;
     let released = false;
     const release = async () => {
@@ -220,7 +222,7 @@ export class Runtime {
         ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= 4096)
       )
         throw new Refusal("invalid_request", "Invalid viewport");
-      if (source instanceof Runtime) {
+      if (headless) {
         adapter = await playwrightSession(
           source.browser,
           source.cdp,
@@ -252,7 +254,7 @@ export class Runtime {
         dir,
         waited,
         () => {
-          if (owner) owner.#sessions.delete(session);
+          if (headless) source.#sessions.delete(session);
           return release();
         },
       );
@@ -260,7 +262,7 @@ export class Runtime {
         await session.close();
         stop.throwIfAborted();
       }
-      if (owner) owner.#sessions.add(session);
+      if (headless) source.#sessions.add(session);
       if (lost) onLost();
       return session;
     } catch (error) {

@@ -59,13 +59,13 @@ export async function startService({
   hosted,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
-  const directory = dirname(socketPath);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(directory);
+  const dir = dirname(socketPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
     throw new Error("Service requires a private directory");
   // A kernel-backed SQLite lock is released even on SIGKILL, without a PID reuse race.
-  const lock = new Database(join(directory, "service.lock"));
+  const lock = new Database(join(dir, "service.lock"));
   const sockets = new Set<Socket>();
   const work = new Set<Promise<void>>();
   const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
@@ -338,10 +338,9 @@ export async function startService({
     if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
       throw new Error("Invalid socket path");
     rmSync(socketPath, { force: true });
-    store = openStore(join(directory, "pool.sqlite"));
+    store = openStore(join(dir, "pool.sqlite"));
     store.recoverAfterRestart();
-    const connections = () => sockets.size;
-    host = await createHost(store, directory, approvalMs, notify, connections, track, hosted);
+    host = await createHost(store, dir, approvalMs, notify, () => sockets.size, track, hosted);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);
