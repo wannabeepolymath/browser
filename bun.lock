@@ -9,6 +9,26 @@
         "typescript": "5.9.3",
       },
     },
+    "apps/cli": {
+      "name": "@pool/cli",
+      "bin": {
+        "pool": "./index.ts",
+      },
+      "dependencies": {
+        "@pool/protocol": "workspace:*",
+        "@pool/sdk": "workspace:*",
+        "@pool/service": "workspace:*",
+      },
+    },
+    "apps/service": {
+      "name": "@pool/service",
+      "dependencies": {
+        "@pool/browser-runtime": "workspace:*",
+        "@pool/core": "workspace:*",
+        "@pool/protocol": "workspace:*",
+        "@pool/storage": "workspace:*",
+      },
+    },
     "packages/browser-runtime": {
       "name": "@pool/browser-runtime",
       "dependencies": {
@@ -27,6 +47,12 @@
       "name": "@pool/protocol",
       "dependencies": {
         "zod": "4.6.7",
+      },
+    },
+    "packages/sdk": {
+      "name": "@pool/sdk",
+      "dependencies": {
+        "@pool/protocol": "workspace:*",
       },
     },
     "packages/storage": {
@@ -61,9 +87,15 @@
 
     "@pool/browser-runtime": ["@pool/browser-runtime@workspace:packages/browser-runtime"],
 
+    "@pool/cli": ["@pool/cli@workspace:apps/cli"],
+
     "@pool/core": ["@pool/core@workspace:packages/core"],
 
     "@pool/protocol": ["@pool/protocol@workspace:packages/protocol"],
+
+    "@pool/sdk": ["@pool/sdk@workspace:packages/sdk"],
+
+    "@pool/service": ["@pool/service@workspace:apps/service"],
 
     "@pool/storage": ["@pool/storage@workspace:packages/storage"],
 

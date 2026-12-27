@@ -1,0 +1,11 @@
+{
+  "name": "@pool/service",
+  "private": true,
+  "exports": "./index.ts",
+  "dependencies": {
+    "@pool/browser-runtime": "workspace:*",
+    "@pool/core": "workspace:*",
+    "@pool/protocol": "workspace:*",
+    "@pool/storage": "workspace:*"
+  }
+}
