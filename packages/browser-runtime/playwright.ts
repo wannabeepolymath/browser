@@ -1,5 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@pool/core";
 import type { Ownership } from "@pool/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
@@ -181,74 +183,91 @@ function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(expected, ref, scope) {
-      check(expected);
-      const node = await elements.get(ref);
-      try {
-        scope?.check();
-        const facts = await elements.clickTarget(node, ref);
-        check(expected);
-        const main = page.url();
-        if (scope) {
-          // A sibling frame navigation expires the snapshot, but not this exact target.
-          scope.dispatch = async (before) => {
-            const same = await node.$("poolnode=same").catch(() => null);
-            if (same) scope.defer(() => same.dispose());
-            const frame = await node.ownerFrame();
-            if (!same || page.url() !== main || frame?.url() !== facts.url)
-              throw new Refusal("stale", "Observe the page again");
-            check(expected);
-            before?.();
-            if (facts.area) await node.dispatchEvent("click");
-            else await node.click();
-            return null;
-          };
-        }
-        return facts;
-      } finally {
-        if (scope) scope.defer(() => node.dispose());
-        else await node.dispose().catch(() => {});
-      }
-    },
-    async activate(owner, ref, expected, beforeDispatch, scope) {
+    async inspectClick(owner, ref, scope) {
       check(owner);
-      if (!expected && scope?.dispatch) return scope.dispatch(beforeDispatch);
-      const allowed = scope?.check;
+      if (!scope) throw new Refusal("stale", "Missing click scope");
       const node = await elements.get(ref);
-      try {
-        allowed?.();
-        const { area } = await elements.clickTarget(node, ref);
-        const dispatch = () => (area ? node.dispatchEvent("click") : node.click());
-        if (!expected) {
+      scope.defer(() => node.dispose());
+      scope.check();
+      const stale = () => new Refusal("stale", "Observe the page again");
+      const inspect = elements.inspector(node, ref);
+      const read = () =>
+        inspect().catch((error) => {
+          if (error instanceof Refusal) throw error;
+          throw stale();
+        });
+      const facts = await read();
+      check(owner);
+      const main = page.url();
+      scope.dispatch = async (expected, before) => {
+        const frame = await node.ownerFrame().catch(() => null);
+        const current = () => {
+          scope.check();
           check(owner);
-          beforeDispatch?.();
-          await dispatch();
-          return null;
+          if (page.url() !== main || frame?.url() !== facts.url || frame.isDetached())
+            throw stale();
+        };
+        current();
+        if (!facts.area) {
+          // A Playwright trial click still sends pointermove. Wait without input.
+          await node.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {
+            throw stale();
+          });
+          const end = Date.now() + 5000;
+          while (true) {
+            current();
+            const ready = await node.$("poolnode=ready").catch(() => {
+              throw stale();
+            });
+            if (ready) {
+              scope.defer(() => ready.dispose());
+              break;
+            }
+            if (Date.now() >= end) throw stale();
+            await delay(32, undefined, { signal: scope.signal });
+          }
         }
-        const frame = await node.ownerFrame();
-        check(owner);
-        allowed?.();
-        return await activateReviewed(
-          expected,
-          {
-            mainFrame: frame === page.mainFrame(),
-            hover: async () => {
-              if (!area) await node.hover();
+        current();
+        const recheck = async () => {
+          const same = await node.$("poolnode=same").catch(() => null);
+          if (!same) throw stale();
+          scope.defer(() => same.dispose());
+          return read();
+        };
+        const dispatch = () =>
+          facts.area ? node.dispatchEvent("click") : node.click({ timeout: 250 });
+        if (expected) {
+          return activateReviewed(
+            expected,
+            {
+              mainFrame: frame === page.mainFrame(),
+              hover: async () => {
+                if (!facts.area && (facts.link || facts.submits))
+                  await node.hover({ timeout: 250 });
+              },
+              inspect: recheck,
+              check: current,
+              expectNavigation: (destination, method) =>
+                expectNavigation(page, destination, method),
+              dispatch,
             },
-            inspect: () => elements.clickTarget(node, ref),
-            check: () => {
-              check(owner);
-              allowed?.();
-            },
-            expectNavigation: (destination, method) => expectNavigation(page, destination, method),
-            dispatch,
-          },
-          beforeDispatch,
-        );
-      } finally {
-        if (scope) scope.defer(() => node.dispose());
-        else await node.dispose().catch(() => {});
-      }
+            before,
+          );
+        }
+        // Reclassifying can spend a second grant. Require the same decision inputs.
+        const latest = await recheck();
+        current();
+        if (!isDeepStrictEqual({ ...latest, details: facts.details }, facts)) throw stale();
+        before?.();
+        await dispatch();
+        return null;
+      };
+      return facts;
+    },
+    async activate(owner, _ref, expected, before, scope) {
+      check(owner);
+      if (!scope?.dispatch) throw new Refusal("stale", "Missing inspected target");
+      return scope.dispatch(expected, before);
     },
   };
   return { driver, stop: () => log?.stop() };

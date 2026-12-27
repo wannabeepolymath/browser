@@ -183,6 +183,12 @@ export function isolated() {
         : null;
     }
     if (key === "same") return root === reviewed ? root : null;
+    if (key === "ready") {
+      const { x, y, width, height } = root.getBoundingClientRect();
+      const tree = root.getRootNode() as Document | ShadowRoot;
+      const hit = tree.elementFromPoint(x + width / 2, y + height / 2);
+      return root.contains(hit) && !root.matches(":disabled") ? root : null;
+    }
     reviewed = root;
     return metadata(target(root));
   }
