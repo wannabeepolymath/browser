@@ -1,0 +1,98 @@
+import { Refusal } from "@pool/core";
+import type { Action, Observation } from "@pool/protocol";
+import { DestinationChanged } from "./destinations";
+import type { Diagnostics } from "./diagnostics";
+import type { FileRequest, HumanInput, SelectOption } from "./input";
+import type { ClickInfo } from "./page";
+import type { FrameHandler, PreviewOptions } from "./preview";
+
+// Private service policy input. Preserve raw URLs for human review. Never forward
+// these facts to agent results, errors, events or logs, even on failed activation.
+// The agent gets null, an error code, or approval id/status/expiry via the protocol.
+export type ClickFacts = ClickInfo & {
+  url: string;
+  testId: string | null;
+  details: string;
+};
+type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
+type Activation = { changed: ClickFacts } | null;
+
+// Action groups several kinds in one union member, so Exclude<Action, ...> alone
+// would still allow an unqualified click. Wait stays in the service.
+export type DriverAction = Action & { kind: Exclude<Action["kind"], "click" | "wait"> };
+type Result =
+  Observation | Buffer | string | { sourceOrigin: string; targetOrigin: string } | undefined;
+
+export type PageEvent =
+  | { type: "navigation"; origin: string }
+  | { type: "chooser"; request: Omit<FileRequest, "tabId"> }
+  | { type: "closed" | "lost" };
+
+export interface PageDriver {
+  execute(generation: number, action: DriverAction): Promise<Result>;
+  inspectClick(generation: number, ref: string): Promise<ClickFacts>;
+  activate(generation: number, ref: string, expected: Expected): Promise<Activation>;
+  setControl(generation: number, human: boolean): Promise<void>;
+  humanInput(generation: number, input: HumanInput): Promise<SelectOption[] | undefined>;
+  answerFiles(generation: number, id: string, paths: string[] | null): Promise<void>;
+  preview(options: PreviewOptions, onFrame: FrameHandler): Promise<() => Promise<void>>;
+  diagnostics(): Promise<Diagnostics | undefined>;
+  close(): Promise<void>;
+}
+
+export interface SessionDriver {
+  openPage(receive: (event: PageEvent) => void): Promise<PageDriver>;
+  stopDiagnostics(): Promise<void>;
+  saveIdentity?(): Promise<void>;
+  close(): Promise<void>;
+}
+
+// Both adapters bind these local operations to the same resolved node. An image
+// map area has no layout box, so its hover is a no-op. No handle goes on the wire.
+type Target = {
+  mainFrame: boolean;
+  hover(): Promise<void>;
+  inspect(): Promise<ClickFacts>;
+  check(): void;
+  expectNavigation(
+    destination: string,
+    method: string,
+  ): {
+    guard: { refused: boolean };
+    clear(): void;
+  };
+  dispatch(): Promise<void>;
+};
+
+export async function activateReviewed(expected: Expected, target: Target): Promise<Activation> {
+  await target.hover();
+  const current = await target.inspect();
+  target.check();
+  const { details, destination, method } = expected;
+  if (
+    current.details !== details ||
+    current.destination !== destination ||
+    current.method !== method
+  )
+    return { changed: current };
+  const navigation =
+    target.mainFrame && (current.link || current.submits)
+      ? target.expectNavigation(destination, method)
+      : undefined;
+  try {
+    await target.dispatch();
+  } catch {
+    if (!navigation?.guard.refused) throw new Refusal("outcome_unknown", "outcome_unknown");
+  } finally {
+    navigation?.clear();
+  }
+  if (navigation?.guard.refused) throw new DestinationChanged();
+  return null;
+}
+
+// Consume changed facts in the service before returning through action_run.
+export function clickResult(result: Activation, reapprove: (facts: ClickFacts) => void): null {
+  if (result === null) return null;
+  reapprove(result.changed);
+  throw new Refusal("approval_required", "approval_required");
+}
