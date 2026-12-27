@@ -59,7 +59,7 @@ describe("MCP over stdio", () => {
     dir = mkdtempSync("/tmp/pool-mcp-");
     socketPath = `${dir}/pool.sock`;
     site = await startFixtureServer();
-    service = await startService({ socketPath, controlToken, graceMs: 500 });
+    service = await startService({ socketPath, controlToken, graceMs: 500, approvalMs: 1500 });
     human = await connect({ socketPath, name: "human", controlToken });
     c = await modern(socketPath);
   });
@@ -217,7 +217,34 @@ describe("MCP over stdio", () => {
     }
   });
 
+  test.each(["reject", "expire"])(
+    "%s gives denial advice only after the decision",
+    async (mode) => {
+      const p = await page(c, "/shop");
+      const ref = await p.snapshot();
+      await p.run({ kind: "click", ref: ref("add-book") });
+      const click = await p.raw({ kind: "click", ref: ref("checkout") });
+      const { approvalId } = rpcError.parse(click.structuredContent);
+      if (!approvalId) throw new Error("Missing approval id");
+      const status = () => call(c, "approval_status", { approvalId });
+      const pending = (await status()).structuredContent as { result: Output<"approval_status"> };
+      expect(pending).toMatchObject({ result: { status: "pending" } });
+      expect(pending).not.toHaveProperty("notice");
+      if (mode === "reject") await human.approval_decide({ approvalId, decision: "reject" });
+      else await Bun.sleep(new Date(pending.result.expiresAt));
+      expect((await status()).structuredContent).toMatchObject({
+        result: { status: "denied" },
+        notice: expect.stringMatching(/person.*declined.*timed out.*automatic.*guess/),
+      });
+    },
+  );
+
   test("shop task, single-use approval, screenshot and stale refs", async () => {
+    const { tools } = await c.listTools();
+    const description = tools.find((tool) => tool.name === "action_run")?.description;
+    const guidance =
+      /approval_required.*no snapshots.*approval_status.*same ref exactly once.*stale_snapshot/;
+    expect(description).toMatch(guidance);
     const p = await page(c, "/shop");
     let ref = await p.snapshot();
     async function click(id: string, immediate = false) {
@@ -238,7 +265,7 @@ describe("MCP over stdio", () => {
       const pending = await response;
       expect(pending).toMatchObject({
         isError: true,
-        structuredContent: { code: "approval_required" },
+        structuredContent: { code: "approval_required", message: expect.stringMatching(guidance) },
       });
       const { approvalId } = rpcError.parse(pending.structuredContent);
       if (!approvalId) throw new Error("Missing approval id on action fault");
@@ -249,7 +276,9 @@ describe("MCP over stdio", () => {
         expect((await ok(c, "approval_status", approval)).status).toBe("pending");
         await human.approval_decide({ ...approval, decision: "approve_once" });
       }
-      expect((await ok(c, "approval_status", approval)).status).toBe("approved");
+      const approved = (await call(c, "approval_status", approval)).structuredContent;
+      expect(approved).toMatchObject({ result: { status: "approved" } });
+      expect(approved).not.toHaveProperty("notice");
       await p.run(action);
       expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
     }
@@ -277,7 +306,9 @@ describe("MCP over stdio", () => {
       { id: "order-1", items: ["book"] },
     ]);
     await p.run({ kind: "reload" });
-    expect(await p.raw({ kind: "click", ref: ref("add-book") })).toMatchObject({
+    const stale = await p.raw({ kind: "click", ref: ref("add-book") });
+    expect(stale.structuredContent).not.toMatchObject({ message: expect.stringMatching(guidance) });
+    expect(stale).toMatchObject({
       isError: true,
       structuredContent: {
         code: "stale_snapshot",

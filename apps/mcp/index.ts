@@ -10,7 +10,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { type Input, type Operation, type Output, operations } from "@pool/protocol";
 import { connect, PoolError } from "@pool/sdk";
 import { z } from "zod";
-import { actionOutput, actionResult, failure, reply } from "./result";
+import { actionOutput, actionResult, approvalAdvice, failure, reply } from "./result";
 
 async function open(info?: Implementation) {
   const label = {
@@ -62,7 +62,7 @@ function description(name: Unary) {
     case "task_progress":
       return "Show the user a brief milestone during multi-step work. Omit sensitive details and page content.";
     case "action_run":
-      return "Run one tab action. Use snapshot for element refs. Check each click result before further actions and verify the outcome on the site. A click alone cannot confirm a download.";
+      return `Run one action. Use snapshot for refs. Wait for each click result before sending another action. ${approvalAdvice} Verify success on the site. A click alone cannot confirm a download.`;
     case "approval_request":
       return "Recover a pending approval ID by sessionId only if the original response was lost. If you have an approvalId, use approval_status.";
     case "approval_status":
@@ -109,6 +109,9 @@ function build(getService: typeof open) {
       if (name === "action_run") return await actionResult(result as Output<"action_run">, extra);
       if (name === "handoff_request" && "tabId" in args)
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
+      if (name === "approval_status" && (result as Output<"approval_status">).status === "denied")
+        extra.notice =
+          "Stop. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
       return reply({ result, ...extra });
     } catch (error) {
       const code = error instanceof PoolError ? error.code : "busy";

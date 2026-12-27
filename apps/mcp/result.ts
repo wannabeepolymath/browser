@@ -3,14 +3,16 @@ import type { ErrorCode, Observation, Output } from "@pool/protocol";
 import sharp from "sharp";
 import { z } from "zod";
 
+export const approvalAdvice =
+  "On approval_required, stop all actions on this tab, including reads (no snapshots). Poll approval_status with approvalId. If approved, retry the identical action with the same ref exactly once. Take a new snapshot only if that retry returns stale_snapshot.";
+
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
   engine_unavailable:
     "Ask the human to restart the browser service. Check earlier tasks before retrying.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
   element_not_found: "Take a new snapshot and choose a visible element.",
-  approval_required:
-    "Pause page actions. Check approval_status with the returned approvalId. While pending, poll briefly. Only if approved, retry the original reviewed action exactly once.",
+  approval_required: approvalAdvice,
   outcome_unknown: "Check the website for the outcome before retrying.",
   session_not_found: "Use session_list to find your active sessions.",
   tab_not_found: "Use tab_list to find a tab in your session.",
