@@ -846,3 +846,101 @@ test("handback keeps private edits in the page and withholds them from agent rea
   await back.goto(`${server.url}/article`);
   expect(Buffer.isBuffer(await back.run({ kind: "screenshot" }))).toBe(true);
 });
+
+test("the live booking countdown can tick during approval without requiring a second review", async () => {
+  const c = await visit("/booking", a, true);
+  const page = human(c.s, c.id).page;
+  await page.getByTestId("slot-9").click();
+  const remaining = page.getByTestId("remaining");
+  await until(async () => (await remaining.innerText()).includes("left"));
+  const book = () => c.click(c.ref("book"));
+  await expect(book()).rejects.toMatchObject({ code: "approval_required" });
+  const review = c.s.pending;
+  if (!review) throw Error("missing review");
+  const initial = await remaining.innerText();
+  await until(async () => (await remaining.innerText()) !== initial);
+  c.s.approve(review, Date.now() + 5000);
+  await book();
+  await until(async () => ((await c.text()) as string).includes("Booking confirmed"));
+});
+
+test("review still binds amount, recipient, destination, input values and external accessible names", async () => {
+  const c = await visit("/form", a, true);
+  const page = human(c.s, c.id).page;
+  await page.setContent(`<span hidden id="label">Pay now</span>
+ <form action="/send">
+   <p id="amount">$20</p><p id="recipient">North station</p>
+   <input name="reference" value="Visit 9">
+   <button data-testid="pay" aria-labelledby="label">Confirm</button>
+ </form>`);
+  const pay = (await c.observe())("pay");
+  const ask = () => expect(c.click(pay)).rejects.toMatchObject({ code: "approval_required" });
+  await ask();
+  for (const change of [
+    () =>
+      page.locator("#amount").evaluate((el) => {
+        el.textContent = "$30";
+      }),
+    () =>
+      page.locator("#recipient").evaluate((el) => {
+        el.textContent = "South station";
+      }),
+    () => page.locator("form").evaluate((el) => el.setAttribute("action", "/other")),
+    () => page.locator("input").fill("Visit 10"),
+    () =>
+      page.locator("#label").evaluate((el) => {
+        el.textContent = "Pay twice";
+      }),
+    () => page.getByTestId("pay").evaluate((el) => el.setAttribute("value", "different")),
+  ]) {
+    const review = c.s.pending;
+    if (!review) throw Error("missing review");
+    c.s.approve(review, Date.now() + 5000);
+    await change();
+    await ask();
+  }
+});
+
+test("simultaneous downloads land exclusively in the initiating session directory", async () => {
+  const [first, second] = await Promise.all([visit("/files"), visit("/files", b)]);
+  await Promise.all([first.click(first.ref("attachment")), second.click(second.ref("large"))]);
+  const onlyFile = async (s: AgentSession) => {
+    const files = () => readdirSync(s.directory);
+    await until(() => files().length === 1 && !files()[0]?.endsWith(".crdownload"));
+    const [name] = files();
+    if (!name) throw Error("missing download");
+    return Bun.file(join(s.directory, name)).bytes();
+  };
+  expect(await onlyFile(first.s)).toEqual(new TextEncoder().encode("Station report\n"));
+  expect((await onlyFile(second.s)).every((b) => b === 42)).toBe(true);
+  expect((await onlyFile(second.s)).length).toBe(2 ** 20);
+  expect(readdirSync(first.s.directory)).toHaveLength(1);
+});
+
+test("a scoped canvas capture matches the target pixels at the requested height", async () => {
+  const c = await visit("/canvas");
+  const image = (await c.run({
+    kind: "screenshot",
+    ref: c.ref("canvas"),
+    width: 320,
+    height: 60,
+  })) as Buffer;
+  expect(image.readUInt32BE(16)).toBe(120);
+  expect(image.readUInt32BE(20)).toBe(60);
+  const samples = await human(c.s, c.id).page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) throw Error("missing canvas");
+    ctx.drawImage(img, 0, 0);
+    return [
+      [20, 15],
+      [5, 5],
+    ].map(([x, y]) => [...ctx.getImageData(x ?? 0, y ?? 0, 1, 1).data]);
+  }, image.toString("base64"));
+  expect(samples).toEqual([
+    [21, 84, 69, 255],
+    [227, 238, 235, 255],
+  ]);
+});
