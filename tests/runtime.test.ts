@@ -510,6 +510,14 @@ for (const mode of ["handback", "transfer", "released"] as const) {
         s.humanInput(id, { kind: "up", ...point }, generation - 1),
       ).rejects.toMatchObject({ code: "stale" });
     }
+    if (mode === "handback") {
+      const up = h.page.keyboard.up;
+      h.page.keyboard.up = async () => {
+        throw new Error("release failed");
+      };
+      await expect(s.handback(id, generation)).rejects.toThrow("release failed");
+      h.page.keyboard.up = up;
+    }
     const next = mode === "transfer" ? s.transfer(id, a) : await s.handback(id, generation);
     const back = client(s, id, a, next);
     await back.run({ kind: "hover", ref: (await back.observe())("target") });
@@ -521,6 +529,27 @@ for (const mode of ["handback", "transfer", "released"] as const) {
     ]);
   });
 }
+
+test("a new takeover during release invalidates handback and a failed forced release stops the agent", async () => {
+  const { s, id } = await visit("/form");
+  const h = human(s, id);
+  const { generation } = await s.takeover(id);
+  await h.send({ kind: "keyDown", key: "Shift" });
+  const up = h.page.keyboard.up.bind(h.page.keyboard);
+  h.page.keyboard.up = async (key) => {
+    s.transfer(id, "human");
+    await up(key);
+  };
+  await expect(s.handback(id, generation)).rejects.toMatchObject({ code: "stale" });
+  await h.send({ kind: "keyDown", key: "Control" });
+  h.page.keyboard.up = async () => {
+    throw Error("release failed");
+  };
+  await expect(client(s, id, a, s.transfer(id, a)).observe()).rejects.toMatchObject({
+    code: "closed",
+  });
+  expect(s.state).toBe("failed");
+});
 
 test("takeover drains the running action, cancels queued edits and submits human form input", async () => {
   const { s, id, run, ref, fill } = await visit("/form");

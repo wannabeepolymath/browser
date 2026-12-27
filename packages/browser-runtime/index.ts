@@ -196,6 +196,8 @@ class AgentTab {
   readonly elements: Elements;
   readonly diagnostics?: ReturnType<typeof diagnostics>;
   readonly queue = new Slots(1);
+  readonly keys = new Set<string>();
+  readonly buttons = new Set<"left" | "middle" | "right">();
   pending = new AbortController();
   needsObservation = false;
   chooser: { id: string; chooser: FileChooser } | undefined;
@@ -208,6 +210,16 @@ class AgentTab {
     this.elements = new Elements(page);
     if (collectDiagnostics)
       this.diagnostics = diagnostics(page, () => this.control.ownership.controller !== "human");
+  }
+  async releaseInputs() {
+    for (const key of this.keys) {
+      await this.page.keyboard.up(key);
+      this.keys.delete(key);
+    }
+    for (const button of this.buttons) {
+      await this.page.mouse.up({ button });
+      this.buttons.delete(button);
+    }
   }
 }
 
@@ -408,7 +420,24 @@ export class AgentSession {
     tab.pending = new AbortController();
     tab.elements.reset();
     clearMenu(tab.page);
-    if (tab.control.ownership.controller === "human") tab.needsObservation = true;
+    if (tab.control.ownership.controller === "human") {
+      tab.needsObservation = true;
+      // A synchronous host transfer must queue cleanup ahead of the agent's first action.
+      if (owner !== "human") {
+        void tab.queue.acquire(this.#stop.signal, true).then(
+          async (release) => {
+            try {
+              await tab.releaseInputs();
+            } catch {
+              this.#fail();
+            } finally {
+              release();
+            }
+          },
+          () => {},
+        );
+      }
+    }
     tab.chooser = undefined;
     if (owner === "human") this.writable.delete(tab.page);
     else this.writable.add(tab.page);
@@ -439,7 +468,12 @@ export class AgentSession {
     }
   }
   handback(id: string, generation: number) {
-    return this.#human(id, generation, async () => this.transfer(id, this.agent));
+    return this.#human(id, generation, async (tab) => {
+      const { signal } = tab.pending;
+      await tab.releaseInputs();
+      signal.throwIfAborted();
+      return this.transfer(id, this.agent);
+    });
   }
   async #human<T>(id: string, generation: number | undefined, act: (tab: AgentTab) => Promise<T>) {
     const tab = this.#tab(id);
@@ -469,10 +503,15 @@ export class AgentSession {
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
       signal.throwIfAborted();
-      return sendInput(tab.page, input, () => {
+      const result = await sendInput(tab.page, input, () => {
         signal.throwIfAborted();
         this.#stopDiagnosticsOnInput();
       });
+      if (input.kind === "keyDown") tab.keys.add(input.key);
+      if (input.kind === "keyUp") tab.keys.delete(input.key);
+      if (input.kind === "down") tab.buttons.add(input.button ?? "left");
+      if (input.kind === "up") tab.buttons.delete(input.button ?? "left");
+      return result;
     });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
