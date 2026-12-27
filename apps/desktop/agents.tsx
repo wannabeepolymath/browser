@@ -1,5 +1,13 @@
 import type { Output, ServiceEvent } from "@pool/protocol";
-import { CircleStop, Plus, ShieldCheck } from "lucide-react";
+import {
+  CircleStop,
+  Eye,
+  MonitorOff,
+  MousePointer2,
+  Plus,
+  ShieldCheck,
+  TriangleAlert,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type AgentState,
@@ -25,7 +33,13 @@ const at = (ms: number) => new Date(ms).toLocaleTimeString();
 const agentName = (data: Centre, id: string) =>
   data.agents.find((a) => a.id === id)?.name || "Agent";
 const operation = { purchase: "Make a purchase", delete: "Delete", submit: "Submit", send: "Send" };
-const grants = { ...operation, identity: "Use identity", upload: "Upload file" };
+const grants = { ...operation, identity: "Use sign-in", upload: "Upload file" };
+const destination = {
+  purchase: "Make a purchase at",
+  delete: "Delete from",
+  submit: "Submit to",
+  send: "Send to",
+};
 
 function elapsed(card: Card, now: number) {
   const end = card.live ? now : card.last?.at;
@@ -62,29 +76,37 @@ function Review({
       <div className="agent-row">
         <ShieldCheck className="review-icon" size={17} />
         <strong>
-          <bdi>{name}</bdi> wants your approval <small>· {review.agentId.slice(0, 8)}</small>
+          <bdi>{name}</bdi> wants your approval
         </strong>
         <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
       </div>
-      <p className="mt-3">
-        {operation[review.operation]} to <bdi>{URL.parse(review.destination)?.origin}</bdi>
+      <p className="mt-3 text-[15px] font-semibold">
+        {destination[review.operation]} <bdi>{URL.parse(review.destination)?.origin}</bdi>
       </p>
-      <bdi className="block font-mono mt-1">{review.destination}</bdi>
+      <bdi className="block mt-1 font-mono">{review.destination}</bdi>
       {review.actionLabel && (
-        <p className="subtle mt-1">
-          Page label · <bdi>{review.actionLabel}</bdi>
+        <p className="subtle mt-2">
+          Press “<bdi>{review.actionLabel}</bdi>”
         </p>
       )}
-      <p className="subtle mt-3">Page text</p>
+      <p className="subtle mt-3">From the page</p>
       <div className="review-detail" dir="auto">
         {text}
       </div>
-      {digest && (
-        <details className="subtle mb-2">
-          <summary>Review fingerprint</summary>
-          <code>{digest}</code>
-        </details>
-      )}
+      <details className="subtle mb-2">
+        <summary>Review details</summary>
+        <p>
+          Agent ID · <code>{review.agentId}</code>
+        </p>
+        <p>
+          Task ID · <code>{review.taskId}</code>
+        </p>
+        {digest && (
+          <p>
+            Verification code · <code>{digest}</code>
+          </p>
+        )}
+      </details>
       <div className="agent-row justify-end">
         <button
           type="button"
@@ -105,7 +127,7 @@ function Review({
         </button>
       </div>
       {site && (
-        <div className="mt-3">
+        <div className="mt-4 pt-3 border-t border-[var(--edge)]">
           {!allowed && (
             <button
               type="button"
@@ -121,14 +143,16 @@ function Review({
             >
               Always allow{" "}
               {{ submit: "submissions", send: "sending", delete: "deletions" }[site.operation]} on{" "}
-              <bdi>{review.grantableOrigin}</bdi> for this agent
+              <bdi>{review.grantableOrigin}</bdi> for 8 hours
             </button>
           )}
-          <p className="subtle mt-1">
-            {allowed
-              ? "Permission granted."
-              : `Lasts 8 hours, until ${new Date(Date.now() + siteDuration).toLocaleString()}.`}{" "}
-            Choose Approve once to let this action go ahead.
+          <p className="subtle mt-2">
+            {allowed ? (
+              <strong className="text-[var(--accent)]">Permission granted.</strong>
+            ) : (
+              `For this agent’s future actions until ${new Date(Date.now() + siteDuration).toLocaleString()}.`
+            )}{" "}
+            This action still needs your approval.
           </p>
         </div>
       )}
@@ -151,6 +175,9 @@ function Timeline({ card }: { card: Card }) {
   }, [id, revision]);
   return (
     <ol aria-label="Task activity">
+      <li className="subtle">
+        Task ID · <code>{id}</code>
+      </li>
       {events.map((e, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the log is append-only and timestamps can coincide.
         <li className="agent-row" key={`${e.at}-${i}`}>
@@ -372,14 +399,20 @@ function LiveView({
   return (
     <section aria-label="Page preview" className="mt-3">
       {(status !== "Live" || generation === null) && held}
-      <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
-        <span role="status">
-          {status !== "Live" || generation === null
-            ? status
-            : focused && !retry
-              ? "You’re in control"
-              : "Input paused"}
-        </span>
+      <div className="agent-row preview-bar">
+        <div className="agent-status agent-row" role="status">
+          {generation === null ? <Eye size={16} /> : <MousePointer2 size={16} />}
+          <span>
+            {status !== "Live" || generation === null
+              ? status
+              : focused && !retry
+                ? "You’re in control"
+                : "Input paused"}
+          </span>
+          {status === "Live" && generation === null && !held && login === undefined && (
+            <span className="subtle font-normal">Agent in control</span>
+          )}
+        </div>
         {status === "Live" && login === undefined && (
           <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
             {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
@@ -399,17 +432,24 @@ function LiveView({
         )}
       </div>
       {retry && generation !== null && (
-        <p role="alert">
-          That didn’t go through. Check the page before you try again.{" "}
-          <button className="link" type="button" onClick={() => retrying(false)}>
+        <p role="alert" className="agent-row agent-notice">
+          <TriangleAlert size={16} /> Check the page before retrying your last action.
+          <button className="secondary ml-auto" type="button" onClick={() => retrying(false)}>
             Resume input
           </button>
         </p>
       )}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p role="status" className="agent-notice">
+          {notice}
+        </p>
+      )}
       {file && file.generation === generation && (
-        <div className="agent-row my-2">
-          The site can read {file.multiple ? "the files you choose." : "the file you choose."}
+        <div className="agent-row agent-notice">
+          <TriangleAlert size={16} />
+          <span className="mr-auto">
+            The site can read {file.multiple ? "the files you choose." : "the file you choose."}
+          </span>
           <button
             type="button"
             className="primary"
@@ -457,11 +497,11 @@ function LiveView({
           </button>
         </fieldset>
       )}
-      {login === undefined && (
+      {login === undefined && status === "Live" && (
         <p className="subtle mb-2">
-          While you’re in control, the agent can’t see what you do. When you hand back, it can see
-          the page again, including anything the site shows later. Fields you typed in stay hidden
-          on this page.
+          {generation === null && !held
+            ? "Take over to interact with this page. The agent can’t watch while you’re in control."
+            : "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays."}
         </p>
       )}
       <button
@@ -470,8 +510,14 @@ function LiveView({
         aria-label="Agent page"
         aria-disabled={generation === null}
         tabIndex={generation === null ? -1 : 0}
-        className="flex w-full items-center justify-center aspect-video overflow-hidden bg-[var(--field)]"
+        className="preview-page flex w-full items-center justify-center overflow-hidden bg-[var(--field)]"
       >
+        {!watching && (
+          <span className="subtle grid justify-items-center gap-2">
+            <MonitorOff size={26} />
+            No live image
+          </span>
+        )}
         <img
           ref={image}
           alt="Live view of the agent’s tab"
@@ -533,16 +579,20 @@ function Task({
   }
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
+  const latest = last && activity(last);
+  const displayedControl =
+    state === "human_controlled" && card.tabs.some((tab) => data.held[tab] !== undefined);
   return (
     <section className="agent-card" data-task={id}>
       <div className="agent-row">
         <strong>
           <bdi>{agentName(data, card.agent.id)}</bdi>
         </strong>
-        <span className="agent-status" data-group={group(state)}>
-          {labels[state]}
-        </span>
-        <small className="ml-auto">Task {id.slice(0, 8)}</small>
+        {!displayedControl && (
+          <span className="agent-status" data-group={group(state)}>
+            {labels[state]}
+          </span>
+        )}
       </div>
       <p className="subtle mt-1">
         {live && tabs ? (
@@ -557,11 +607,12 @@ function Task({
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
       </p>
-      {last && (
-        <p className="mt-3">
-          <bdi>{activity(last)}</bdi>
-        </p>
-      )}
+      {latest &&
+        (last.message || (latest !== labels[state] && last.operation !== "file_chooser")) && (
+          <p className="mt-3">
+            <bdi>{latest}</bdi>
+          </p>
+        )}
       {state === "outcome_unknown" && (
         <p className="warning">
           Pool could not confirm whether this went through. Check the site before retrying.
@@ -707,6 +758,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           <strong>
             <bdi>{i.name}</bdi>
           </strong>
+          {login?.identityId !== i.id && <span className="ml-2 subtle">Saved sign-in</span>}
           <p className="subtle">
             <bdi>{i.allowedSites.join(", ") || "No sites allowed"}</bdi>
           </p>
@@ -765,8 +817,9 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
                   In use by{" "}
                   <bdi>
                     {agentName(data, data.cards.find((t) => t.id === i.taskId)?.agent.id ?? "")}
-                  </bdi>{" "}
-                  · Task {i.taskId.slice(0, 8)}. Only one session can use this identity at a time.
+                  </bdi>
+                  . Only one session can use this identity at a time.
+                  <span className="subtle block">Task {i.taskId.slice(0, 8)}</span>
                 </p>
                 <button
                   type="button"
@@ -780,12 +833,12 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           )}
           {login?.identityId !== i.id &&
             (deletion?.id === i.id ? (
-              <div className="mt-3">
+              <div className="agent-notice">
                 <p>
                   Delete <bdi>{i.name}</bdi>? Agents will lose access to this sign-in.
                 </p>
                 {deletion.error && (
-                  <p role="alert" className="warning">
+                  <p role="alert" className="warning mt-2">
                     {deletion.error}
                   </p>
                 )}
@@ -908,7 +961,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <strong>
               <bdi>{agentName(data, g.agentId)}</bdi>
             </strong>{" "}
-            <small>· {g.agentId.slice(0, 8)}</small> · {grants[g.operation]} ·{" "}
+            · {grants[g.operation]} ·{" "}
             <bdi>
               {g.resources
                 .map((r) =>
@@ -919,11 +972,12 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
                 .join(", ")}
             </bdi>
             <p className="subtle">
-              {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
+              {g.reusable ? "Multiple uses" : "One use"} · Expires{" "}
+              {new Date(g.expiresAt).toLocaleString()} · Agent {g.agentId.slice(0, 8)}
             </p>
             {g.operation === "identity" && (
               <p className="subtle">
-                Revoking prevents future use. An open session keeps running until you stop its task.
+                Revoking prevents future use. Stop the active task to end its access.
               </p>
             )}
           </div>
@@ -987,7 +1041,12 @@ export function Agents({ state }: { state: AgentState }) {
           Pool couldn’t make that change. Check the task and try again.
         </p>
       )}
-      {data?.stale && <p role="status">Agent activity may be out of date. Trying again…</p>}
+      {data?.stale && (
+        <p role="status" className="agent-row agent-notice">
+          <TriangleAlert size={16} />
+          Agent activity may be out of date. Trying again…
+        </p>
+      )}
       {status === "starting" && <p role="status">Connecting to the agent service…</p>}
       {status === "external" && (
         <>
@@ -1011,12 +1070,17 @@ export function Agents({ state }: { state: AgentState }) {
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
-          <>
-            <p>No agents connected yet.</p>
-            <p className="subtle">
-              Run <code>pool setup</code> in your terminal to connect one.
+          <div className="agent-card bg-[var(--field)]">
+            <strong>No agents connected yet.</strong>
+            <p className="mt-2">
+              Run{" "}
+              <code className="rounded border border-[var(--edge)] px-1.5 py-0.5">pool setup</code>{" "}
+              in your terminal to connect one.
             </p>
-          </>
+            <p className="subtle mt-2">
+              You’ll be able to watch tasks, review requests and take control of a tab here.
+            </p>
+          </div>
         ) : (
           <>
             {!!data.approvals.length && <h2>Waiting on you</h2>}
@@ -1030,42 +1094,44 @@ export function Agents({ state }: { state: AgentState }) {
                 act={act}
               />
             ))}
-            <div className="agent-row mb-3 mt-6">
-              <h2 className="mr-auto">Tasks</h2>
-              <select
-                aria-label="Filter tasks"
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-              >
-                {[
-                  "All tasks",
-                  "Running",
-                  "Waiting on you",
-                  "Paused",
-                  "Recovering",
-                  "Finished",
-                  "Failed",
-                ].map((f) => (
-                  <option key={f}>{f}</option>
-                ))}
-              </select>
-            </div>
-            {!cards?.length && (
-              <p className="subtle">
-                {data.cards.length ? "No tasks match this filter." : "No tasks yet."}
-              </p>
-            )}
-            {cards?.map((card) => (
-              <Task
-                key={card.id}
-                card={card}
-                data={data}
-                act={act}
-                now={now}
-                selected={selected}
-                select={select}
-              />
-            ))}
+            <section className="task-list">
+              <div className="agent-row task-heading">
+                <h2 className="mr-auto">Tasks</h2>
+                <select
+                  aria-label="Filter tasks"
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                >
+                  {[
+                    "All tasks",
+                    "Running",
+                    "Waiting on you",
+                    "Paused",
+                    "Recovering",
+                    "Finished",
+                    "Failed",
+                  ].map((f) => (
+                    <option key={f}>{f}</option>
+                  ))}
+                </select>
+              </div>
+              {!cards?.length && (
+                <p className="subtle">
+                  {data.cards.length ? "No tasks match this filter." : "No tasks yet."}
+                </p>
+              )}
+              {cards?.map((card) => (
+                <Task
+                  key={card.id}
+                  card={card}
+                  data={data}
+                  act={act}
+                  now={now}
+                  selected={selected}
+                  select={select}
+                />
+              ))}
+            </section>
             <Grants data={data} act={act} />
             {!!data.changes.length && (
               <details className="agent-card mt-6">

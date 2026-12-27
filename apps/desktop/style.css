@@ -125,6 +125,9 @@ aside {
   overflow: auto;
   scrollbar-width: none;
 }
+.tab {
+  min-width: 0;
+}
 .tab,
 .new {
   display: flex;
@@ -468,26 +471,66 @@ strong {
   font-size: 12px;
 }
 .agents {
+  --agent-header: 68px;
+  --task-header: 52px;
+  max-width: 840px;
   overflow-wrap: anywhere;
   padding-top: 24px;
 }
 .agents :focus-visible {
-  scroll-margin-top: 80px;
+  scroll-margin-top: calc(var(--agent-header) + var(--task-header) + 8px);
 }
 .agents summary:focus-visible {
   outline: 2px solid var(--accent);
 }
-.agent-heading {
+.agent-heading,
+.task-heading,
+.preview-bar {
   position: sticky;
-  top: 0;
+  z-index: 1;
   background: var(--paper);
-  padding-block: 14px;
+}
+.agent-heading {
+  top: 0;
+  z-index: 3;
+  height: var(--agent-header);
   border-bottom: 1px solid var(--edge);
   margin-bottom: 20px;
 }
 .agents h1,
 .agent-row h2 {
-  margin: 0;
+  margin-block: 0;
+}
+.task-heading {
+  top: var(--agent-header);
+  z-index: 2;
+  height: var(--task-header);
+}
+.preview-bar {
+  top: var(--agent-header);
+  padding-block: 6px;
+}
+.task-list .preview-bar {
+  top: calc(var(--agent-header) + var(--task-header));
+}
+.preview-page {
+  aspect-ratio: 16 / 9;
+  max-height: 60dvh;
+  outline: 1px solid var(--edge);
+  outline-offset: -1px;
+}
+.task-list .preview-page {
+  aspect-ratio: 4 / 3;
+}
+.agent-notice {
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: light-dark(#fff7e8, #392f22);
+  padding: 10px 12px;
+  margin-block: 10px;
+}
+.agent-notice > :where(svg) {
+  color: light-dark(#835108, #f3cb7b);
 }
 .agent-row {
   display: flex;
@@ -515,8 +558,17 @@ strong {
   font-size: 12px;
   font-weight: 550;
 }
+.preview-bar .agent-status {
+  color: var(--accent);
+  font-size: 14px;
+}
+.agent-status[data-group] {
+  padding: 2px 7px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-radius: 6px;
+}
 .agent-status[data-group="Running"],
-.agent-card .link {
+.agent-card .link:not(.warning) {
   color: var(--accent);
 }
 .warning,
@@ -528,6 +580,7 @@ strong {
   color: light-dark(#835108, #f3cb7b);
 }
 .review {
+  border-left: 3px solid light-dark(#ac7422, #f3cb7b);
   background: var(--field);
 }
 .review-detail {
