@@ -1,7 +1,16 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { actionResult } from "../../apps/mcp/result";
+import { actionResult, failure } from "../../apps/mcp/result";
 import { sharp } from "../../apps/mcp/test-client";
+import { PoolError } from "../../packages/sdk";
+
+test("startup busy without a capacity detail keeps generic advice", () => {
+  const error = new PoolError("busy");
+  expect(failure(error.code, {}, error.capacity).structuredContent).toEqual({
+    code: "busy",
+    message: "Check service status and available capacity before retrying.",
+  });
+});
 
 test("text and snapshots retain usable data and flag truncation", async () => {
   const text = "x".repeat(16000);

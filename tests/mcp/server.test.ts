@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { cli } from "../../apps/cli/setup";
 import { Client, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
+import { Slots } from "../../packages/core";
 import {
   type Action,
   type Observation,
@@ -59,7 +60,7 @@ describe("MCP over stdio", () => {
     dir = mkdtempSync("/tmp/pool-mcp-");
     socketPath = `${dir}/pool.sock`;
     site = await startFixtureServer();
-    service = await startService({ socketPath, controlToken, graceMs: 500 });
+    service = await startService({ socketPath, controlToken, graceMs: 500, approvalMs: 1500 });
     human = await connect({ socketPath, name: "human", controlToken });
     c = await modern(socketPath);
   });
@@ -217,7 +218,59 @@ describe("MCP over stdio", () => {
     }
   });
 
+  test("only session admission gives the session limit and unchanged retry advice", async () => {
+    const { limits } = await human.status();
+    const { id: sessionId } = await ok(c, "session_create");
+    const slots = spyOn(Slots.prototype, "tryAcquire").mockReturnValueOnce(undefined);
+    try {
+      expect((await call(c, "tab_create", { sessionId })).structuredContent).toEqual({
+        code: "busy",
+        message: "Check service status and available capacity before retrying.",
+      });
+    } finally {
+      slots.mockRestore();
+    }
+    await ok(c, "tab_create", { sessionId });
+    for (let i = 1; i < limits.tasks; i++) await human.session_create();
+    const busy = await call(c, "session_create", { localOrigins: [site.url] });
+    expect(busy.structuredContent).toEqual({
+      code: "busy",
+      capacity: { resource: "sessions", limit: limits.tasks },
+      message: expect.stringMatching(/All 5 agent sessions.*same arguments.*Do not change/),
+    });
+    expect(busy.isError).toBe(true);
+    const legacy = rpcError.pick({ code: true, approvalId: true });
+    expect(legacy.parse(busy.structuredContent)).toEqual({ code: "busy" });
+  });
+
+  test.each(["reject", "expire"])(
+    "%s gives denial advice only after the decision",
+    async (mode) => {
+      const p = await page(c, "/shop");
+      const ref = await p.snapshot();
+      await p.run({ kind: "click", ref: ref("add-book") });
+      const click = await p.raw({ kind: "click", ref: ref("checkout") });
+      const { approvalId } = rpcError.parse(click.structuredContent);
+      if (!approvalId) throw new Error("Missing approval id");
+      const status = () => call(c, "approval_status", { approvalId });
+      const pending = (await status()).structuredContent as { result: Output<"approval_status"> };
+      expect(pending).toMatchObject({ result: { status: "pending" } });
+      expect(pending).not.toHaveProperty("notice");
+      if (mode === "reject") await human.approval_decide({ approvalId, decision: "reject" });
+      else await Bun.sleep(new Date(pending.result.expiresAt));
+      expect((await status()).structuredContent).toMatchObject({
+        result: { status: "denied" },
+        notice: expect.stringMatching(/person.*declined.*timed out.*automatic.*guess/),
+      });
+    },
+  );
+
   test("shop task, single-use approval, screenshot and stale refs", async () => {
+    const { tools } = await c.listTools();
+    const description = tools.find((tool) => tool.name === "action_run")?.description;
+    const guidance =
+      /approval_required.*no snapshots.*approval_status.*same ref exactly once.*stale_snapshot/;
+    expect(description).toMatch(guidance);
     const p = await page(c, "/shop");
     let ref = await p.snapshot();
     async function click(id: string, immediate = false) {
@@ -238,7 +291,7 @@ describe("MCP over stdio", () => {
       const pending = await response;
       expect(pending).toMatchObject({
         isError: true,
-        structuredContent: { code: "approval_required" },
+        structuredContent: { code: "approval_required", message: expect.stringMatching(guidance) },
       });
       const { approvalId } = rpcError.parse(pending.structuredContent);
       if (!approvalId) throw new Error("Missing approval id on action fault");
@@ -249,7 +302,9 @@ describe("MCP over stdio", () => {
         expect((await ok(c, "approval_status", approval)).status).toBe("pending");
         await human.approval_decide({ ...approval, decision: "approve_once" });
       }
-      expect((await ok(c, "approval_status", approval)).status).toBe("approved");
+      const approved = (await call(c, "approval_status", approval)).structuredContent;
+      expect(approved).toMatchObject({ result: { status: "approved" } });
+      expect(approved).not.toHaveProperty("notice");
       await p.run(action);
       expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
     }
@@ -277,7 +332,9 @@ describe("MCP over stdio", () => {
       { id: "order-1", items: ["book"] },
     ]);
     await p.run({ kind: "reload" });
-    expect(await p.raw({ kind: "click", ref: ref("add-book") })).toMatchObject({
+    const stale = await p.raw({ kind: "click", ref: ref("add-book") });
+    expect(stale.structuredContent).not.toMatchObject({ message: expect.stringMatching(guidance) });
+    expect(stale).toMatchObject({
       isError: true,
       structuredContent: {
         code: "stale_snapshot",
