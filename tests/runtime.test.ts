@@ -1082,3 +1082,17 @@ test("a scoped canvas capture matches the target pixels at the requested height"
     [227, 238, 235, 255],
   ]);
 });
+
+test("headless and hosted fixtures expose the same named actions", async () => {
+  const { checkActions, search } = await import("../apps/desktop/hosted/cases");
+  for (const name of ["form", "shop", "article"] as const) {
+    const c = await visit(`/${name}`);
+    const page = contextOf(c.s).pages()[0];
+    if (!page) throw Error("Missing fixture");
+    if (name === "article") await page.evaluate(search);
+    checkActions(
+      (await c.run({ kind: "snapshot" })) as import("../packages/protocol").Observation,
+      name,
+    );
+  }
+});

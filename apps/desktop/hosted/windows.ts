@@ -10,6 +10,9 @@ import { downloads } from "./files.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { observations } from "./observe.ts";
+
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
 }
@@ -70,6 +73,7 @@ export function createHostedSession(directory: string, options: NetworkOptions =
         return closed;
       }
       pages.add(destroy);
+      const elements = observations(wc);
       try {
         await attachDebugger(wc, (error) => {
           if (closing || wc.isDestroyed()) return;
@@ -82,6 +86,7 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
+        ...elements,
         destroy,
         get failure() {
           return failure;
