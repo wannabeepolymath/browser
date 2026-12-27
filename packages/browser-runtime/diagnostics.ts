@@ -1,4 +1,5 @@
-import type { Page, Request } from "playwright-core";
+import { type DownloadEvidence, maxDownloadName, maxDownloads } from "@pool/protocol";
+import type { BrowserContext, Page, Request } from "playwright-core";
 
 type NetworkEntry = {
   url: string;
@@ -8,6 +9,7 @@ type NetworkEntry = {
   failure: string | null;
 };
 export type Diagnostics = {
+  downloads?: DownloadEvidence[];
   console: { type: string; text: string }[];
   errors: string[];
   network: NetworkEntry[];
@@ -26,8 +28,48 @@ const message = (s: string) =>
     .replace(/https?:\/\/[^\s]+/gi, (url) => (URL.canParse(url) ? sanitized(url) : "[url]"))
     .slice(0, 1024);
 
+type Transfer = { tab: symbol; record: DownloadEvidence };
+const downloads = new WeakMap<BrowserContext, Map<string, Transfer>>();
+
 export function diagnostics(page: Page, visible: () => boolean) {
   let log: Diagnostics | undefined = { console: [], errors: [], network: [] };
+  const context = page.context();
+  const recent = downloads.get(context) ?? new Map<string, Transfer>();
+  downloads.set(context, recent);
+  const tab = Symbol();
+  // Page events are scoped to the initiating tab. Browser events span all sessions.
+  async function observeDownloads() {
+    const cdp = await context.newCDPSession(page);
+    cdp.on("Page.downloadWillBegin", ({ guid, suggestedFilename }) => {
+      if (!log || !visible()) return;
+      const name =
+        message(suggestedFilename)
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/[\p{Cc}\p{Cf}]/gu, "")
+          .slice(0, maxDownloadName) || "download";
+      const oldest = recent.keys().next();
+      if (recent.size >= maxDownloads && !oldest.done) recent.delete(oldest.value);
+      recent.set(guid, { tab, record: { name, bytes: 0, state: "in_progress" } });
+    });
+    cdp.on("Page.downloadProgress", ({ guid, state, receivedBytes }) => {
+      const item = recent.get(guid);
+      if (!item || item.tab !== tab) return;
+      if (!visible()) {
+        recent.delete(guid);
+        return;
+      }
+      item.record.bytes = receivedBytes;
+      item.record.state =
+        state === "completed" ? state : state === "canceled" ? "cancelled" : "in_progress";
+    });
+    await cdp.send("Page.enable");
+  }
+  void observeDownloads().catch(() => {}); // A tab can close during attachment.
+  const clear = () => {
+    for (const [id, item] of recent) if (item.tab === tab) recent.delete(id);
+  };
+  page.once("close", clear);
   let pending = new WeakMap<Request, NetworkEntry>();
   page.on("console", (m) => {
     if (log && visible()) append(log.console, { type: m.type(), text: message(m.text()) });
@@ -60,8 +102,15 @@ export function diagnostics(page: Page, visible: () => boolean) {
   page.on("requestfinished", finish);
   page.on("requestfailed", finish);
   return {
-    read: () => structuredClone(log),
+    read() {
+      if (!log) return;
+      const records = [...recent.values()]
+        .filter((item) => item.tab === tab)
+        .map((item) => item.record);
+      return structuredClone(records.length ? { ...log, downloads: records } : log);
+    },
     stop() {
+      clear();
       log = undefined;
       pending = new WeakMap();
     },

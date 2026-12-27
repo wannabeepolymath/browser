@@ -202,7 +202,16 @@ export const previewFrame = subscription.extend({
   viewportHeight: dimension,
 });
 export type PreviewFrame = z.infer<typeof previewFrame>;
+export const maxDownloads = 16;
+export const maxDownloadName = 160;
+const download = z.object({
+  state: z.enum(["in_progress", "completed", "cancelled"]),
+  name: z.string().max(maxDownloadName),
+  bytes: z.int().nonnegative(),
+});
+export type DownloadEvidence = z.infer<typeof download>;
 const diagnostics = z.object({
+  downloads: download.array().max(maxDownloads).optional(),
   console: z.array(z.object({ type: z.string(), text: z.string() })),
   errors: z.array(z.string()),
   network: z.array(
