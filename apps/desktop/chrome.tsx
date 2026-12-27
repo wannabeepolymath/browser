@@ -1,0 +1,555 @@
+import {
+  ArrowLeft,
+  ArrowRight,
+  Bookmark,
+  BookmarkCheck,
+  ChevronDown,
+  ChevronUp,
+  Clock3,
+  Command as Cmd,
+  Download,
+  Ellipsis,
+  Globe2,
+  LoaderCircle,
+  LockKeyhole,
+  PanelLeft,
+  Pin,
+  Plus,
+  RotateCw,
+  Search,
+  Settings2,
+  Shield,
+  TriangleAlert,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { type Command, commands, type Signal, type State } from "./contract.ts";
+import { Library, useHistory } from "./library.tsx";
+import { colours, home, internal, type Space, web } from "./model.ts";
+import { Icon, run, send } from "./ui.tsx";
+
+function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
+  function drop(e: DragEvent, id: string) {
+    e.preventDefault();
+    send("move", e.dataTransfer.getData("application/pool-tab"), id);
+  }
+  useEffect(() => {
+    document
+      .querySelector(`[data-tab="${space.active}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [space.active]);
+  return (
+    <nav aria-label="Tabs" className="tabs">
+      {space.tabs.map((t) => (
+        <fieldset
+          className="tab group"
+          aria-label={t.title}
+          data-tab={t.id}
+          key={t.id}
+          data-active={t.id === space.active}
+          draggable
+          onDragStart={(e) => e.dataTransfer.setData("application/pool-tab", t.id)}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => drop(e, t.id)}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            send("tabsMenu", t.id);
+          }}
+        >
+          <button
+            type="button"
+            title={t.title}
+            aria-label={t.title}
+            aria-current={t.id === space.active ? "page" : undefined}
+            className="flex items-center gap-2 flex-1 min-w-0"
+            onClick={() => send("select", t.id)}
+            onKeyDown={(e) => {
+              if (e.key === "Delete") send("close", t.id);
+              if (e.altKey && ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
+                e.preventDefault();
+                const other =
+                  space.tabs[
+                    space.tabs.indexOf(t) + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1)
+                  ];
+                if (other) send("move", t.id, other.id);
+              }
+            }}
+          >
+            {t.crashed || t.error ? (
+              <TriangleAlert size={15} />
+            ) : t.loading ? (
+              <LoaderCircle className="animate-spin" size={15} />
+            ) : t.icon ? (
+              <img alt="" src={t.icon} width="16" height="16" />
+            ) : internal(t.url) ? (
+              <span className="dot" />
+            ) : (
+              <Globe2 size={15} />
+            )}
+            {!collapsed && <span className="truncate">{t.title}</span>}
+            {t.pinned && <Pin size={12} aria-label="Pinned" />}
+            {(t.audio || t.muted) &&
+              (t.muted ? (
+                <VolumeX size={13} aria-label="Muted" />
+              ) : (
+                <Volume2 size={13} aria-label="Playing audio" />
+              ))}
+          </button>
+          {!collapsed && !t.pinned && (
+            <button
+              type="button"
+              className="close"
+              title="Close tab"
+              aria-label={`Close ${t.title}`}
+              onClick={() => send("close", t.id)}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </fieldset>
+      ))}
+    </nav>
+  );
+}
+function Workspaces({ s, space, compact = false }: { s: State; space: Space; compact?: boolean }) {
+  return (
+    <label className="workspaces flex items-center gap-2" title={space.name}>
+      <span className="dot" />
+      {!compact && (
+        <>
+          <span className="truncate">{space.name}</span>
+          <ChevronDown className="ml-auto" size={13} />
+        </>
+      )}
+      <select
+        aria-label="Workspace"
+        value={space.id}
+        onChange={(e) => {
+          if (e.target.value === "new") run("workspace");
+          else send("space", e.target.value);
+        }}
+      >
+        {s.spaces.map((w) => (
+          <option key={w.id} value={w.id}>
+            {w.name}
+          </option>
+        ))}
+        <option value="new">New workspace…</option>
+      </select>
+    </label>
+  );
+}
+function Create({ close }: { close: () => void }) {
+  const [name, setName] = useState("");
+  const [colour, setColour] = useState<Space["colour"]>("Blue");
+  return (
+    <form
+      className="tray"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (name.trim()) {
+          send("create", name, colour);
+          close();
+        }
+      }}
+    >
+      <input
+        className="field flex-1"
+        ref={(el) => {
+          if (el) el.focus();
+        }}
+        maxLength={40}
+        required
+        aria-label="Workspace name"
+        placeholder="Workspace name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+      />
+      <span className="dot" data-colour={colour} />
+      <select
+        value={colour}
+        aria-label="Workspace colour"
+        onChange={(e) => setColour(e.target.value as Space["colour"])}
+      >
+        {colours.map((c) => (
+          <option key={c}>{c}</option>
+        ))}
+      </select>
+      <button className="primary" type="submit">
+        Create
+      </button>
+      <Icon label="Cancel" icon={X} click={close} />
+    </form>
+  );
+}
+type Suggestion = { key?: string; label: string; detail: string; go: () => void };
+const titles: Partial<Record<Command, string>> = {
+  new: "New tab",
+  private: "New private window",
+  window: "New window",
+  workspace: "New workspace",
+  reopen: "Reopen closed tab",
+  bar: "Toggle bookmarks bar",
+  sidebar: "Toggle sidebar",
+  tools: "Developer tools",
+  source: "View page source",
+  bookmark: "Bookmark this page",
+  pin: "Pin or unpin tab",
+  mute: "Mute or unmute tab",
+  close: "Close tab",
+  duplicate: "Duplicate tab",
+};
+function Browser() {
+  const [s, set] = useState<State>();
+  const [mode, modeSet] = useState<Signal>();
+  const [value, write] = useState("");
+  const [needle, find] = useState("");
+  const [index, highlight] = useState(-1);
+  const address = useRef<HTMLInputElement>(null);
+  const field = useRef<HTMLInputElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const space = s?.spaces.find((w) => w.id === s.current);
+  const tab = space?.tabs.find((t) => t.id === space.active);
+  const q = value.trim().toLowerCase();
+  const editing = mode === "address" || mode === "palette";
+  const history = useHistory(q, editing && !!q);
+  useEffect(
+    () =>
+      window.pool.subscribe((next, signal) => {
+        set(next);
+        if (signal) {
+          const w = next.spaces.find((w) => w.id === next.current);
+          const url = w?.tabs.find((t) => t.id === w.active)?.url;
+          modeSet(signal);
+          write(signal === "address" && url !== home ? (url ?? "") : "");
+          highlight(signal === "palette" ? 0 : -1);
+          requestAnimationFrame(() => {
+            const input =
+              signal === "find" ? field.current : signal === "workspace" ? null : address.current;
+            input?.focus();
+            input?.select();
+          });
+        }
+      }),
+    [],
+  );
+  const ready = Boolean(s);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const node = content.current;
+    if (!node) return;
+    const measure = () => {
+      const { x, y } = node.getBoundingClientRect();
+      send("bounds", Math.round(x), Math.round(y));
+    };
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [ready]);
+  function dismiss() {
+    if (mode === "find") send("find", "", "stop");
+    modeSet(undefined);
+    write("");
+    highlight(-1);
+    address.current?.blur();
+  }
+  useEffect(() => {
+    function onEscape(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        if (!mode) run("stop");
+        dismiss();
+        send("focusPage");
+      }
+    }
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  });
+  if (!s || !space || !tab) return null;
+  const horizontal = s.prefs.layout === "horizontal";
+  const compact = !horizontal && s.collapsed;
+  const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
+  const local = internal(tab.url);
+  const saved = s.bookmarks.some((b) => b.url === tab.url);
+  const prompt = s.prompt;
+  const suggestions: Suggestion[] = [];
+  if (editing && (q || mode === "palette")) {
+    const matches = (text: string) => text.toLowerCase().includes(q);
+    const seen = new Set<string>();
+    for (const w of s.spaces)
+      for (const t of w.tabs)
+        if (t.id !== tab.id && matches(`${t.title} ${t.url}`)) {
+          suggestions.push({
+            key: t.id,
+            label: t.title,
+            detail: `Tab · ${w.name}`,
+            go: () => send("select", t.id),
+          });
+          seen.add(t.url);
+        }
+    for (const b of s.bookmarks)
+      if (!seen.has(b.url) && matches(`${b.title} ${b.url}`)) {
+        seen.add(b.url);
+        suggestions.push({
+          key: b.url,
+          label: b.title,
+          detail: "Bookmark",
+          go: () => send("navigate", b.url),
+        });
+      }
+    if (q)
+      for (const row of history)
+        if (!seen.has(row.url)) {
+          seen.add(row.url);
+          suggestions.push({
+            label: row.title,
+            detail: row.url,
+            go: () => send("navigate", row.url),
+          });
+        }
+    if (mode === "palette") {
+      const options = commands
+        .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
+        .map((c) => ({
+          label: titles[c] ?? c.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
+          detail: "Command",
+          go: () => run(c),
+        }))
+        .filter((item) => matches(item.label));
+      suggestions.unshift(...options);
+    }
+  }
+  const limit = mode === "palette" ? suggestions.length : Math.min(7, suggestions.length);
+  function choose(i: number) {
+    const item = suggestions[i];
+    if (item) item.go();
+    else if (value.trim()) send("navigate", value);
+    dismiss();
+  }
+  const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
+  const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
+  const strip = <Strip space={space} collapsed={compact} />;
+  return (
+    <div
+      className="shell"
+      data-colour={space.colour}
+      data-theme={s.prefs.theme}
+      data-layout={s.prefs.layout}
+      data-compact={compact}
+    >
+      {!horizontal && (
+        <aside>
+          <div className="traffic drag" />
+          <Workspaces s={s} space={space} compact={compact} />
+          {strip}
+          <button
+            className="new flex items-center gap-2"
+            type="button"
+            title="New tab"
+            aria-label="New tab"
+            onClick={() => run("new")}
+          >
+            <Plus size={16} />
+            {!compact && (
+              <>
+                New tab<kbd className="ml-auto">⌘T</kbd>
+              </>
+            )}
+          </button>
+          <footer>
+            {!compact && (
+              <>
+                <Icon label="History" icon={Clock3} click={() => run("history")} />
+                <Icon label="Bookmarks" icon={Bookmark} click={() => run("bookmarks")} />
+                <Icon label="Downloads" icon={Download} click={() => run("downloads")} />
+              </>
+            )}
+            <Icon label="Settings" icon={Settings2} click={() => run("settings")} />
+          </footer>
+        </aside>
+      )}
+      <div className="body">
+        {horizontal && (
+          <div className="horizontal drag">
+            <Workspaces s={s} space={space} />
+            {strip}
+            {plus}
+          </div>
+        )}
+        <header className="drag">
+          {!horizontal && (
+            <Icon label="Toggle sidebar" icon={PanelLeft} click={() => run("sidebar")} />
+          )}
+          <Icon label="Back" icon={ArrowLeft} disabled={!s.back} click={() => run("back")} />
+          <Icon
+            label="Forward"
+            icon={ArrowRight}
+            disabled={!s.forward}
+            click={() => run("forward")}
+          />
+          <Icon
+            label={tab.loading ? "Stop" : "Reload"}
+            icon={tab.loading ? X : RotateCw}
+            click={() => run(tab.loading ? "stop" : "reload")}
+          />
+          {s.private && <span className="private">Private</span>}
+          <div className="address">
+            <span role="img" className="security" title={label} aria-label={label}>
+              {mode === "palette" ? (
+                <Cmd size={14} />
+              ) : local ? (
+                <Shield size={14} />
+              ) : secure ? (
+                <LockKeyhole size={13} />
+              ) : (
+                <>
+                  <TriangleAlert size={14} />
+                  Not secure
+                </>
+              )}
+            </span>
+            <input
+              ref={address}
+              type="text"
+              aria-label="Address or search"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={8192}
+              placeholder={
+                mode === "palette"
+                  ? "Search tabs, bookmarks, history and commands"
+                  : "Search or enter address"
+              }
+              value={editing ? value : tab.url === home ? "" : tab.url}
+              onFocus={(e) => {
+                if (!editing) {
+                  modeSet("address");
+                  write(e.target.value);
+                  e.target.select();
+                }
+              }}
+              onBlur={() => {
+                if (editing) dismiss();
+              }}
+              onChange={(e) => {
+                write(e.target.value);
+                highlight(mode === "palette" ? 0 : -1);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") choose(index);
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const i = Math.max(
+                    -1,
+                    Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)),
+                  );
+                  highlight(i);
+                  document.getElementById(`suggestion-${i}`)?.scrollIntoView({ block: "nearest" });
+                }
+              }}
+            />
+            {s.zoom !== 1 && (
+              <button type="button" onClick={() => run("zoomReset")}>
+                {Math.round(s.zoom * 100)}%
+              </button>
+            )}
+            {web(tab.url) && (
+              <Icon
+                label={saved ? "Remove bookmark" : "Bookmark page"}
+                active={saved}
+                icon={saved ? BookmarkCheck : Bookmark}
+                click={() => run("bookmark")}
+              />
+            )}
+          </div>
+          <Icon label="Command palette" icon={Search} click={() => run("palette")} />
+          <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
+        </header>
+        {limit > 0 && (
+          <div className="results">
+            {suggestions.slice(0, limit).map((item, i) => (
+              <button
+                type="button"
+                id={`suggestion-${i}`}
+                key={item.key ?? `${item.label}-${item.detail}`}
+                data-active={i === index}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => choose(i)}
+              >
+                <span className="truncate">{item.label}</span>
+                <small className="truncate">{item.detail}</small>
+              </button>
+            ))}
+          </div>
+        )}
+        {s.prefs.bar && s.bookmarks.length > 0 && (
+          <nav aria-label="Bookmarks bar" className="bar">
+            {s.bookmarks.map((b) => (
+              <button
+                type="button"
+                key={b.url}
+                className="truncate"
+                title={b.url}
+                onClick={() => send("navigate", b.url)}
+              >
+                {b.folder ? `${b.folder} / ` : ""}
+                {b.title}
+              </button>
+            ))}
+          </nav>
+        )}
+        {mode === "workspace" && <Create close={dismiss} />}
+        {mode === "find" && (
+          <div className="tray justify-end">
+            <input
+              className="field"
+              ref={field}
+              aria-label="Find in page"
+              placeholder="Find in page"
+              value={needle}
+              maxLength={1024}
+              onChange={(e) => {
+                find(e.target.value);
+                send("find", e.target.value, "start");
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") send("find", needle, e.shiftKey ? "previous" : "next");
+              }}
+            />
+            <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
+            <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
+            <Icon label="Close find" icon={X} click={dismiss} />
+          </div>
+        )}
+        {prompt && (
+          <div className="tray" role="alert">
+            <span className="flex-1 break-all">
+              {prompt.external
+                ? `Open ${prompt.external} in another app?`
+                : `Allow ${prompt.origin} to use ${prompt.rights.join(" and ")}? This choice will be saved.`}
+            </span>
+            <button type="button" onClick={() => send("answer", prompt.id, "block")}>
+              {prompt.external ? "Cancel" : "Block"}
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => send("answer", prompt.id, "allow")}
+            >
+              {prompt.external ? "Open" : "Allow"}
+            </button>
+            <Icon label="Dismiss" icon={X} click={() => send("answer", prompt.id, "dismiss")} />
+          </div>
+        )}
+        <main ref={content}>
+          <Library key={tab.id + tab.url} state={s} tab={tab} />
+        </main>
+      </div>
+    </div>
+  );
+}
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<Browser />);

@@ -1,0 +1,28 @@
+{
+  "name": "@pool/desktop",
+  "private": true,
+  "productName": "Pool",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "smoke": "bun run bundle && node smoke.mjs",
+    "start": "bun run bundle && env -u ELECTRON_RUN_AS_NODE electron .",
+    "bundle": "bun bundle.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check ."
+  },
+  "dependencies": {
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@tailwindcss/cli": "4.3.5",
+    "tailwindcss": "4.3.5",
+    "playwright-core": "1.65.2"
+  }
+}
