@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type AgentSession, type HumanInput, Runtime } from "@pool/browser-runtime";
+import { type AgentSession, type ClickInfo, type HumanInput, Runtime } from "@pool/browser-runtime";
 import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
@@ -45,11 +45,19 @@ export function codeOf(error: unknown): ErrorCode {
 export type Principal = { agent: Agent; human: boolean };
 const limits = { tasks: 5, pages: 20, screenshots: 2 };
 const uuid = () => crypto.randomUUID();
+function grantableOrigin(frameUrl: string, info: ClickInfo) {
+  return !info.ambiguous &&
+    new URL(frameUrl).origin === info.site &&
+    new URL(info.destination).origin === info.site
+    ? info.site
+    : null;
+}
 type Live = {
   browser: AgentSession;
   generations: Map<string, number>;
   task: Task;
   review?: StoredApproval;
+  grantableOrigin: string | null;
   pausedBy?: "agent" | "human";
   graceExpired?: boolean;
   inFlight: number;
@@ -335,7 +343,9 @@ export async function createHost(
           status: "pending",
           expiresAt: Date.now() + approvalMs,
         };
-        store.approvals.create(a);
+        // Keep the runtime's exact review unchanged for approval and rejection.
+        const displayReview = { ...review, grantableOrigin: s.grantableOrigin };
+        store.approvals.create({ ...a, review: displayReview });
         s.review = a;
         event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
       }
@@ -378,6 +388,7 @@ export async function createHost(
       opening.add(identityId);
     }
     try {
+      let s: Live;
       const browser = await runtime.session(
         agent,
         {
@@ -390,14 +401,11 @@ export async function createHost(
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple }),
           classifyClick: (url, _id, info) => {
             const op = classifyClick(info);
-            if (
-              op !== "browse" &&
-              !info.ambiguous &&
-              new URL(info.destination).origin === info.site &&
-              new URL(url).origin === info.site &&
-              permissions.use(agent.id, op, info.site)
-            )
-              return "granted";
+            if (op === "browse") return op;
+            const origin = grantableOrigin(url, info);
+            if (origin && permissions.use(agent.id, op, origin)) return "granted";
+            // The runtime enters waiting_approval synchronously before another click can classify.
+            s.grantableOrigin = origin;
             return op;
           },
         },
@@ -414,9 +422,10 @@ export async function createHost(
         event(task);
         change(task, "queued");
         change(task, "running");
-        const s: Live = {
+        s = {
           task,
           browser,
+          grantableOrigin: null,
           generations: new Map(),
           activity: new Set(),
           inFlight: 0,
