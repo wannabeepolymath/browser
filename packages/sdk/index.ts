@@ -11,6 +11,8 @@ import {
   type Operation,
   type Output,
   operations,
+  type PreviewFrame,
+  previewFrame,
   type ServiceEvent,
   welcome,
 } from "@pool/protocol";
@@ -27,7 +29,9 @@ export class PoolError extends Error {
   }
 }
 
+type PreviewHandler = (frame: PreviewFrame) => void | Promise<void>;
 type Options = {
+  onCancelTooLate?: (operation: Operation) => void;
   socketPath?: string | undefined;
   name: string;
   version?: string | undefined;
@@ -48,22 +52,24 @@ export type Client = { [K in Unary]: Call<K> } & {
     params?: Input<"events_subscribe">,
     signal?: AbortSignal,
   ): AsyncIterableIterator<ServiceEvent>;
+  onPreview(handler: PreviewHandler): () => void;
   close(): Promise<void>;
   reconnect(): Promise<Client>;
 };
 
 export async function connect(options: Options): Promise<Client> {
-  const { socketPath = defaultSocketPath(), ...identity } = options;
+  const { socketPath = defaultSocketPath(), onCancelTooLate, ...identity } = options;
+  const previews = new Set<PreviewHandler>();
   const socket = createConnection(socketPath);
   let sequence = 0;
   const pending = new Map<
     number,
-    { resolve: (value: unknown) => void; reject: (err: PoolError) => void }
+    { onDisconnect: ErrorCode; resolve: (value: unknown) => void; reject: (err: PoolError) => void }
   >();
   const streams = new Map<number, (event?: ServiceEvent) => void>();
   const closed = new Promise<void>((resolve) =>
     socket.once("close", () => {
-      for (const item of pending.values()) item.reject(new PoolError("cancelled"));
+      for (const item of pending.values()) item.reject(new PoolError(item.onDisconnect));
       for (const receive of streams.values()) receive();
       resolve();
     }),
@@ -77,6 +83,18 @@ export async function connect(options: Options): Promise<Client> {
         try {
           const msg = JSON.parse(line);
           if (msg.jsonrpc !== "2.0") throw new Error();
+          if (msg.method === "preview") {
+            const frame = previewFrame.parse(msg.params);
+            void Promise.allSettled([...previews].map(async (handler) => handler(frame))).then(
+              () => {
+                if (!socket.destroyed)
+                  socket.write(
+                    `${JSON.stringify({ jsonrpc: "2.0", method: "$/previewAck", params: { subscriptionId: frame.subscriptionId } })}\n`,
+                  );
+              },
+            );
+            return;
+          }
           if (msg.method === "event") {
             streams.get(msg.params.id)?.(
               operations.events_subscribe.output.parse(msg.params.event),
@@ -86,7 +104,10 @@ export async function connect(options: Options): Promise<Client> {
           const item = pending.get(msg.id);
           if (!item) return;
           if (msg.error) item.reject(new PoolError(errorCode.parse(msg.error.data.code)));
-          else item.resolve(msg.result);
+          else {
+            item.resolve(msg.result);
+            if (msg.cancelTooLate) onCancelTooLate?.(msg.cancelTooLate);
+          }
         } catch {
           socket.destroy();
         }
@@ -110,7 +131,17 @@ export async function connect(options: Options): Promise<Client> {
     const timer = setTimeout(() => socket.destroy(), method === "hello" ? 5000 : 45000);
     try {
       return await new Promise<unknown>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        const uncertain =
+          method === "action_run" && (params as Input<"action_run">)?.action?.kind === "click";
+        pending.set(id, {
+          resolve,
+          reject,
+          onDisconnect: uncertain
+            ? "outcome_unknown"
+            : method === "action_run" || method === "tab_create"
+              ? "action_failed"
+              : "cancelled",
+        });
         signal?.addEventListener("abort", abort, { once: true });
         socket.write(`${line}\n`);
       });
@@ -174,6 +205,10 @@ export async function connect(options: Options): Promise<Client> {
       ...info,
       ...methods,
       events_subscribe: subscribe,
+      onPreview(handler: PreviewHandler) {
+        previews.add(handler);
+        return () => previews.delete(handler);
+      },
       close,
       async reconnect() {
         await close();

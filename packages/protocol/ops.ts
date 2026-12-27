@@ -2,6 +2,7 @@ import { actionRequest, type Observation, type TaskState } from "@pool/protocol"
 import { z } from "zod";
 
 export const errorCode = z.enum([
+  "action_failed",
   "session_not_found",
   "tab_not_found",
   "not_owner",
@@ -61,6 +62,10 @@ const review = z.object({
   request,
   destination: z.string(),
   details: z.string(),
+  actionLabel: z
+    .string()
+    .max(160)
+    .describe("Page-controlled accessible name. Render as plain text."),
   operation: z.enum(["send", "submit", "purchase", "delete"]),
 });
 const approval = z.object({
@@ -78,7 +83,7 @@ const identityFields = z.strictObject({
 const identity = identityFields.extend({ id, lastUsed: timestamp.nullable() }).strip();
 const grantFields = z.strictObject({
   agentId: id,
-  operation: z.enum(["identity", "upload"]),
+  operation: z.enum(["identity", "upload", "purchase", "submit", "delete", "send"]),
   resources: z.array(id).min(1),
   expiresAt: timestamp,
   reusable: z.boolean(),
@@ -96,8 +101,26 @@ const event = z.object({
   outcome: z.union([z.literal("completed"), errorCode]).optional(),
   message: z.string().optional(),
   approvalId: id.optional(),
+  requestId: id.optional(),
+  multiple: z.boolean().optional(),
+  human: z.boolean().optional(),
 });
-export type ServiceEvent = z.infer<typeof event>;
+export type TaskEvent = z.infer<typeof event>;
+const change = z.object({ at: timestamp, agentId: id, taskId: z.never().optional() });
+const notification = z.discriminatedUnion("type", [
+  event,
+  change.extend({
+    type: z.literal("connection"),
+    connectionId: id,
+    operation: z.enum(["connected", "disconnected", "reconnected"]),
+  }),
+  change.extend({
+    type: z.literal("grant"),
+    grantId: id,
+    operation: z.enum(["created", "revoked", "expired", "consumed"]),
+  }),
+]);
+export type ServiceEvent = z.infer<typeof notification>;
 export const hello = z.strictObject({
   name: id,
   version: id.optional(),
@@ -128,14 +151,64 @@ function op<I extends z.ZodType, O extends z.ZodType>(
   };
 }
 
+const dimension = z.int().positive().max(4096);
+const contextOptions = {
+  localOrigins: z
+    .array(z.url({ protocol: /^https?$/ }))
+    .max(128)
+    .optional(),
+  viewport: z.strictObject({ width: dimension, height: dimension }).optional(),
+};
+const point = { x: z.number(), y: z.number() };
+const humanInput = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.enum(["down", "up", "move"]),
+    ...point,
+    button: z.enum(["left", "right", "middle"]).optional(),
+    clickCount: z.int().min(1).max(3).optional(),
+  }),
+  z.strictObject({ kind: z.literal("wheel"), ...point, deltaX: z.number(), deltaY: z.number() }),
+  z.strictObject({ kind: z.enum(["keyUp", "keyDown"]), key: id }),
+  z.strictObject({ kind: z.enum(["text", "paste"]), text: z.string() }),
+  z.strictObject({ kind: z.literal("options"), ...point }),
+  z.strictObject({ kind: z.literal("select"), ...point, index: z.int().nonnegative() }),
+]);
+const selectOption = z.object({
+  label: z.string(),
+  value: z.string(),
+  selected: z.boolean(),
+  disabled: z.boolean(),
+});
+const subscription = z.strictObject({ subscriptionId: id });
+export const previewFrame = subscription.extend({
+  tabId: id,
+  base64: z.string(),
+  timestamp: z.number(),
+  viewportWidth: dimension,
+  viewportHeight: dimension,
+});
+export type PreviewFrame = z.infer<typeof previewFrame>;
+const diagnostics = z.object({
+  console: z.array(z.object({ type: z.string(), text: z.string() })),
+  errors: z.array(z.string()),
+  network: z.array(
+    z.object({
+      url: z.string(),
+      method: z.string(),
+      status: z.number().nullable(),
+      durationMs: z.number(),
+      failure: z.string().nullable(),
+    }),
+  ),
+});
+
 export const operations = {
   session_create: op(
     "agent",
     z.strictObject({
       identityId: id.optional(),
-      viewport: z
-        .strictObject({ width: z.int().positive().max(4096), height: z.int().positive().max(4096) })
-        .optional(),
+      identity: id.optional(),
+      ...contextOptions,
       dialogs: z.enum(["accept", "dismiss"]).optional(),
     }),
     session,
@@ -148,6 +221,7 @@ export const operations = {
   tab_create: op("agent", bySession, tab),
   tab_list: op("agent", bySession, tab.array(), "readOnly"),
   tab_close: op("agent", byTab, ok, "consequential"),
+  diagnostics: op("agent", byTab, diagnostics, "readOnly"),
   action_run: op(
     "agent",
     request,
@@ -155,6 +229,7 @@ export const operations = {
       ok,
       z.string(),
       z.object({ base64: z.string() }),
+      z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
       z.custom<Observation>((v) => v !== null && typeof v === "object" && !Array.isArray(v)),
     ]),
     "consequential",
@@ -182,20 +257,56 @@ export const operations = {
   grant_create: op("human", grantFields, grant, "consequential"),
   grant_revoke: op("human", z.strictObject({ grantId: id }), ok, "consequential"),
   grants_list: op("human", empty, grant.array(), "readOnly"),
-  takeover: op("human", byTab, ownership),
+  takeover: op("human", byTab, ownership.extend({ settled: z.boolean() })),
+  preview_subscribe: op(
+    "human",
+    byTab.extend({
+      width: dimension.optional(),
+      height: dimension.optional(),
+      quality: z.int().min(1).max(100).optional(),
+      priority: z.int().optional(),
+    }),
+    subscription,
+    "readOnly",
+  ),
+  preview_unsubscribe: op("human", subscription, ok),
+  human_input: op(
+    "human",
+    byTab.extend({ input: humanInput }),
+    selectOption.array().nullable(),
+    "consequential",
+  ),
+  files_answer: op(
+    "human",
+    byTab.extend({ requestId: id, paths: z.array(z.string().min(1)).nullable() }),
+    ok,
+    "consequential",
+  ),
   handback: op("human", byTab, ownership),
-  tasks_list: op("human", empty, task.array(), "readOnly"),
+  tasks_list: op(
+    "human",
+    empty,
+    task.extend({ currentOrigin: z.string().nullable() }).array(),
+    "readOnly",
+  ),
   events_list: op(
     "human",
     byTask.extend({ from: timestamp.optional(), until: timestamp.optional() }),
     event.array(),
     "readOnly",
   ),
-  events_subscribe: op("human", byTask.partial(), event, "readOnly"),
+  events_subscribe: op("human", byTask.partial(), notification, "readOnly"),
   identity_create: op("human", identityFields, identity),
+  identity_open: op(
+    "human",
+    z.strictObject({ identityId: id, url: z.url({ protocol: /^https?$/ }), ...contextOptions }),
+    z.object({ session, tab }),
+  ),
+  identity_save: op("human", bySession, ok, "consequential"),
   identity_list: op("human", empty, identity.array(), "readOnly"),
   identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
 
+  service_shutdown: op("human", empty, ok, "consequential"),
   status: op("anyone", empty, status, "readOnly"),
   stop_task: op("anyone", byTask, ok, "consequential"),
   stop_all: op("anyone", empty, ok, "consequential"),
