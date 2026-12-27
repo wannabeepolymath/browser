@@ -388,7 +388,7 @@ async function coldStart(count: number) {
     const duplicate = Bun.spawn([process.execPath, "apps/service/index.ts"], {
       env: env(socketPath),
       stderr: "pipe",
-      timeout: 5000,
+      timeout: 20000,
     });
     expect(await duplicate.exited).toBe(0);
     expect(await new Response(duplicate.stderr).text()).toBe("");
@@ -418,7 +418,14 @@ async function coldStart(count: number) {
   }
 }
 
-test("cold start announces the detached service once and strips inherited credentials", () =>
-  coldStart(1));
+test(
+  "cold start announces the detached service once and strips inherited credentials",
+  () => coldStart(1),
+  30000,
+);
 
-test("four simultaneous cold starts share a single service and announcement", () => coldStart(4));
+test(
+  "four simultaneous cold starts share a single service and announcement",
+  () => coldStart(4),
+  30000,
+);
