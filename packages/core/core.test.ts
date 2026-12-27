@@ -170,6 +170,25 @@ test("humans get priority but after three admissions the oldest ordinary waiter 
   expect(order).toEqual(["h0", "h1", "h2", "a", "h3", "h4", "h5", "b", "h6"]);
 });
 
+test("cancelling the last ordinary waiter leaves the next human eligible", async () => {
+  const slots = new Slots(1);
+  const { signal } = new AbortController();
+  let release = await slots.acquire(signal);
+  const abort = new AbortController();
+  const waiting = slots.acquire(abort.signal);
+  for (let i = 0; i < 3; i++) {
+    const human = slots.acquire(signal, true);
+    release();
+    release = await human;
+  }
+  const next = slots.acquire(signal, true);
+  abort.abort();
+  await expect(waiting).rejects.toThrow();
+  release();
+  expect(slots.tryAcquire()).toBeUndefined();
+  (await next)();
+});
+
 test("each resource caps independently, prioritizes humans, cancels waiters and drains FIFO", async () => {
   const scheduler = new Scheduler({ tasks: 1, pages: 1, screenshots: 1 });
   for (const slots of [scheduler.tasks, scheduler.pages, scheduler.screenshots]) {

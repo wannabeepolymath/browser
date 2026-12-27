@@ -1,11 +1,16 @@
 import { Refusal } from ".";
 
-type Waiter = { human: boolean; admit: () => void };
+type Waiter = () => void;
 
 // FIFO within each priority. An admitted operation keeps the slot until it releases it.
 export class Slots {
-  #queue: Waiter[] = [];
-  constructor(private available: number) {}
+  #humans: Waiter[] = [];
+  #ordinary: Waiter[] = [];
+  #humanStreak = 0;
+  constructor(private available: number) {
+    if (!Number.isSafeInteger(available) || available < 1)
+      throw new RangeError("Slot capacity must be a positive safe integer");
+  }
   tryAcquire() {
     if (!this.available) return;
     this.available--;
@@ -14,7 +19,14 @@ export class Slots {
       if (released) return;
       released = true;
       this.available++;
-      this.#queue.shift()?.admit();
+      // Let at most three humans pass the oldest ordinary waiter.
+      if (this.#humans.length && this.#humanStreak < 3) {
+        if (this.#ordinary.length) this.#humanStreak++;
+        this.#humans.shift()?.();
+      } else {
+        this.#humanStreak = 0;
+        this.#ordinary.shift()?.();
+      }
     };
   }
   async acquire(signal: AbortSignal, human = false) {
@@ -22,21 +34,18 @@ export class Slots {
     const slot = this.tryAcquire();
     if (slot) return slot;
     return new Promise<() => void>((resolve, reject) => {
+      const queue = human ? this.#humans : this.#ordinary;
       const cancel = () => {
-        this.#queue.splice(this.#queue.indexOf(waiter), 1);
+        queue.splice(queue.indexOf(admit), 1);
+        if (!this.#ordinary.length) this.#humanStreak = 0;
         reject(new Refusal("closed", "Cancelled while queued"));
       };
-      const waiter: Waiter = {
-        human,
-        admit: () => {
-          signal.removeEventListener("abort", cancel);
-          const release = this.tryAcquire();
-          if (release) resolve(release);
-        },
+      const admit = () => {
+        signal.removeEventListener("abort", cancel);
+        const release = this.tryAcquire();
+        if (release) resolve(release);
       };
-      const before = human ? this.#queue.findIndex((w) => !w.human) : -1;
-      if (before === -1) this.#queue.push(waiter);
-      else this.#queue.splice(before, 0, waiter);
+      queue.push(admit);
       signal.addEventListener("abort", cancel, { once: true });
     });
   }
