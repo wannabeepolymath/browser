@@ -2,7 +2,8 @@
   "name": "browser",
   "private": true,
   "workspaces": [
-    "packages/*", "apps/*"
+    "packages/*",
+    "apps/*"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

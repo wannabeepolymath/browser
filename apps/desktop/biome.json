@@ -1,6 +1,6 @@
 {
   "root": false,
   "extends": "//",
-  "files": { "includes": ["*.ts", "*.tsx", "*.json", "*.css"] },
+  "files": { "includes": ["*.mjs", "*.ts", "*.tsx", "*.json", "*.css"] },
   "css": { "parser": { "tailwindDirectives": true } }
 }

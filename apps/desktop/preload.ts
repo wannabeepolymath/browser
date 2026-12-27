@@ -7,6 +7,7 @@ const bridge: Bridge = {
   subscribe: (listener) => {
     const receive = (_: unknown, state: State, signal?: Signal) => listener(state, signal);
     ipcRenderer.on("state", receive);
+    ipcRenderer.send("action", ["ready"]);
     return () => {
       ipcRenderer.off("state", receive);
     };

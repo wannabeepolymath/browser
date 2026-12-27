@@ -86,6 +86,7 @@ export const action = z.union([
   z.tuple([z.literal("find"), z.string().max(1024), z.enum(["start", "next", "previous", "stop"])]),
   z.tuple([z.literal("bounds"), z.int().min(0).max(4096), z.int().min(0).max(4096)]),
   z.tuple([z.literal("focusPage")]),
+  z.tuple([z.literal("ready")]),
 ]);
 export type Action = z.infer<typeof action>;
 export const query = z.string().max(8192);

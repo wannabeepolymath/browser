@@ -1,18 +1,10 @@
 import { existsSync } from "node:fs";
-import { basename, join, parse } from "node:path";
+import { basename, join } from "node:path";
 import { app, type DownloadItem, session, shell, type WebContents } from "electron";
 import { decision, type Right, requested, sameSite, type Transfer } from "./contract.ts";
+import { filePath } from "./download.ts";
 import { defaults, internal, newId, pages, preferences, web } from "./model.ts";
 import { Store } from "./store.ts";
-
-export function filePath(folder: string, filename: string, taken: (file: string) => boolean) {
-  const safe = basename(filename).replace(/^\.+/, "") || "download";
-  const { name, ext } = parse(safe);
-  let path = join(folder, safe);
-  for (let i = 1; taken(path); i++) path = join(folder, `${name} (${i})${ext}`);
-  return path;
-}
-
 export class Profile {
   store: Store;
   session: Electron.Session;
@@ -65,7 +57,8 @@ export class Profile {
       ask(wc, needs, done);
     });
     ses.on("will-download", (event, item, wc) => {
-      if (!wc || wc.isDestroyed() || !web(wc.getURL())) return event.preventDefault();
+      if (!wc || wc.isDestroyed() || (!web(wc.getURL()) && !web(item.getURL())))
+        return event.preventDefault();
       const path = filePath(
         this.folder,
         item.getFilename(),

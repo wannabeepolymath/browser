@@ -15,6 +15,9 @@ export function web(url: string) {
   const u = URL.parse(url);
   return !!u && (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
 }
+export function frameAllowed(url: string, main: boolean) {
+  return web(url) || (!main && /^(about:(blank|srcdoc)([?#]|$)|blob:|data:)/.test(url));
+}
 export function destination(url: string) {
   return internal(url) || web(url) || (url.startsWith("view-source:") && web(url.slice(12)));
 }
@@ -49,12 +52,12 @@ export const defaults: Preferences = {
 export function resolve(input: string, engine: keyof typeof engines) {
   const s = input.trim();
   if (!s) return home;
-  if (internal(s) || internal(s + "/")) return internal(s) ? s : s + "/";
+  if (internal(s) || internal(`${s}/`)) return internal(s) ? s : `${s}/`;
   if (web(s)) return new URL(s).href;
-  const host = URL.parse("https://" + s);
+  const host = URL.parse(`https://${s}`);
   if (host && !/\s/.test(s) && !host.username && !host.password && !s.includes("://")) {
     const local = /^(localhost|127(?:\.\d+){3}|\[::1\])$/.test(host.hostname);
-    if (local) return "http:" + host.href.slice(6);
+    if (local) return `http:${host.href.slice(6)}`;
     if (host.hostname.includes(".") || host.hostname.startsWith("[")) return host.href;
   }
   if (/^[a-z][\w+.-]*:/i.test(s)) return external(s);

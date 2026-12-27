@@ -31,6 +31,7 @@ import { menus } from "./menus.ts";
 import {
   destination,
   external,
+  frameAllowed,
   home,
   internal,
   newId,
@@ -51,7 +52,12 @@ if (hidden) {
     app.setActivationPolicy("accessory");
     app.dock?.hide();
   }
-  app.setPath("userData", hidden);
+  for (const path of ["userData", "sessionData", "downloads", "crashDumps"] as const)
+    app.setPath(path, hidden);
+  process.on("uncaughtException", (error) => {
+    console.error(error);
+    app.exit(1);
+  });
 }
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
@@ -110,7 +116,11 @@ class Shell {
       titleBarStyle: "hidden",
       trafficLightPosition: { x: 17, y: 17 },
       backgroundColor: "#f4f5f2",
-      webPreferences: { ...secure, partition: "chrome", preload: join(__dirname, "preload.cjs") },
+      webPreferences: {
+        ...secure,
+        partition: "chrome",
+        preload: join(app.getAppPath(), "dist", "preload.cjs"),
+      },
     });
     this.win = win;
     windows.add(this);
@@ -120,11 +130,6 @@ class Shell {
     chrome.on("will-frame-navigate", (e) => e.preventDefault());
     chrome.on("will-redirect", (e) => e.preventDefault());
     chrome.on("will-attach-webview", (e) => e.preventDefault());
-    chrome.on("did-finish-load", () => {
-      this.ready = true;
-      this.paint(this.tabs.active.url === home ? "address" : undefined);
-      if (!hidden) win.show();
-    });
     win.on("resize", () => this.layout());
     win.on("closed", () => {
       windows.delete(this);
@@ -134,8 +139,8 @@ class Shell {
       if (privateMode) {
         for (const d of this.profile.items.values()) d.cancel();
         this.profile.session.removeAllListeners("will-download");
-        this.profile.session.setPermissionRequestHandler(null);
-        this.profile.session.setPermissionCheckHandler(null);
+        this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
+        this.profile.session.setPermissionCheckHandler(() => false);
         this.profile.session.protocol.unhandle("pool");
         void this.profile.session.clearData();
       }
@@ -153,7 +158,10 @@ class Shell {
     if (view !== this.visible) {
       if (this.visible) this.win.contentView.removeChildView(this.visible);
       this.visible = view;
-      if (view) this.win.contentView.addChildView(view);
+      if (view) {
+        this.win.contentView.addChildView(view);
+        if (!hidden && this.win.isFocused()) view.webContents.focus();
+      }
     }
     if (view) {
       const { width, height } = this.win.getContentBounds();
@@ -252,10 +260,7 @@ class Shell {
       }
     });
     wc.on("will-frame-navigate", (e) => {
-      if (
-        !web(e.url) &&
-        !(!e.isMainFrame && /^(about:blank|about:srcdoc|blob:|data:)/.test(e.url))
-      ) {
+      if (!frameAllowed(e.url, e.isMainFrame)) {
         e.preventDefault();
         if (e.isMainFrame && this.page === wc) this.outside(e.url);
       }
@@ -437,7 +442,7 @@ class Shell {
         findNext: direction === "start",
       });
   }
-  run(command: Command): void {
+  run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
     const t = tabs.active;
@@ -477,7 +482,9 @@ class Shell {
         break;
       }
       case "bar":
-        return this.act(["prefs", { ...profile.prefs, bar: !profile.prefs.bar }]);
+        profile.prefs = { ...profile.prefs, bar: !profile.prefs.bar };
+        store.set("prefs", profile.prefs);
+        return refresh();
       case "sidebar":
         tabs.state.collapsed = !tabs.state.collapsed;
         break;
@@ -574,7 +581,7 @@ class Shell {
     }
     this.changed();
   }
-  act(a: Action): void {
+  act(a: Action) {
     const { store } = this.profile;
     switch (a[0]) {
       case "command":
@@ -588,6 +595,11 @@ class Shell {
       case "bounds":
         this.bounds = { x: a[1], y: a[2] };
         return this.layout();
+      case "ready":
+        this.ready = true;
+        this.paint(this.tabs.active.url === home ? "address" : undefined);
+        if (!hidden) this.win.show();
+        return;
       case "focusPage":
         if (!hidden) this.visible?.webContents.focus();
         return;
@@ -623,6 +635,7 @@ class Shell {
         store.remove(a[1]);
         return refresh();
       case "download":
+        if (hidden && a[2] === "show") return;
         return this.profile.download(a[1], a[2]);
       case "revoke":
         store.grant(a[1], a[2]);
@@ -685,7 +698,7 @@ void app.whenReady().then(() => {
       return new Response(html, { headers: { ...headers, "Content-Type": "text/html" } });
     for (const file of ["chrome.js", "style.css"])
       if (url === chromeURL + file)
-        return new Response(readFileSync(join(__dirname, file)), {
+        return new Response(readFileSync(join(app.getAppPath(), "dist", file)), {
           headers: {
             ...headers,
             "Content-Type": file.endsWith(".js") ? "application/javascript" : "text/css",

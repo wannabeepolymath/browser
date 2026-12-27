@@ -20,7 +20,7 @@ export function menus(run: (command: Command) => void, select: (index: number) =
   ];
   const view = [
     item("Reload", "reload", "CmdOrCtrl+R"),
-    item("Stop", "stop", "Esc"),
+    item("Stop", "stop"),
     item("Toggle Sidebar", "sidebar", "CmdOrCtrl+S"),
     item("Show Bookmarks Bar", "bar", "CmdOrCtrl+Shift+B"),
     sep,
@@ -111,7 +111,7 @@ export function menus(run: (command: Command) => void, select: (index: number) =
       ...library,
       sep,
       print,
-      ...view.slice(4, 7),
+      ...view.slice(4, 8),
       sep,
       settings,
     ]);
