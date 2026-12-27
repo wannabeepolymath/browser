@@ -8,6 +8,7 @@ export async function contain(
   policy: DestinationPolicy,
 ) {
   context.setDefaultTimeout(5000);
+  context.setDefaultNavigationTimeout(30000);
   await context.grantPermissions([]);
   // Browser-side interception covers routable navigations across the entire context.
   // The headless shell itself has no desktop external-protocol dispatcher.

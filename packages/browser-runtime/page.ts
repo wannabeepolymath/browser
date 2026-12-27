@@ -2,6 +2,19 @@ import { Refusal } from "@pool/core";
 import type { Action, Observation } from "@pool/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
+export type ClickInfo = {
+  site: string;
+  name: string;
+  destination: string;
+  ambiguous: boolean;
+  link: boolean;
+  submits: boolean;
+  method: string;
+  implicitWrite: boolean;
+  password: boolean;
+  payment: boolean;
+};
+
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
 function isolated() {
@@ -47,6 +60,8 @@ function isolated() {
       control instanceof HTMLButtonElement || control instanceof HTMLInputElement
         ? control.form
         : node.closest("form");
+    const controls = Array.from(form?.elements ?? []);
+    const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
     const fields = Array.from(
       document.querySelectorAll<HTMLInputElement>("input,textarea,select"),
       (e) => [e.name, e.value, e.checked],
@@ -57,6 +72,23 @@ function isolated() {
       testId: node.getAttribute("data-testid"),
       destination,
       ambiguous,
+      link: !!ancestor && !method,
+      submits: !!method,
+      method,
+      // A form with only unnamed edits and no action cannot send those edits by native GET.
+      implicitWrite:
+        !!form &&
+        !form.hasAttribute("action") &&
+        !form.hasAttribute("method") &&
+        !control?.hasAttribute("formmethod") &&
+        controls.some((e) => e instanceof HTMLTextAreaElement) &&
+        !controls.some((e) => e.hasAttribute("name")),
+      password: inputs.some((e) => e.type === "password"),
+      payment: inputs.some(
+        (e) =>
+          /(?:^|\s)cc-/i.test(e.autocomplete) ||
+          (e.inputMode === "numeric" && /^(card|cardnumber|cvv|cvc)$/i.test(e.name || e.id)),
+      ),
       // Keep visible transaction terms, excluding unrelated page updates.
       // biome-ignore lint/performance/useDomNodeTextContent: include only rendered terms
       summary: form?.innerText ?? "",
@@ -332,10 +364,8 @@ export class Elements {
     if (this.#refs.get(ref) !== locator) throw stale();
     const result = await node.$("poolnode=review");
     if (!result) throw new Refusal("stale", "Observe the page again");
-    let target: {
-      ambiguous: boolean;
+    let target: Omit<ClickInfo, "site" | "name"> & {
       area: boolean;
-      destination: string;
       url: string;
       testId: string | null;
       summary: string;
@@ -350,11 +380,12 @@ export class Elements {
       const updated = this.page.getByRef(accessible.ref);
       if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
     }
-    if (target.ambiguous) throw new Refusal("denied", "Ambiguous activation target");
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
     const { payload, summary, ...rest } = target;
     return {
       ...rest,
+      name,
+      site: new URL(this.page.url()).origin,
       details: JSON.stringify([
         redact([name, summary].filter(Boolean).join("\n"), await this.privateValues()),
         new Bun.CryptoHasher("sha256").update(JSON.stringify([payload, name])).digest("hex"),

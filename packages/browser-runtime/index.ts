@@ -24,11 +24,12 @@ import { type DestinationPolicy, destinations, intercept } from "./destinations"
 import { diagnostics } from "./diagnostics";
 import { reserve } from "./identity";
 import { type FileRequest, type HumanInput, sendInput } from "./input";
-import { capture, Elements, redact, registered } from "./page";
+import { type ClickInfo, capture, Elements, redact, registered } from "./page";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { Diagnostics } from "./diagnostics";
 export type { FileRequest, HumanInput, SelectOption } from "./input";
+export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export type Options = {
   localOrigins?: readonly string[];
@@ -37,7 +38,7 @@ export type Options = {
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
   dialogs?: "accept" | "dismiss";
-  classifyClick?: (url: string, testId: string | null) => "browse" | Consequence;
+  classifyClick?: (url: string, testId: string | null, info: ClickInfo) => "browse" | Consequence;
 };
 
 export class Runtime {
@@ -103,6 +104,7 @@ export class Runtime {
         ...(viewport && { viewport }),
         ...(await identity?.load()),
         acceptDownloads: false,
+        // Fetch interception is keyed by frame, which cannot cover worker-originated requests.
         serviceWorkers: "block",
       });
       const writable = new Set<Page>();
@@ -508,15 +510,15 @@ export class AgentSession {
           case "hover":
             return await node.hover();
           case "click": {
-            const { area, url, testId, destination, details } = await elements.clickTarget(
-              node,
-              action.ref,
-            );
+            const info = await elements.clickTarget(node, action.ref);
+            const { area, url, testId, destination, details } = info;
+            if (info.ambiguous && !this.options.classifyClick)
+              throw new Refusal("denied", "Ambiguous activation target");
             check();
             if (!(await this.allows(new URL(destination), true)))
               throw new Refusal("denied", "Destination blocked");
             check();
-            const operation = this.options.classifyClick?.(url, testId) ?? "submit";
+            const operation = this.options.classifyClick?.(url, testId, info) ?? "submit";
             // Image-map areas have no layout box of their own.
             const activate = () => (area ? node.dispatchEvent("click") : node.click());
             if (operation === "browse") return await activate();
