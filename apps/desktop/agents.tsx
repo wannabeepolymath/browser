@@ -182,6 +182,7 @@ function LiveView({
   const [generation, control] = useState<number | null>(login ?? null);
   const [choices, show] = useState<Choices | null>(null);
   const [file, request] = useState<Chooser | null>(null);
+  const [picking, pickingFile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [retry, retrying] = useState(false);
   const [notice, say] = useState("");
@@ -235,11 +236,18 @@ function LiveView({
       if (result.length) show({ generation, x, y, items: result });
     }
   }
-  async function cancel({ generation, requestId }: Chooser) {
-    request(null);
+  async function answer(file: Chooser, pick: boolean) {
+    if (picking) return;
+    pickingFile(true);
+    say("");
+    const data = { tabId, generation: file.generation, requestId: file.requestId };
+    const ok = pick
+      ? await window.pool.remote("files_choose", data)
+      : await window.pool.remote("files_answer", { ...data, paths: null });
+    if (ok) request((current) => (current === file ? null : current));
+    else say("Couldn’t answer the file request. Try again or reopen it on the page.");
+    pickingFile(false);
     surface.current?.focus();
-    if (!(await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null })))
-      retrying(true);
   }
   async function transfer() {
     if (busy) return;
@@ -399,9 +407,21 @@ function LiveView({
       {notice && <p role="status">{notice}</p>}
       {file && file.generation === generation && (
         <div className="agent-row my-2">
-          The site asked for {file.multiple ? "files" : "a file"}. File selection isn’t available
-          yet.
-          <button type="button" className="secondary" onClick={() => cancel(file)}>
+          The site can read {file.multiple ? "the files you choose." : "the file you choose."}
+          <button
+            type="button"
+            className="primary"
+            disabled={picking}
+            onClick={() => answer(file, true)}
+          >
+            {file.multiple ? "Choose files" : "Choose file"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={picking}
+            onClick={() => answer(file, false)}
+          >
             Cancel
           </button>
         </div>

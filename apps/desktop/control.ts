@@ -21,6 +21,7 @@ import {
 import {
   type AgentAction,
   type Bridge,
+  type Chooser,
   type PreviewUpdate,
   promptDelay,
   type Remote,
@@ -76,6 +77,8 @@ export class Preview {
         tabId: string;
         generation: number | null;
         checking?: symbol | undefined;
+        file?: Chooser;
+        picking?: boolean;
         pressed: Map<string, () => Promise<unknown>>;
         send: Deliver;
         close: () => void;
@@ -87,6 +90,7 @@ export class Preview {
     if (view?.tabId === tabId && view.generation !== null) {
       view.generation = null;
       view.pressed.clear();
+      delete view.file;
       view.send("released");
     }
   }
@@ -300,13 +304,16 @@ export class Control {
             view &&
             view.tabId === e.tabId &&
             view.generation !== null
-          )
-            view.send({
+          ) {
+            view.file = {
               tabId: e.tabId,
               generation: view.generation,
               requestId: e.requestId,
               multiple: !!e.multiple,
-            });
+              extensions: e.extensions ?? [],
+            };
+            view.send(view.file);
+          }
           if (
             view &&
             view.tabId === e.tabId &&
@@ -476,7 +483,11 @@ export class Control {
       this.preview.current.generation = this.signIn.generation;
   }
 
-  async remote(owner: object, [method, data]: Remote): ReturnType<Bridge["remote"]> {
+  async remote(
+    owner: object,
+    [method, data]: Remote,
+    pick?: (request: Chooser) => Promise<string[] | null>,
+  ): ReturnType<Bridge["remote"]> {
     const c = this.client;
     const view = this.preview.current;
     if (!c || this.status !== "connected") return false;
@@ -509,9 +520,30 @@ export class Control {
         return true;
       }
       if (view.checking) return false;
-      if (method === "files_answer") {
-        await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
-        return true;
+      if (method === "files_answer" || method === "files_choose") {
+        if (view.picking) return false;
+        view.picking = true;
+        try {
+          const file = view.file;
+          let paths: string[] | null = null;
+          if (method === "files_choose") {
+            if (!pick || file?.requestId !== data.requestId || file.generation !== data.generation)
+              return false;
+            paths = await pick(file);
+            if (
+              this.preview.current !== view ||
+              view.file !== file ||
+              view.generation !== data.generation ||
+              view.checking
+            )
+              return false;
+          }
+          await c.files_answer({ ...data, paths });
+          if (view.file?.requestId === data.requestId) delete view.file;
+          return true;
+        } finally {
+          view.picking = false;
+        }
       }
       if (method === "handback") {
         view.checking = handingBack;
@@ -554,6 +586,7 @@ export class Control {
         if (
           stale &&
           method !== "files_answer" &&
+          method !== "files_choose" &&
           !(method === "human_input" && data.input.kind === "options")
         )
           this.preview.revoke(data.tabId);

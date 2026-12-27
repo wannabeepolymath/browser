@@ -123,16 +123,17 @@ export const remote = z.union([
   z.tuple([z.literal("handback"), operations.handback.input]),
   z.tuple([z.literal("release"), operations.handback.input]),
   z.tuple([z.literal("human_input"), operations.human_input.input]),
-  z.tuple([
-    z.literal("files_answer"),
-    operations.files_answer.input.extend({
-      generation: z.int().nonnegative(),
-      paths: z.null(),
-    }),
-  ]),
+  z.tuple([z.literal("files_choose"), operations.files_answer.input.omit({ paths: true })]),
+  z.tuple([z.literal("files_answer"), operations.files_answer.input.extend({ paths: z.null() })]),
 ]);
 export type Remote = z.infer<typeof remote>;
-export type Chooser = { tabId: string; generation: number; requestId: string; multiple: boolean };
+export type Chooser = {
+  tabId: string;
+  generation: number;
+  requestId: string;
+  multiple: boolean;
+  extensions: string[];
+};
 export type PreviewUpdate = PreviewFrame | Chooser | "paused" | "unavailable" | "released";
 export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
