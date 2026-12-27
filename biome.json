@@ -5,6 +5,7 @@
       "tests/**",
       "apps/service/**",
       "apps/cli/**",
+      "apps/mcp/**",
       "*.json",
       "!!**/node_modules",
       "!!tests/fixtures"

@@ -1,0 +1,34 @@
+import { expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { actionResult } from "../../apps/mcp/result";
+import { sharp } from "../../apps/mcp/test-client";
+
+test("text and snapshots retain usable data and flag truncation", async () => {
+  const text = "x".repeat(16000);
+  expect((await actionResult(text)).structuredContent).toEqual({ result: text, truncated: false });
+  expect((await actionResult(`${text}!`)).structuredContent).toEqual({
+    result: text,
+    truncated: true,
+  });
+  const el = { ref: "r1", label: "Example", tag: "p", testId: null };
+  const page = { url: "https://example.com", title: "Example", elements: [el] };
+  expect((await actionResult(page)).structuredContent).toEqual({ result: page, truncated: false });
+  const big = await actionResult({ ...page, elements: [el, { ...el, label: text }] });
+  expect(big.structuredContent).toEqual({ result: page, truncated: true });
+  expect(JSON.stringify(big.content)).not.toContain(text);
+});
+
+test("large screenshots reduce detail to stay below the image and envelope budgets", async () => {
+  const width = 1500;
+  const png = await sharp(randomBytes(width * width * 3), {
+    raw: { width, height: width, channels: 3 },
+  })
+    .png()
+    .toBuffer();
+  const shot = await actionResult({ base64: png.toString("base64") });
+  const image = shot.content[0];
+  if (image?.type !== "image") throw new Error("Missing image");
+  expect(Buffer.from(image.data, "base64").length).toBeLessThanOrEqual(1024 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(shot))).toBeLessThan(2 * 1024 * 1024);
+  expect(shot.structuredContent).toMatchObject({ result: { reduced: true } });
+});

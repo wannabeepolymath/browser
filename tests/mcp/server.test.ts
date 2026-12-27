@@ -1,0 +1,324 @@
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cli } from "../../apps/cli/setup";
+import { Client, StdioClientTransport } from "../../apps/mcp/test-client";
+import { startService } from "../../apps/service";
+import {
+  type Action,
+  type Observation,
+  type Operation,
+  type Output,
+  operations,
+} from "../../packages/protocol";
+import { type Client as Agent, connect } from "../../packages/sdk";
+import { until } from "../client";
+import { startFixtureServer } from "../fixtures/server";
+
+const info = { name: "same", version: "1.0" };
+const controlToken = crypto.randomUUID();
+const expected = Object.entries(operations)
+  .filter(([, op]) => op.role !== "human")
+  .map(([name]) => name)
+  .sort();
+function env(socketPath: string) {
+  return {
+    POOL_SOCKET: socketPath,
+    POOL_CONTROL_TOKEN: controlToken,
+    POOL_RESUME_TOKEN: "never-use",
+  };
+}
+
+async function modern(socketPath: string) {
+  const client = new Client(info, { versionNegotiation: { mode: { pin: "2026-07-28" } } });
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: ["--no-install", cli, "mcp"],
+    env: env(socketPath),
+  });
+  await client.connect(transport);
+  return client;
+}
+const call = (c: Client, name: string, args: Record<string, unknown> = {}) =>
+  c.callTool({ name, arguments: args });
+async function ok<K extends Operation>(c: Client, name: K, args: Record<string, unknown> = {}) {
+  const resp = await call(c, name, args);
+  expect(resp.isError).toBeFalsy();
+  return (resp.structuredContent as { result: Output<K> }).result;
+}
+
+describe("MCP over stdio", () => {
+  let dir: string;
+  let socketPath: string;
+  let service: Awaited<ReturnType<typeof startService>>;
+  let site: Awaited<ReturnType<typeof startFixtureServer>>;
+  let human: Agent;
+  let c: Client;
+  beforeAll(async () => {
+    dir = mkdtempSync("/tmp/pool-mcp-");
+    socketPath = `${dir}/pool.sock`;
+    site = await startFixtureServer();
+    service = await startService({ socketPath, controlToken, graceMs: 500 });
+    human = await connect({ socketPath, name: "human", controlToken });
+    c = await modern(socketPath);
+  });
+  afterEach(async () => {
+    await human?.stop_all();
+  });
+  afterAll(async () => {
+    await c?.close();
+    await human?.close();
+    await service?.close();
+    await site?.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("modern tools reflect exactly the public operations and reject malformed input", async () => {
+    expect(c.getProtocolEra()).toBe("modern");
+    const { tools } = await c.listTools();
+    expect(tools.map((t) => t.name)).toEqual(expected);
+    for (const t of tools) {
+      const op = operations[t.name as Operation];
+      expect(t.annotations).toMatchObject({
+        readOnlyHint: op.readOnly,
+        destructiveHint: op.consequential,
+        openWorldHint: t.name === "action_run",
+      });
+      expect(t.inputSchema.type).toBe("object");
+      expect(t.outputSchema?.type).toBe("object");
+    }
+    expect((await ok(c, "status")).healthy).toBe(true);
+    expect((await call(c, "session_create", { controlToken })).isError).toBe(true);
+    expect(
+      (
+        await call(c, "action_run", {
+          tabId: "missing",
+          generation: 0,
+          action: { kind: "goto", url: "file:///private" },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(
+      (
+        await call(c, "action_run", {
+          tabId: "missing",
+          generation: 0,
+          action: { kind: "eval", value: "secret" },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(await ok(c, "session_list")).toEqual([]);
+    expect((await human.agents_list()).some((a) => a.name === info.name)).toBe(true);
+    await expect(call(c, "approval_decide")).rejects.toThrow();
+  });
+
+  test("legacy initialize, list, call, protocol-only stdout and EOF with disconnect grace", async () => {
+    const child = Bun.spawn([process.execPath, cli, "mcp"], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      env: env(socketPath),
+    });
+    const reader = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    async function rpc(id: number, method: string, params = {}) {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+      await child.stdin.flush();
+      while (!buffer.includes("\n")) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error("Unexpected EOF");
+        buffer += chunk.value;
+      }
+      const split = buffer.indexOf("\n");
+      const response = JSON.parse(buffer.slice(0, split));
+      buffer = buffer.slice(split + 1);
+      expect(response).toMatchObject({ jsonrpc: "2.0", id });
+      return response.result;
+    }
+    try {
+      const protocolVersion = "2025-11-25";
+      expect(
+        await rpc(1, "initialize", { protocolVersion, capabilities: {}, clientInfo: info }),
+      ).toMatchObject({ protocolVersion });
+      child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+      );
+      expect((await rpc(2, "tools/list")).tools.map((t: { name: string }) => t.name)).toEqual(
+        expected,
+      );
+      const session = await rpc(3, "tools/call", { name: "session_create", arguments: {} });
+      expect(session.structuredContent.result.id).toBeString();
+      expect((await human.status()).counts.sessions).toBe(1);
+      await child.stdin.end();
+      expect(await child.exited).toBe(0);
+      expect(buffer).toBe("");
+      expect((await reader.read()).done).toBe(true);
+      expect(await new Response(child.stderr).text()).toBe("");
+      await until(async () => (await human.status()).counts.sessions === 0);
+    } finally {
+      if (child.exitCode === null) child.kill();
+    }
+  });
+
+  async function page(client: Client, path: string) {
+    const { id: sessionId, task } = await ok(client, "session_create");
+    const {
+      id: tabId,
+      ownership: { generation },
+    } = await ok(client, "tab_create", { sessionId });
+    const run = (action: Action) => ok(client, "action_run", { tabId, generation, action });
+    const raw = (action: Action) => call(client, "action_run", { tabId, generation, action });
+    await run({ kind: "goto", url: site.url + path });
+    async function snapshot() {
+      const value = (await run({ kind: "snapshot" })) as Observation;
+      return (id: string) => {
+        const ref = value.elements.find((el) => el.testId === id)?.ref;
+        if (!ref) throw new Error(`Missing ${id}`);
+        return ref;
+      };
+    }
+    return { task, tabId, sessionId, generation, run, raw, snapshot };
+  }
+
+  test("same labels have different principals and explicit ids isolate interleaved calls", async () => {
+    const other = await modern(socketPath);
+    try {
+      const x = await page(c, "/form"),
+        y = await page(other, "/shop");
+      expect(x.task.agent.id).not.toBe(y.task.agent.id);
+      expect(await x.run({ kind: "text" })).toContain("Contact details");
+      expect(await y.run({ kind: "text" })).toContain("Field supplies");
+      for (const [client, foreign] of [
+        [c, y],
+        [other, x],
+      ] as const) {
+        expect(
+          await call(client, "session_status", { sessionId: foreign.sessionId }),
+        ).toMatchObject({ isError: true, structuredContent: { code: "session_not_found" } });
+        expect(
+          await call(client, "action_run", {
+            tabId: foreign.tabId,
+            generation: 0,
+            action: { kind: "text" },
+          }),
+        ).toMatchObject({ isError: true, structuredContent: { code: "tab_not_found" } });
+      }
+      const z = await page(c, "/article");
+      expect(await x.run({ kind: "text" })).toContain("Contact details");
+      const handoff = await call(c, "handoff_request", { tabId: z.tabId, reason: "Review" });
+      expect(handoff.structuredContent).toEqual({ result: null, pending: true, tabId: z.tabId });
+      expect((await ok(c, "control_status", { tabId: z.tabId })).controller).toEqual(x.task.agent);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test("shop task, single-use approval, screenshot and stale refs", async () => {
+    const p = await page(c, "/shop");
+    let ref = await p.snapshot();
+    async function click(id: string) {
+      const action = { kind: "click" as const, ref: ref(id) };
+      const pending = await p.raw(action);
+      expect(pending).toMatchObject({
+        isError: true,
+        structuredContent: { code: "approval_required" },
+      });
+      const approval = await ok(c, "approval_request", { sessionId: p.sessionId });
+      expect(approval.approvalId).toBeString();
+      expect(pending.structuredContent).toMatchObject(approval);
+      expect((await ok(c, "approval_status", approval)).status).toBe("pending");
+      await human.approval_decide({ ...approval, decision: "approve_once" });
+      expect((await ok(c, "approval_status", approval)).status).toBe("approved");
+      await p.run(action);
+      expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
+    }
+    await click("add-book");
+    await click("checkout");
+    ref = await p.snapshot();
+    for (const [id, value] of Object.entries({
+      card: "4242424242424242",
+      expiry: "12/40",
+      cvv: "123",
+    }))
+      await p.run({ kind: "fill", ref: ref(id), value });
+    await click("place-order");
+    await until(async () => String(await p.run({ kind: "text" })).includes("Order confirmed"));
+    const shot = await p.raw({ kind: "screenshot" });
+    expect(shot.content[0]).toMatchObject({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: expect.stringMatching(/^\/9j\//),
+    });
+    expect(Buffer.byteLength(JSON.stringify(shot))).toBeLessThan(2 * 1024 * 1024);
+    expect(shot.structuredContent).toMatchObject({ result: { reduced: false } });
+    expect(await (await fetch(`${site.url}/shop/api/orders`)).json()).toEqual([
+      { id: "order-1", items: ["book"] },
+    ]);
+    await p.run({ kind: "reload" });
+    expect(await p.raw({ kind: "click", ref: ref("add-book") })).toMatchObject({
+      isError: true,
+      structuredContent: {
+        code: "stale_snapshot",
+        message: expect.stringContaining("take a new snapshot"),
+      },
+    });
+  });
+
+  test("progress token and cancellation reach a stalled navigation and release the tab", async () => {
+    const p = await page(c, "/slow");
+    const abort = new AbortController();
+    const progress: number[] = [];
+    const request = c.callTool(
+      {
+        name: "action_run",
+        arguments: {
+          tabId: p.tabId,
+          generation: p.generation,
+          action: { kind: "goto", url: `${site.url}/slow/api/never` },
+        },
+      },
+      {
+        signal: abort.signal,
+        onprogress: (event) => {
+          progress.push(event.progress);
+          abort.abort();
+        },
+        timeout: 5000,
+      },
+    );
+    await expect(request).rejects.toThrow();
+    expect(progress).toEqual([1]);
+    await until(async () => (await ok(c, "tab_list", { sessionId: p.sessionId })).length === 0);
+    expect((await ok(c, "status")).healthy).toBe(true);
+  });
+});
+
+test("cold start announces the detached service once and strips inherited credentials", async () => {
+  const dir = mkdtempSync("/tmp/pool-cold-");
+  const socketPath = `${dir}/pool.sock`;
+  const clients = await Promise.all([modern(socketPath), modern(socketPath)]);
+  try {
+    const first = await Promise.all(clients.map((client) => call(client, "status")));
+    const notices = first.filter((r) => JSON.stringify(r.structuredContent).includes("Started"));
+    expect(notices).toHaveLength(1);
+    for (const result of first)
+      expect(result.structuredContent).toMatchObject({ result: { healthy: true } });
+    for (const client of clients)
+      expect((await call(client, "status")).structuredContent).not.toHaveProperty("notice");
+    const probe = await connect({ name: "probe", socketPath, controlToken });
+    try {
+      await expect(probe.agents_list()).rejects.toMatchObject({ code: "unauthorized" });
+    } finally {
+      await probe.close();
+    }
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    if (existsSync(socketPath)) {
+      const probe = await connect({ name: "cleanup", socketPath });
+      const { pid } = await probe.status();
+      await probe.close();
+      process.kill(pid, "SIGTERM");
+      await until(() => !existsSync(socketPath));
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

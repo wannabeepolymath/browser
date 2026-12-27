@@ -5,6 +5,8 @@ import { parseArgs } from "node:util";
 import { isOperation, operations } from "@pool/protocol";
 import { type Client, connect, PoolError } from "@pool/sdk";
 
+if (["mcp", "setup"].includes(process.argv[2] ?? "")) process.exit(await (await import("./setup")).run());
+
 const { positionals, values } = parseArgs({
   allowPositionals: true,
   options: { json: { type: "boolean" } },

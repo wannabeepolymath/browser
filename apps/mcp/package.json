@@ -1,0 +1,14 @@
+{
+  "name": "@pool/mcp",
+  "private": true,
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "@pool/protocol": "workspace:*",
+    "@pool/sdk": "workspace:*",
+    "sharp": "0.35.6",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0"
+  }
+}
