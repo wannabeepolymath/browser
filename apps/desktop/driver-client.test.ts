@@ -172,7 +172,7 @@ const facts = {
   link: false,
 };
 
-async function agentPair(grant = false) {
+async function agentPair(grant = false, inspected = facts) {
   const p = await pair();
   const agent = { id: "owner" };
   const task = new AgentSession(
@@ -192,7 +192,7 @@ async function agentPair(grant = false) {
     const { id, op } = JSON.parse(data);
     if (["openPage", "closeSession", "inspectClick"].includes(op))
       queueMicrotask(() =>
-        p.send({ id, dispatched: false, result: op === "inspectClick" ? facts : null }),
+        p.send({ id, dispatched: false, result: op === "inspectClick" ? inspected : null }),
       );
   });
   const tabId = await task.open();
@@ -206,6 +206,25 @@ async function agentPair(grant = false) {
   }
   return { ...p, task, click, approve, agent };
 }
+
+test("a plain approved button sends its reviewed facts and can require fresh approval", async () => {
+  const button = { ...facts, name: "Send", method: "", submits: false, destination: facts.url };
+  const { task, click, approve, last, reply } = await agentPair(false, button);
+  try {
+    await approve();
+    const action = click().catch((e) => e);
+    await Bun.sleep(0);
+    expect(last()).toMatchObject({
+      op: "activate",
+      expected: { destination: button.destination, method: "", details: button.details },
+    });
+    reply({ changed: { ...button, name: "Delete", details: "two" } });
+    expect(await action).toMatchObject({ code: "approval_required" });
+    expect(task.pending?.actionLabel).toBe("Delete");
+  } finally {
+    await task.close();
+  }
+});
 
 test("confirmed refusals, changed reviews and loss after writing an approved click", async () => {
   for (const outcome of ["stale", "changed", "blocked", "lost", "success"]) {
