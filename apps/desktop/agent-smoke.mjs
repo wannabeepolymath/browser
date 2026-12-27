@@ -94,7 +94,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         .trim()
         .replace(/^\S*bun /, "") === `${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
-    const { id: sessionId } = await agent.session_create();
+    const shop = { localOrigins: [site] };
+    const { id: sessionId } = await agent.session_create(shop);
     await page
       .locator(".agent-link")
       .getByText(/1 running/)
@@ -107,6 +108,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     let generation = 0;
     const run = (action) => agent.action_run({ tabId, generation, action });
     await run({ kind: "goto", url: `${site}/shop` });
+    await card.getByText(site, { exact: true }).waitFor();
+    await page.getByText("Recent connections and grants").click();
+    const changes = page.getByRole("list", { name: "Agent activity" });
+    await changes.getByText(/Agent connected/).waitFor();
     await card.getByText(/1 tab/).waitFor();
     const otherTab = await agent.tab_create({ sessionId });
     await card.getByText(/2 tabs/).waitFor();
@@ -126,16 +131,22 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const approvals = page.locator(".review");
     const approve = button("Approve once");
     const orders = async () => await (await fetch(`${site}/shop/api/orders`)).json();
-    async function observe() {
-      const { elements } = await run({ kind: "snapshot" });
+    async function observe(act = run) {
+      const { elements } = await act({ kind: "snapshot" });
       return (name) => elements.find((e) => e.testId === name).ref;
+    }
+    async function checkout(act = run) {
+      const ref = await observe(act);
+      for (const name of ["add-book", "checkout"]) await act({ kind: "click", ref: ref(name) });
+      return observe(act);
     }
     async function review(ref, early = false, reject = false) {
       const click = () => run({ kind: "click", ref });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText(`${site}/shop`, { exact: true }).waitFor();
-      await approvals.getByText(/Field supplies/).waitFor();
+      await approvals.getByText("Place order", { exact: true }).waitFor();
+      await approvals.getByText(/Test payment/).waitFor();
       await approvals.getByText("Review fingerprint").waitFor();
       assert.equal(await approvals.locator(".review-detail *").count(), 0);
       await page.locator("header .agent-badge").getByText("1").waitFor();
@@ -160,10 +171,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         assert.equal((await agent.approval_status(request)).status, "consumed");
       }
     }
-    let ref = await observe();
-    await review(ref("add-book"));
-    await review(ref("checkout"));
-    ref = await observe();
+    const ref = await checkout();
     for (const [name, value] of Object.entries({
       card: "4242424242424242",
       expiry: "12/40",
@@ -173,8 +181,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await review(ref("place-order"), true);
     for (let i = 0; i < 50 && !(await orders()).length; i++) await delay(50);
     assert.deepEqual(await orders(), [{ id: "order-1", items: ["book"] }]);
-    const pen = (await observe())("add-pen");
-    await assert.rejects(run({ kind: "click", ref: pen }), { code: "approval_required" });
+    const nextOrder = (await checkout())("place-order");
+    await assert.rejects(run({ kind: "click", ref: nextOrder }), { code: "approval_required" });
     const expiring = await agent.approval_request({ sessionId });
     await approve.waitFor();
     await approvals.waitFor({ state: "detached", timeout: 8000 });
@@ -182,19 +190,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal((await agent.approval_status(expiring)).status, "denied");
     console.log("PASS idle approval expires without a decision");
     generation = (await agent.control_status({ tabId })).generation;
-    await review((await observe())("add-pen"), false, true);
+    await review((await observe())("place-order"), false, true);
     assert.equal((await orders()).length, 1);
     console.log(
       "PASS real review destination, early and held input, one order, stale decisions and rejection",
     );
     async function pendingShop() {
-      const { id: sessionId } = await agent.session_create();
+      const { id: sessionId } = await agent.session_create(shop);
       const { id: tabId } = await agent.tab_create({ sessionId });
       const run = (action) => agent.action_run({ tabId, generation: 0, action });
       await run({ kind: "goto", url: `${site}/shop` });
-      const { elements } = await run({ kind: "snapshot" });
-      const click = () =>
-        run({ kind: "click", ref: elements.find((e) => e.testId === "add-pen").ref });
+      const ref = (await checkout(run))("place-order");
+      const click = () => run({ kind: "click", ref });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
       return { sessionId, request, click };
@@ -242,7 +249,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("File path").fill("/tmp/synthetic.txt");
     await button("Create grant").click();
     await page.getByText(/synthetic.txt/).waitFor();
+    await changes.getByText(/Grant created/).waitFor();
     await button("Revoke").click();
+    await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
     await button("Pause", card).click();
     await card.locator(".agent-status").getByText("Paused").waitFor();

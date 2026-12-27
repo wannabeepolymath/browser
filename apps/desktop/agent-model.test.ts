@@ -18,6 +18,29 @@ test("agent page and task states distinguish interruption, failure and a known o
   ).toBe("<b>waiting</b>");
 });
 
+test("the activity timeline distinguishes agent changes from task actions", () => {
+  const change = { agentId: "helper", at: 100 };
+  for (const operation of ["connected", "disconnected", "reconnected"] as const) {
+    const event = { ...change, type: "connection", connectionId: "c", operation } as const;
+    expect(activity(event)).toBe(`Agent ${operation}`);
+  }
+  for (const operation of ["created", "revoked", "expired", "consumed"] as const) {
+    const event = { ...change, type: "grant", grantId: "g", operation } as const;
+    expect(activity(event)).toBe(`Grant ${operation === "consumed" ? "used" : operation}`);
+  }
+  expect(
+    activity({
+      type: "state",
+      at: 100,
+      taskId: "shopping",
+      state: "running",
+      operation: "action_run",
+      kind: "goto",
+      outcome: "completed",
+    }),
+  ).toBe("Navigate · completed");
+});
+
 test("only an undecided approval strictly before expiry can be acted on", () => {
   const expiresAt = 100;
   expect(pending({ status: "pending", expiresAt }, 99)).toBeTrue();

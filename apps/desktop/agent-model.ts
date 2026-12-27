@@ -1,4 +1,4 @@
-import type { Output, ServiceEvent, Task, TaskState } from "@pool/protocol";
+import type { Output, ServiceEvent, TaskEvent, TaskState } from "@pool/protocol";
 
 export const labels = {
   created: "Starting",
@@ -66,6 +66,8 @@ export function reviewText(details: string) {
 }
 
 export function activity(e: ServiceEvent) {
+  if (e.type === "connection") return `Agent ${e.operation}`;
+  if (e.type === "grant") return `Grant ${e.operation === "consumed" ? "used" : e.operation}`;
   if (e.message) return e.message;
   if (!e.operation) return labels[e.state];
   const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
@@ -77,16 +79,18 @@ export function activity(e: ServiceEvent) {
   );
 }
 
-export type Card = Task & {
+export type ListedTask = Output<"tasks_list">[number];
+export type Card = ListedTask & {
   live: boolean;
   tabs: number;
   start: number;
-  last: ServiceEvent | null;
+  last: TaskEvent | null;
   revision: number;
   tail: number;
 };
 export type Centre = {
   agents: Output<"agents_list">;
+  changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;
   approvals: Approval[];
   cards: Card[];

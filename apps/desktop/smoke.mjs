@@ -40,23 +40,33 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
-const front = () =>
-  process.platform === "darwin"
-    ? execFileSync("lsappinfo", ["front"], { encoding: "utf8" }).trim()
-    : "unknown";
-const before = front();
-console.log("Before", before, dir);
+// Only this process must stay in the background. The owner can switch apps.
+function watchFocus(pid) {
+  if (process.platform !== "darwin") return () => {};
+  const asn = (...args) =>
+    execFileSync("lsappinfo", args, { encoding: "utf8" }).match(/^ASN:0x[\da-f]+-0x[\da-f]+/i)?.[0];
+  const ours = asn("find", `pid=${pid}`);
+  assert.ok(ours, "Expected a registered Electron process");
+  let focused = asn("front") === ours;
+  const timer = setInterval(() => {
+    focused ||= asn("front") === ours;
+  }, 500).unref();
+  return () => {
+    clearInterval(timer);
+    assert.ok(!focused, "Hidden Electron took focus");
+  };
+}
 let app;
+let checkFocus;
 async function launch() {
-  assert.equal(front(), before);
   app = await _electron.launch({
     executablePath,
     args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output"],
     env: { ...process.env, POOL_SMOKE_DIR: dir },
     timeout: 15000,
   });
-  console.log("PID", app.process().pid, "after launch", front());
-  assert.equal(front(), before);
+  console.log("PID", app.process().pid, dir);
+  checkFocus = watchFocus(app.process().pid);
   await app.firstWindow({ timeout: 7000 });
   for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === "pool://chrome/"); i++)
     await delay(50);
@@ -79,7 +89,8 @@ async function exit(kill = false) {
   else await app.close();
   app = undefined;
   await gone([...new Set(pids)]);
-  assert.equal(front(), before);
+  checkFocus?.();
+  checkFocus = undefined;
 }
 const visible = () =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()));
@@ -618,10 +629,10 @@ try {
   );
   console.log("PASS SIGKILL restores newly added tab and active workspace");
 } finally {
-  await exit();
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-  const after = front();
-  console.log("After", after);
-  assert.equal(after, before);
+  try {
+    await exit();
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 }

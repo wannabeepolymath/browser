@@ -6,24 +6,24 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { Task } from "@pool/protocol";
 import { type Client, connect, defaultSocketPath } from "@pool/sdk";
 import {
   type AgentState,
   type Card,
   type Centre,
   group,
+  type ListedTask,
   pending,
   type Status,
 } from "./agent-model";
 import { type AgentAction, promptDelay } from "./contract";
 
 const name = "Pool desktop";
-const empty = (): Centre => ({ agents: [], grants: [], approvals: [], cards: [] });
+const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [], cards: [] });
 
 // "from" is inclusive. Skip only the records already counted in the last
 // millisecond, since several state changes can have the same timestamp.
-async function summary(c: Client, task: Task, live: boolean, old?: Card): Promise<Card> {
+async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): Promise<Card> {
   const events = await c.events_list({ taskId: task.id, from: old?.last?.at ?? 0 });
   const last = events.at(-1) ?? old?.last ?? null;
   let tabs = old?.tabs ?? 0;
@@ -170,7 +170,9 @@ export class Control {
     try {
       for await (const e of client.events_subscribe()) {
         if (this.client !== client) return;
-        this.dirty.add(e.taskId);
+        if (e.type === "state") this.dirty.add(e.taskId);
+        // Agent changes have no task and are only available on the live stream.
+        else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
         if (!this.again) {
           this.again = true;
           this.timer = setTimeout(() => this.refresh(), 40);
@@ -208,7 +210,7 @@ export class Control {
         const live = sessions.some((s) => s.id === task.id);
         cards.push(
           old && old.live === live && old.state === task.state && !dirty.has(task.id)
-            ? old
+            ? { ...old, currentOrigin: task.currentOrigin }
             : await summary(c, task, live, old),
         );
       }
@@ -218,13 +220,17 @@ export class Control {
       );
       this.data = {
         agents: people,
+        changes: this.data.changes,
         cards: cards.reverse(),
         grants,
         approvals: approvals
           .filter((a) => pending(a, Date.now()))
           .map(({ review, ...a }) => {
-            const { agentId, taskId, destination, operation, details } = review;
-            return { ...a, review: { agentId, taskId, destination, operation, details } };
+            const { agentId, taskId, destination, operation, details, actionLabel } = review;
+            return {
+              ...a,
+              review: { agentId, taskId, destination, operation, details, actionLabel },
+            };
           }),
       };
       this.seen ||= !!people.length || !!cards.length;

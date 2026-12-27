@@ -20,7 +20,7 @@ const at = (ms: number) => new Date(ms).toLocaleTimeString();
 const agentName = (data: Centre, id: string) =>
   data.agents.find((a) => a.id === id)?.name || "Agent";
 const operation = { purchase: "Make a purchase", delete: "Delete", submit: "Submit", send: "Send" };
-const grants = { identity: "Use identity", upload: "Upload file" };
+const grants = { ...operation, identity: "Use identity", upload: "Upload file" };
 
 function elapsed(card: Card, now: number) {
   const end = card.live ? now : card.last?.at;
@@ -62,6 +62,11 @@ function Review({
         {operation[review.operation]} to <bdi>{URL.parse(review.destination)?.origin}</bdi>
       </p>
       <bdi className="block font-mono mt-1">{review.destination}</bdi>
+      {review.actionLabel && (
+        <p className="subtle mt-1">
+          Page label · <bdi>{review.actionLabel}</bdi>
+        </p>
+      )}
       <p className="subtle mt-3">Page text</p>
       <div className="review-detail" dir="auto">
         {text}
@@ -138,8 +143,16 @@ function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; no
         <small className="ml-auto">Task {id.slice(0, 8)}</small>
       </div>
       <p className="subtle mt-1">
-        {site ? `Destination · ${URL.parse(site)?.host}` : live && tabs ? "Site unavailable" : null}
-        {live && tabs ? " · " : null}
+        {live && tabs ? (
+          <>
+            <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi> ·{" "}
+          </>
+        ) : null}
+        {site && (
+          <>
+            Destination · <bdi>{URL.parse(site)?.host}</bdi> ·{" "}
+          </>
+        )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
       </p>
       {last && (
@@ -184,7 +197,7 @@ function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; no
 
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
-  const [kind, choose] = useState<keyof typeof grants>("upload");
+  const [kind, choose] = useState<"identity" | "upload">("upload");
   const [busy, setBusy] = useState(false);
   return (
     <>
@@ -402,6 +415,27 @@ export function Agents({ state }: { state: AgentState }) {
               <Task key={card.id} card={card} data={data} act={act} now={now} />
             ))}
             <Grants data={data} act={act} />
+            {!!data.changes.length && (
+              <details className="agent-card mt-6">
+                <summary>Recent connections and grants</summary>
+                <ol aria-label="Agent activity">
+                  {data.changes.map((e) => (
+                    <li
+                      className="agent-row"
+                      key={
+                        e.type === "connection"
+                          ? `${e.connectionId}-${e.operation}`
+                          : `${e.grantId}-${e.operation}`
+                      }
+                    >
+                      <time className="subtle">{at(e.at)}</time>
+                      <bdi>{agentName(data, e.agentId)}</bdi>
+                      {activity(e)}
+                    </li>
+                  ))}
+                </ol>
+              </details>
+            )}
           </>
         ))}
     </article>
