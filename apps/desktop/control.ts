@@ -6,7 +6,7 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { type Client, connect, defaultSocketPath } from "@pool/sdk";
+import { type Client, connect, defaultSocketPath, PoolError } from "@pool/sdk";
 import {
   type AgentState,
   type Card,
@@ -18,8 +18,10 @@ import {
 } from "./agent-model";
 import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
 
+const handingBack = Symbol();
 const name = "Pool desktop";
 const empty = (): Centre => ({
+  stale: false,
   agents: [],
   identities: [],
   signIn: null,
@@ -60,7 +62,14 @@ type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscr
 export class Preview {
   private idle = Promise.resolve();
   current:
-    | { owner: object; tabId: string; generation: number | null; send: Deliver; close: () => void }
+    | {
+        owner: object;
+        tabId: string;
+        generation: number | null;
+        checking?: symbol | undefined;
+        send: Deliver;
+        close: () => void;
+      }
     | undefined;
 
   revoke(tabId: string) {
@@ -139,6 +148,7 @@ export class Control {
   private approveAfter = 0;
   private closed = false;
   private timer?: NodeJS.Timeout;
+  private retry?: NodeJS.Timeout | undefined;
   private expiry?: NodeJS.Timeout;
   private dirty = new Set<string>();
   private reading = false;
@@ -170,6 +180,8 @@ export class Control {
     this.monitor?.destroy();
     this.monitor = undefined;
     clearTimeout(this.timer);
+    clearTimeout(this.retry);
+    this.retry = undefined;
     clearTimeout(this.expiry);
     this.data = empty();
     this.signIn = null;
@@ -274,8 +286,12 @@ export class Control {
               requestId: e.requestId,
               multiple: !!e.multiple,
             });
-          if (e.tabId && (e.operation === "handback" || e.operation === "takeover"))
-            this.preview.revoke(e.tabId);
+          if (
+            view &&
+            view.tabId === e.tabId &&
+            (e.operation === "handback" || e.operation === "takeover")
+          )
+            view.checking = Symbol();
         }
         // Agent changes have no task and are only available on the live stream.
         else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
@@ -285,13 +301,26 @@ export class Control {
         }
       }
     } catch {
-      if (this.client === client) await this.lost();
+      if (this.client !== client) return;
+      // The SDK also ends an overflowing event stream on an otherwise live socket.
+      try {
+        await client.status();
+      } catch (error) {
+        if (this.client !== client) return;
+        if (error instanceof PoolError && error.code === "cancelled") return this.lost();
+      }
+      await delay(500);
+      if (this.client === client) {
+        for (const card of this.data.cards) this.dirty.add(card.id);
+        void this.listen(client);
+        this.refresh();
+      }
     }
   }
 
   private refresh() {
     this.again = true;
-    if (!this.reading) void this.read();
+    if (!this.reading && !this.retry) void this.read();
   }
 
   private async read() {
@@ -325,19 +354,19 @@ export class Control {
       }
       const view = this.preview.current;
       if (view && view.generation !== null) {
-        const { tabId, generation } = view;
+        const { tabId, generation, checking } = view;
         const sessionId =
           signIn?.tabId === tabId
             ? signIn.sessionId
             : cards.find((t) => t.tabs.includes(tabId))?.id;
-        const tabs = sessionId ? await c.tab_list({ sessionId }).catch(() => []) : [];
+        const tabs = sessionId ? await c.tab_list({ sessionId }) : [];
         const owner = tabs?.find((t) => t.id === tabId)?.ownership;
-        if (
-          this.preview.current === view &&
-          view.generation === generation &&
-          (owner?.controller !== "human" || owner.generation !== generation)
-        )
-          this.preview.revoke(tabId);
+        if (this.preview.current === view && view.generation === generation) {
+          if (owner?.controller !== "human" || owner.generation !== generation)
+            this.preview.revoke(tabId);
+          else if (view.checking === checking && checking !== handingBack)
+            view.checking = undefined;
+        }
       }
       if (this.client !== c) return;
       if (signIn && signIn === this.signIn && !sessions.some((s) => s.id === signIn.sessionId))
@@ -346,6 +375,7 @@ export class Control {
         (a) => a.name !== name || cards.some((t) => t.agent.id === a.id),
       );
       this.data = {
+        stale: false,
         agents: people,
         signIn: this.signIn,
         identities: identities.map((i) => ({
@@ -376,7 +406,14 @@ export class Control {
         );
       this.changed();
     } catch {
-      if (this.client === c) await this.lost();
+      if (this.client !== c) return;
+      for (const id of dirty) this.dirty.add(id);
+      this.data.stale = true;
+      this.changed();
+      this.retry = setTimeout(() => {
+        this.retry = undefined;
+        this.refresh();
+      }, 500);
     } finally {
       this.reading = false;
       if (this.again) this.refresh();
@@ -413,27 +450,40 @@ export class Control {
         const result = await c.takeover(data);
         if (this.preview.current !== view || !result.settled || result.controller !== "human")
           return false;
+        view.checking = undefined;
         view.generation = result.generation;
         return result.generation;
       }
-      if (data.generation !== view.generation) return false;
+      if (data.generation !== view.generation || view.checking) return false;
       if (method === "files_answer") {
         await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
         return true;
       }
       if (method === "handback") {
-        view.generation = null;
+        view.checking = handingBack;
         await c.handback(data);
+        view.generation = null;
         return true;
       }
       return await c.human_input(data);
-    } catch {
+    } catch (error) {
       if (
         this.preview.current === view &&
         "generation" in data &&
         data.generation === view.generation
-      )
-        this.preview.revoke(data.tabId);
+      ) {
+        // An expired file chooser also reports stale_snapshot, even with unchanged control.
+        if (
+          method !== "files_answer" &&
+          error instanceof PoolError &&
+          error.code === "stale_snapshot"
+        )
+          this.preview.revoke(data.tabId);
+        else {
+          view.checking = Symbol();
+          this.refresh();
+        }
+      }
       return false;
     }
   }
@@ -536,6 +586,8 @@ export class Control {
           break;
         }
         case "refresh":
+          clearTimeout(this.retry);
+          this.retry = undefined;
           break;
         case "pause":
           await c.session_pause({ sessionId: a[1] });

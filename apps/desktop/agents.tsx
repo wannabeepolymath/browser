@@ -1,4 +1,4 @@
-import type { Input, Output, ServiceEvent } from "@pool/protocol";
+import type { Output, ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -7,6 +7,7 @@ import {
   activity,
   type Card,
   type Centre,
+  forwardInput,
   group,
   labels,
   pending,
@@ -142,6 +143,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
   const [choices, show] = useState<Choices | null>(null);
   const [file, request] = useState<Chooser | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retry, retrying] = useState(false);
   const [notice, say] = useState("");
   const [focused, focus] = useState(true);
   const [status, setStatus] = useState("Connecting…");
@@ -170,34 +172,39 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
   async function choose({ generation, x, y }: Choices, index: number) {
     show(null);
     surface.current?.focus();
-    await window.pool.remote("human_input", {
-      tabId,
-      generation,
-      input: { kind: "select", x, y, index },
-    });
+    if (
+      (await window.pool.remote("human_input", {
+        tabId,
+        generation,
+        input: { kind: "select", x, y, index },
+      })) === false
+    )
+      retrying(true);
   }
   async function cancel({ generation, requestId }: Chooser) {
     request(null);
     surface.current?.focus();
-    await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null });
+    if (!(await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null })))
+      retrying(true);
   }
   async function transfer() {
     if (busy) return;
     setBusy(true);
+    retrying(false);
     say("");
     if (generation === null) {
       const result = await window.pool.remote("takeover", { tabId });
       if (typeof result === "number") control(result);
       else say("Couldn’t take control. Try again.");
     } else {
-      control(null);
-      if (!(await window.pool.remote("handback", { tabId, generation }))) released();
+      if (await window.pool.remote("handback", { tabId, generation })) control(null);
+      else retrying(true);
     }
     setBusy(false);
   }
   useEffect(() => {
     const target = surface.current;
-    if (!target || generation === null || status !== "Live") return;
+    if (!target || generation === null || status !== "Live" || busy || retry) return;
     target.focus({ preventScroll: true });
     const events = new AbortController();
     const options = { signal: events.signal };
@@ -218,7 +225,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       },
       options,
     );
-    function input(input: Input<"human_input">["input"]) {
+    const input = forwardInput(async (input) => {
       if (
         !active ||
         document.activeElement !== target ||
@@ -227,16 +234,15 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       )
         return;
       const hit = input.kind === "options" ? input : null;
-      void window.pool.remote("human_input", { tabId, generation, input }).then((result) => {
-        if (events.signal.aborted) return;
-        if (hit && Array.isArray(result) && result.length)
-          show({ x: hit.x, y: hit.y, generation, items: result });
-        if (result === false) {
-          events.abort();
-          released();
-        }
-      });
-    }
+      const result = await window.pool.remote("human_input", { tabId, generation, input });
+      if (events.signal.aborted) return;
+      if (hit && Array.isArray(result) && result.length)
+        show({ x: hit.x, y: hit.y, generation, items: result });
+      if (result === false) {
+        events.abort();
+        retrying(true);
+      }
+    });
     function pointer(e: MouseEvent) {
       const { width, height } = viewport.current;
       const pos =
@@ -289,14 +295,14 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       show(null);
       request(null);
     };
-  }, [tabId, generation, status, released]);
+  }, [tabId, generation, status, busy, retry]);
   return (
     <section aria-label="Page preview" className="mt-3">
       <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
         <span role="status">
           {status !== "Live" || generation === null
             ? status
-            : focused
+            : focused && !retry
               ? "You’re in control"
               : "Input paused"}
         </span>
@@ -318,6 +324,14 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
           </button>
         )}
       </div>
+      {retry && generation !== null && (
+        <p role="alert">
+          That didn’t go through. Check the page before you try again.{" "}
+          <button className="link" type="button" onClick={() => retrying(false)}>
+            Resume input
+          </button>
+        </p>
+      )}
       {notice && <p role="status">{notice}</p>}
       {file && file.generation === generation && (
         <div className="agent-row my-2">
@@ -774,6 +788,7 @@ export function Agents({ state }: { state: AgentState }) {
           Pool couldn’t make that change. Check the task and try again.
         </p>
       )}
+      {data?.stale && <p role="status">Agent activity may be out of date. Trying again…</p>}
       {status === "starting" && <p role="status">Connecting to the agent service…</p>}
       {status === "external" && (
         <>
