@@ -248,6 +248,12 @@ export class AgentSession {
   #notify() {
     for (const listener of this.#listeners) listener();
   }
+  #discardReview(id: string) {
+    if (this.#state === "waiting_approval" && this.pending?.request.tabId === id) {
+      this.#approvals = new Approvals();
+      this.#state = transition(this.#state, "running");
+    }
+  }
   #track(page: Page, release: () => void, owner: Ownership["controller"]) {
     const tab = new AgentTab(page, owner === "human" ? this.agent : owner);
     if (owner === "human") tab.control.transfer("human");
@@ -267,6 +273,7 @@ export class AgentSession {
     this.#tabs.set(tab.id, tab);
     page.once("close", () => {
       tab.pending.abort();
+      this.#discardReview(tab.id);
       this.#tabs.delete(tab.id);
       this.writable.delete(page);
       release();
@@ -291,6 +298,13 @@ export class AgentSession {
     return tab.id;
   }
 
+  resume() {
+    if (this.#state !== "paused") throw new Refusal("denied", "Session is not paused");
+    const release = this.scheduler.pages.tryAcquire();
+    if (!release) throw new Refusal("denied", "No page capacity");
+    release();
+    this.#state = transition(this.#state, "running");
+  }
   async open(signal?: AbortSignal) {
     this.#running();
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
@@ -337,10 +351,7 @@ export class AgentSession {
     if (owner === "human") this.writable.delete(tab.page);
     else this.writable.add(tab.page);
     const generation = tab.control.transfer(owner, observers);
-    if (this.#state === "waiting_approval" && this.pending?.request.tabId === id) {
-      this.#approvals = new Approvals();
-      this.#state = transition(this.#state, "running");
-    }
+    this.#discardReview(id);
     return generation;
   }
   async takeover(id: string) {
