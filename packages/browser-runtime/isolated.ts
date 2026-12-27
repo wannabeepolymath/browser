@@ -91,6 +91,10 @@ export function isolated() {
   }
   function query(root: unknown, key: string): Element | null {
     if (key === "mark") {
+      if (root instanceof HTMLInputElement && root.type === "file") {
+        edited.add(root);
+        return metadata(null);
+      }
       let el = document.activeElement;
       while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
       if (
@@ -106,9 +110,11 @@ export function isolated() {
     if (key === "private") {
       const values = [];
       for (const el of edited) {
-        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
           values.push(el.value);
-        else {
+          if (el instanceof HTMLInputElement && el.files)
+            for (const f of el.files) values.push(f.name);
+        } else {
           // biome-ignore lint/performance/useDomNodeTextContent: rendered line breaks matter
           values.push(el.innerText);
           const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);

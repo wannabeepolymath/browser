@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "@pool/sdk";
 
@@ -242,9 +244,34 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const cancel = button("Cancel", preview);
     await cancel.click();
     await cancel.waitFor({ state: "detached" });
+    const upload = join(dirname(socketPath), "survey.txt");
+    writeFileSync(upload, "fixture note");
+    await app.evaluate(({ dialog }, path) => {
+      dialog.showOpenDialog = async (_win, options) => {
+        if (options.properties.join() !== "openFile") throw Error("Expected a single file");
+        return { canceled: false, filePaths: [path] };
+      };
+    }, upload);
+    await page.keyboard.press("Enter");
+    const choose = button("Choose file", preview);
+    await choose.click();
+    await choose.waitFor({ state: "detached" });
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
     await back.click();
     await take.waitFor();
-    console.log("PASS service-backed select menu and file cancellation without a system dialog");
+    after = (await agent.control_status(other)).generation;
+    const fileView = await actOther({ kind: "snapshot" });
+    let receipt = "";
+    for (let i = 0; i < 40 && !receipt.includes('"size":12'); i++) {
+      receipt = await actOther({ kind: "text" });
+      await delay(40);
+    }
+    assert.ok(receipt.includes('"size":12'));
+    const fileHistory = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+    const agentView = JSON.stringify([receipt, fileView, fileHistory]);
+    assert.ok(!agentView.includes("survey.txt") && !agentView.includes("fixture note"));
+    console.log("PASS service-backed select menu, file cancellation and private file selection");
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");
@@ -409,6 +436,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal(await action("always_allow", grantRequest.approvalId), false);
     await always.click();
     await changes.getByText(/Grant created/).waitFor();
+    const granted = approvals.getByText(/Permission granted/);
+    await granted.waitFor();
+    await button("Revoke").click();
+    await always.click();
+    await granted.waitFor();
     assert.equal((await agent.approval_status(grantRequest)).status, "pending");
     await approve.click();
     await approvals.waitFor({ state: "detached" });
@@ -421,7 +453,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Reject").click();
     await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
-    await changes.getByText(/Grant revoked/).waitFor();
+    await changes
+      .getByText(/Grant revoked/)
+      .nth(1)
+      .waitFor();
     await page.getByText("No active grants.").waitFor();
     await assert.rejects(save(), { code: "approval_required" });
     await button("Reject").click();
@@ -464,6 +499,15 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const signed = await open();
     await identities.getByText(/Only one session/).waitFor();
     await assert.rejects(open(), { code: "busy" });
+    const remove = button("Delete", identities);
+    const confirm = button("Delete sign-in", identities);
+    await remove.click();
+    await identities.getByText(/Agents will lose access/).waitFor();
+    await button("Cancel", identities).click();
+    await remove.click();
+    await confirm.click();
+    await identities.getByRole("alert").filter({ hasText: /busy/ }).waitFor();
+    await button("Cancel", identities).click();
     const account = await agent.tab_create({ sessionId: signed.id });
     const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
     await visit({ kind: "goto", url: `${site}/auth/account` });
@@ -522,6 +566,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Add sign-in").waitFor();
     assert.equal(await identities.getByText("Unfinished").count(), 0);
     await identities.getByText("Station", { exact: true }).waitFor();
+    await remove.click();
+    await confirm.click();
+    await identities.getByText("No saved identities.").waitFor();
+    console.log("PASS sign-in deletion requires confirmation and respects active sessions");
     assert.equal(
       await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),
       0,

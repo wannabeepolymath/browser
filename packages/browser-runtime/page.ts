@@ -32,8 +32,9 @@ export class Elements {
     this.#refs = new Map();
   }
   #touched = false;
-  async markInput() {
+  async markInput(file?: ElementHandle) {
     this.#touched = true;
+    if (file) return (await file.$("poolnode=mark"))?.dispose();
     await Promise.all(this.page.frames().map((f) => f.locator("poolnode=mark").textContent()));
   }
   async privateValues(): Promise<string[]> {
