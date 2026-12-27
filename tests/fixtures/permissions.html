@@ -31,3 +31,60 @@
     return {state, result};
   }
 </script>
+<button data-testid="probe">Request access</button>
+<script>
+  const probes = {
+    move: () => window.moveTo(24, 32),
+    resize: () => window.resizeTo(710, 510),
+    focus: () => window.focus(),
+    pointer: () => document.body.requestPointerLock(),
+    notification: async () => {
+      if (await Notification.requestPermission() !== "denied") return "unexpected permission";
+      return new Promise(resolve => {
+        const item = new Notification("Denied notification");
+        item.onerror = () => resolve("error");
+        item.onshow = () => resolve("shown");
+      });
+    },
+    usb: () => navigator.usb.requestDevice({filters: []}),
+    hid: () => navigator.hid.requestDevice({filters: []}),
+    serial: () => navigator.serial.requestPort(),
+    midi: () => navigator.requestMIDIAccess(),
+    display: () => navigator.mediaDevices.getDisplayMedia({video: true}),
+    protocol: () => navigator.registerProtocolHandler("web+pooltest", location.origin + "/open?url=%s"),
+  };
+  function prepare(name) {
+    get("probe").onclick = event => {
+      const active = event.isTrusted && navigator.userActivation.isActive;
+      window.result = Promise.race([
+        (async () => {
+          try {
+            const value = await probes[name]();
+            if (value instanceof MediaStream) value.getTracks().forEach(track => track.stop());
+            return Array.isArray(value) ? "devices " + value.length : String(value);
+          } catch (error) {
+            return error.name;
+          }
+        })(),
+        new Promise(resolve => setTimeout(() => resolve("pending"), 1200)),
+      ]).then(result => ({active, result}));
+    };
+  }
+
+  async function capabilities() {
+    const canvas = document.createElement("canvas");
+    const video = document.createElement("video");
+    video.muted = true;
+    video.srcObject = canvas.captureStream();
+    canvas.getContext("2d").fillRect(0, 0, 100, 100);
+    await video.play();
+    const support = {
+      playing: !video.paused,
+      print: typeof window.print,
+      pip: document.pictureInPictureEnabled && typeof video.requestPictureInPicture,
+      bluetooth: typeof navigator.bluetooth?.requestDevice,
+    };
+    video.srcObject.getTracks().forEach(track => track.stop());
+    return support;
+  }
+</script>

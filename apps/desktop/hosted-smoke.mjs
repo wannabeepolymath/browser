@@ -96,6 +96,21 @@ const before = downloadCount();
 delete process.env.ELECTRON_RUN_AS_NODE;
 const { source, sink, hits } = networkFixtures();
 const fixture = await startFixtureServer();
+// A separate port makes a TCP connection observable even without an HTTP request.
+let connections = 0;
+const hint =
+  process.argv.includes("--policy") &&
+  Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open(socket) {
+        connections++;
+        socket.end();
+      },
+      data() {},
+    },
+  });
 const dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
 const probe = spawn("swift", [join(import.meta.dir, "../../tests/desktop.swift")], {
   stdio: ["pipe", "pipe", "inherit"],
@@ -130,6 +145,7 @@ try {
         NODE_OPTIONS: "--experimental-transform-types",
         POOL_SMOKE_DIR: dir,
         POOL_FIXTURE: fixture.url,
+        POOL_HINT: hint ? `http://127.0.0.1:${hint.port}` : "",
         POOL_SOURCE: source.url.origin,
         POOL_SINK: sink.url.origin,
       },
@@ -171,10 +187,26 @@ try {
   console.log("Sink", hits);
   assert.equal(status, 0);
   assert.equal(downloadCount(), before);
-  if (process.argv.includes("--drafts") || process.argv.includes("--policy"))
-    assert.deepEqual(hits, []);
+  if (hint) {
+    console.log("Preconnect TCP connections", connections);
+    const expected = ["POST /policy/beacon"];
+    for (const name of [
+      "image",
+      "script",
+      "stylesheet",
+      "font",
+      "fetch",
+      "xhr",
+      "events",
+      "socket",
+      "prefetch",
+    ])
+      expected.push(`GET /policy/${name}`);
+    assert.deepEqual(hits.sort(), expected.sort());
+  } else if (process.argv.includes("--drafts")) assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
+  if (hint) hint.stop(true);
   probe.stdin.end();
   await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);
   await gone([...pids]);
