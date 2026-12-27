@@ -36,16 +36,16 @@ describe("service", () => {
       ),
     ).toMatchObject({ code });
   }
-  async function page(client: Client, path = "/form") {
+  async function page(client: Client, path = "/form", origin = site.url) {
     const session = await client.session_create({
-      localOrigins: [site.url],
+      localOrigins: [origin],
       viewport: { width: 800, height: 600 },
     });
     const sessionId = session.id;
     const { id: tabId } = await client.tab_create({ sessionId });
     const run = (action: Action, generation = 0, signal?: AbortSignal) =>
       client.action_run({ tabId, generation, action }, signal);
-    await run({ kind: "goto", url: site.url + path });
+    await run({ kind: "goto", url: origin + path });
     async function observe(generation = 0) {
       const result = (await run({ kind: "snapshot" }, generation)) as Observation;
       return (testId: string) => {
@@ -189,15 +189,125 @@ describe("service", () => {
     expect((await human.events_list({ taskId })).at(-1)?.message).toBe("Reading schedule");
   });
 
+  test("signed-out note edits wait for approval before changing the shared record", async () => {
+    const a = await agent(),
+      p = await page(a, "/collab");
+    await until(async () => String(await p.run({ kind: "text" })).includes("Loaded"));
+    const ref = await p.observe(),
+      text = "Survey completed";
+    await p.run({ kind: "fill", ref: ref("text"), value: text });
+    const save = ref("save");
+    const pending = await p.pending(save);
+    const review = (await human.approvals_list()).find(
+      (entry) => entry.id === pending.approvalId,
+    )?.review;
+    expect(review).toMatchObject({ agentId: a.agentId, operation: "submit" });
+    expect(new URL(review?.destination ?? "").origin).toBe(site.url);
+    const record = async () =>
+      (await (await fetch(`${site.url}/collab/api/record`)).json()) as {
+        version: number;
+        text: string;
+      };
+    expect((await record()).version).toBe(1);
+    await human.approval_decide({ ...pending, decision: "approve_once" });
+    await p.run({ kind: "click", ref: save });
+    await until(async () => (await record()).version === 2);
+    expect((await record()).text).toBe(text);
+  });
+
+  test("signed-out workshop navigation stays free and submitting requires approval", async () => {
+    const p = await page(await agent());
+    let ref = await p.observe();
+    await p.run({ kind: "fill", ref: ref("name"), value: "River" });
+    await p.run({ kind: "fill", ref: ref("email"), value: "river@example.org" });
+    await p.run({ kind: "click", ref: ref("next") });
+    ref = await p.observe();
+    await p.run({ kind: "select", ref: ref("workshop"), value: "birds" });
+    await p.run({ kind: "click", ref: ref("review") });
+    const submit = (await p.observe())("submit");
+    await p.approve(submit);
+    await p.run({ kind: "click", ref: submit });
+    await until(async () =>
+      String(await p.run({ kind: "text" })).includes("Registration confirmed"),
+    );
+  });
+
+  test("a signed-out booking requires approval before the reservation is sent", async () => {
+    const p = await page(await agent(), "/booking");
+    await p.run({ kind: "click", ref: (await p.observe())("slot-9") });
+    await until(async () => String(await p.run({ kind: "text" })).includes("Held 09:00"));
+    const book = (await p.observe())("book");
+    await p.approve(book);
+    expect(site.bookingAttempts).toBe(0);
+    await p.run({ kind: "click", ref: book });
+    await until(async () => String(await p.run({ kind: "text" })).includes("Booking confirmed"));
+    expect(site.bookingAttempts).toBe(1);
+  });
+
+  test("signed-out grants match one agent, origin and operation without spending identity access", async () => {
+    const a = await agent(),
+      b = await agent(),
+      other = await startFixtureServer();
+    const { id: identityId } = await human.identity_create({
+      name: "Test",
+      colour: "blue",
+      allowedSites: [site.url],
+      allowedAgents: [a.agentId],
+    });
+    const access = { agentId: a.agentId, reusable: false, expiresAt: Date.now() + 15000 };
+    const identity = await human.grant_create({
+      ...access,
+      operation: "identity",
+      resources: [identityId],
+    });
+    const grant = { ...access, operation: "submit" as const, resources: [site.url] };
+    const note = async (client: Client, origin = site.url) => {
+      const p = await page(client, "/collab", origin);
+      await until(async () => String(await p.run({ kind: "text" })).includes("Loaded"));
+      const ref = await p.observe();
+      await p.run({ kind: "fill", ref: ref("text"), value: "Checked the field" });
+      return { ...p, save: () => p.run({ kind: "click", ref: ref("save") }) };
+    };
+    try {
+      const p = await note(a);
+      await refused(p.save(), "approval_required");
+      await a.session_close({ sessionId: p.sessionId });
+      await refused(a.grant_create(grant), "unauthorized");
+      const allow = await human.grant_create(grant);
+      await refused(
+        a.grant_create({ ...grant, resources: [site.url, other.url], reusable: true }),
+        "unauthorized",
+      );
+      await refused(a.grant_revoke({ grantId: allow.id }), "unauthorized");
+      await refused((await note(b)).save(), "approval_required");
+      await refused((await note(a, other.url)).save(), "approval_required");
+      const shop = await page(a, "/shop"),
+        ref = await shop.observe();
+      await shop.run({ kind: "click", ref: ref("add-book") });
+      await shop.pending(ref("checkout"));
+      const allowed = await note(a);
+      await allowed.save();
+      await until(async () => String(await allowed.run({ kind: "text" })).includes("Saved"));
+      expect(await human.grants_list()).toEqual([identity]);
+      await refused(allowed.save(), "approval_required");
+      const signedIn = await a.session_create({ identityId, localOrigins: [site.url] });
+      expect(await human.grants_list()).toEqual([]);
+      await a.session_close({ sessionId: signedIn.id });
+    } finally {
+      await human.identity_delete({ identityId });
+      await other.close();
+    }
+  });
+
   test("review binds the exact purchase once and waiting never blocks another task", async () => {
     const a = await agent(),
       b = await agent();
     const shop = await page(a, "/shop"),
       other = await page(b);
     let ref = await shop.observe();
-    for (const name of ["add-book", "checkout"]) {
-      await shop.run({ kind: "click", ref: ref(name) });
-    }
+    await shop.run({ kind: "click", ref: ref("add-book") });
+    await shop.approve(ref("checkout"));
+    await shop.run({ kind: "click", ref: ref("checkout") });
     ref = await shop.observe();
     for (const [name, value] of Object.entries({
       card: "4242424242424242",
