@@ -123,6 +123,7 @@ export type Card = ListedTask & {
 };
 export type Centre = {
   stale: boolean;
+  held: Record<string, number>;
   agents: Output<"agents_list">;
   identities: (Output<"identity_list">[number] & { held: boolean })[];
   signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;

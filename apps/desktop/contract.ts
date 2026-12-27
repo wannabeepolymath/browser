@@ -118,6 +118,7 @@ export type Signal = "address" | "palette" | "find" | "workspace";
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
   z.tuple([z.literal("handback"), operations.handback.input]),
+  z.tuple([z.literal("release"), operations.handback.input]),
   z.tuple([z.literal("human_input"), operations.human_input.input]),
   z.tuple([
     z.literal("files_answer"),

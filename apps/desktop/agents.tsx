@@ -135,7 +135,15 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
-function LiveView({ tabId, login }: { tabId: string; login?: number }) {
+function LiveView({
+  tabId,
+  login,
+  held,
+}: {
+  tabId: string;
+  login?: number;
+  held?: React.ReactNode;
+}) {
   const image = useRef<HTMLImageElement>(null);
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
@@ -169,6 +177,11 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       }
     });
   }, [tabId, watching, released]);
+  useEffect(() => {
+    if (status !== "Connecting…") return;
+    const timer = setTimeout(() => setStatus("Preview unavailable"), 10000);
+    return () => clearTimeout(timer);
+  }, [status]);
   async function choose({ generation, x, y }: Choices, index: number) {
     show(null);
     surface.current?.focus();
@@ -208,11 +221,18 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
     target.focus({ preventScroll: true });
     const events = new AbortController();
     const options = { signal: events.signal };
+    const buttons = new Set<number>();
+    const release = () => {
+      buttons.clear();
+      void window.pool.remote("release", { tabId, generation });
+    };
+    target.addEventListener("blur", release, options);
     let active = true;
     window.addEventListener(
       "blur",
       () => {
         active = false;
+        release();
         focus(false);
       },
       options,
@@ -248,23 +268,25 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       const pos =
         image.current &&
         point(image.current.getBoundingClientRect(), width, height, e.clientX, e.clientY);
-      if (!pos) return;
+      if (e.type === "mouseup" && !buttons.delete(e.button)) return;
+      if (!pos && e.type !== "mouseup") return;
       if (e.type === "mousedown") {
+        buttons.add(e.button);
         show(null);
         target?.focus();
       }
-      if (e instanceof WheelEvent) {
+      if (pos && e instanceof WheelEvent) {
         e.preventDefault();
         return input({ ...pos, kind: "wheel", deltaX: e.deltaX, deltaY: e.deltaY });
       }
       const kind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "move";
       input({
-        ...pos,
+        ...(pos ?? { x: -1, y: -1 }),
         kind,
         button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
         clickCount: Math.min(3, e.detail || 1),
       });
-      if (kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
+      if (pos && kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
     }
     function key(e: KeyboardEvent) {
       e.stopPropagation();
@@ -276,7 +298,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       } else input({ kind: e.type === "keydown" ? "keyDown" : "keyUp", key: e.key });
     }
     target.addEventListener("mousedown", pointer, options);
-    target.addEventListener("mouseup", pointer, options);
+    window.addEventListener("mouseup", pointer, options);
     target.addEventListener("mousemove", pointer, options);
     target.addEventListener("wheel", pointer, options);
     target.addEventListener("contextmenu", (e) => e.preventDefault(), options);
@@ -298,6 +320,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
   }, [tabId, generation, status, busy, retry]);
   return (
     <section aria-label="Page preview" className="mt-3">
+      {(status !== "Live" || generation === null) && held}
       <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
         <span role="status">
           {status !== "Live" || generation === null
@@ -392,7 +415,8 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
           draggable={false}
           hidden={status !== "Live"}
           className="max-w-full max-h-full"
-          onLoad={() => setStatus("Live")}
+          onLoad={() => watching && setStatus("Live")}
+          onError={() => watching && setStatus("Preview unavailable")}
         />
       </button>
     </section>
@@ -417,6 +441,33 @@ function Task({
   const { id, state, live, last } = card;
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
+  const [failed, failure] = useState(false);
+  function held(tabId: string) {
+    const generation = data.held[tabId];
+    if (generation === undefined) return null;
+    return (
+      <div key={tabId} className="agent-row mt-2">
+        <span>
+          You’re in control of{" "}
+          {tabs === 1 && card.currentOrigin ? (
+            <bdi>{card.currentOrigin}</bdi>
+          ) : (
+            `tab ${card.tabs.indexOf(tabId) + 1}`
+          )}
+        </span>
+        <button
+          className="primary"
+          type="button"
+          onClick={async () =>
+            failure(!(await window.pool.remote("handback", { tabId, generation })))
+          }
+        >
+          Hand back to agent
+        </button>
+        {failed && <span role="alert">Couldn’t hand back. Try again.</span>}
+      </div>
+    );
+  }
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
   return (
@@ -469,7 +520,10 @@ function Task({
           ))}
         </div>
       )}
-      {card.tabs.includes(selected) && <LiveView key={selected} tabId={selected} />}
+      {card.tabs.map((tab) => tab !== selected && held(tab))}
+      {card.tabs.includes(selected) && (
+        <LiveView key={selected} tabId={selected} held={held(selected)} />
+      )}
       <div className="agent-row mt-3">
         <button
           type="button"
@@ -767,7 +821,13 @@ export function Agents({ state }: { state: AgentState }) {
     if (!ok && !["approve_once", "reject"].includes(args[0])) setError(true);
     return ok;
   }
-  const cards = data?.cards.filter((t) => filter === "All tasks" || group(t.state) === filter);
+  const cards = data?.cards.filter(
+    (t) =>
+      filter === "All tasks" ||
+      group(t.state) === filter ||
+      t.tabs.includes(selected) ||
+      t.tabs.some((tab) => data.held[tab] !== undefined),
+  );
   return (
     <article className="agents">
       <div className="agent-row agent-heading">

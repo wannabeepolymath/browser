@@ -22,6 +22,7 @@ const handingBack = Symbol();
 const name = "Pool desktop";
 const empty = (): Centre => ({
   stale: false,
+  held: {},
   agents: [],
   identities: [],
   signIn: null,
@@ -67,6 +68,7 @@ export class Preview {
         tabId: string;
         generation: number | null;
         checking?: symbol | undefined;
+        pressed: Map<string, () => Promise<unknown>>;
         send: Deliver;
         close: () => void;
       }
@@ -76,13 +78,23 @@ export class Preview {
     const view = this.current;
     if (view?.tabId === tabId && view.generation !== null) {
       view.generation = null;
+      view.pressed.clear();
       view.send("released");
     }
+  }
+
+  async release(owner: object) {
+    const view = this.current;
+    if (!view || view.owner !== owner) return;
+    const pending = Array.from(view.pressed.values(), (up) => up());
+    view.pressed.clear();
+    await Promise.allSettled(pending);
   }
 
   stop(owner?: object) {
     const view = this.current;
     if (view && (!owner || view.owner === owner)) {
+      void this.release(view.owner);
       this.current = undefined;
       view.close();
     }
@@ -101,6 +113,7 @@ export class Preview {
       tabId,
       send,
       generation: null,
+      pressed: new Map(),
       close: () => {
         done.resolve();
         send("paused");
@@ -352,6 +365,12 @@ export class Control {
             : await summary(c, task, live, old),
         );
       }
+      const held: Centre["held"] = {};
+      for (const card of cards) {
+        if (!card.live || (card.state !== "human_controlled" && card.state !== "paused")) continue;
+        for (const tab of await c.tab_list({ sessionId: card.id }))
+          if (tab.ownership.controller === "human") held[tab.id] = tab.ownership.generation;
+      }
       const view = this.preview.current;
       if (view && view.generation !== null) {
         const { tabId, generation, checking } = view;
@@ -376,6 +395,7 @@ export class Control {
       );
       this.data = {
         stale: false,
+        held,
         agents: people,
         signIn: this.signIn,
         identities: identities.map((i) => ({
@@ -435,14 +455,19 @@ export class Control {
   async remote(owner: object, [method, data]: Remote) {
     const c = this.client;
     const view = this.preview.current;
-    if (
-      !c ||
-      this.status !== "connected" ||
-      !view ||
-      view.owner !== owner ||
-      view.tabId !== data.tabId
-    )
-      return false;
+    if (!c || this.status !== "connected") return false;
+    if (method === "handback" && (!view || view.tabId !== data.tabId || view.generation === null)) {
+      if (this.data.held[data.tabId] !== data.generation) return false;
+      delete this.data.held[data.tabId];
+      try {
+        await c.handback(data);
+        return true;
+      } catch {
+        this.refresh();
+        return false;
+      }
+    }
+    if (!view || view.owner !== owner || view.tabId !== data.tabId) return false;
     try {
       if (this.signIn?.tabId === data.tabId && (method === "takeover" || method === "handback"))
         return false;
@@ -454,17 +479,37 @@ export class Control {
         view.generation = result.generation;
         return result.generation;
       }
-      if (data.generation !== view.generation || view.checking) return false;
+      if (data.generation !== view.generation) return false;
+      if (method === "release") {
+        await this.preview.release(owner);
+        return true;
+      }
+      if (view.checking) return false;
       if (method === "files_answer") {
         await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
         return true;
       }
       if (method === "handback") {
         view.checking = handingBack;
+        await this.preview.release(owner);
         await c.handback(data);
+        delete this.data.held[data.tabId];
         view.generation = null;
         return true;
       }
+      // Store only releases, never text or paste. Each one keeps its original generation.
+      const { input, tabId, generation } = data;
+      if (input.kind === "keyDown") {
+        const key = input.key;
+        view.pressed.set(`key:${key}`, () =>
+          c.human_input({ tabId, generation, input: { kind: "keyUp", key } }),
+        );
+      } else if (input.kind === "keyUp") view.pressed.delete(`key:${input.key}`);
+      else if (input.kind === "down")
+        view.pressed.set(`mouse:${input.button}`, () =>
+          c.human_input({ tabId, generation, input: { ...input, kind: "up", x: -1, y: -1 } }),
+        );
+      else if (input.kind === "up") view.pressed.delete(`mouse:${input.button}`);
       return await c.human_input(data);
     } catch (error) {
       if (
