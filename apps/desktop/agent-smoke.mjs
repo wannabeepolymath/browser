@@ -155,7 +155,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("Running");
     await take.click();
     await back.waitFor();
-    await card.getByText("Under your control").waitFor();
+    await card.locator(".agent-status").getByText("Under your control").waitFor();
     const period = { ...other, generation: (await agent.control_status(other)).generation };
     assert.equal(
       await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
