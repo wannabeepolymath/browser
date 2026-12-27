@@ -482,9 +482,9 @@ export class Control {
     if (!c || this.status !== "connected") return false;
     if (method === "handback" && (!view || view.tabId !== data.tabId || view.generation === null)) {
       if (this.data.held[data.tabId] !== data.generation) return false;
-      delete this.data.held[data.tabId];
       try {
         await c.handback(data);
+        if (this.data.held[data.tabId] === data.generation) delete this.data.held[data.tabId];
         return true;
       } catch {
         this.refresh();
@@ -517,7 +517,7 @@ export class Control {
         view.checking = handingBack;
         await this.preview.release(owner);
         await c.handback(data);
-        delete this.data.held[data.tabId];
+        if (this.data.held[data.tabId] === data.generation) delete this.data.held[data.tabId];
         view.generation = null;
         return true;
       }
