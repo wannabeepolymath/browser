@@ -586,26 +586,65 @@ test("only the host can answer a current human file chooser", async () => {
   const id = await s.open();
   await client(s, id, a).goto(`${server.url}/files`);
   const h = human(s, id);
-  await expect(s.answerFiles(id, "old", null)).rejects.toMatchObject({ code: "denied" });
-  await s.takeover(id);
-  const choose = async (paths: string[] | null) => {
-    await h.click("single");
+  await h.page.getByTestId("single").click();
+  expect(requests).toHaveLength(0);
+  await expect(s.answerFiles(id, "old", null, 0)).rejects.toMatchObject({ code: "stale" });
+  const { generation } = await s.takeover(id);
+  const choose = async (name = "single") => {
+    await h.click(name);
     await until(() => requests.length > 0);
     const req = requests.shift();
     if (!req) throw Error("missing chooser");
-    expect(req.multiple).toBe(false);
-    await s.answerFiles(id, req.id, paths);
-    await expect(s.answerFiles(id, req.id, null)).rejects.toMatchObject({ code: "stale" });
+    expect(req.multiple).toBe(name === "multiple");
+    return req;
   };
-  await choose(null);
+  const first = await choose();
+  const next = await choose();
+  await expect(s.answerFiles(id, first.id, null, generation)).rejects.toMatchObject({
+    code: "stale",
+  });
+  await s.answerFiles(id, next.id, null, generation);
+  expect(s.diagnostics(id)).toBeDefined();
   expect(await h.page.getByTestId("single").inputValue()).toBe("");
   const file = `${s.directory}/approved.txt`;
   await Bun.write(file, "approved");
-  await choose([file]);
+  const other = join(s.directory, "another.csv");
+  await Bun.write(other, "sample");
+  await h.page
+    .getByTestId("single")
+    .evaluate((el) => el.setAttribute("accept", ".txt, image/*, .csv"));
+  const req = await choose();
+  expect(req.extensions).toEqual(["txt", "csv"]);
+  const answer = (paths: string[], gen = generation) => s.answerFiles(id, req.id, paths, gen);
+  await expect(answer([file], generation + 1)).rejects.toMatchObject({ code: "stale" });
+  for (const invalid of [
+    [],
+    ["relative.txt"],
+    [s.directory],
+    [file, other],
+    [join(s.directory, "missing")],
+  ])
+    await expect(answer(invalid)).rejects.toMatchObject({ code: "invalid_request" });
+  expect(s.diagnostics(id)).toBeDefined();
+  await answer([file]);
+  await expect(answer([file])).rejects.toMatchObject({ code: "stale" });
+  expect(() => s.diagnostics(id)).toThrow();
   await h.click("send-single");
   await until(async () =>
     (await h.page.getByTestId("single-result").innerText()).includes("approved.txt"),
   );
+  const multi = await choose("multiple");
+  await s.answerFiles(id, multi.id, [file, other], generation);
+  await h.click("send-multiple");
+  await until(async () =>
+    (await h.page.getByTestId("multiple-result").innerText()).includes("another.csv"),
+  );
+  const back = await s.handback(id, generation);
+  const observed = client(s, id, a, back);
+  const visible = JSON.stringify([await observed.run({ kind: "snapshot" }), await observed.text()]);
+  for (const privatePart of [s.directory, "approved.txt", "another.csv"])
+    expect(visible).not.toContain(privatePart);
+  await expect(observed.run({ kind: "screenshot" })).rejects.toMatchObject({ code: "denied" });
 });
 test("cancellation stops queued work and leaves dispatched outcomes intact", async () => {
   const late: AbortSignal[] = [];

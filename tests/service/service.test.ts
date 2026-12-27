@@ -820,8 +820,20 @@ describe("service", () => {
       await until(async () => (await events()).some((e) => e.operation === "file_chooser"));
       const chooser = (await events()).find((e) => e.operation === "file_chooser");
       expect(chooser?.multiple).toBe(false);
-      const answer = { ...tab, requestId: chooser?.requestId ?? "missing", paths: null };
-      await refused(a.files_answer(answer), "unauthorized");
+      const answer = { ...period, requestId: chooser?.requestId ?? "missing", paths: null };
+      await refused(a.files_answer({ ...answer, paths: ["/tmp/not-supplied"] }), "unauthorized");
+      for (const field of ["tabId", "generation", "requestId", "paths"]) {
+        const missing = { ...answer };
+        Reflect.deleteProperty(missing, field);
+        await refused(human.files_answer(missing), "invalid_request");
+      }
+      const before = await events();
+      await refused(
+        human.files_answer({ ...answer, generation: period.generation + 1 }),
+        "stale_snapshot",
+      );
+      await refused(human.files_answer({ ...answer, requestId: "old" }), "stale_snapshot");
+      expect(await events()).toEqual(before);
       await human.files_answer(answer);
       await refused(human.files_answer(answer), "stale_snapshot");
       expect(frames).toHaveLength(1);

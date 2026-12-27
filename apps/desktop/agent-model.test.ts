@@ -20,9 +20,15 @@ test("preview input carries its original control period and maps the displayed i
   expect(remote.safeParse(["handback", { tabId, generation: 7 }]).success).toBeTrue();
 });
 
-test("a file chooser can only be cancelled and select input stays scoped to the takeover", () => {
+test("file choice and cancellation accept no renderer path, and selection stays scoped", () => {
   const period = { tabId: crypto.randomUUID(), generation: 2 };
   const request = { ...period, requestId: crypto.randomUUID(), paths: null };
+  const pickFiles = { ...period, requestId: request.requestId };
+  expect(remote.safeParse(["files_choose", pickFiles]).success).toBeTrue();
+  expect(
+    remote.safeParse(["files_choose", { ...pickFiles, paths: ["/tmp/private"] }]).success,
+  ).toBeFalse();
+  expect(remote.safeParse(["files_choose", period]).success).toBeFalse();
   expect(remote.safeParse(["files_answer", request]).success).toBeTrue();
   expect(
     remote.safeParse(["files_answer", { ...request, paths: ["/tmp/private"] }]).success,
@@ -579,4 +585,45 @@ test("a refused handback with a closed preview keeps the retry visible through a
   } finally {
     await control.close();
   }
+});
+
+test("only the active chooser can open a dialog or receive its result", async () => {
+  const { control, client, period, owner } = await connected();
+  const view = control.preview.current;
+  if (!view) throw Error("missing preview");
+  const data = { ...period, requestId: crypto.randomUUID() };
+  const file = { ...data, multiple: true, extensions: ["txt"] };
+  view.file = file;
+  const calls: unknown[] = [];
+  Object.assign(client, { files_answer: async (a: unknown) => calls.push(a) });
+  const gate = Promise.withResolvers<string[]>();
+  let opened = 0;
+  const choose = (req = data) =>
+    control.remote(owner, ["files_choose", req], async (current) => {
+      expect(current).toEqual(file);
+      opened++;
+      return gate.promise;
+    });
+  expect(await choose({ ...data, requestId: crypto.randomUUID() })).toBeFalse();
+  expect(await choose({ ...data, generation: 8 })).toBeFalse();
+  const old = choose();
+  expect(await choose()).toBeFalse();
+  expect(opened).toBe(1);
+  view.file = { ...file, requestId: crypto.randomUUID() };
+  gate.resolve(["/tmp/one.txt", "/tmp/two.txt"]);
+  expect(await old).toBeFalse();
+  expect(calls).toHaveLength(0);
+  view.file = file;
+  expect(await choose()).toBeTrue();
+  expect(calls).toEqual([{ ...data, paths: await gate.promise }]);
+  expect(await choose()).toBeFalse();
+  view.file = file;
+  expect(await control.remote(owner, ["files_choose", data], async () => null)).toBeTrue();
+  expect(calls.at(-1)).toEqual({ ...data, paths: null });
+  view.file = file;
+  const pending = choose();
+  await control.preview.stop(owner);
+  expect(await pending).toBeFalse();
+  expect(calls).toHaveLength(2);
+  await control.close();
 });
