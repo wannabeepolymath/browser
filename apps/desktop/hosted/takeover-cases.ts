@@ -74,8 +74,16 @@ export async function checkTakeover(
     get('error').textContent='Public '+value; void 0`);
   assert(await run("Object.isFrozen(navigator.clipboard)"));
   await unchanged("human page write", async () => {
-    await run("navigator.clipboard.writeText('human-only')");
+    assert.equal(
+      await run("navigator.clipboard.writeText('human-only').then(()=> 'ok',e=>e.name)"),
+      "NotAllowedError",
+    );
   });
+  await run("get('email').focus()");
+  await input({ kind: "text", text: "private-canary" });
+  await run(`const custom=document.createElement(get('email').value);
+    custom.setAttribute('role','button');custom.dataset.testid='custom';
+    custom.textContent="Continue"; document.body.append(custom)`);
   await input({ kind: "wheel", ...point, deltaX: 0, deltaY: 80 });
   assert.equal(
     await run(
@@ -92,6 +100,9 @@ export async function checkTakeover(
   await assert.rejects(input({ kind: "text", text: "late" }), { code: "stale" });
   await assert.rejects(page.act({ kind: "scroll", x: 0, y: 10 }), { code: "stale" });
   const masked = await page.snapshot();
+  assert.equal(masked.elements.find((el) => el.testId === "email")?.tag, "input");
+  assert.equal(masked.elements.find((el) => el.testId === "custom")?.tag, "…");
+  assert.doesNotMatch(JSON.stringify(masked), /private-canary/);
   assert.doesNotMatch(JSON.stringify(masked), /humana|Orchid/);
   assert.match(masked.text, /Public …/);
   const button = masked.elements.find((el) => el.testId === "i".repeat(94) + "…01234");
@@ -118,4 +129,71 @@ export async function checkTakeover(
     "PASS private edits masked before truncation, clipboard contained, fresh document released",
   );
   console.log("PASS ownership, trusted input and release before agent actions");
+  await checkMenu(page);
+  await checkFileHints(page, until);
+}
+
+async function checkFileHints(page: Page, until: (predicate: () => boolean) => Promise<void>) {
+  const { generation } = await page.takeover();
+  for (const multiple of [false, true]) {
+    const accept = multiple ? " .txt, image/*, .CSV, .tar.gz, ./folder, .mp3 " : "";
+    await page.webContents.executeJavaScript(
+      `(()=>{
+     const file=document.createElement("input");file.type="file";file.multiple=${multiple};
+     file.accept=${JSON.stringify(accept)};document.body.append(file);file.click()
+   })()`,
+      true,
+    );
+    await until(() => !!page.pendingFiles());
+    const request = page.pendingFiles();
+    assert(request);
+    await page.answerFiles(request.id, generation, async (hints) => {
+      assert.deepEqual(hints, { multiple, extensions: multiple ? ["txt", "CSV", "mp3"] : [] });
+      return null;
+    });
+    assert.equal(page.pendingFiles(), undefined);
+  }
+  await page.handback(generation);
+  console.log("PASS chooser receives only simple file extensions");
+}
+
+async function checkMenu(page: Page) {
+  const run = (code: string) => page.webContents.executeJavaScript(code);
+  const { generation } = await page.takeover();
+  const at =
+    await run(`document.body.insertAdjacentHTML("afterbegin",'<select id="shipping"><option>Choose</option><option value="std">Standard</option><option disabled>Express</option></select>');
+    const box=shipping.getBoundingClientRect();({x:box.x+8,y:box.y+8})`);
+  const options = async () => {
+    const choices = await page.humanInput({ kind: "options", ...at }, generation);
+    const menuId = choices?.[1]?.menuId;
+    assert(menuId);
+    assert.deepEqual(choices[1], {
+      label: "Standard",
+      value: "std",
+      disabled: false,
+      selected: false,
+      menuId,
+    });
+    return { kind: "select" as const, ...at, index: 1, menuId };
+  };
+  const first = await options();
+  const current = await options();
+  await assert.rejects(page.humanInput(first, generation), { code: "stale" });
+  await assert.rejects(page.humanInput({ ...current, menuId: undefined }, generation), {
+    code: "invalid_request",
+  });
+  await assert.rejects(page.humanInput({ ...current, index: 2 }, generation), { code: "denied" });
+  await run("shipping.replaceWith(shipping.cloneNode(true))");
+  await assert.rejects(page.humanInput(current, generation), { code: "stale" });
+  const changed = await options();
+  await run("shipping.options[1].label='Overnight'");
+  await assert.rejects(page.humanInput(changed, generation), { code: "stale" });
+  assert.equal(await run("shipping.value"), "Choose");
+  await run("shipping.options[1].removeAttribute('label')");
+  const valid = await options();
+  await page.humanInput(valid, generation);
+  assert.equal(await run("shipping.value"), "std");
+  await assert.rejects(page.humanInput(valid, generation), { code: "stale" });
+  await page.handback(generation);
+  console.log("PASS human dropdown, exact element, option and menu identity");
 }

@@ -29,20 +29,26 @@ export async function watchClipboard(wc: WebContents, human: () => boolean) {
       main = undefined;
     if (
       method === "Runtime.bindingCalled" &&
-      !human() &&
       data.name === key &&
       main &&
       main.id === data.executionContextId
-    )
-      clips.set(wc.session, { origin: main.origin, text: data.payload });
+    ) {
+      const allowed = !human();
+      if (allowed) clips.set(wc.session, { origin: main.origin, text: data.payload });
+      void send("Runtime.evaluate", {
+        contextId: main.id,
+        expression: `window["${key}"](${allowed})`,
+      }).catch(() => {}); // The writing document may have navigated away.
+    }
   });
   await send("Runtime.enable");
   await send("Runtime.addBinding", { name: key });
-  // CDP sends a string and returns void. Adapt that to the shared write callback.
+  // CDP bindings return void. Resolve writes in order with the browser's decision.
   const source = `(() => {
-    const key = "${key}", post = window[key];
-    window[key] = text => { post(text); return true };
+    const key = "${key}", post = window[key], replies=[];
+    window[key] = text => new Promise(resolve=>{ replies.push(resolve); post(text) });
     (${installClipboard})(key);
+    Object.defineProperty(window,key,{value:allowed=>replies.shift()?.(allowed)});
     addEventListener("keydown", e => {
       if (((e.metaKey || e.ctrlKey) && /^[cxv]$/i.test(e.key)) ||
           (e.key === "Insert" && (e.ctrlKey || e.shiftKey)) ||
