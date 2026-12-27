@@ -240,7 +240,8 @@ export class Control {
     void client?.close();
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       const exited = once(child, "exit");
-      child.stdin?.end();
+      if (this.closed) child.kill("SIGTERM");
+      else child.stdin?.end();
       const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
       await exited.finally(() => clearTimeout(timer));
     }
