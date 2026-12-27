@@ -43,6 +43,7 @@ export type Options = {
     url: string,
     testId: string | null,
     info: ClickInfo,
+    matchOnly: boolean,
   ) => "browse" | "granted" | Consequence;
 };
 
@@ -196,6 +197,8 @@ class AgentTab {
   readonly elements: Elements;
   readonly diagnostics?: ReturnType<typeof diagnostics>;
   readonly queue = new Slots(1);
+  readonly keys = new Set<string>();
+  readonly buttons = new Set<"left" | "middle" | "right">();
   pending = new AbortController();
   needsObservation = false;
   chooser: { id: string; chooser: FileChooser } | undefined;
@@ -209,6 +212,16 @@ class AgentTab {
     if (collectDiagnostics)
       this.diagnostics = diagnostics(page, () => this.control.ownership.controller !== "human");
   }
+  async releaseInputs() {
+    for (const key of this.keys) {
+      await this.page.keyboard.up(key);
+      this.keys.delete(key);
+    }
+    for (const button of this.buttons) {
+      await this.page.mouse.up({ button });
+      this.buttons.delete(button);
+    }
+  }
 }
 
 export class AgentSession {
@@ -219,6 +232,8 @@ export class AgentSession {
   #saved = false;
   #stop = new AbortController();
   #rejected: Review | undefined;
+  // The existing review fingerprint binds the target, destination and form values across snapshots.
+  #declined = new Map<string, Consequence>();
   #approvals = new Approvals();
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
@@ -408,7 +423,24 @@ export class AgentSession {
     tab.pending = new AbortController();
     tab.elements.reset();
     clearMenu(tab.page);
-    if (tab.control.ownership.controller === "human") tab.needsObservation = true;
+    if (tab.control.ownership.controller === "human") {
+      tab.needsObservation = true;
+      // A synchronous host transfer must queue cleanup ahead of the agent's first action.
+      if (owner !== "human") {
+        void tab.queue.acquire(this.#stop.signal, true).then(
+          async (release) => {
+            try {
+              await tab.releaseInputs();
+            } catch {
+              this.#fail();
+            } finally {
+              release();
+            }
+          },
+          () => {},
+        );
+      }
+    }
     tab.chooser = undefined;
     if (owner === "human") this.writable.delete(tab.page);
     else this.writable.add(tab.page);
@@ -439,7 +471,12 @@ export class AgentSession {
     }
   }
   handback(id: string, generation: number) {
-    return this.#human(id, generation, async () => this.transfer(id, this.agent));
+    return this.#human(id, generation, async (tab) => {
+      const { signal } = tab.pending;
+      await tab.releaseInputs();
+      signal.throwIfAborted();
+      return this.transfer(id, this.agent);
+    });
   }
   async #human<T>(id: string, generation: number | undefined, act: (tab: AgentTab) => Promise<T>) {
     const tab = this.#tab(id);
@@ -469,10 +506,15 @@ export class AgentSession {
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
       signal.throwIfAborted();
-      return sendInput(tab.page, input, () => {
+      const result = await sendInput(tab.page, input, () => {
         signal.throwIfAborted();
         this.#stopDiagnosticsOnInput();
       });
+      if (input.kind === "keyDown") tab.keys.add(input.key);
+      if (input.kind === "keyUp") tab.keys.delete(input.key);
+      if (input.kind === "down") tab.buttons.add(input.button ?? "left");
+      if (input.kind === "up") tab.buttons.delete(input.button ?? "left");
+      return result;
     });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
@@ -495,10 +537,12 @@ export class AgentSession {
       }
     });
   }
-  reject(review: Review) {
+  reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
       throw new Refusal("denied", "Review changed");
     this.#rejected = this.pending;
+    if (explicit)
+      this.#declined.set(JSON.stringify([review.agentId, review.details]), review.operation);
     this.#approvals = new Approvals();
     this.#state = transition(this.#state, "running");
   }
@@ -610,14 +654,16 @@ export class AgentSession {
             if (!(await this.allows(new URL(destination), true)))
               throw new Refusal("denied", "Destination blocked");
             check();
+            const declined = this.#declined.get(JSON.stringify([agent.id, details]));
+            const match = this.options.classifyClick?.(url, testId, info, !!declined) ?? "submit";
             if (
               this.#rejected?.agentId === agent.id &&
               isDeepStrictEqual(this.#rejected.request, parsed.data)
             ) {
               this.#rejected = undefined;
-              throw new Refusal("denied", "Action rejected");
+              if (match !== "granted") throw new Refusal("denied", "Action rejected");
             }
-            const operation = this.options.classifyClick?.(url, testId, info) ?? "submit";
+            const operation = match === "granted" && declined ? declined : match;
             // Image-map areas have no layout box of their own.
             const activate = () => (area ? node.dispatchEvent("click") : node.click());
             if (operation === "browse") return await activate();
@@ -644,6 +690,8 @@ export class AgentSession {
             this.#dispatching = true;
             try {
               await activate();
+              // Playwright can resolve a click when browser loss ends its navigation wait.
+              this.#stop.signal.throwIfAborted();
             } catch {
               this.#fail();
               throw new Refusal("outcome_unknown", "Click result lost");
@@ -671,6 +719,8 @@ export class AgentSession {
     if (this.#stop.signal.aborted) return;
     this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "failed");
     void this.close();
+    // Context loss can follow the last page close, or happen with no tabs at all.
+    this.#notify();
   }
 
   close() {

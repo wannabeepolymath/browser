@@ -1,7 +1,8 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { startService } from "../../apps/service";
+import { Runtime } from "../../packages/browser-runtime";
 import {
   type Action,
   type ErrorCode,
@@ -363,6 +364,64 @@ describe("service", () => {
     }
   });
 
+  test("a site grant cannot override a rejected submit, even after one explicit approval", async () => {
+    const site = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `
+        <button data-testid="first" onclick="document.title+='A'">Submit invoice</button>
+        <button data-testid="other" onclick="document.title+='B'">Submit receipt</button>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    const a = await agent();
+    try {
+      const p = await page(a, "/", site.url.origin);
+      const ref = await p.observe();
+      const first = ref("first");
+      const pending = await p.pending(first);
+      const allow = (reusable: boolean) =>
+        human.grant_create({
+          agentId: a.agentId,
+          resources: [site.url.origin],
+          operation: "submit",
+          reusable,
+          expiresAt: Date.now() + 30000,
+        });
+      let grant = await allow(true);
+      try {
+        await human.approval_decide({ ...pending, decision: "reject" });
+        const retry = await p.pending(first);
+        expect(retry.approvalId).not.toBe(pending.approvalId);
+        expect((await human.approvals_list())[0]?.review.grantableOrigin).toBeNull();
+        await human.approval_decide({ ...retry, decision: "reject" });
+        await p.run({ kind: "click", ref: ref("other") });
+        const approved = await p.approve(first);
+        await p.run({ kind: "click", ref: first });
+        expect((await a.approval_status(approved)).status).toBe("consumed");
+        const snap = (await p.run({ kind: "snapshot" })) as Observation;
+        expect(snap.title).toBe("BA");
+        const fresh = snap.elements.find((e) => e.testId === "first")?.ref ?? "missing";
+        const next = await p.pending(fresh);
+        expect(next.approvalId).not.toBe(approved.approvalId);
+        await human.approval_decide({ ...next, decision: "reject" });
+        await human.grant_revoke({ grantId: grant.id });
+        grant = await allow(false);
+        await p.pending(fresh);
+        expect(await human.grants_list()).toContainEqual(grant);
+        const other = await page(a, "/", site.url.origin);
+        await other.run({ kind: "click", ref: (await other.observe())("first") });
+        expect(await human.grants_list()).not.toContainEqual(grant);
+      } finally {
+        await human.grant_revoke({ grantId: grant.id });
+      }
+    } finally {
+      await site.stop(true);
+    }
+  });
+
   test("review binds the exact purchase once and waiting never blocks another task", async () => {
     const a = await agent(),
       b = await agent();
@@ -397,7 +456,9 @@ describe("service", () => {
     await refused(shop.run({ kind: "click", ref: order }), "permission_denied");
     const generation = (await a.control_status({ tabId: shop.tabId })).generation;
     ref = await shop.observe(generation);
-    const confirmed = await shop.approve(ref("place-order"), generation);
+    const confirmed = await shop.pending(ref("place-order"), generation);
+    expect((await human.approvals_list())[0]?.review.grantableOrigin).toBe(site.url);
+    await human.approval_decide({ ...confirmed, decision: "approve_once" });
     await shop.run({ kind: "click", ref: ref("place-order") }, generation);
     expect((await a.approval_status(confirmed)).status).toBe("consumed");
     await refused(
@@ -432,6 +493,20 @@ describe("service", () => {
     expect(
       await shop.run({ kind: "text" }, (await a.control_status({ tabId: shop.tabId })).generation),
     ).toContain("Sign in");
+    await refused(shop.run({ kind: "click", ref }), "permission_denied");
+    const grant = await human.grant_create({
+      agentId: a.agentId,
+      operation: "submit",
+      resources: [site.url],
+      expiresAt: Date.now() + 30000,
+      reusable: false,
+    });
+    try {
+      await shop.run({ kind: "click", ref });
+      expect(await human.grants_list()).not.toContainEqual(grant);
+    } finally {
+      await human.grant_revoke({ grantId: grant.id });
+    }
   });
 
   async function take(tab: { tabId: string }, controller = human) {
@@ -1070,12 +1145,12 @@ describe("service", () => {
       const { id: sessionId } = await a.session_create({ identityId, localOrigins });
       const { id: tabId } = await a.tab_create({ sessionId });
       const run = (action: Action) => a.action_run({ tabId, generation: 0, action });
-      async function save(origin: string) {
+      async function save(origin: string, value = "Field observations") {
         await run({ kind: "goto", url: `${origin}/collab` });
         await until(async () => String(await run({ kind: "text" })).includes("Loaded"));
         const snap = (await run({ kind: "snapshot" })) as Observation;
         const ref = (id: string) => snap.elements.find((e) => e.testId === id)?.ref ?? "missing";
-        await run({ kind: "fill", ref: ref("text"), value: "Field observations" });
+        await run({ kind: "fill", ref: ref("text"), value });
         return run({ kind: "click", ref: ref("save") });
       }
       await refused(save(site.url), "approval_required");
@@ -1088,9 +1163,14 @@ describe("service", () => {
         operation: "submit",
         resources: [site.url],
       });
-      await save(site.url);
+      await refused(save(site.url), "approval_required");
+      await human.approval_decide({
+        ...(await a.approval_request({ sessionId })),
+        decision: "reject",
+      });
+      await save(site.url, "New field observations");
       await until(async () => String(await run({ kind: "text" })).includes("Saved"));
-      await refused(save(other.url), "approval_required");
+      await refused(save(other.url, "New field observations"), "approval_required");
       await human.grant_revoke({ grantId: grant.id });
       await a.session_close({ sessionId });
       await human.identity_delete({ identityId });
@@ -1411,6 +1491,101 @@ test("without a configured control token, public status works and human access s
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("browser exit retires idle sessions and distinguishes finished and in-flight clicks", async () => {
+  const dir = mkdtempSync("/tmp/pool-exit-");
+  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  const posted = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (req.method === "POST") {
+        posted.resolve();
+        await release.promise;
+      }
+      return new Response(
+        `<button data-testid="done" onclick="document.title='Saved'">Submit</button>
+         <form method="post"><button data-testid="pending">Submit</button></form>`,
+        { headers: { "Content-Type": "text/html" } },
+      );
+    },
+  });
+  const launch = Runtime.launch.bind(Runtime);
+  let owner!: Runtime;
+  const capture = spyOn(Runtime, "launch").mockImplementation(async (scheduler) => {
+    owner = await launch(scheduler);
+    return owner;
+  });
+  const service = await startService(options).finally(() => capture.mockRestore());
+  const c = await connect({ ...options, name: "worker" });
+  const db = openStore(`${dir}/pool.sqlite`);
+  try {
+    async function prepare(testId: string) {
+      const { id: sessionId } = await c.session_create({ localOrigins: [site.url.origin] });
+      const { id: tabId } = await c.tab_create({ sessionId });
+      const run = (action: Action) => c.action_run({ tabId, generation: 0, action });
+      await run({ kind: "goto", url: site.url.href });
+      const snapshot = () => run({ kind: "snapshot" }) as Promise<Observation>;
+      const ref = (await snapshot()).elements.find((e) => e.testId === testId)?.ref;
+      if (!ref) throw Error("Missing submit control");
+      const click = () => run({ kind: "click", ref });
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      const approval = await c.approval_request({ sessionId });
+      await c.approval_decide({ ...approval, decision: "approve_once" });
+      return { sessionId, click, snapshot };
+    }
+    const { id: empty } = await c.session_create();
+    const progress = () => c.task_progress({ taskId: empty, message: "Checking delivery" });
+    await progress();
+    const done = await prepare("done");
+    expect(await done.click()).toBeNull();
+    expect((await done.snapshot()).title).toBe("Saved");
+    const pending = await prepare("pending");
+    const result = pending.click().catch((error) => error.code);
+    await posted.promise;
+    const parent = Bun.spawnSync(["/bin/ps", "-p", String(owner.pid), "-o", "ppid="]);
+    expect(Number(parent.stdout.toString())).toBe(process.pid);
+    process.kill(owner.pid, "SIGKILL");
+    const reply = await result;
+    // Observe the durable list before any operation that refreshes a session's state.
+    await until(() => db.tabs.list().length === 0);
+    const tasks = await c.tasks_list();
+    const state = (id: string) => tasks.find((t) => t.id === id)?.state;
+    const actions = db.actions.list();
+    const outcome = (id: string) =>
+      actions.filter((a) => a.taskId === id && a.request.action.kind === "click").at(-1)?.outcome;
+    const late = await progress().catch((error) => error.code);
+    expect({
+      empty: state(empty),
+      idle: state(done.sessionId),
+      active: state(pending.sessionId),
+      finished: outcome(done.sessionId),
+      interrupted: outcome(pending.sessionId),
+      reply,
+      late,
+    }).toMatchObject({
+      empty: "failed",
+      idle: "failed",
+      active: "outcome_unknown",
+      finished: "completed",
+      interrupted: { code: "outcome_unknown" },
+      reply: "outcome_unknown",
+      late: "session_not_found",
+    });
+    expect(await c.session_list()).toEqual([]);
+    await c.stop_all();
+    await c.service_shutdown();
+  } finally {
+    release.resolve();
+    await c.close();
+    await service.close();
+    db.close();
+    await site.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
 
 test("one approved click reaches the page once and stays completed across restart", async () => {
   const dir = mkdtempSync("/tmp/pool-click-");
