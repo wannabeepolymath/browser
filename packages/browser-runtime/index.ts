@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@pool/core";
 import {
@@ -258,6 +259,7 @@ class AgentTab {
   readonly control: Control;
   readonly queue = new Slots(1);
   pending = new AbortController();
+  readonly closed = new AbortController();
   needsObservation = false;
   releasing = false;
   origin: string | null = null;
@@ -280,6 +282,7 @@ export class AgentSession {
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
   #dispatching = false;
+  #grant: (() => void) | undefined;
   private driver: SessionDriver;
   constructor(
     connect: Awaited<ReturnType<typeof playwrightSession>>["connect"],
@@ -327,8 +330,9 @@ export class AgentSession {
     }));
   }
 
-  #running() {
-    if (this.#state !== "running" || this.#dispatching) throw new Refusal("closed", this.#state);
+  #running(check?: () => void) {
+    if (this.#state !== "running" || this.#dispatching || (this.#grant && this.#grant !== check))
+      throw new Refusal("closed", this.#state);
   }
   #tab(id: string) {
     const tab = this.#tabs.get(id);
@@ -356,6 +360,7 @@ export class AgentSession {
       if (event.type === "navigation")
         tab.origin = /^https?:/.test(event.origin) ? event.origin : null;
       else if (event.type === "chooser") {
+        if (tab.control.ownership.controller !== "human") return;
         if (this.options.onFileChooser)
           this.options.onFileChooser({ tabId: tab.id, ...event.request });
         else
@@ -364,6 +369,7 @@ export class AgentSession {
             .catch(() => {});
       } else if (event.type === "lost") this.#fail();
       else {
+        tab.closed.abort();
         tab.pending.abort();
         this.#discardReview(tab.id);
         this.#tabs.delete(tab.id);
@@ -493,7 +499,7 @@ export class AgentSession {
   handback(id: string, generation: number) {
     return this.#human(id, generation, async (tab) => {
       const { signal } = tab.pending;
-      await tab.page.setControl(generation + 1, false);
+      await tab.page.setControl(generation + 1, false, signal);
       signal.throwIfAborted();
       return this.transfer(id, this.agent);
     });
@@ -522,7 +528,7 @@ export class AgentSession {
   }
   humanInput(id: string, input: HumanInput, generation?: number) {
     return this.#human(id, generation, (tab) =>
-      tab.page.humanInput(tab.control.ownership.generation, input),
+      tab.page.humanInput(tab.control.ownership.generation, input, tab.pending.signal),
     );
   }
   answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
@@ -560,7 +566,7 @@ export class AgentSession {
     const mode = ["snapshot", "text", "screenshot"].includes(action.kind) ? "read" : "browse";
     const check = () => {
       cancel?.throwIfAborted();
-      this.#running();
+      this.#running(check);
       tab.control.check(agent, generation, mode);
       if (tab.needsObservation && action.kind !== "snapshot")
         throw new Refusal("stale", "Observe after handback");
@@ -578,7 +584,7 @@ export class AgentSession {
           check();
           break;
         case "wait":
-          await Bun.sleep(action.ms);
+          await delay(action.ms, undefined, { signal: tab.closed.signal });
           return;
         case "snapshot": {
           const snapshot = await page.execute(generation, action);
@@ -588,19 +594,16 @@ export class AgentSession {
           return snapshot;
         }
         case "screenshot": {
-          const release = await this.#acquire(this.scheduler.screenshots, signal);
-          try {
-            check();
-            const image = await page.execute(generation, action);
-            tab.control.check(agent, generation, "read");
-            return image;
-          } finally {
-            release();
-          }
+          const image = await page.execute(generation, action, check, () =>
+            this.#acquire(this.scheduler.screenshots, signal),
+          );
+          tab.control.check(agent, generation, "read");
+          return image;
         }
       }
       // The protocol groups click, hover and paste into a single union member.
-      if (action.kind !== "click") return await page.execute(generation, action as DriverAction);
+      if (action.kind !== "click")
+        return await page.execute(generation, action as DriverAction, check);
       const info = await page.inspectClick(generation, action.ref);
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
@@ -626,13 +629,21 @@ export class AgentSession {
       let dispatched = false;
       const beforeDispatch = () => {
         check();
+        this.#grant = undefined;
         dispatched = this.#dispatching = true;
+      };
+      const completed = () => {
+        // Playwright can resolve a click when browser loss ends its navigation wait.
+        this.#stop.signal.throwIfAborted();
+        dispatched = this.#dispatching = false;
       };
       try {
         if (operation === "granted") {
           // A grant must not leave a previous one-shot approval reusable.
           this.#approvals = new Approvals();
-          await page.activate(generation, action.ref, undefined, beforeDispatch);
+          // Exclude sibling actions while the adapter resolves the granted target.
+          this.#grant = check;
+          await page.activate(generation, action.ref, undefined, beforeDispatch, check, completed);
         } else {
           const review = {
             taskId: this.id,
@@ -649,6 +660,8 @@ export class AgentSession {
             action.ref,
             info.link || info.submits ? { details, destination, method: info.method } : undefined,
             beforeDispatch,
+            check,
+            completed,
           );
           if (result) {
             check();
@@ -663,8 +676,7 @@ export class AgentSession {
             this.#approvals.require(refreshed, Date.now());
           }
         }
-        // Playwright can resolve a click when browser loss ends its navigation wait.
-        this.#stop.signal.throwIfAborted();
+        if (dispatched) completed();
       } catch (error) {
         if (dispatched && !(error instanceof DestinationChanged)) {
           this.#fail();
@@ -674,6 +686,7 @@ export class AgentSession {
           this.#state = transition(this.#state, "waiting_approval");
         throw error;
       } finally {
+        if (this.#grant === check) this.#grant = undefined;
         if (dispatched) this.#dispatching = false;
       }
     } finally {

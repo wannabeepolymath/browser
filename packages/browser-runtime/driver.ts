@@ -29,16 +29,27 @@ export type PageEvent =
   | { type: "closed" | "lost" };
 
 export interface PageDriver {
-  execute(generation: number, action: DriverAction): Promise<Result>;
+  execute(
+    generation: number,
+    action: DriverAction,
+    check?: () => void,
+    acquireCapture?: () => Promise<() => void>,
+  ): Promise<Result>;
   inspectClick(generation: number, ref: string): Promise<ClickFacts>;
   activate(
     generation: number,
     ref: string,
     expected?: Expected,
     beforeDispatch?: () => void,
+    check?: () => void,
+    completed?: () => void,
   ): Promise<Activation>;
-  setControl(generation: number, human: boolean): Promise<void>;
-  humanInput(generation: number, input: HumanInput): Promise<SelectOption[] | undefined>;
+  setControl(generation: number, human: boolean, signal?: AbortSignal): Promise<void>;
+  humanInput(
+    generation: number,
+    input: HumanInput,
+    signal?: AbortSignal,
+  ): Promise<SelectOption[] | undefined>;
   answerFiles(generation: number, id: string, paths: string[] | null): Promise<void>;
   preview(options: PreviewOptions, onFrame: FrameHandler): Promise<() => Promise<void>>;
   diagnostics(): Promise<Diagnostics | undefined>;

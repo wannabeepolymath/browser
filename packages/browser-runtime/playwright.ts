@@ -53,7 +53,7 @@ function playwrightPage(
   });
   function navigated() {
     const url = new URL(page.url());
-    receive({ type: "navigation", origin: url.origin });
+    receive({ type: "navigation", origin: /^https?:$/.test(url.protocol) ? url.origin : "null" });
   }
   navigated();
   page.on("framenavigated", (frame) => {
@@ -66,17 +66,19 @@ function playwrightPage(
   });
   page.once("crash", () => receive({ type: "lost" }));
   const driver: PageDriver = {
-    async setControl(next, isHuman) {
+    async setControl(next, isHuman, signal) {
       if (next === generation && human === isHuman) return;
       check(next - 1);
       if (human && !isHuman) {
         for (const key of keys) {
           await page.keyboard.up(key);
           keys.delete(key);
+          signal?.throwIfAborted();
         }
         for (const button of buttons) {
           await page.mouse.up({ button });
           buttons.delete(button);
+          signal?.throwIfAborted();
         }
         check(next - 1);
       }
@@ -88,12 +90,14 @@ function playwrightPage(
       if (human) writable.delete(page);
       else writable.add(page);
     },
-    async humanInput(expected, input) {
+    async humanInput(expected, input, signal) {
       check(expected);
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await elements.markInput();
+      signal?.throwIfAborted();
       check(expected);
       const result = await sendInput(page, input, () => {
+        signal?.throwIfAborted();
         check(expected);
         onEdit();
       });
@@ -125,7 +129,7 @@ function playwrightPage(
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, () => human, onFrame),
     close: () => page.close(),
-    async execute(expected, action) {
+    async execute(expected, action, allowed, acquireCapture) {
       check(expected);
       switch (action.kind) {
         case "goto":
@@ -146,6 +150,7 @@ function playwrightPage(
       const node = action.ref ? await elements.get(action.ref) : undefined;
       try {
         check(expected);
+        allowed?.();
         switch (action.kind) {
           case "text": {
             const text = node ? await node.innerText() : await page.innerText("body");
@@ -156,12 +161,19 @@ function playwrightPage(
             else await page.evaluate(({ x, y }) => window.scrollBy(x, y), action);
             return;
           case "screenshot": {
-            if ((await elements.privateValues()).length)
-              throw new Refusal("denied", "Private fields are still populated");
-            check(expected);
-            const image = await capture(page, action, node);
-            check(expected);
-            return image;
+            const release = await acquireCapture?.();
+            try {
+              allowed?.();
+              if ((await elements.privateValues()).length)
+                throw new Refusal("denied", "Private fields are still populated");
+              check(expected);
+              allowed?.();
+              const image = await capture(page, action, node);
+              check(expected);
+              return image;
+            } finally {
+              release?.();
+            }
           }
         }
         if (!node) throw new Refusal("stale", "Missing target");
@@ -193,21 +205,24 @@ function playwrightPage(
         await node.dispose().catch(() => {});
       }
     },
-    async activate(owner, ref, expected, beforeDispatch) {
+    async activate(owner, ref, expected, beforeDispatch, allowed, completed) {
       check(owner);
       const node = await elements.get(ref);
       try {
+        allowed?.();
         const { area } = await elements.clickTarget(node, ref);
         const dispatch = () => (area ? node.dispatchEvent("click") : node.click());
         if (!expected) {
           check(owner);
           beforeDispatch?.();
           await dispatch();
+          completed?.();
           return null;
         }
         const frame = await node.ownerFrame();
         check(owner);
-        return await activateReviewed(
+        allowed?.();
+        const result = await activateReviewed(
           expected,
           {
             mainFrame: frame === page.mainFrame(),
@@ -215,12 +230,17 @@ function playwrightPage(
               if (!area) await node.hover();
             },
             inspect: () => elements.clickTarget(node, ref),
-            check: () => check(owner),
+            check: () => {
+              check(owner);
+              allowed?.();
+            },
             expectNavigation: (destination, method) => expectNavigation(page, destination, method),
             dispatch,
           },
           beforeDispatch,
         );
+        if (!result) completed?.();
+        return result;
       } finally {
         await node.dispose().catch(() => {});
       }
