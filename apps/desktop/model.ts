@@ -5,6 +5,7 @@ export const pages = {
   "pool://history/": "History",
   "pool://bookmarks/": "Bookmarks",
   "pool://downloads/": "Downloads",
+  "pool://agents/": "Agents",
   "pool://settings/": "Settings",
 };
 export const home = "pool://new/";

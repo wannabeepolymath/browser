@@ -1,4 +1,6 @@
+import type { ServiceEvent } from "@pool/protocol";
 import { z } from "zod";
+import type { AgentState } from "./agent-model";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
 
 export const chromeURL = "pool://chrome/";
@@ -28,6 +30,8 @@ export const commands = [
   "bookmarks",
   "downloads",
   "settings",
+  "agents",
+  "stopAgents",
   "sidebar",
   "next",
   "previous",
@@ -60,6 +64,7 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   private: boolean;
+  agents: AgentState;
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -70,7 +75,19 @@ export type State = WindowState & {
   zoom: number;
   prompt: Prompt | null;
 };
-const id = z.string().uuid();
+export const id = z.string().uuid();
+export const agentAction = z.union([
+  z.tuple([z.enum(["restart", "replace", "refresh"])]),
+  z.tuple([z.enum(["pause", "resume", "stop", "revoke", "approve_once", "reject"]), id]),
+  z.tuple([
+    z.literal("grant"),
+    id,
+    z.enum(["identity", "upload"]),
+    z.string().trim().min(1).max(256),
+    z.boolean(),
+  ]),
+]);
+export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
   z.tuple([z.literal("command"), z.enum(commands)]),
@@ -94,6 +111,8 @@ export const query = z.string().max(8192);
 export type Signal = "address" | "palette" | "find" | "workspace";
 export interface Bridge {
   send: (...args: Action) => void;
+  agent: (...args: AgentAction) => Promise<boolean>;
+  timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
 }

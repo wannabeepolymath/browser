@@ -36,6 +36,11 @@ export function menus(run: (command: Command) => void, select: (index: number) =
     item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
     item("History", "history", "CmdOrCtrl+Y"),
     item("Downloads", "downloads", "CmdOrCtrl+Shift+J"),
+    {
+      ...item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
+      visible: false,
+      acceleratorWorksWhenHidden: true,
+    },
   ];
   const settings = item("Settings…", "settings", "CmdOrCtrl+,");
   const palette = item("Command Palette…", "palette", "CmdOrCtrl+K");
