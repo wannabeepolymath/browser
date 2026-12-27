@@ -94,8 +94,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const card = page.locator(`[data-task="${sessionId}"]`);
     await card.getByText("Shop helper").waitFor();
     const { id: tabId } = await agent.tab_create({ sessionId });
-    const run = (action) => agent.action_run({ tabId, generation: 0, action });
+    let generation = 0;
+    const run = (action) => agent.action_run({ tabId, generation, action });
     await run({ kind: "goto", url: `${site}/shop` });
+    await card.getByText(/1 tab/).waitFor();
+    const otherTab = await agent.tab_create({ sessionId });
+    await card.getByText(/2 tabs/).waitFor();
+    await agent.tab_close({ tabId: otherTab.id });
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
     await card.getByText("<b>Checking stock</b>").waitFor();
@@ -121,6 +126,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText(`${site}/shop`, { exact: true }).waitFor();
       await approvals.getByText(/Field supplies/).waitFor();
+      await approvals.getByText("Review fingerprint").waitFor();
+      assert.equal(await approvals.locator(".review-detail *").count(), 0);
       await page.locator("header .agent-badge").getByText("1").waitFor();
       if (early) {
         assert.ok(await approve.isDisabled());
@@ -156,6 +163,15 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await review(ref("place-order"), true);
     for (let i = 0; i < 50 && !(await orders()).length; i++) await delay(50);
     assert.deepEqual(await orders(), [{ id: "order-1", items: ["book"] }]);
+    const pen = (await observe())("add-pen");
+    await assert.rejects(run({ kind: "click", ref: pen }), { code: "approval_required" });
+    const expiring = await agent.approval_request({ sessionId });
+    await approve.waitFor();
+    await approvals.waitFor({ state: "detached", timeout: 8000 });
+    assert.equal(await action("approve_once", expiring.approvalId), false);
+    assert.equal((await agent.approval_status(expiring)).status, "denied");
+    console.log("PASS idle approval expires without a decision");
+    generation = (await agent.control_status({ tabId })).generation;
     await review((await observe())("add-pen"), false, true);
     assert.equal((await orders()).length, 1);
     console.log(
