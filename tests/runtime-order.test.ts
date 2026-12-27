@@ -193,6 +193,74 @@ function onDispose(page: Page, hook: () => Promise<void>) {
   });
 }
 
+for (const [kind, target] of [
+  ["browse", "iframe"],
+  ["granted", "iframe"],
+  ["approved", "iframe"],
+  ["browse", "main frame"],
+  ["approved", "main frame"],
+] as const) {
+  const outcome = target === "iframe" ? "runs" : "is stale";
+  test(`${kind} click ${outcome} when the ${target} changes fragment during classification`, async () => {
+    let navigate: (() => Promise<void>) | undefined;
+    let navigation: Promise<void> | undefined;
+    const { s, c, page, approve } = await visit(`${button}<iframe srcdoc="Child"></iframe>`, {
+      classifyClick: () => {
+        navigation ??= navigate?.();
+        return kind === "approved" ? "submit" : kind;
+      },
+    });
+    const main = page.mainFrame();
+    const frame = target === "iframe" ? main.childFrames()[0] : main;
+    if (!frame) throw Error("Missing iframe");
+    const original = page.url();
+    const ref = kind === "approved" ? (await approve()).go : (await c.observe())("go");
+    navigate = () =>
+      frame.evaluate(() => {
+        location.hash = "changed";
+      });
+    const result = await c.click(ref).catch((e) => e);
+    await navigation;
+    expect(new URL(frame.url()).hash).toBe("#changed");
+    expect(s.state).toBe("running");
+    expect(s.pending).toBeUndefined();
+    if (target === "main frame") {
+      expect(result).toMatchObject({ code: "stale" });
+      expect(await page.title()).toBe("");
+      return;
+    }
+    expect(page.url()).toBe(original);
+    expect(result).toBeUndefined();
+    expect(await page.title()).toBe("1");
+    if (kind === "approved") {
+      // The iframe navigation expired the snapshot. A second click needs a new approval.
+      const next = (await c.observe())("go");
+      await expect(c.click(next)).rejects.toMatchObject({ code: "approval_required" });
+      expect(await page.title()).toBe("1");
+    }
+  });
+}
+
+for (const abort of [true, false]) {
+  const outcome = abort ? "cancelled on abort at handle resolution" : "denied without abort";
+  test(`external link is ${outcome}`, async () => {
+    const { s, id, c, page } = await visit(
+      '<a data-testid="go" href="mailto:test@example.invalid" onclick="document.title+=1">Contact</a>',
+    );
+    const cancel = new AbortController();
+    if (abort) onHandle(page, () => cancel.abort());
+    const action = { kind: "click", ref: (await c.observe())("go") };
+    const result = await s
+      .run(agent, { tabId: id, generation: 0, action }, cancel.signal)
+      .catch((e) => e);
+    expect(cancel.signal.aborted).toBe(abort);
+    expect(await page.title()).toBe("");
+    expect(result).toBeInstanceOf(Error);
+    expect(codeOf(result)).toBe(abort ? "cancelled" : "permission_denied");
+    expect(result).toMatchObject(abort ? { name: "AbortError" } : { code: "denied" });
+  });
+}
+
 for (const stage of ["initial", "refreshed"]) {
   test(`closing a tab during ${stage} review disposal leaves siblings usable`, async () => {
     const { s, id, c, page, url, approve } = await visit(
@@ -432,7 +500,7 @@ test("a blob document has no HTTP origin for task listings", async () => {
 test("a disappearing approved button is stale and its approval is spent", async () => {
   let remove = false;
   const { s, c, page, approve, sent } = await visit(
-    '<button data-testid="go" onclick="fetch(\'/send\')">Send</button>',
+    '<button data-testid="go" onclick="document.title+=1;fetch(\'/send\')">Send</button>',
     {
       classifyClick: () => {
         if (remove)
@@ -446,6 +514,7 @@ test("a disappearing approved button is stale and its approval is spent", async 
   page.setDefaultTimeout(1000);
   remove = true;
   await expect(c.click(go)).rejects.toMatchObject({ code: "stale" });
+  expect(await page.title()).toBe("");
   expect(s.state).toBe("running");
   remove = false;
   await page.evaluate("document.body.append(saved)");

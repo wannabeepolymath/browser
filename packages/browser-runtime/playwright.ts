@@ -181,20 +181,39 @@ function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(expected, ref, defer) {
+    async inspectClick(expected, ref, scope) {
       check(expected);
       const node = await elements.get(ref);
       try {
+        scope?.check();
         const facts = await elements.clickTarget(node, ref);
         check(expected);
+        const main = page.url();
+        if (scope) {
+          // A sibling frame navigation expires the snapshot, but not this exact target.
+          scope.dispatch = async (before) => {
+            const same = await node.$("poolnode=same").catch(() => null);
+            if (same) scope.defer(() => same.dispose());
+            const frame = await node.ownerFrame();
+            if (!same || page.url() !== main || frame?.url() !== facts.url)
+              throw new Refusal("stale", "Observe the page again");
+            check(expected);
+            before?.();
+            if (facts.area) await node.dispatchEvent("click");
+            else await node.click();
+            return null;
+          };
+        }
         return facts;
       } finally {
-        if (defer) defer(() => node.dispose());
+        if (scope) scope.defer(() => node.dispose());
         else await node.dispose().catch(() => {});
       }
     },
-    async activate(owner, ref, expected, beforeDispatch, allowed, defer) {
+    async activate(owner, ref, expected, beforeDispatch, scope) {
       check(owner);
+      if (!expected && scope?.dispatch) return scope.dispatch(beforeDispatch);
+      const allowed = scope?.check;
       const node = await elements.get(ref);
       try {
         allowed?.();
@@ -227,7 +246,7 @@ function playwrightPage(
           beforeDispatch,
         );
       } finally {
-        if (defer) defer(() => node.dispose());
+        if (scope) scope.defer(() => node.dispose());
         else await node.dispose().catch(() => {});
       }
     },

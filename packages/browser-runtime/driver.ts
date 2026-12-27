@@ -16,8 +16,13 @@ export type ClickFacts = ClickInfo & {
 };
 type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
 type Activation = { changed: ClickFacts } | null;
-// Local handles live until the session has settled review and dispatch.
-type Defer = (dispose: () => Promise<void>) => void;
+// Local to one action. Handles never cross a driver pipe.
+type ClickScope = {
+  signal: AbortSignal;
+  check: () => void;
+  defer: (dispose: () => Promise<void>) => void;
+  dispatch?: (before?: () => void) => Promise<null>;
+};
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
@@ -36,15 +41,15 @@ export interface PageDriver {
     action: DriverAction,
     check?: () => void,
     acquireCapture?: () => Promise<() => void>,
+    signal?: AbortSignal,
   ): Promise<Result>;
-  inspectClick(generation: number, ref: string, defer?: Defer): Promise<ClickFacts>;
+  inspectClick(generation: number, ref: string, scope?: ClickScope): Promise<ClickFacts>;
   activate(
     generation: number,
     ref: string,
     expected?: Expected,
     beforeDispatch?: () => void,
-    check?: () => void,
-    defer?: Defer,
+    scope?: ClickScope,
   ): Promise<Activation>;
   setControl(generation: number, human: boolean, signal?: AbortSignal): Promise<void>;
   releaseInputs?(): Promise<void>;
@@ -53,7 +58,12 @@ export interface PageDriver {
     input: HumanInput,
     signal?: AbortSignal,
   ): Promise<SelectOption[] | undefined>;
-  answerFiles(generation: number, id: string, paths: string[] | null): Promise<void>;
+  answerFiles(
+    generation: number,
+    id: string,
+    paths: string[] | null,
+    signal?: AbortSignal,
+  ): Promise<void>;
   preview(options: PreviewOptions, onFrame: FrameHandler): Promise<() => Promise<void>>;
   diagnostics(): Promise<Diagnostics | undefined>;
   close(): Promise<void>;
