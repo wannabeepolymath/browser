@@ -109,6 +109,17 @@ test("a future database is refused before changing its schema, data or journal m
   expect(check.query("SELECT * FROM future").get()).toEqual({ x: 42 });
 });
 
+test("restart cancels interrupted sign-ins without reclassifying ordinary human takeovers", () => {
+  const db = open();
+  db.agents.create(agent, "Pool desktop");
+  const human = { ...task, state: "human_controlled" as const };
+  db.tasks.create(human);
+  db.tasks.create({ ...human, id: "signin" }, true);
+  db.recoverAfterRestart();
+  expect(db.tasks.get("signin")).toMatchObject({ state: "cancelled", humanSignIn: true });
+  expect(db.tasks.get(task.id)).toMatchObject({ state: "human_controlled", humanSignIn: false });
+});
+
 test("restart separates unknown sends from safe recovery and leaves finished work intact", () => {
   const path = file();
   const db = open(path);

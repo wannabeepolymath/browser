@@ -1150,6 +1150,7 @@ describe("service", () => {
     expect(await cli([...pool, "tasks", "list"])).toContainEqual({
       ...s.task,
       currentOrigin: null,
+      humanSignIn: false,
     });
     expect(await cli([...pool, "call", "approval_decide", "{}"], 1)).toEqual({
       error: { code: "invalid_request" },
@@ -1288,7 +1289,11 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
       allowedSites: localOrigins,
       allowedAgents: [],
     });
-    await c.identity_open({ identityId: draft.id, localOrigins, url: localOrigins[0] as string });
+    const signin = await c.identity_open({
+      identityId: draft.id,
+      localOrigins,
+      url: localOrigins[0] as string,
+    });
     await c.grant_create({
       agentId: c.agentId,
       operation: "identity",
@@ -1323,6 +1328,11 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(existsSync(`${dir}/profiles/${draft.id}`)).toBe(false);
     expect((await recovered.identity_list()).map((i) => i.id)).toEqual([identityId]);
     const tasks = await recovered.tasks_list();
+    expect(tasks.find((t) => t.id === signin.session.id)).toMatchObject({
+      state: "cancelled",
+      humanSignIn: true,
+    });
+    expect(tasks.find((t) => t.id === sessionId)?.humanSignIn).toBe(false);
     expect(tasks.find((t) => t.id === sessionId)?.state).toBe("outcome_unknown");
     expect(tasks.find((t) => t.id === other)?.state).toBe("recovering");
     expect(tasks.find((t) => t.id === paused)?.state).toBe("paused");
