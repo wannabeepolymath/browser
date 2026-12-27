@@ -8,7 +8,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import executablePath from "electron";
 import { startFixtureServer } from "../../tests/fixtures/server.ts";
+import { runWithProjectBun } from "../cli/runtime.ts";
 import { gone, tree } from "./agent-smoke.mjs";
+
+await runWithProjectBun(import.meta.path);
 
 function networkFixtures() {
   const hits = [];
@@ -111,6 +114,34 @@ const hint =
       data() {},
     },
   });
+// Write raw HTTP so Headers cannot merge duplicate spellings or recode the size fixture.
+const raw =
+  hint &&
+  Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      data(socket, data) {
+        const key = data.toString().split(" ")[1];
+        const bad = 'Permissions-Policy: camera=("unfinished';
+        const legacy = "Feature-Policy: picture-in-picture *";
+        const fields = {
+          "/none": [],
+          "/valid": ["Permissions-Policy: picture-in-picture=*, camera=()"],
+          "/legacy": [legacy],
+          "/bad": [bad, legacy],
+          "/size": [bad, `Feature-Policy: camera ${"é".repeat(32760)}`],
+          "/near": [bad, `Feature-Policy: camera ${"a".repeat(65520)}`],
+          "/mixed": [bad, "Feature-Policy: camera 'none'", "feature-policy: picture-in-picture *"],
+          "/modern": ["Permissions-Policy: camera=()", "permissions-policy: picture-in-picture=*"],
+        };
+        const head = ["HTTP/1.1 200 OK", "Content-Type: text/html", "Connection: close"];
+        const page = '<link rel="icon" href="data:,"><video controls muted></video>';
+        if (!Object.hasOwn(fields, key)) return socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
+        socket.end([...head, ...fields[key], "", `<title>${key}</title>${page}`].join("\r\n"));
+      },
+    },
+  });
 const dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
 const probe = spawn("swift", [join(import.meta.dir, "../../tests/desktop.swift")], {
   stdio: ["pipe", "pipe", "inherit"],
@@ -145,6 +176,7 @@ try {
         NODE_OPTIONS: "--experimental-transform-types",
         POOL_SMOKE_DIR: dir,
         POOL_FIXTURE: fixture.url,
+        POOL_RAW: raw ? `http://127.0.0.1:${raw.port}` : "",
         POOL_HINT: hint ? `http://127.0.0.1:${hint.port}` : "",
         POOL_SOURCE: source.url.origin,
         POOL_SINK: sink.url.origin,
@@ -206,6 +238,7 @@ try {
   } else if (process.argv.includes("--drafts")) assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
+  if (raw) raw.stop(true);
   if (hint) hint.stop(true);
   probe.stdin.end();
   await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);

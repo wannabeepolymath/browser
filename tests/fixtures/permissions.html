@@ -33,7 +33,15 @@
 </script>
 <button data-testid="probe">Request access</button>
 <script>
+  const noNativeUI = () => [window.print, HTMLVideoElement.prototype.requestPictureInPicture,
+    window.documentPictureInPicture, navigator.bluetooth, navigator.registerProtocolHandler]
+    .every(value => value === undefined);
+  const initial = noNativeUI();
   const probes = {
+    print: () => window.print(),
+    pip: () => window.video.requestPictureInPicture(),
+    bluetooth: () => navigator.bluetooth.requestDevice({acceptAllDevices:true}),
+    protocol: () => navigator.registerProtocolHandler("web+pooltest", location.origin + "/open?url=%s"),
     move: () => window.moveTo(24, 32),
     resize: () => window.resizeTo(710, 510),
     focus: () => window.focus(),
@@ -51,7 +59,6 @@
     serial: () => navigator.serial.requestPort(),
     midi: () => navigator.requestMIDIAccess(),
     display: () => navigator.mediaDevices.getDisplayMedia({video: true}),
-    protocol: () => navigator.registerProtocolHandler("web+pooltest", location.origin + "/open?url=%s"),
   };
   function prepare(name) {
     get("probe").onclick = event => {
@@ -73,18 +80,26 @@
 
   async function capabilities() {
     const canvas = document.createElement("canvas");
-    const video = document.createElement("video");
+    const child = document.createElement("iframe");
+    document.body.append(child);
+    const blank = typeof child.contentWindow.print;
+    child.remove();
+    const video = window.video = document.createElement("video");
     video.muted = true;
     video.srcObject = canvas.captureStream();
     canvas.getContext("2d").fillRect(0, 0, 100, 100);
     await video.play();
     const support = {
-      playing: !video.paused,
+      initial, blank, playing: !video.paused && video.muted,
       print: typeof window.print,
-      pip: document.pictureInPictureEnabled && typeof video.requestPictureInPicture,
+      locked: !Reflect.defineProperty(window, "print", {value: () => {}}),
+      pip: typeof video.requestPictureInPicture,
+      enabled: document.pictureInPictureEnabled,
+      documentPip: typeof window.documentPictureInPicture,
+      protocol: typeof navigator.registerProtocolHandler,
       bluetooth: typeof navigator.bluetooth?.requestDevice,
     };
-    video.srcObject.getTracks().forEach(track => track.stop());
+
     return support;
   }
 </script>

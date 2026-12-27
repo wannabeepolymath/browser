@@ -2,9 +2,9 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { projectBun as command } from "./runtime";
 
 const paths = { codex: ".codex/config.toml", claude: ".claude.json", cursor: ".cursor/mcp.json" };
-const command = process.execPath;
 export const cli = join(import.meta.dir, "index.ts");
 const args = ["--no-install", cli, "mcp"];
 

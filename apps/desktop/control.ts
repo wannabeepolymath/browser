@@ -30,6 +30,7 @@ import {
   promptDelay,
   type Remote,
 } from "./contract";
+import { fromService, pipeReader } from "./driver-pipe";
 
 const handingBack = Symbol();
 const name = "Pool desktop";
@@ -237,7 +238,8 @@ export class Control {
     const socketPath = this.socketPath;
     // A competing service holds the exclusive store lock. Only the child that
     // successfully bound this socket signals readiness on our private pipe.
-    const child = spawn("bun", [join(this.root, "service-child.ts")], {
+    const bun = join(this.root, "../../node_modules/.bin/bun");
+    const child = spawn(bun, [join(this.root, "service-child.ts")], {
       env: { ...process.env, POOL_SOCKET: socketPath },
       stdio: ["pipe", "pipe", "ignore"],
     });
@@ -252,7 +254,16 @@ export class Control {
       child.stdin.write(`${controlToken}\n`);
       child.once("error", () => finish(false));
       child.once("exit", () => finish(false));
-      child.stdout.once("data", (data) => finish(data.toString().trim() === "ready"));
+      function invalid() {
+        finish(false);
+        child.stdin.end();
+      }
+      // No hosted endpoint is enabled yet. Reject unsolicited messages.
+      child.stdout.on(
+        "data",
+        pipeReader(fromService, (line) => finish(line === "ready"), invalid, invalid),
+      );
+      child.stdout.once("error", invalid);
     });
     if (this.closed) return;
     try {
