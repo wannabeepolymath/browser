@@ -209,5 +209,13 @@ export function observations(wc: WebContents) {
       throw stale();
     }
   }
-  return { snapshot, resolve, current, call };
+  return {
+    snapshot,
+    resolve,
+    current,
+    call,
+    reset() {
+      refs = new Map();
+    },
+  };
 }

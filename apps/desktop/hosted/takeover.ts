@@ -1,0 +1,121 @@
+import type { WebContents } from "electron";
+import type { HumanInput } from "../../../packages/browser-runtime/input";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { Control, Refusal, Slots } from "../../../packages/core/index.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { keyEvent } from "./actions.ts";
+
+type Input = Exclude<HumanInput, { kind: "options" | "select" }>;
+const flags = { left: 1, right: 2, middle: 4 };
+export function takeover(wc: WebContents, reset: () => void) {
+  const driver = { id: "hosted" };
+  const control = new Control(driver);
+  const queue = new Slots(1);
+  const send = wc.debugger.sendCommand.bind(wc.debugger);
+  const keys = new Set<string>();
+  const buttons = new Set<keyof typeof flags>();
+  let point = { x: 0, y: 0 };
+  const human = () => control.ownership.controller === "human";
+  async function exclusive<T>(act: () => Promise<T>, priority = true) {
+    const release = await queue.acquire(AbortSignal.timeout(2000), priority);
+    try {
+      return await act();
+    } finally {
+      release();
+    }
+  }
+  function agent<A extends unknown[], T>(
+    run: (...args: A) => Promise<T>,
+    mode: "read" | "browse" = "browse",
+  ) {
+    return async (...args: A) => {
+      const { generation } = control.ownership;
+      control.check(driver, generation, mode);
+      return exclusive(async () => {
+        control.check(driver, generation, mode);
+        const result = await run(...args);
+        if (mode === "read") control.observed(driver, generation);
+        return result;
+      }, false);
+    };
+  }
+  function asHuman<T>(generation: number, run: () => Promise<T>) {
+    return exclusive(async () => {
+      if (!human() || generation !== control.ownership.generation)
+        throw new Refusal("stale", "Ownership changed");
+      return run();
+    });
+  }
+  function modifiers() {
+    return (
+      +keys.has("Alt") + 2 * +keys.has("Control") + 4 * +keys.has("Meta") + 8 * +keys.has("Shift")
+    );
+  }
+  async function input(event: Input) {
+    const { kind } = event;
+    if ("text" in event) return void (await send("Input.insertText", { text: event.text }));
+    if ("key" in event) {
+      const data = keyEvent(event.key);
+      const down = kind === "keyDown";
+      if (down) keys.add(event.key);
+      else keys.delete(event.key);
+      const mods = modifiers();
+      try {
+        await send("Input.dispatchKeyEvent", {
+          ...data,
+          type: kind,
+          modifiers: mods,
+          text: !down || mods & 7 ? "" : mods & 8 ? data.text.toUpperCase() : data.text,
+        });
+      } catch (error) {
+        if (!down) keys.add(event.key);
+        throw error;
+      }
+      return;
+    }
+    point = { x: event.x, y: event.y };
+    const move = (type: string, extra: object = {}) =>
+      send("Input.dispatchMouseEvent", {
+        type,
+        ...point,
+        buttons: [...buttons].reduce((n, b) => n | flags[b], 0),
+        modifiers: modifiers(),
+        ...extra,
+      });
+    await move("mouseMoved");
+    if (kind === "move") return;
+    if (kind === "wheel")
+      return void (await move("mouseWheel", { deltaX: event.deltaX, deltaY: event.deltaY }));
+    const button = event.button ?? "left";
+    if (kind === "down") buttons.add(button);
+    else buttons.delete(button);
+    try {
+      await move(kind === "down" ? "mousePressed" : "mouseReleased", {
+        button,
+        clickCount: event.clickCount ?? 1,
+      });
+    } catch (error) {
+      if (kind === "up") buttons.add(button);
+      throw error;
+    }
+  }
+  return {
+    human,
+    agent,
+    takeover: () =>
+      exclusive(async () => {
+        if (!human()) await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        reset();
+        return { generation: control.transfer("human"), settled: true };
+      }),
+    humanInput: (event: Input, generation: number) => asHuman(generation, () => input(event)),
+    handback: (generation: number) =>
+      asHuman(generation, async () => {
+        for (const key of keys) await input({ kind: "keyUp", key });
+        for (const button of buttons) await input({ kind: "up", button, ...point });
+        await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+        reset();
+        return control.transfer(driver);
+      }),
+  };
+}

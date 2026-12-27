@@ -17,6 +17,8 @@ import { type NetworkOptions, restrictNetwork } from "./network.ts";
 import { observations } from "./observe.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { preview } from "./preview.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { takeover } from "./takeover.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
@@ -92,6 +94,8 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       pages.add(destroy);
       const elements = observations(wc);
+      const control = takeover(wc, elements.reset);
+      const driver = actions(wc, elements, allows);
       try {
         await attachDebugger(wc, (error) => {
           if (closing || wc.isDestroyed()) return;
@@ -105,10 +109,14 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       return {
         webContents: wc,
         preview: (options: PreviewOptions, handler: FrameHandler) =>
-          preview(wc, options, () => false, handler),
-        snapshot: elements.snapshot,
-        resolve: elements.resolve,
-        ...actions(wc, elements, allows),
+          preview(wc, options, control.human, handler),
+        takeover: control.takeover,
+        handback: control.handback,
+        humanInput: control.humanInput,
+        snapshot: control.agent(elements.snapshot, "read"),
+        resolve: control.agent(elements.resolve),
+        act: control.agent(driver.act),
+        clickTarget: control.agent(driver.clickTarget),
         destroy,
         get failure() {
           return failure;
