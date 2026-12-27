@@ -44,7 +44,8 @@ type Live = {
   generations: Map<string, number>;
   task: Task;
   review?: StoredApproval;
-  paused: boolean;
+  pausedBy?: "agent" | "human";
+  graceExpired?: boolean;
   inFlight: number;
 };
 type Context = { principal: Principal; signal: AbortSignal };
@@ -107,15 +108,17 @@ export async function createHost(
     s.generations = current;
     return tabs;
   }
+  function humanControlled(tabs: AgentSession["tabs"]) {
+    return tabs.some((t) => t.ownership.controller === "human");
+  }
+  function checkClose(s: Live, ctx: Context) {
+    if (!ctx.principal.human && humanControlled(s.browser.tabs)) throw new Fault("not_owner");
+  }
   function state(s: Live) {
     if (!live.has(s.task.id)) return;
     const tabs = sync(s);
     const current = s.browser.state;
-    const next = s.paused
-      ? "paused"
-      : tabs.some((t) => t.ownership.controller === "human")
-        ? "human_controlled"
-        : current;
+    const next = s.pausedBy ? "paused" : humanControlled(tabs) ? "human_controlled" : current;
     if (s.task.state === next) return;
     if (next === "waiting_approval" || s.task.state === "paused") change(s.task, "running");
     change(s.task, next);
@@ -166,13 +169,17 @@ export async function createHost(
       else reviewStatus(s, "denied");
     }
   }
-  function pause(s: Live) {
-    s.paused = true;
+  function pause(s: Live, human = false) {
+    // Neither an agent pause nor a disconnect can replace a human pause.
+    s.pausedBy = human ? "human" : (s.pausedBy ?? "agent");
     if (s.inFlight) {
       for (const t of s.browser.tabs)
         if (t.ownership.controller !== "human") transfer(s, t.id, false);
     }
     state(s);
+  }
+  function closeIfExpired(s: Live) {
+    if (s.graceExpired && !humanControlled(s.browser.tabs)) return close(s);
   }
   async function close(s: Live, completed = false) {
     if (!live.delete(s.task.id)) return;
@@ -320,7 +327,7 @@ export async function createHost(
       event(task);
       change(task, "queued");
       change(task, "running");
-      const s: Live = { task, browser, generations: new Map(), paused: false, inFlight: 0 };
+      const s: Live = { task, browser, generations: new Map(), inFlight: 0 };
       live.set(task.id, s);
       return info(s);
     },
@@ -329,22 +336,27 @@ export async function createHost(
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
-      pause(s);
+      pause(s, ctx.principal.human);
       return info(s);
     },
     session_resume({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
-      s.paused = false;
+      if (s.pausedBy === "human" && !ctx.principal.human) throw new Fault("permission_denied");
+      delete s.pausedBy;
       expire(s);
       return info(s);
     },
-    session_close: ({ sessionId }, ctx) => close(session(sessionId, ctx)),
+    session_close({ sessionId }, ctx) {
+      const s = session(sessionId, ctx.principal.human ? undefined : ctx);
+      checkClose(s, ctx);
+      return close(s);
+    },
     async tab_create({ sessionId }, ctx) {
       const s = session(sessionId, ctx);
       running(s);
       admit(scheduler.pages);
       const id = await s.browser.open();
-      if (ctx.signal.aborted || s.paused) {
+      if (ctx.signal.aborted || s.pausedBy) {
         await s.browser.closeTab(id);
         throw new Fault("cancelled");
       }
@@ -352,11 +364,14 @@ export async function createHost(
     },
     tab_list: ({ sessionId }, ctx) => sync(session(sessionId, ctx)),
     async tab_close({ tabId }, ctx) {
-      const { s, t } = tab(tabId, ctx);
-      if (t.ownership.controller === "human") throw new Fault("not_owner");
-      running(s);
+      const { s } = tab(tabId, ctx.principal.human ? undefined : ctx);
+      checkClose(s, ctx);
+      if (!ctx.principal.human) running(s);
+      if (s.browser.pending?.request.tabId === tabId) transfer(s, tabId, true);
+      else if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
       await s.browser.closeTab(tabId);
-      if (live.has(s.task.id)) sync(s);
+      state(s);
+      await closeIfExpired(s);
     },
     action_run: run,
     approval_request({ sessionId }, ctx) {
@@ -390,7 +405,12 @@ export async function createHost(
       }
     },
     takeover: ({ tabId }) => transfer(tab(tabId).s, tabId, true),
-    handback: ({ tabId }) => transfer(tab(tabId).s, tabId, false),
+    async handback({ tabId }) {
+      const { s } = tab(tabId);
+      const ownership = transfer(s, tabId, false);
+      await closeIfExpired(s);
+      return ownership;
+    },
     control_status: ({ tabId }, ctx) => tab(tabId, ctx).t.ownership,
     handoff_request({ tabId, reason }, ctx) {
       event(tab(tabId, ctx).s.task, { operation: "handoff_request", tabId, message: reason });
@@ -400,6 +420,7 @@ export async function createHost(
     },
     task_complete({ taskId }, ctx) {
       const s = session(taskId, ctx);
+      checkClose(s, ctx);
       running(s);
       if (s.inFlight) throw new Fault("busy");
       return close(s, true);
@@ -439,7 +460,12 @@ export async function createHost(
       for (const s of owned(agent)) pause(s);
     },
     async disconnect(agent: Agent) {
-      await Promise.all(owned(agent).map((s) => close(s)));
+      await Promise.all(
+        owned(agent).map((s) => {
+          s.graceExpired = true;
+          return closeIfExpired(s);
+        }),
+      );
     },
     async shutdown() {
       stop.abort();
