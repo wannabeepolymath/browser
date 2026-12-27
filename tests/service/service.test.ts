@@ -260,6 +260,54 @@ describe("service", () => {
     ).toContain("Sign in");
   });
 
+  async function take(tab: { tabId: string }, controller = human) {
+    const { generation, settled } = await controller.takeover(tab);
+    expect(settled).toBe(true);
+    return { ...tab, generation };
+  }
+
+  test("late human input and handback cannot cross control periods", async () => {
+    const a = await agent(),
+      other = await agent({ controlToken });
+    const p = await page(a),
+      tab = { tabId: p.tabId };
+    const first = await take(tab);
+    const late = { ...first, input: { kind: "text" as const, text: "Old entry" } };
+    const back = await human.handback(first);
+    const ref = await p.observe(back.generation);
+    await p.run({ kind: "fill", ref: ref("name"), value: "Agent" }, back.generation);
+    const second = await take(tab, other);
+    await refused(human.human_input(late), "stale_snapshot");
+    await refused(other.human_input(late), "stale_snapshot");
+    await refused(human.handback(first), "stale_snapshot");
+    expect((await a.control_status(tab)).generation).toBe(second.generation);
+    await Promise.all([
+      other.human_input({ ...second, input: { kind: "text", text: "Current entry" } }),
+      other.handback(second),
+      refused(other.handback(second), "stale_snapshot"),
+    ]);
+  });
+
+  test("duplicate handback preserves ownership, approval, observation and events", async () => {
+    const a = await agent(),
+      p = await page(a, "/auth"),
+      tab = { tabId: p.tabId };
+    const period = await take(tab);
+    const back = await human.handback(period);
+    const ref = (await p.observe(back.generation))("sign-in");
+    const review = await p.pending(ref, back.generation);
+    const log = () => human.events_list({ taskId: p.sessionId });
+    const before = await log();
+    await refused(human.handback(period), "stale_snapshot");
+    await refused(human.handback({ ...tab, generation: back.generation }), "stale_snapshot");
+    expect(await log()).toEqual(before);
+    expect(await a.control_status(tab)).toEqual(back);
+    expect((await a.approval_status(review)).status).toBe("pending");
+    await human.approval_decide({ ...review, decision: "approve_once" });
+    await p.run({ kind: "click", ref }, back.generation);
+    expect((await a.approval_status(review)).status).toBe("consumed");
+  });
+
   test("takeover cancels the queue and handback requires a fresh observation", async () => {
     const a = await agent();
     const p = await page(a);
@@ -269,11 +317,11 @@ describe("service", () => {
     const first = p.run({ kind: "wait", ms: 400 });
     const queued = refused(p.run({ kind: "text" }), "cancelled");
     await a.status();
-    expect((await human.takeover(tab)).settled).toBe(true);
+    const period = await take(tab);
     await queued;
     await refused(p.run({ kind: "snapshot" }, 1), "not_owner");
     await refused(a.tab_close(tab), "not_owner");
-    const { generation } = await human.handback(tab);
+    const { generation } = await human.handback(period);
     await first;
     await refused(p.run({ kind: "snapshot" }), "stale_snapshot");
     const scroll = { kind: "scroll" as const, x: 0, y: 10 };
@@ -311,10 +359,10 @@ describe("service", () => {
     const p = await page(a);
     const by = { sessionId: p.sessionId };
     const tab = { tabId: p.tabId };
-    await human.takeover(tab);
+    const period = await take(tab);
     await refused(a.session_close(by), "not_owner");
     expect((await a.control_status(tab)).controller).toBe("human");
-    await human.handback(tab);
+    await human.handback(period);
     await a.session_close(by);
     await refused(a.session_status(by), "session_not_found");
   });
@@ -325,13 +373,13 @@ describe("service", () => {
     const tab = { tabId: (await a.tab_create(by)).id };
     const sibling = { tabId: (await a.tab_create(by)).id };
     const task = { taskId: by.sessionId };
-    await human.takeover(tab);
+    const period = await take(tab);
     await refused(a.tab_close(sibling), "not_owner");
     await refused(a.task_complete(task), "not_owner");
     await a.session_pause(by);
     await refused(a.session_close(by), "not_owner");
     await a.session_resume(by);
-    await human.handback(tab);
+    await human.handback(period);
     await a.tab_close(sibling);
     await a.task_complete(task);
     expect((await human.tasks_list()).find((t) => t.id === task.taskId)?.state).toBe("completed");
@@ -361,10 +409,10 @@ describe("service", () => {
       "cancelled",
     );
     await a.status();
-    await human.takeover({ tabId: sibling.id });
+    const period = await take({ tabId: sibling.id });
     controller.abort();
     await Promise.all([waiting, queued]);
-    await human.handback({ tabId: sibling.id });
+    await human.handback(period);
     const { generation } = await a.control_status({ tabId: p.tabId });
     expect(await p.run({ kind: "text" }, generation)).toContain("Contact details");
   });
@@ -375,13 +423,13 @@ describe("service", () => {
     const tab = { tabId: (await a.tab_create(by)).id };
     const sibling = { tabId: (await a.tab_create(by)).id };
     await human.takeover(tab);
-    await human.takeover(sibling);
+    const period = await take(sibling);
     await a.close();
     await Bun.sleep(800);
     await refused(agent({ resumeToken: a.resumeToken }), "unauthorized");
     await human.tab_close(tab);
     expect((await human.status()).counts.tabs).toBe(1);
-    await human.handback(sibling);
+    await human.handback(period);
     expect((await human.status()).counts.sessions).toBe(0);
   });
 
@@ -428,12 +476,12 @@ describe("service", () => {
     const controller = new AbortController();
     const waiting = p.run({ kind: "wait", ms: 300 }, 0, controller.signal);
     await a.status();
-    await human.takeover(sibling);
+    const period = await take(sibling);
     controller.abort();
     expect(await waiting).toBeNull();
     expect(late).toEqual(["action_run"]);
     expect((await a.control_status(sibling)).controller).toBe("human");
-    await human.handback(sibling);
+    await human.handback(period);
     await p.run({ kind: "wait", ms: 5 });
     expect(late).toHaveLength(1);
   });
@@ -476,7 +524,7 @@ describe("service", () => {
       const controller = new AbortController();
       const result = run(action, controller.signal);
       await posted.promise;
-      await human.takeover(sibling);
+      const period = await take(sibling);
       controller.abort();
       await a.status();
       release.resolve();
@@ -484,7 +532,7 @@ describe("service", () => {
       expect(late).toEqual(["action_run"]);
       expect((await a.approval_status(review)).status).toBe("consumed");
       expect((await a.control_status(sibling)).controller).toBe("human");
-      await human.handback(sibling);
+      await human.handback(period);
       expect(await run({ kind: "text" })).toContain("Sent");
     } finally {
       release.resolve();
@@ -492,9 +540,9 @@ describe("service", () => {
     }
   });
 
-  async function key(tabId: string, key: string) {
+  async function key(period: { tabId: string; generation: number }, key: string) {
     for (const kind of ["keyDown", "keyUp"] as const)
-      await human.human_input({ tabId, input: { kind, key } });
+      await human.human_input({ ...period, input: { kind, key } });
   }
 
   test("loopback is explicit, links and GET searches run freely, diagnostics stay private", async () => {
@@ -515,9 +563,9 @@ describe("service", () => {
     const tab = { tabId: p.tabId };
     expect((await a.diagnostics(tab)).network.some((e) => e.url.endsWith("/scroll"))).toBe(true);
     await refused(b.diagnostics(tab), "tab_not_found");
-    await human.takeover(tab);
+    const period = await take(tab);
     await refused(a.diagnostics(tab), "not_owner");
-    await human.handback(tab);
+    await human.handback(period);
     const search = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -557,9 +605,13 @@ describe("service", () => {
     const a = await agent();
     const p = await page(a, "/files");
     const tab = { tabId: p.tabId };
-    const input = { ...tab, input: { kind: "text" as const, text: "Private choice" } };
+    const input = {
+      ...tab,
+      generation: 0,
+      input: { kind: "text" as const, text: "Private choice" },
+    };
     await refused(a.human_input(input), "unauthorized");
-    await refused(human.human_input(input), "permission_denied");
+    await refused(human.human_input(input), "stale_snapshot");
     await refused(a.preview_subscribe(tab), "unauthorized");
     const frames: PreviewFrame[] = [];
     const gate = Promise.withResolvers<void>();
@@ -579,8 +631,8 @@ describe("service", () => {
         viewportWidth: 800,
         viewportHeight: 600,
       });
-      await human.takeover(tab);
-      for (const k of ["Tab", "Tab", "Enter"]) await key(p.tabId, k);
+      const period = await take(tab);
+      for (const k of ["Tab", "Tab", "Enter"]) await key(period, k);
       const events = () => human.events_list({ taskId: p.sessionId });
       await until(async () => (await events()).some((e) => e.operation === "file_chooser"));
       const chooser = (await events()).find((e) => e.operation === "file_chooser");
@@ -591,7 +643,7 @@ describe("service", () => {
       await refused(human.files_answer(answer), "stale_snapshot");
       expect(frames).toHaveLength(1);
       gate.resolve();
-      await key(p.tabId, "Tab");
+      await key(period, "Tab");
       await until(() => frames.length > 1);
       expect(JSON.stringify(await events())).not.toContain("base64");
     } finally {
@@ -606,11 +658,11 @@ describe("service", () => {
       p = await page(a);
     const tab = { tabId: p.tabId },
       text = "Private entry";
-    await human.takeover(tab);
-    await key(p.tabId, "Tab");
-    await key(p.tabId, "Tab");
-    await human.human_input({ ...tab, input: { kind: "text", text } });
-    const { generation } = await human.handback(tab);
+    const period = await take(tab);
+    await key(period, "Tab");
+    await key(period, "Tab");
+    await human.human_input({ ...period, input: { kind: "text", text } });
+    const { generation } = await human.handback(period);
     const snapshot = await p.run({ kind: "snapshot" }, generation);
     await refused(p.run({ kind: "screenshot" }, generation), "permission_denied");
     expect(
@@ -625,8 +677,8 @@ describe("service", () => {
   test("human popups are persisted and announced without an agent poll", async () => {
     const a = await agent(),
       p = await page(a, "/popup");
-    await human.takeover({ tabId: p.tabId });
-    for (const k of ["Tab", "Tab", "Enter"]) await key(p.tabId, k);
+    const period = await take({ tabId: p.tabId });
+    for (const k of ["Tab", "Tab", "Enter"]) await key(period, k);
     const events = () => human.events_list({ taskId: p.sessionId });
     await until(async () => (await events()).some((e) => e.operation === "tab_create" && e.human));
     const popup =
@@ -696,7 +748,7 @@ describe("service", () => {
     const options = { identityId, localOrigins, url: `${site.url}/auth` };
     await refused(a.identity_open(options), "unauthorized");
     const { session, tab } = await human.identity_open(options);
-    const tabId = tab.id;
+    const period = { tabId: tab.id, generation: tab.ownership.generation };
     expect(tab.ownership.controller).toBe("human");
     const db = openStore(`${dir}/pool.sqlite`);
     try {
@@ -714,12 +766,12 @@ describe("service", () => {
       await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
       await refused(b.session_create({ identityId, localOrigins }), "permission_denied");
       await refused(a.identity_save({ sessionId: session.id }), "unauthorized");
-      await key(tabId, "Tab");
+      await key(period, "Tab");
       for (const text of ["member", "member-test"]) {
-        await key(tabId, "Tab");
-        await human.human_input({ tabId, input: { kind: "text", text } });
+        await key(period, "Tab");
+        await human.human_input({ ...period, input: { kind: "text", text } });
       }
-      await key(tabId, "Enter");
+      await key(period, "Enter");
       // Wait for the form navigation to deliver the cookie.
       await until(async () => {
         await human.identity_save({ sessionId: session.id });

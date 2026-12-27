@@ -102,3 +102,38 @@ test("overflow pauses at capacity and permits an explicit resume only after capa
   s.resume();
   expect(await other.text()).toContain("Open one window");
 });
+
+test("repeat takeover keeps an active click in its period and drops input behind the transfer", async () => {
+  const { id, page } = await pair();
+  const { generation } = await s.takeover(id);
+  const name = page.getByTestId("name");
+  const box = await name.boundingBox();
+  if (!box) throw Error("Missing name field");
+  const point = { x: box.x + 5, y: box.y + 5 };
+  const moved = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const move = page.mouse.move.bind(page.mouse);
+  let whenPressed: number | undefined;
+  page.mouse.move = async (...args) => {
+    await move(...args);
+    moved.resolve();
+    await resume.promise;
+    whenPressed = s.tabs.find((t) => t.id === id)?.ownership.generation;
+  };
+  const down = s.humanInput(id, { kind: "down", ...point }, generation);
+  await moved.promise;
+  const type = () => s.humanInput(id, { kind: "text", text: "late" }, generation).catch((e) => e);
+  const earlier = type();
+  const repeat = s.takeover(id);
+  const queued = type();
+  resume.resolve();
+  await down;
+  const next = await repeat;
+  expect(next).toEqual({ generation: generation + 1, settled: true });
+  expect(whenPressed).toBe(generation);
+  expect(await earlier).toMatchObject({ code: "stale" });
+  expect(await queued).toMatchObject({ code: "stale" });
+  await s.humanInput(id, { kind: "up", ...point }, next.generation);
+  await s.humanInput(id, { kind: "text", text: "Current" }, next.generation);
+  expect(await name.inputValue()).toBe("Current");
+});
