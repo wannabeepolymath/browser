@@ -1,0 +1,96 @@
+import { z } from "zod";
+
+export type Agent = { id: string };
+export type Connection = { id: string; agent: Agent };
+export type TaskState =
+  | "created"
+  | "queued"
+  | "running"
+  | "waiting_website"
+  | "waiting_approval"
+  | "waiting_auth"
+  | "human_controlled"
+  | "paused"
+  | "recovering"
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "outcome_unknown";
+export type Task = { id: string; agent: Agent; state: TaskState };
+export type Session = { id: string; task: Task };
+export type Ownership = {
+  controller: Agent | "human";
+  observers: readonly Agent[];
+  generation: number;
+};
+export type Tab = { id: string; sessionId: string; ownership: Ownership };
+export type Consequence = "send" | "submit" | "purchase" | "delete";
+export type Permission =
+  | Consequence
+  | "browse"
+  | "read"
+  | "read_human"
+  | "read_other"
+  | "history"
+  | "identity"
+  | "upload"
+  | "download"
+  | "clipboard"
+  | "camera"
+  | "microphone"
+  | "security_settings"
+  | "install_extension"
+  | "grant_permission";
+export type Grant = {
+  agentId: string;
+  operation: Permission;
+  resources: readonly string[];
+  expiresAt: number;
+  reusable: boolean;
+};
+export type Review = {
+  taskId: string;
+  agentId: string;
+  request: ActionRequest;
+  operation: Consequence;
+  destination: string;
+  details: string;
+};
+export type Approval = { review: Review; expiresAt: number };
+export type ElementInfo = { ref: string; tag: string; label: string; testId: string | null };
+export type Observation = { url: string; title: string; elements: ElementInfo[] };
+export type Failure = {
+  code: "invalid_request" | "denied" | "stale" | "closed" | "approval_required" | "outcome_unknown";
+  message: string;
+};
+export type Event = { taskId: string; at: number } & (
+  | { type: "state"; state: TaskState }
+  | { type: "error"; error: Failure }
+  | { type: "approval"; review: Review }
+);
+
+// The connection supplies identity. The client cannot declare an action safe or approved.
+const ref = z.string().min(1);
+const size = z.int().min(1).max(4096);
+export const actionRequest = z.strictObject({
+  tabId: ref,
+  generation: z.int().nonnegative(),
+  action: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("goto"), url: z.url({ protocol: /^https?$/ }) }),
+    z.strictObject({ kind: z.enum(["back", "forward", "reload", "snapshot"]) }),
+    z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000) }),
+    z.strictObject({ kind: z.literal("text"), ref: ref.optional() }),
+    z.strictObject({ kind: z.enum(["click", "hover"]), ref }),
+    z.strictObject({ kind: z.enum(["fill", "select"]), ref, value: z.string() }),
+    z.strictObject({ kind: z.literal("scroll"), ref: ref.optional(), x: z.int(), y: z.int() }),
+    z.strictObject({
+      kind: z.literal("screenshot"),
+      ref: ref.optional(),
+      fullPage: z.boolean().optional(),
+      width: size.optional(),
+      height: size.optional(),
+    }),
+  ]),
+});
+export type ActionRequest = z.infer<typeof actionRequest>;
+export type Action = ActionRequest["action"];
