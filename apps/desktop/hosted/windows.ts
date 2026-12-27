@@ -2,6 +2,8 @@ import { BrowserWindow, session } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { actions } from "./actions.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { clearClipboard } from "./clipboard.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { attachDebugger } from "./debugger.ts";
@@ -19,7 +21,7 @@ function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: bo
 
 export function createHostedSession(directory: string, options: NetworkOptions = {}) {
   const partition = session.fromPartition(crypto.randomUUID());
-  restrictNetwork(partition, options);
+  const allows = restrictNetwork(partition, options);
   partition.setPermissionCheckHandler(() => false);
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);
@@ -99,7 +101,9 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
-        ...elements,
+        snapshot: elements.snapshot,
+        resolve: elements.resolve,
+        ...actions(wc, elements, allows),
         destroy,
         get failure() {
           return failure;

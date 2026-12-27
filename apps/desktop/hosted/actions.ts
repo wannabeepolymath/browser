@@ -1,0 +1,194 @@
+import { once } from "node:events";
+import { isDeepStrictEqual } from "node:util";
+import type { Action } from "@pool/protocol";
+import type { WebContents } from "electron";
+import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { Refusal } from "../../../packages/core/index.ts";
+import type { observations } from "./observe";
+
+export type HostedAction =
+  | Extract<Action, { kind: "goto" | "back" | "forward" | "reload" | "fill" | "select" | "scroll" }>
+  | { kind: "click" | "hover"; ref: string }
+  | { kind: "type"; ref: string; text: string }
+  | { kind: "press"; ref: string; key: string };
+
+// Runs in the observation's isolated world with the exact original node as receiver.
+function interact(this: HTMLElement, action: HostedAction) {
+  if (this.ownerDocument !== document || !this.isConnected) return;
+  if (action.kind === "scroll") {
+    this.scrollBy(action.x, action.y);
+    return true;
+  }
+  if (
+    this.matches(":disabled") ||
+    this.closest("[inert]") ||
+    !this.checkVisibility({ visibilityProperty: true })
+  )
+    return false;
+  if (action.kind === "click" || action.kind === "hover") {
+    this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+    const r = this.getBoundingClientRect();
+    const x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    return this.contains(document.elementFromPoint(x, y));
+  }
+  const { query } = Reflect.get(globalThis, "pool");
+  if (action.kind === "select" && this instanceof HTMLSelectElement) {
+    const choices = JSON.parse(query(this, "options").textContent);
+    const index = choices.findIndex(
+      (o: HTMLOptionElement) => o.value === action.value || o.label === action.value,
+    );
+    if (index < 0 || choices[index].disabled) return false;
+    this.selectedIndex = index;
+    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  }
+  this.focus();
+  if (document.activeElement !== this) return false;
+  if (action.kind === "press") return true;
+  if (action.kind === "fill" || action.kind === "type") {
+    if (action.kind === "fill") {
+      if (this instanceof HTMLInputElement || this instanceof HTMLTextAreaElement) this.select();
+      else if (this.isContentEditable) document.execCommand("selectAll");
+    }
+    const value = action.kind === "type" ? action.text : action.value;
+    return !!query(this, "paste:" + encodeURIComponent(value));
+  }
+  return false;
+}
+
+export function actions(
+  wc: WebContents,
+  elements: ReturnType<typeof observations>,
+  allows: DestinationPolicy,
+) {
+  const send = wc.debugger.sendCommand.bind(wc.debugger);
+  async function check(url: string) {
+    if (!(await allows(new URL(url), true))) throw new Refusal("denied", "Destination blocked");
+  }
+  async function clickTarget(ref: string) {
+    const { session, frameId, executionContextId, backendNodeId, editable, role, ...info } =
+      await elements.resolve(ref);
+    if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
+    return info;
+  }
+  async function act(action: HostedAction) {
+    if (action.kind === "goto") {
+      await check(action.url);
+      await wc.loadURL(action.url);
+      return;
+    }
+    const history = wc.navigationHistory;
+    if (action.kind === "back" || action.kind === "forward" || action.kind === "reload") {
+      if (
+        (action.kind === "back" && !history.canGoBack()) ||
+        (action.kind === "forward" && !history.canGoForward())
+      )
+        return;
+      const done = once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+      if (action.kind === "reload") wc.reload();
+      else if (action.kind === "back") history.goBack();
+      else history.goForward();
+      await done;
+      return;
+    }
+    if (action.kind === "scroll" && !action.ref) {
+      const { frameTree } = await send("Page.getFrameTree");
+      const { executionContextId } = await send("Page.createIsolatedWorld", {
+        frameId: frameTree.frame.id,
+        worldName: "pool-observe",
+      });
+      await send("Runtime.evaluate", {
+        contextId: executionContextId,
+        expression: `scrollBy(...${JSON.stringify([action.x, action.y])})`,
+      });
+      return;
+    }
+    if (!("ref" in action) || !action.ref) throw new Refusal("stale", "Missing target");
+    const ref = action.ref;
+    const node = elements.current(ref);
+    const { session, backendNodeId } = node;
+    const target = action.kind === "click" ? await clickTarget(ref) : undefined;
+    if (target) await check(target.destination);
+    const editing = action.kind === "fill" || action.kind === "type";
+    if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
+    try {
+      if (!(await elements.call(node, String(interact), action, ref)))
+        throw new Refusal("denied", "Target unavailable");
+    } finally {
+      if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: false }, session);
+    }
+    if (action.kind === "press") {
+      const key = action.key;
+      const text = key.length === 1 ? key : key === "Enter" ? "\r" : "";
+      const codes: Record<string, number> = {
+        Enter: 13,
+        Tab: 9,
+        Backspace: 8,
+        Escape: 27,
+        ArrowLeft: 37,
+        ArrowUp: 38,
+        ArrowRight: 39,
+        ArrowDown: 40,
+        Delete: 46,
+      };
+      const windowsVirtualKeyCode =
+        key.length === 1
+          ? key.toUpperCase().charCodeAt(0)
+          : Object.hasOwn(codes, key) && codes[key];
+      if (!windowsVirtualKeyCode) throw new Refusal("invalid_request", "Unknown key");
+      elements.current(ref);
+      await send(
+        "Input.dispatchKeyEvent",
+        { type: "keyDown", key, text, windowsVirtualKeyCode },
+        session,
+      );
+      await send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode }, session);
+    }
+    if (action.kind === "click" || action.kind === "hover") {
+      const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
+      const q = quads[0];
+      if (!q) throw new Refusal("stale", "Observe the page again");
+      const point = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+      elements.current(ref);
+      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, session);
+      if (action.kind === "hover") return;
+      // Hover handlers can change the destination or form without replacing the node.
+      if (!isDeepStrictEqual(target, await clickTarget(ref)))
+        throw new Refusal("stale", "Target changed");
+      if (!(await elements.call(node, String(interact), action, ref)))
+        throw new Refusal("denied", "Target moved");
+      const moved = await send("DOM.getContentQuads", { backendNodeId }, session);
+      if (!isDeepStrictEqual(quads, moved.quads)) throw new Refusal("stale", "Target moved");
+      elements.current(ref);
+      for (const type of ["mousePressed", "mouseReleased"])
+        await send(
+          "Input.dispatchMouseEvent",
+          { type, ...point, button: "left", clickCount: 1 },
+          session,
+        );
+    }
+    // Let the renderer process the input and its navigation request before observing again.
+    if (action.kind === "click" || action.kind === "press")
+      await send(
+        "Runtime.evaluate",
+        {
+          contextId: node.executionContextId,
+          expression: "new Promise(resolve=>requestAnimationFrame(resolve))",
+          awaitPromise: true,
+        },
+        session,
+      ).catch((error) => {
+        if (
+          !/Cannot find context|Execution context was destroyed|Inspected target navigated/i.test(
+            String(error),
+          )
+        )
+          throw error;
+      });
+    if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+  }
+  return { act, clickTarget };
+}

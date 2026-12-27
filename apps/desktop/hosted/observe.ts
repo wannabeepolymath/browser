@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import * as dom from "../../../packages/browser-runtime/isolated.ts";
@@ -7,6 +8,7 @@ import { Refusal } from "../../../packages/core/index.ts";
 type Facts = {
   info: { tag: string; testId: string | null };
   review: Omit<import("../../../packages/browser-runtime/page").ClickInfo, "name" | "site"> & {
+    area: boolean;
     url: string;
     testId: string | null;
     summary: string;
@@ -30,6 +32,8 @@ type AX = {
 const stale = () => new Refusal("stale", "Observe the page again");
 
 export function observations(wc: WebContents) {
+  // ponytail: Hosted takeover doesn't exist yet. Supply private values here when it does.
+  const secrets: string[] = [];
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
   let refs = new Map<string, NodeRef>();
@@ -43,31 +47,49 @@ export function observations(wc: WebContents) {
       refs = new Map();
   });
 
-  async function facts<K extends keyof Facts>(node: NodeRef, key: K): Promise<Facts[K]> {
+  function current(ref: string) {
+    const node = refs.get(ref);
+    if (!node) throw stale();
+    return node;
+  }
+  async function call(node: NodeRef, functionDeclaration: string, value: unknown, ref?: string) {
     const { session, backendNodeId, executionContextId } = node;
     const { object } = await send(
       "DOM.resolveNode",
       { backendNodeId, executionContextId },
       session,
-    );
+    ).catch(() => {
+      throw stale();
+    });
     try {
+      if (ref && current(ref) !== node) throw stale();
       const { result } = await send(
         "Runtime.callFunctionOn",
         {
           objectId: object.objectId,
           returnByValue: true,
-          arguments: [{ value: key }],
-          functionDeclaration: `function(key) {
-          return this.ownerDocument===document && globalThis.pool.query(this,key)?.textContent
-        }`,
+          arguments: [{ value }],
+          functionDeclaration,
         },
         session,
       );
-      if (!result.value) throw stale();
-      return JSON.parse(result.value);
+      if (result.value === undefined) throw stale();
+      return result.value;
     } finally {
-      await send("Runtime.releaseObject", { objectId: object.objectId }, session);
+      await send("Runtime.releaseObject", { objectId: object.objectId }, session).catch(() => {});
     }
+  }
+
+  async function facts<K extends keyof Facts>(node: NodeRef, key: K): Promise<Facts[K]> {
+    const data = await call(
+      node,
+      `function(key) {
+      return this.ownerDocument===document && globalThis.pool.query(this,key)?.textContent
+    }`,
+      key,
+    );
+    if (!data) throw stale();
+    return JSON.parse(data);
   }
 
   async function snapshot() {
@@ -137,8 +159,6 @@ export function observations(wc: WebContents) {
         }
       }
     }
-    // ponytail: Hosted takeover doesn't exist yet. Supply private values here when it does.
-    const secrets: string[] = [];
     const info: Promise<void>[] = [];
     const view = dom.describe(items(), wc.getURL(), wc.getTitle(), secrets, (ref, key, el) => {
       const node = ids[Number(key.slice(1)) - 1];
@@ -169,12 +189,19 @@ export function observations(wc: WebContents) {
       const { payload, summary, ...target } = await facts(node, "review");
       if (!ax || ax.ignored || ax.backendDOMNodeId !== backendNodeId || refs.get(ref) !== node)
         throw stale();
+      const name = ax.name?.value ?? "";
       const editable = ax.properties?.some((p) => p.name === "editable") ?? false;
       return {
         ...node,
         ...target,
         role: ax.role.value,
-        name: ax.name?.value ?? "",
+        name: dom.redact(name, secrets),
+        details: JSON.stringify([
+          dom.redact([name, summary].filter(Boolean).join("\n"), secrets),
+          createHash("sha256")
+            .update(JSON.stringify([payload, name]))
+            .digest("hex"),
+        ]),
         editable,
         site: new URL(wc.getURL()).origin,
       };
@@ -182,5 +209,5 @@ export function observations(wc: WebContents) {
       throw stale();
     }
   }
-  return { snapshot, resolve };
+  return { snapshot, resolve, current, call };
 }
