@@ -2,25 +2,30 @@ import { BrowserWindow, session } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { attachDebugger } from "./debugger.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { downloads } from "./files.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
 }
 
-export function createHostedSession(options: NetworkOptions = {}) {
+export function createHostedSession(directory: string, options: NetworkOptions = {}) {
   const partition = session.fromPartition(crypto.randomUUID());
   restrictNetwork(partition, options);
   partition.setPermissionCheckHandler(() => false);
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);
   partition.setDisplayMediaRequestHandler((_, done) => done(null));
-  partition.on("will-download", (event) => event.preventDefault());
+  const files = downloads(partition, directory);
 
   const pages = new Set<() => Promise<void>>();
   let destroyed = false;
   return {
-    openPage() {
+    downloads: files.records,
+    async openPage() {
       if (destroyed) throw Error("Hosted session closed");
       const win = new BrowserWindow({
         show: false,
@@ -35,6 +40,7 @@ export function createHostedSession(options: NetworkOptions = {}) {
           contextIsolation: true,
           nodeIntegration: false,
           disableDialogs: true,
+          disableBlinkFeatures: "FileSystemAccessLocal",
           disableHtmlFullscreenWindowResize: true,
         },
       });
@@ -52,16 +58,37 @@ export function createHostedSession(options: NetworkOptions = {}) {
           resolve();
         }),
       );
+      let failure: Error | undefined;
+      let closing = false;
       function destroy() {
+        if (closing) return closed;
+        closing = true;
+        if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
         if (!win.isDestroyed()) win.destroy();
         return closed;
       }
       pages.add(destroy);
-      return { webContents: wc, destroy };
+      try {
+        await attachDebugger(wc, (error) => {
+          if (closing || wc.isDestroyed()) return;
+          failure = error;
+          void destroy();
+        });
+      } catch (error) {
+        await destroy();
+        throw error;
+      }
+      return {
+        webContents: wc,
+        destroy,
+        get failure() {
+          return failure;
+        },
+      };
     },
     async destroy() {
       destroyed = true;
-      await Promise.all(Array.from(pages, (close) => close()));
+      await Promise.all([files.destroy(), ...Array.from(pages, (close) => close())]);
       await partition.clearData();
     },
   };
