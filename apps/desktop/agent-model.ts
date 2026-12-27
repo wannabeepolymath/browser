@@ -102,6 +102,8 @@ export type Card = ListedTask & {
 };
 export type Centre = {
   agents: Output<"agents_list">;
+  identities: (Output<"identity_list">[number] & { held: boolean })[];
+  signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;
   changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;
   approvals: Approval[];

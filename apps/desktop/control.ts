@@ -19,7 +19,15 @@ import {
 import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
 
 const name = "Pool desktop";
-const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [], cards: [] });
+const empty = (): Centre => ({
+  agents: [],
+  identities: [],
+  signIn: null,
+  changes: [],
+  grants: [],
+  approvals: [],
+  cards: [],
+});
 
 // "from" is inclusive. Skip only the records already counted in the last
 // millisecond, since several state changes can have the same timestamp.
@@ -125,6 +133,8 @@ export class Control {
   private child: ChildProcess | undefined;
   private status: Status = "starting";
   private data = empty();
+  private signing = false;
+  private signIn: Centre["signIn"] = null;
   private seen = false;
   private approveAfter = 0;
   private closed = false;
@@ -162,6 +172,7 @@ export class Control {
     clearTimeout(this.timer);
     clearTimeout(this.expiry);
     this.data = empty();
+    this.signIn = null;
     this.dirty.clear();
     void client?.close();
     if (child?.pid && child.exitCode === null && !child.signalCode) {
@@ -291,16 +302,19 @@ export class Control {
     const dirty = this.dirty;
     this.dirty = new Set();
     try {
-      const [approvals, grants, agents, sessions, tasks] = await Promise.all([
+      const signIn = this.signIn;
+      const [approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
         c.approvals_list(),
         c.grants_list(),
         c.agents_list(),
         c.session_list(),
         c.tasks_list(),
+        c.identity_list(),
       ]);
       const previous = new Map(this.data.cards.map((t) => [t.id, t]));
       const cards: Card[] = [];
       for (const task of tasks) {
+        if (task.agent.id === c.agentId) continue;
         const old = previous.get(task.id);
         const live = sessions.some((s) => s.id === task.id);
         cards.push(
@@ -312,8 +326,11 @@ export class Control {
       const view = this.preview.current;
       if (view && view.generation !== null) {
         const { tabId, generation } = view;
-        const card = cards.find((t) => t.tabs.includes(tabId));
-        const tabs = card && (await c.tab_list({ sessionId: card.id }).catch(() => []));
+        const sessionId =
+          signIn?.tabId === tabId
+            ? signIn.sessionId
+            : cards.find((t) => t.tabs.includes(tabId))?.id;
+        const tabs = sessionId ? await c.tab_list({ sessionId }).catch(() => []) : [];
         const owner = tabs?.find((t) => t.id === tabId)?.ownership;
         if (
           this.preview.current === view &&
@@ -323,11 +340,18 @@ export class Control {
           this.preview.revoke(tabId);
       }
       if (this.client !== c) return;
+      if (signIn && signIn === this.signIn && !sessions.some((s) => s.id === signIn.sessionId))
+        this.signIn = null;
       const people = agents.filter(
         (a) => a.name !== name || cards.some((t) => t.agent.id === a.id),
       );
       this.data = {
         agents: people,
+        signIn: this.signIn,
+        identities: identities.map((i) => ({
+          ...i,
+          held: sessions.some((s) => s.identityId === i.id),
+        })),
         changes: this.data.changes,
         cards: cards.reverse(),
         grants,
@@ -363,10 +387,12 @@ export class Control {
     if (
       !this.client ||
       this.status !== "connected" ||
-      !this.data.cards.some((card) => card.tabs.includes(tabId))
+      (this.signIn?.tabId !== tabId && !this.data.cards.some((card) => card.tabs.includes(tabId)))
     )
       return send("unavailable");
     this.preview.open(this.client, owner, tabId, send);
+    if (this.signIn?.tabId === tabId && this.preview.current)
+      this.preview.current.generation = this.signIn.generation;
   }
 
   async remote(owner: object, [method, data]: Remote) {
@@ -381,6 +407,8 @@ export class Control {
     )
       return false;
     try {
+      if (this.signIn?.tabId === data.tabId && (method === "takeover" || method === "handback"))
+        return false;
       if (method === "takeover") {
         const result = await c.takeover(data);
         if (this.preview.current !== view || !result.settled || result.controller !== "human")
@@ -457,6 +485,56 @@ export class Control {
       }
       if (this.status !== "connected") return false;
       switch (a[0]) {
+        case "sign_in": {
+          if (this.signIn || this.signing) return false;
+          this.signing = true;
+          try {
+            const url = a[2];
+            const origin = new URL(url).origin;
+            const { id: identityId } = await c.identity_create({
+              name: a[1],
+              colour: "blue",
+              allowedSites: [origin],
+              allowedAgents: [],
+            });
+            try {
+              const { session, tab } = await c.identity_open({
+                identityId,
+                url,
+                ...(process.env.POOL_SMOKE_DIR && { localOrigins: [origin] }),
+              });
+              if (this.client !== c || tab.ownership.controller !== "human") return false;
+              this.signIn = {
+                identityId,
+                sessionId: session.id,
+                tabId: tab.id,
+                generation: tab.ownership.generation,
+              };
+            } catch {
+              await c.identity_delete({ identityId });
+              return false;
+            }
+          } finally {
+            this.signing = false;
+          }
+          break;
+        }
+        case "save_sign_in":
+        case "cancel_sign_in": {
+          const sessionId = a[1];
+          if (this.signing || this.signIn?.sessionId !== sessionId) return false;
+          this.signing = true;
+          const { identityId } = this.signIn;
+          try {
+            if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
+            await c.session_close({ sessionId });
+            if (a[0] === "cancel_sign_in") await c.identity_delete({ identityId });
+            this.signIn = null;
+          } finally {
+            this.signing = false;
+          }
+          break;
+        }
         case "refresh":
           break;
         case "pause":
@@ -480,6 +558,8 @@ export class Control {
           break;
         }
         case "grant":
+          if (a[2] === "identity" && (this.signIn?.identityId === a[3] || this.signing))
+            return false;
           await c.grant_create({
             agentId: a[1],
             operation: a[2],

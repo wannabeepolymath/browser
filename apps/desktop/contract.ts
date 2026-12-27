@@ -78,6 +78,12 @@ export type State = WindowState & {
 export const id = z.string().uuid();
 export const agentAction = z.union([
   z.tuple([z.enum(["restart", "replace", "refresh"])]),
+  z.tuple([
+    z.literal("sign_in"),
+    z.string().trim().min(1).max(80),
+    z.string().trim().max(8192).refine(web),
+  ]),
+  z.tuple([z.enum(["save_sign_in", "cancel_sign_in"]), id]),
   z.tuple([z.enum(["pause", "resume", "stop", "revoke", "approve_once", "reject"]), id]),
   z.tuple([
     z.literal("grant"),

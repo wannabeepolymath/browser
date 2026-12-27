@@ -134,11 +134,11 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
-function LiveView({ tabId }: { tabId: string }) {
+function LiveView({ tabId, login }: { tabId: string; login?: number }) {
   const image = useRef<HTMLImageElement>(null);
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
-  const [generation, control] = useState<number | null>(null);
+  const [generation, control] = useState<number | null>(login ?? null);
   const [choices, show] = useState<Choices | null>(null);
   const [file, request] = useState<Chooser | null>(null);
   const [busy, setBusy] = useState(false);
@@ -294,15 +294,26 @@ function LiveView({ tabId }: { tabId: string }) {
     <section aria-label="Page preview" className="mt-3">
       <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
         <span role="status">
-          {generation === null ? status : focused ? "You’re in control" : "Input paused"}
+          {status !== "Live" || generation === null
+            ? status
+            : focused
+              ? "You’re in control"
+              : "Input paused"}
         </span>
-        {status === "Live" && (
+        {status === "Live" && login === undefined && (
           <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
             {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
           </button>
         )}
         {!watching && (
-          <button type="button" className="secondary" onClick={() => setStatus("Connecting…")}>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              control(login ?? null);
+              setStatus("Connecting…");
+            }}
+          >
             {status === "Preview paused" ? "Resume preview" : "Try again"}
           </button>
         )}
@@ -346,11 +357,13 @@ function LiveView({ tabId }: { tabId: string }) {
           </button>
         </fieldset>
       )}
-      <p className="subtle mb-2">
-        While you’re in control, the agent can’t see what you do. When you hand back, it can see the
-        page again, including anything the site shows later. Fields you typed in stay hidden on this
-        page.
-      </p>
+      {login === undefined && (
+        <p className="subtle mb-2">
+          While you’re in control, the agent can’t see what you do. When you hand back, it can see
+          the page again, including anything the site shows later. Fields you typed in stay hidden
+          on this page.
+        </p>
+      )}
       <button
         ref={surface}
         type="button"
@@ -472,6 +485,119 @@ function Task({
   );
 }
 
+function Identities({ data, act }: { data: Centre; act: Act }) {
+  const [adding, add] = useState(false);
+  const [active, watch] = useState(false);
+  const [busy, wait] = useState(false);
+  const login = data.signIn;
+  async function finish(save: boolean) {
+    if (!login || busy) return;
+    wait(true);
+    if (await act(save ? "save_sign_in" : "cancel_sign_in", login.sessionId)) watch(false);
+    wait(false);
+  }
+  return (
+    <section aria-label="Identities">
+      <div className="agent-row mt-8 mb-3">
+        <h2>Identities</h2>
+        {!login && !adding && (
+          <button type="button" className="secondary agent-row ml-auto" onClick={() => add(true)}>
+            <Plus size={14} /> Add sign-in
+          </button>
+        )}
+      </div>
+      {adding && !login && (
+        <form
+          className="agent-card grid gap-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const fields = new FormData(e.currentTarget);
+            wait(true);
+            if (await act("sign_in", String(fields.get("name")), String(fields.get("url")))) {
+              watch(true);
+              add(false);
+            }
+            wait(false);
+          }}
+        >
+          <label>
+            Identity name
+            <input className="field block mt-1 w-full" required maxLength={80} name="name" />
+          </label>
+          <label>
+            Start URL
+            <input
+              className="field block mt-1 w-full"
+              required
+              type="url"
+              name="url"
+              placeholder="https://example.org/login"
+            />
+          </label>
+          <p className="subtle">
+            You’ll sign in yourself. This identity can only visit the site you enter.
+          </p>
+          <div className="agent-row justify-end">
+            <button type="button" className="secondary" disabled={busy} onClick={() => add(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? "Opening…" : "Open site"}
+            </button>
+          </div>
+        </form>
+      )}
+      {data.identities.map((i) => (
+        <div key={i.id} className="agent-card">
+          <strong>
+            <bdi>{i.name}</bdi>
+          </strong>
+          <p className="subtle">
+            <bdi>{i.allowedSites.join(", ") || "No sites allowed"}</bdi>
+          </p>
+          {login?.identityId === i.id ? (
+            <>
+              <p className="mt-2">
+                Sign in on the page below. Save once the site shows you’re signed in.
+              </p>
+              {active ? (
+                <LiveView tabId={login.tabId} login={login.generation} />
+              ) : (
+                <button type="button" className="secondary" onClick={() => watch(true)}>
+                  Continue sign-in
+                </button>
+              )}
+              <div className="agent-row justify-end mt-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="secondary"
+                  onClick={() => finish(false)}
+                >
+                  Cancel sign-in
+                </button>
+                {active && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="primary"
+                    onClick={() => finish(true)}
+                  >
+                    Save sign-in
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            i.held && <p role="status">In use. Only one session can use this identity at a time.</p>
+          )}
+        </div>
+      ))}
+      {!data.identities.length && !adding && <p className="subtle">No saved identities.</p>}
+    </section>
+  );
+}
+
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
   const [kind, choose] = useState<"identity" | "upload">("upload");
@@ -525,6 +651,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           <label>
             Allow
             <select
+              name="operation"
               className="block w-full mt-1"
               value={kind}
               onChange={(e) => choose(e.target.value === "identity" ? "identity" : "upload")}
@@ -533,17 +660,33 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               <option value="identity">Use an identity</option>
             </select>
           </label>
-          <label>
-            {kind === "identity" ? "Identity ID" : "File path"}
-            <input
-              key={kind}
-              className="field block w-full mt-1"
-              required
-              maxLength={256}
-              name="resource"
-              pattern=".*\S.*"
-            />
-          </label>
+          {kind === "identity" ? (
+            <label>
+              Identity
+              <select className="block w-full mt-1" required name="resource">
+                <option value="">Choose an identity</option>
+                {data.identities
+                  .filter((i) => i.id !== data.signIn?.identityId)
+                  .map((i) => (
+                    <option value={i.id} key={i.id}>
+                      {i.name} · {i.allowedSites.join(", ")}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ) : (
+            <label>
+              File path
+              <input
+                key={kind}
+                className="field block w-full mt-1"
+                required
+                maxLength={256}
+                name="resource"
+                pattern=".*\S.*"
+              />
+            </label>
+          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -566,7 +709,15 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               <bdi>{agentName(data, g.agentId)}</bdi>
             </strong>{" "}
             <small>· {g.agentId.slice(0, 8)}</small> · {grants[g.operation]} ·{" "}
-            <bdi>{g.resources.join(", ")}</bdi>
+            <bdi>
+              {g.resources
+                .map((r) =>
+                  g.operation === "identity"
+                    ? (data.identities.find((i) => i.id === r)?.name ?? r)
+                    : r,
+                )
+                .join(", ")}
+            </bdi>
             <p className="subtle">
               {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
             </p>
@@ -724,6 +875,7 @@ export function Agents({ state }: { state: AgentState }) {
             )}
           </>
         ))}
+      {status === "connected" && data && <Identities data={data} act={act} />}
     </article>
   );
 }

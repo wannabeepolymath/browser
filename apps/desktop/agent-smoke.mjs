@@ -365,6 +365,44 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Revoke").click();
     await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
+    const identities = page.getByRole("region", { name: "Identities" });
+    await button("Add sign-in").click();
+    await page.getByLabel("Identity name").fill("Station");
+    await page.getByLabel("Start URL").fill(`${site}/auth`);
+    await button("Open site").click();
+    await identities.getByText("You’re in control", { exact: true }).waitFor();
+    await identities.getByText(site, { exact: true }).waitFor();
+    await button("Agent page", identities).focus();
+    await page.keyboard.press("Tab");
+    for (const text of ["member", "member-test"]) {
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(text);
+    }
+    await page.keyboard.press("Enter");
+    // Allow the fixture to set its session cookie on the redirect.
+    await delay(750);
+    await button("Save sign-in").click();
+    await button("Add sign-in").waitFor();
+    await button("New grant").click();
+    await page.locator('select[name="agent"]').selectOption(agent.agentId);
+    await page.locator('select[name="operation"]').selectOption("identity");
+    const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
+    await page.getByLabel("Allow more than one use").check();
+    await button("Create grant").click();
+    await button("Revoke").waitFor();
+    const open = () => agent.session_create({ ...shop, identityId });
+    const signed = await open();
+    await identities.getByText(/Only one session/).waitFor();
+    await assert.rejects(open(), { code: "busy" });
+    const account = await agent.tab_create({ sessionId: signed.id });
+    const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
+    await visit({ kind: "goto", url: `${site}/auth/account` });
+    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
+    await agent.session_close({ sessionId: signed.id });
+    await button("Revoke").click();
+    await page.getByText("No active grants.").waitFor();
+    await assert.rejects(open(), { code: "permission_denied" });
+    console.log("PASS sign-in, scoped grant, exclusive hold and revocation");
     await button("Pause", card).click();
     await card.locator(".agent-status").getByText("Paused").waitFor();
     await page.getByLabel("Filter tasks").selectOption("Running");
