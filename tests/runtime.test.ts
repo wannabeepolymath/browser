@@ -586,7 +586,7 @@ test("only the host can answer a current human file chooser", async () => {
   const id = await s.open();
   await client(s, id, a).goto(`${server.url}/files`);
   const h = human(s, id);
-  await h.page.getByTestId("single").click();
+  await Promise.all([h.page.waitForEvent("filechooser"), h.page.getByTestId("single").click()]);
   expect(requests).toHaveLength(0);
   await expect(s.answerFiles(id, "old", null, 0)).rejects.toMatchObject({ code: "stale" });
   const { generation } = await s.takeover(id);
