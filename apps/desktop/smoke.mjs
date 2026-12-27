@@ -11,27 +11,10 @@ import { _electron } from "playwright-core";
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "pool-hidden-"));
+const folder = mkdtempSync(join(dir, "downloads-"));
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
-const space = crypto.randomUUID(),
-  id = crypto.randomUUID();
-startup.prepare("INSERT INTO kv VALUES('session',?)").run(
-  JSON.stringify([
-    {
-      current: space,
-      collapsed: false,
-      spaces: [
-        {
-          id: space,
-          name: "Restored",
-          colour: "Sage",
-          active: id,
-          tabs: [{ id, title: "New tab", url: "pool://new/", muted: false, pinned: false }],
-        },
-      ],
-    },
-  ]),
-);
+startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
 startup.close();
 const server = createServer((req, res) => {
   if (req.url === "/slow") {
@@ -62,10 +45,11 @@ const front = () =>
 const before = front();
 console.log("Before", before, dir);
 let app;
-try {
+async function launch() {
+  assert.equal(front(), before);
   app = await _electron.launch({
     executablePath,
-    args: ["."],
+    args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output"],
     env: { ...process.env, POOL_SMOKE_DIR: dir },
     timeout: 15000,
   });
@@ -81,16 +65,69 @@ try {
   page.on("console", (m) => {
     if (m.type() === "error") console.error(m.text());
   });
+  assert.equal(await visible(), false);
+  return page;
+}
+async function exit(kill = false) {
+  if (!app) return;
+  const child = app.process();
+  const pids = await app.evaluate(({ app }) => app.getAppMetrics().map((p) => p.pid));
+  if (kill) assert.ok(child.kill("SIGKILL"));
+  else await app.close();
+  app = undefined;
+  for (const pid of new Set([child.pid, ...pids])) {
+    for (let i = 0; i < 40; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        break;
+      }
+      await delay(50);
+    }
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  }
+  console.log("Exited PIDs", pids);
+  assert.equal(front(), before);
+}
+const visible = () =>
+  app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()));
+try {
+  const page = await launch();
   const send = (...a) => page.evaluate((a) => window.pool.send(...a), a);
   const cmd = (c) => send("command", c);
-  const visible = () =>
-    app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()));
-  assert.equal(await visible(), false);
+  const menu = (accelerator, label) =>
+    app.evaluate(
+      ({ Menu }, [accelerator, label]) => {
+        const item = Menu.getApplicationMenu()
+          .items.flatMap((i) => i.submenu?.items ?? [])
+          .find((i) => i.accelerator === `CmdOrCtrl+${accelerator}`);
+        if (item?.label !== label || !item.enabled) throw Error(`Missing ${label} shortcut`);
+        item.click();
+      },
+      [accelerator, label],
+    );
+  // Observe the real IPC request at the point where hidden mode stops native UI.
+  async function nativeAction(name, expected) {
+    const received = app.evaluate(
+      ({ ipcMain }, kind) =>
+        new Promise((resolve) => {
+          function listen(_, action) {
+            if (action.at(-1) !== kind) return;
+            ipcMain.off("action", listen);
+            resolve(action);
+          }
+          ipcMain.on("action", listen);
+        }),
+      expected.at(-1),
+    );
+    await page.getByRole("button", { name, exact: true }).click();
+    assert.deepEqual(await Promise.race([received, delay(2000)]), expected);
+  }
   await page.locator("main h1").waitFor();
   assert.equal(await page.locator("main h1").textContent(), "Pool");
-  assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Restored");
-  console.log("PASS hidden chrome, saved workspace and internal page");
-  await cmd("sidebar");
+  assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
+  console.log("PASS hidden chrome, default workspace and internal page");
+  await menu("S", "Toggle Sidebar");
   await page.locator('[data-compact="true"]').waitFor();
   await cmd("sidebar");
   await page.locator('[data-compact="false"]').waitFor();
@@ -116,22 +153,136 @@ try {
   console.log("PASS navigation, view bounds and page isolation", info);
   const local = app.windows().find((p) => p.url() === url);
   assert.ok(local);
-  await local.evaluate(() => {
-    window.open("/two");
+  const tray = page.getByRole("alert");
+  const allow = tray.getByRole("button", { name: "Allow" });
+  const openPopup = () =>
+    local.evaluate(() => {
+      window.open("/two");
+    });
+  const tabCount = (n) =>
+    page.waitForFunction((n) => document.querySelectorAll(".tab").length === n, n);
+  await page.evaluate(() => {
+    const stop = window.pool.subscribe(({ prompt }) => {
+      if (!prompt) return;
+      stop();
+      window.pool.send("answer", prompt.id, "allow");
+    });
   });
-  await page.getByRole("alert").waitFor();
+  await page.keyboard.down("Enter");
+  await openPopup();
+  await tray.waitFor();
+  assert.ok(await allow.isDisabled());
+  assert.ok(await allow.evaluate((b) => b !== document.activeElement));
+  const box = await allow.boundingBox();
+  await page.mouse.click(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await tray.locator(".primary:enabled").waitFor();
+  await page.mouse.up();
+  await allow.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].contentView.children.at(-1).getBounds(),
+    ),
+    info[2],
+  );
   assert.equal(await page.locator(".tab").count(), 1);
+  assert.ok(await tray.isVisible());
+  const grants = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+  assert.equal(grants.prepare("SELECT count(*) AS n FROM grants").get().n, 0);
+  grants.close();
+  await allow.click();
+  await tabCount(2);
+  await cmd("close");
+  await tabCount(1);
+  await openPopup();
+  await tabCount(2);
+  await cmd("close");
+  await tabCount(1);
+  const other = url.replace("127.0.0.1", "localhost");
+  await local.evaluate(
+    (src) =>
+      new Promise((resolve) => {
+        const f = document.createElement("iframe");
+        f.onload = () => resolve();
+        f.src = src;
+        document.body.append(f);
+      }),
+    other,
+  );
+  const child = local.frame({ url: other });
+  assert.ok(child);
+  const openChild = () =>
+    child.evaluate(() => {
+      window.open("/two");
+    });
+  await openChild();
+  await delay(150);
+  assert.equal(await page.locator(".tab").count(), 1);
+  await send("revoke", new URL(url).origin, "popups");
+  console.log(
+    "PASS stable bounds, early, held and repeated input ignored, deliberate Allow remembered",
+  );
+  await openChild();
+  await child.evaluate(() => {
+    window.open("mailto:reader@example.com");
+  });
+  const mail = () => {
+    const link = document.createElement("a");
+    link.href = "mailto:reader@example.com";
+    link.target = "_top";
+    link.click();
+  };
+  await child.evaluate(mail);
+  await local.evaluate(() => {
+    window.open("/two", "_blank", "noreferrer");
+  });
+  const cancelled = app.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise((resolve) => {
+        BrowserWindow.getAllWindows()[0]
+          .contentView.children.at(-1)
+          .webContents.session.once("will-download", (e, item) =>
+            resolve([e.defaultPrevented, item.getInitiatorOrigin()]),
+          );
+      }),
+  );
+  await child.evaluate(() => {
+    const link = document.createElement("a");
+    link.href = "/file";
+    link.download = "child.txt";
+    link.click();
+  });
+  assert.deepEqual(await Promise.race([cancelled, delay(3500)]), [true, new URL(other).origin]);
+  assert.equal(await tray.count(), 0);
+  assert.equal(await page.locator(".tab").count(), 1);
+  await local.evaluate(() => document.querySelector("iframe").remove());
+  await local.evaluate(mail);
+  await tray.getByLabel("Dismiss").click();
+  await local.evaluate(() => {
+    window.open("mailto:reader@example.com");
+  });
+  await tray.getByLabel("Dismiss").click();
+  console.log(
+    "PASS cross-origin popup, external links and download refused, same-origin external links prompt",
+  );
+  await openPopup();
+  await tray.waitFor();
+  assert.equal(await page.locator(".tab").count(), 1);
+  await tray.locator(".primary:enabled").waitFor();
   await send("answer", "00000000-0000-4000-8000-000000000001", "allow");
-  assert.equal(await page.getByRole("alert").count(), 1);
-  await page.getByRole("button", { name: "Block", exact: true }).click();
+  assert.equal(await tray.count(), 1);
+  await tray.getByRole("button", { name: "Block", exact: true }).press("Enter");
   await local.evaluate(() => {
     window.open("/three");
   });
   await delay(100);
-  assert.equal(await page.getByRole("alert").count(), 0);
+  assert.equal(await tray.count(), 0);
   assert.equal(await page.locator(".tab").count(), 1);
   await send("navigate", "mailto:reader@example.com");
-  await page.getByRole("alert").waitFor();
+  await tray.waitFor();
+  assert.ok(await tray.getByRole("button", { name: "Open" }).isDisabled());
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await send("navigate", "pool://chrome/");
   await send("command", "unknown");
@@ -144,15 +295,63 @@ try {
   console.log(
     "PASS blocked popup, stale response, remembered decision, external prompt and navigation policies",
   );
+  for (const right of ["camera", "microphone", "location", "notifications"]) {
+    const response = local.evaluate(async (right) => {
+      if (right === "notifications") return Notification.requestPermission();
+      if (right === "location")
+        return new Promise((resolve) =>
+          navigator.geolocation.getCurrentPosition(
+            () => resolve("allowed"),
+            (e) => resolve(e.code),
+          ),
+        );
+      return navigator.mediaDevices
+        .getUserMedia({ [right === "camera" ? "video" : "audio"]: true })
+        .then(
+          () => "allowed",
+          (e) => e.name,
+        );
+    }, right);
+    await tray
+      .getByText(`Allow ${new URL(url).origin} to use ${right}`, { exact: false })
+      .waitFor();
+    await tray.getByText("Block", { exact: true }).click();
+    assert.equal(
+      await response,
+      right === "location" ? 1 : right === "notifications" ? "denied" : "NotAllowedError",
+    );
+    await send("revoke", new URL(url).origin, right);
+  }
+  console.log("PASS camera, microphone, location and notification requests and denials");
+  await local.evaluate(async () => {
+    const ac = new AudioContext();
+    window.audio = ac;
+    const oscillator = ac.createOscillator(),
+      gain = ac.createGain();
+    gain.gain.value = 0.001;
+    oscillator.connect(gain).connect(ac.destination);
+    oscillator.start();
+    await ac.resume();
+  });
+  const playing = page.locator('[aria-label="Playing audio"]');
+  await playing.waitFor();
+  await local.evaluate(() => window.audio.close());
+  await playing.waitFor({ state: "detached" });
+  console.log("PASS audio indicator starts and stops with hardware output disabled");
   await local.evaluate(() => {
     const link = document.createElement("a");
     link.href = "/file";
     link.download = "hello.txt";
     link.click();
   });
-  await cmd("downloads");
+  await menu("Shift+J", "Downloads");
+  const downloads = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
   await page.getByRole("button", { name: "Show in Finder" }).waitFor();
-  assert.equal(readFileSync(join(dir, "hello.txt"), "utf8"), "Local download");
+  const file = downloads.prepare("SELECT id,path FROM downloads WHERE state='completed'").get();
+  downloads.close();
+  assert.equal(file.path, join(folder, "hello.txt"));
+  await nativeAction("Show in Finder", ["download", file.id, "show"]);
+  assert.equal(readFileSync(join(folder, "hello.txt"), "utf8"), "Local download");
   await local.evaluate(() => {
     const link = document.createElement("a");
     link.href = "/slow";
@@ -166,12 +365,13 @@ try {
   await page.getByText(/cancelled/i).waitFor();
   await cmd("close");
   console.log("PASS downloaded file, pause, resume and cancel");
-  await cmd("zoomIn");
+  await menu("Plus", "Zoom In");
   await page.getByRole("button", { name: "110%" }).waitFor();
-  await cmd("zoomReset");
+  await menu("0", "Actual Size");
   await cmd("back");
   await page.locator("main h1").waitFor();
   await cmd("forward");
+  await local.getByText("Local reading list").waitFor({ timeout: 5000 });
   await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
   console.log("PASS zoom and back/forward across internal pages");
   const matches = app.evaluate(
@@ -200,39 +400,108 @@ try {
   assert.match(source[1], /<title>Local library<\/title>/);
   await cmd("close");
   console.log("PASS find in page and source tab");
-  await cmd("bookmark");
+  await menu("P", "Print…");
+  await menu("Alt+I", "Developer Tools");
+  // Native dialogs and detached windows stay disabled in smoke mode.
+  await app.evaluate(async ({ BrowserWindow, WebContentsView }) => {
+    const wc = BrowserWindow.getAllWindows()[0].contentView.children.at(-1).webContents;
+    const pdf = await wc.printToPDF({});
+    if (pdf.subarray(0, 5).toString() !== "%PDF-") throw Error("Expected PDF");
+    const tools = new WebContentsView();
+    wc.setDevToolsWebContents(tools.webContents);
+    const opened = new Promise((resolve) => wc.once("devtools-opened", resolve));
+    wc.toggleDevTools();
+    try {
+      await Promise.race([
+        opened,
+        new Promise((_, reject) => setTimeout(() => reject(Error("DevTools timeout")), 8000)),
+      ]);
+      if (wc.devToolsWebContents !== tools.webContents) throw Error("Unexpected DevTools view");
+    } finally {
+      wc.closeDevTools();
+      tools.webContents.close();
+    }
+  });
+  assert.equal(await visible(), false);
+  console.log("PASS in-memory PDF and DevTools in an unattached view");
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]
+      .contentView.children.at(-1)
+      .webContents.forcefullyCrashRenderer(),
+  );
+  await page.getByText("This tab stopped responding").waitFor();
+  await page.locator(".tab .lucide-triangle-alert").waitFor();
+  await page.locator("main").getByText("Reload").click();
+  await page.locator("main h1").waitFor({ state: "detached" });
+  await page.locator(".tab .lucide-earth").waitFor();
+  assert.equal(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]
+        .contentView.children.at(-1)
+        .webContents.executeJavaScript("document.title"),
+    ),
+    "Local library",
+  );
+  console.log("PASS crashed renderer, indicator and reload");
+  await menu("D", "Bookmark This Page");
   await page.getByLabel("Bookmarks bar").waitFor();
+  await menu("T", "New Tab");
+  await tabCount(2);
+  const tabs = page.locator(".tab");
+  const last = await tabs.last().getAttribute("data-tab");
+  await tabs.evaluateAll(([first, second]) => {
+    const dataTransfer = new DataTransfer();
+    for (const [node, type] of [
+      [second, "dragstart"],
+      [first, "dragover"],
+      [first, "drop"],
+    ])
+      node.dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+  });
+  await page.locator(`.tab:first-child[data-tab="${last}"]`).waitFor();
+  await tabs.first().locator("button").first().press("Alt+ArrowDown");
+  await page.locator(`.tab:last-child[data-tab="${last}"]`).waitFor();
+  await menu("1", "Tab 1");
+  await page.locator(".tab:first-child[data-active=true]").waitFor();
+  await menu("9", "Last Tab");
+  await page.locator(".tab:last-child[data-active=true]").waitFor();
+  await menu("W", "Close Tab");
+  await tabCount(1);
+  console.log("PASS menu accelerators, tab drag events and keyboard reorder");
   await cmd("pin");
   await cmd("mute");
   await page.locator('[aria-label="Pinned"]').waitFor();
   await page.locator('[aria-label="Muted"]').waitFor();
   await cmd("duplicate");
-  await page.waitForFunction(() => document.querySelectorAll(".tab").length === 2);
+  await tabCount(2);
   await cmd("close");
-  await page.waitForFunction(() => document.querySelectorAll(".tab").length === 1);
+  await tabCount(1);
   await cmd("reopen");
-  await page.waitForFunction(() => document.querySelectorAll(".tab").length === 2);
+  await tabCount(2);
   await send("create", "Study", "Blue");
   await page.waitForFunction(() =>
     document.querySelector(".workspaces").textContent.startsWith("Study"),
   );
-  await page.getByLabel("Workspace", { exact: true }).selectOption({ label: "Restored" });
-  await page.waitForFunction(() => document.querySelectorAll(".tab").length === 2);
+  await page.getByLabel("Workspace", { exact: true }).selectOption({ label: "Personal" });
+  await tabCount(2);
   console.log("PASS bookmark, duplicate, close, reopen, switch workspaces");
-  await cmd("history");
+  await menu("Y", "History");
   await page.locator("article .link").first().waitFor();
   await page.getByLabel("Search history").fill("libr");
   await page.waitForFunction(() =>
     document.querySelector("article .link")?.textContent.includes("Local library"),
   );
-  await cmd("settings");
+  await menu(",", "Settings…");
+  await page.getByText(folder, { exact: true }).waitFor();
+  await nativeAction("Change…", ["command", "directory"]);
+  console.log("PASS custom download path and native folder and Finder requests");
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
   await page.locator("article select").nth(2).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();
   await page.locator("article select").nth(3).selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
-  await cmd("palette");
+  await menu("K", "Command Palette…");
   await page.waitForFunction(() => document.querySelector(".results"));
   console.log("PASS history, settings, horizontal strip and command palette");
   await cmd("private");
@@ -274,22 +543,34 @@ try {
   }, url);
   await delay(150);
   assert.equal(page.url(), "pool://chrome/");
+
+  await exit();
+  const restored = await launch();
+  await restored.getByRole("heading", { name: "Settings" }).waitFor();
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+  assert.deepEqual(
+    await restored.locator(".tab").evaluateAll((tabs) => tabs.map((t) => t.dataset.tab)),
+    saved[0].spaces[0].tabs.map((t) => t.id),
+  );
+  assert.ok(await restored.locator('.tab:first-child [aria-label="Muted"]').isVisible());
+  assert.ok(await restored.locator('.tab:first-child [aria-label="Pinned"]').isVisible());
+  console.log("PASS clean quit restores regular tabs, order, pin, mute and active page");
+  await restored.getByLabel("Workspace", { exact: true }).selectOption({ label: "Study" });
+  await restored.locator(`[data-tab="${saved[0].spaces[1].active}"]`).waitFor();
+  await menu("T", "New Tab");
+  await restored.locator(".tab:nth-child(2)[data-active=true]").waitFor();
+  const added = await restored.locator(".tab:last-child").getAttribute("data-tab");
+  await exit(true);
+  const recovered = await launch();
+  await recovered.locator(`[data-tab="${added}"][data-active=true]`).waitFor();
+  assert.equal(
+    await recovered.getByLabel("Workspace", { exact: true }).inputValue(),
+    saved[0].spaces[1].id,
+  );
+  console.log("PASS SIGKILL restores newly added tab and active workspace");
 } finally {
-  const pid = app?.process().pid;
-  if (app) await app.close();
+  await exit();
   server.close();
-  if (pid) {
-    for (let i = 0; i < 40; i++) {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        break;
-      }
-      await delay(50);
-    }
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-    console.log("Exited PID", pid);
-  }
   rmSync(dir, { recursive: true, force: true });
   const after = front();
   console.log("After", after);

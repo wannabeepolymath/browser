@@ -21,10 +21,12 @@ import {
   chromeURL,
   decision,
   type Prompt,
+  promptDelay,
   query,
   type Right,
   type Signal,
   type State,
+  sameOrigin,
   trusted,
 } from "./contract.ts";
 import { menus } from "./menus.ts";
@@ -100,7 +102,12 @@ class Shell {
   views = new Map<string, WebContentsView>();
   visible: WebContentsView | undefined;
   bounds = { x: 0, y: 0 };
-  pending: { prompt: Prompt; wc: WebContents; done: (ok: boolean) => void } | null = null;
+  pending: {
+    readyAt: number;
+    prompt: Prompt;
+    wc: WebContents;
+    done: (ok: boolean) => void;
+  } | null = null;
   find = "";
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
@@ -209,7 +216,12 @@ class Shell {
     const origin = web(wc.getURL()) ? new URL(wc.getURL()).origin : "Pool";
     const answer = url ? "ask" : decision(this.profile.store.grants, origin, needs);
     if (answer !== "ask") return done(answer === "allow");
-    this.pending = { prompt: { id: newId(), origin, rights: needs, external: url }, wc, done };
+    this.pending = {
+      readyAt: performance.now() + promptDelay,
+      prompt: { id: newId(), origin, rights: needs, external: url },
+      wc,
+      done,
+    };
     this.paint();
   }
   outside(url: string) {
@@ -243,8 +255,10 @@ class Shell {
     const wc = view.webContents;
     const { store } = this.profile;
     wc.audioMuted = t.muted;
-    wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
-      if (this.page === wc && !postBody) {
+    // Electron supplies the requesting referrer, not a frame, here. A stripped
+    // referrer cannot establish whose permission to use.
+    wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
+      if (this.page === wc && !postBody && sameOrigin(wc.getURL(), referrer.url)) {
         if (web(url))
           this.ask(["popups"], (ok) => {
             if (ok) this.open(url, disposition === "background-tab");
@@ -254,15 +268,13 @@ class Shell {
       return { action: "deny" };
     });
     wc.on("will-navigate", (e) => {
-      if (!web(e.url)) {
-        e.preventDefault();
-        if (this.page === wc) this.outside(e.url);
-      }
+      if (!web(e.url)) e.preventDefault();
     });
     wc.on("will-frame-navigate", (e) => {
       if (!frameAllowed(e.url, e.isMainFrame)) {
         e.preventDefault();
-        if (e.isMainFrame && this.page === wc) this.outside(e.url);
+        if (e.isMainFrame && this.page === wc && sameOrigin(wc.getURL(), e.initiator?.origin ?? ""))
+          this.outside(e.url);
       }
     });
     wc.on("will-redirect", (e) => {
@@ -642,7 +654,7 @@ class Shell {
         return refresh();
       case "answer": {
         const p = this.pending;
-        if (p && p.prompt.id === a[1] && this.page === p.wc) {
+        if (p && p.prompt.id === a[1] && this.page === p.wc && performance.now() >= p.readyAt) {
           this.pending = null;
           if (a[2] !== "dismiss")
             for (const right of p.prompt.rights) store.grant(p.prompt.origin, right, a[2]);
