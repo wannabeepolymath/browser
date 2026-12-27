@@ -6,7 +6,7 @@ import { clearClipboard } from "./clipboard.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { attachDebugger } from "./debugger.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { downloads } from "./files.ts";
+import { cleanup, downloads } from "./files.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
@@ -27,6 +27,19 @@ export function createHostedSession(directory: string, options: NetworkOptions =
   const files = downloads(partition, directory);
 
   const pages = new Set<() => Promise<void>>();
+  const clear = cleanup(async () => {
+    clearClipboard(partition);
+    await partition.clearData();
+  });
+  const finish = cleanup(async () => {
+    const closed = await Promise.allSettled([
+      files.destroy(),
+      ...Array.from(pages, (close) => close()),
+    ]);
+    const [cleared] = await Promise.allSettled([clear()]);
+    for (const result of [...closed, cleared])
+      if (result.status === "rejected") throw result.reason;
+  });
   let destroyed = false;
   return {
     downloads: files.records,
@@ -93,11 +106,9 @@ export function createHostedSession(directory: string, options: NetworkOptions =
         },
       };
     },
-    async destroy() {
+    destroy() {
       destroyed = true;
-      await Promise.all([files.destroy(), ...Array.from(pages, (close) => close())]);
-      clearClipboard(partition);
-      await partition.clearData();
+      return finish();
     },
   };
 }

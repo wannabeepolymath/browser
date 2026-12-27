@@ -680,7 +680,7 @@ async function check() {
   await run("get('audio').loop = true; get('audio').play()");
   assert(await run("!get('audio').paused"));
   assert(wc.audioMuted && !human.webContents.audioMuted);
-  console.log("PASS muted playback without muting the human window");
+  console.log("PASS mute state during playback: hosted page muted, human-like page unmuted");
   await checkObservations(first, baseline);
 
   await wc.loadURL(`${url}/popup`);
