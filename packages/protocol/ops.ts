@@ -3,6 +3,7 @@ import { z } from "zod";
 
 export const errorCode = z.enum([
   "action_failed",
+  "engine_unavailable",
   "session_not_found",
   "tab_not_found",
   "not_owner",
@@ -110,8 +111,15 @@ const event = z.object({
 });
 export type TaskEvent = z.infer<typeof event>;
 const change = z.object({ at: timestamp, agentId: id, taskId: z.never().optional() });
+const engine = z.enum(["running", "stopped", "starting", "failed"]);
 const notification = z.discriminatedUnion("type", [
   event,
+  z.object({
+    type: z.literal("engine"),
+    state: engine,
+    at: timestamp,
+    taskId: z.never().optional(),
+  }),
   change.extend({
     type: z.literal("connection"),
     connectionId: id,
@@ -134,6 +142,7 @@ export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id
 const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
 const status = z.object({
   healthy: z.boolean(),
+  engine,
   pid: z.int().positive(),
   limits,
   counts: z.object({ connections: timestamp, sessions: timestamp, tabs: timestamp }),

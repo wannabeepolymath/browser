@@ -5,6 +5,8 @@ import { z } from "zod";
 
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
+  engine_unavailable:
+    "Ask the human to restart the browser service. Check earlier tasks before retrying.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
   element_not_found: "Take a new snapshot and choose a visible element.",
   approval_required: "Poll approval_status, then retry the identical action once if approved.",

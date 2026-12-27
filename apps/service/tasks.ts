@@ -15,6 +15,7 @@ import type {
   ErrorCode,
   Input,
   Operation,
+  Output,
   ServiceEvent,
   Task,
   TaskEvent,
@@ -88,7 +89,54 @@ export async function createHost(
   track: (work: Promise<void>) => void,
 ) {
   const scheduler = new Scheduler(limits);
-  const runtime = await Runtime.launch(scheduler);
+  let runtime: Runtime | undefined = await Runtime.start(scheduler);
+  let engine: Output<"status">["engine"] = "running";
+  let retiring = Promise.resolve(true);
+  let starting: Promise<Runtime> | undefined;
+  let closing = false;
+
+  function setEngine(state: typeof engine) {
+    if (engine === state || closing) return;
+    engine = state;
+    notify({ type: "engine", state, at: Date.now() });
+  }
+  function watch(owner: Runtime) {
+    owner.onDisconnect(() => {
+      if (closing || runtime !== owner) return;
+      runtime = undefined;
+      setEngine("stopped");
+      retiring = owner.retire().then(
+        () => true,
+        () => {
+          setEngine("failed");
+          return false;
+        },
+      );
+    });
+  }
+  watch(runtime);
+  function recover() {
+    starting ??= restart().finally(() => {
+      starting = undefined;
+    });
+    return starting;
+  }
+  async function restart() {
+    if (engine === "failed" || closing) throw new Fault("engine_unavailable");
+    setEngine("starting");
+    try {
+      if (!(await retiring) || closing) throw new Fault("engine_unavailable");
+      const next = await Runtime.start(scheduler, 2);
+      runtime = next;
+      watch(next);
+      if (runtime !== next || closing) throw new Fault("engine_unavailable");
+      setEngine("running");
+      return next;
+    } catch {
+      setEngine("failed");
+      throw new Fault("engine_unavailable");
+    }
+  }
   const live = new Map<string, Live>();
   const permissions = grants(store, notify);
   const late = new WeakSet<AbortSignal>();
@@ -414,7 +462,9 @@ export async function createHost(
     }
     try {
       let s: Live;
-      const browser = await runtime.session(
+      const owner = runtime ?? (await recover());
+      signal.throwIfAborted();
+      const browser = await owner.session(
         agent,
         {
           dialogs: dialogs ?? "dismiss",
@@ -482,6 +532,7 @@ export async function createHost(
   const handlers = {
     status: () => ({
       healthy: true,
+      engine,
       pid: process.pid,
       limits,
       counts: {
@@ -691,12 +742,15 @@ export async function createHost(
       );
     },
     async shutdown() {
+      closing = true;
       permissions.close();
       stop.abort();
       try {
         await Promise.all([...live.values()].map((s) => close(s)));
       } finally {
-        await runtime.close();
+        await starting?.catch(() => {});
+        await retiring;
+        await runtime?.close();
         discardDrafts();
       }
     },

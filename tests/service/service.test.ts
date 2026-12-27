@@ -1304,7 +1304,7 @@ test("shutdown records disconnects even when the browser closes immediately", as
       import { Runtime } from "./packages/browser-runtime";
       import { startService } from "./apps/service";
       import { connect } from "./packages/sdk";
-      Runtime.launch = async () => ({ close: async () => {} });
+      Runtime.launch = async () => ({ onDisconnect() {}, close: async () => {} });
       const service = await startService();
       const client = await connect({ name: "agent" });
       await service.close();
