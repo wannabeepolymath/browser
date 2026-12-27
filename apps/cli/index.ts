@@ -4,6 +4,9 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isOperation, operations } from "@pool/protocol";
 import { type Client, connect, PoolError } from "@pool/sdk";
+import { runWithProjectBun } from "./runtime";
+
+await runWithProjectBun(import.meta.path);
 
 if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
