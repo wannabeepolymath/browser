@@ -1,0 +1,4 @@
+{
+  "files": { "includes": ["packages/**", "tests/**", "*.json", "!!**/node_modules", "!!tests/fixtures/**"] },
+  "formatter": { "indentStyle": "space", "lineWidth": 100 }
+}
