@@ -34,21 +34,13 @@ export function createHostedSession(directory: string, options: NetworkOptions =
   // Also disable native video controls' PiP entry point in the document policy.
   partition.webRequest.onHeadersReceived(({ resourceType, responseHeaders }, done) => {
     if (resourceType !== "mainFrame" || !responseHeaders) return done({});
-    const key =
-      Object.keys(responseHeaders).find((k) => k.toLowerCase() === "permissions-policy") ??
-      "Permissions-Policy";
-    // A malformed structured dictionary discards the entire modern header.
-    // Chromium 156 parses Feature-Policy independently, first declaration wins.
-    if (responseHeaders[key]) {
-      const legacy =
-        Object.keys(responseHeaders).find((k) => k.toLowerCase() === "feature-policy") ??
-        "Feature-Policy";
-      const deny = "picture-in-picture 'none'";
-      const policy = [deny, ...(responseHeaders[legacy] ?? [])].join(", ");
-      // PermissionsPolicyParser ignores declarations exceeding 64 KiB.
-      responseHeaders[legacy] = [policy.length > 65536 ? deny : policy];
-    }
-    responseHeaders[key] = [...(responseHeaders[key] ?? []), "picture-in-picture=()"];
+    // Never combine site dictionaries with this denial. Invalid, oversized or
+    // differently cased fields can otherwise erase it. Child policies still apply.
+    for (const key of Object.keys(responseHeaders))
+      if (/^(permissions|feature)-policy$/i.test(key)) delete responseHeaders[key];
+    responseHeaders["Permissions-Policy"] = [
+      "picture-in-picture=(), camera=(), microphone=(), geolocation=()",
+    ];
     done({ responseHeaders });
   });
   const files = downloads(partition, directory);

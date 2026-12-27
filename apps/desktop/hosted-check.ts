@@ -737,24 +737,29 @@ async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
 async function checkSitePolicy(
   create: (options: import("./hosted/network").NetworkOptions) => Hosted,
 ) {
-  const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint } = process.env;
-  assert(source && sink && hint);
+  const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint, POOL_RAW: raw } = process.env;
+  assert(source && sink && hint && raw);
   // Allow loopback for all fixtures so only allowedSites distinguishes the two sites.
-  const other = source.replace("127.0.0.1", "localhost");
-  const host = create({ localOrigins: [source, sink, hint, other], allowedSites: [source, other] });
+  const other = raw.replace("127.0.0.1", "localhost");
+  const host = create({
+    localOrigins: [source, sink, hint, other, raw],
+    allowedSites: [source, other, raw],
+  });
   try {
     const wc = (await host.openPage()).webContents;
     const policy =
       '[document.pictureInPictureEnabled,document.featurePolicy.allowsFeature("picture-in-picture")]';
-    for (const kind of ["none", "valid", "legacy", "bad"]) {
-      await wc.loadURL(`${source}/pip/${kind}`);
-      const frame = await addFrame(wc, `${other}/pip/${kind}`, "picture-in-picture");
+    for (const kind of ["none", "valid", "legacy", "bad", "size", "near", "mixed", "modern"]) {
+      await wc.loadURL(`${raw}/${kind}`);
+      const frame = await addFrame(wc, `${other}/${kind}`, "picture-in-picture");
       if (kind === "valid") {
         const camera = await wc.executeJavaScript('document.featurePolicy.allowsFeature("camera")');
         assert.equal(camera, false);
       }
-      for (const doc of [wc.mainFrame, frame])
+      for (const doc of [wc.mainFrame, frame]) {
+        assert.equal(await doc.executeJavaScript("document.title"), `/${kind}`);
         assert.deepEqual(await doc.executeJavaScript(policy), [false, false], doc.url);
+      }
     }
     const blocked = new Set<string>();
     wc.session.webRequest.onErrorOccurred(({ url, error }) => {
