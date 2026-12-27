@@ -620,6 +620,29 @@ test("rejecting a review denies that action and prevents approval", async () => 
   expect(await c.text()).toContain("Contact details");
 });
 
+test("closing a signed-in provisional identity never writes browser state", async () => {
+  const profileDir = await mkdtemp(join(tmpdir(), "pool-draft-"));
+  try {
+    const s = await runtime.session(a, {
+      localOrigins: [server.url],
+      identity: { profileDir, allowedSites: [server.url], provisional: true },
+      classifyClick: () => "browse",
+    });
+    sessions.push(s);
+    const c = client(s, await s.open(), a);
+    await c.goto(server.url + "/auth");
+    const ref = await c.observe();
+    await c.fill(ref("username"), "member");
+    await c.fill(ref("password"), "member-test");
+    await c.click(ref("sign-in"));
+    expect(await c.text()).toContain("Signed in as member");
+    await s.close();
+    expect(existsSync(join(profileDir, "state.json"))).toBe(false);
+  } finally {
+    await rm(profileDir, { recursive: true, force: true });
+  }
+});
+
 test("identity state survives restart only for the reserved directory and allowed sites", async () => {
   const profileDir = await mkdtemp(join(tmpdir(), "pool-identity-"));
   const identity = { profileDir, allowedSites: [server.url] };

@@ -14,6 +14,12 @@ import { openStore } from "../../packages/storage";
 import { until } from "../client";
 import { startFixtureServer } from "../fixtures/server";
 
+async function saveIdentity(c: Client, identityId: string, origin: string) {
+  const { session } = await c.identity_open({ identityId, localOrigins: [origin], url: origin });
+  await c.identity_save({ sessionId: session.id });
+  await c.session_close({ sessionId: session.id });
+}
+
 describe("service", () => {
   let dir: string;
   let socketPath: string;
@@ -162,7 +168,7 @@ describe("service", () => {
       "invalid_request",
     );
     const identity = await human.identity_create(input);
-    expect(await human.identity_list()).toEqual([identity]);
+    expect(await human.identity_list()).toEqual([]);
     const grant = {
       agentId: a.agentId,
       operation: "identity" as const,
@@ -171,6 +177,9 @@ describe("service", () => {
       reusable: false,
     };
     await refused(a.grant_create(grant), "unauthorized");
+    await refused(human.grant_create(grant), "permission_denied");
+    await saveIdentity(human, identity.id, site.url);
+    expect(await human.identity_list()).toMatchObject([{ id: identity.id }]);
     await refused(human.grant_create({ ...grant, expiresAt: Date.now() - 1 }), "invalid_request");
     const g = await human.grant_create(grant);
     expect(await human.grants_list()).toEqual([g]);
@@ -254,6 +263,7 @@ describe("service", () => {
       allowedSites: [site.url],
       allowedAgents: [a.agentId],
     });
+    await saveIdentity(human, identityId, site.url);
     const access = { agentId: a.agentId, reusable: false, expiresAt: Date.now() + 15000 };
     const identity = await human.grant_create({
       ...access,
@@ -905,6 +915,27 @@ describe("service", () => {
     await stream.return?.();
   });
 
+  test("closing or stopping a provisional sign-in discards the profile and identity", async () => {
+    for (const stop of [false, true]) {
+      const { id } = await human.identity_create({
+        name: "Draft",
+        colour: "blue",
+        allowedSites: [site.url],
+        allowedAgents: [],
+      });
+      const { session } = await human.identity_open({
+        identityId: id,
+        localOrigins: [site.url],
+        url: site.url + "/auth",
+      });
+      if (stop) await human.stop_all();
+      else await human.session_close({ sessionId: session.id });
+      expect(existsSync(`${dir}/profiles/${id}`)).toBe(false);
+      expect((await human.identity_list()).some((i) => i.id === id)).toBe(false);
+      await refused(human.identity_open({ identityId: id, url: site.url }), "permission_denied");
+    }
+  });
+
   test("human sign-in saves an exclusive identity, confined to allowed sites and a granted agent", async () => {
     const a = await agent(),
       b = await agent();
@@ -932,8 +963,8 @@ describe("service", () => {
         reusable: false,
         expiresAt: Date.now() + 15000,
       };
-      await human.grant_create(access);
-      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
+      await refused(human.grant_create(access), "permission_denied");
+      await refused(a.session_create({ identity: identityId, localOrigins }), "permission_denied");
       await refused(b.session_create({ identityId, localOrigins }), "permission_denied");
       await refused(a.identity_save({ sessionId: session.id }), "unauthorized");
       await key(period, "Tab");
@@ -951,6 +982,8 @@ describe("service", () => {
       expect(JSON.stringify(await human.events_list({ taskId: session.id }))).not.toContain(
         "member",
       );
+      await human.grant_create(access);
+      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
       await human.session_close({ sessionId: session.id });
       expect(db.sessions.get(session.id)?.held).toBe(false);
       const stream = human.events_subscribe();
@@ -984,6 +1017,7 @@ describe("service", () => {
         allowedSites: localOrigins,
         allowedAgents: [a.agentId],
       });
+      await saveIdentity(human, identityId, site.url);
       const access = { agentId: a.agentId, reusable: true, expiresAt: Date.now() + 15000 };
       await human.grant_create({ ...access, operation: "identity", resources: [identityId] });
       const { id: sessionId } = await a.session_create({ identityId, localOrigins });
@@ -1212,6 +1246,14 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
       allowedSites: localOrigins,
       allowedAgents: [],
     });
+    await saveIdentity(c, identityId, localOrigins[0] as string);
+    const draft = await c.identity_create({
+      name: "Draft",
+      colour: "red",
+      allowedSites: localOrigins,
+      allowedAgents: [],
+    });
+    await c.identity_open({ identityId: draft.id, localOrigins, url: localOrigins[0] as string });
     await c.grant_create({
       agentId: c.agentId,
       operation: "identity",
@@ -1243,6 +1285,8 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     await until(gone);
     child = start();
     const recovered = await ready();
+    expect(existsSync(`${dir}/profiles/${draft.id}`)).toBe(false);
+    expect((await recovered.identity_list()).map((i) => i.id)).toEqual([identityId]);
     const tasks = await recovered.tasks_list();
     expect(tasks.find((t) => t.id === sessionId)?.state).toBe("outcome_unknown");
     expect(tasks.find((t) => t.id === other)?.state).toBe("recovering");
