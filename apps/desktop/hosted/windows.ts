@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from "electron";
+import type { FrameHandler, PreviewOptions } from "../../../packages/browser-runtime/preview";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -14,6 +15,8 @@ import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { observations } from "./observe.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { preview } from "./preview.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
@@ -101,6 +104,8 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
+        preview: (options: PreviewOptions, handler: FrameHandler) =>
+          preview(wc, options, () => false, handler),
         snapshot: elements.snapshot,
         resolve: elements.resolve,
         ...actions(wc, elements, allows),

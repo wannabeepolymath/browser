@@ -584,6 +584,9 @@ async function check() {
   assert(!(await wc.capturePage()).isEmpty());
   assert(!win.isVisible());
   console.log("PASS hidden animation, timer and capture");
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { checkTakeover } = await import("./hosted/takeover-cases.ts");
+  await checkTakeover(first, until);
 
   const sibling = (await a.openPage()).webContents;
   const other = (await b.openPage()).webContents;
