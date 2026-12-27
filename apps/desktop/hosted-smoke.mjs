@@ -115,6 +115,7 @@ try {
       executablePath,
       join(import.meta.dir, "hosted-check.ts"),
       ...(process.argv.includes("--empty") ? ["--empty"] : []),
+      ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
       "--no-error-dialogs",
@@ -169,7 +170,8 @@ try {
   console.log("Sink", hits);
   assert.equal(status, 0);
   assert.equal(downloadCount(), before);
-  if (!process.argv.includes("--empty")) checkSink(hits);
+  if (process.argv.includes("--drafts")) assert.deepEqual(hits, []);
+  else if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
   probe.stdin.end();
   await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);

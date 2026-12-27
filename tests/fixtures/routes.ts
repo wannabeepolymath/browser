@@ -42,6 +42,7 @@ const sites = [
     "upload-single single send-single single-result upload-multiple multiple send-multiple multiple-result small large attachment download",
   ],
   ["/scroll", "Scroll through numbered observations.", "items sentinel count"],
+  ["/drafts", "Save a field note for other tabs in this session.", "note save status"],
   ["/canvas", "Hit targets at specific coordinates.", "canvas hits"],
   [
     "/responsive",
