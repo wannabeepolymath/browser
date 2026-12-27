@@ -1,9 +1,12 @@
 {
   "name": "@pool/desktop",
   "private": true,
+  "productName": "Pool",
+  "type": "module",
   "main": "dist/main.cjs",
   "scripts": {
-    "start": "bun run bundle && electron .",
+    "smoke": "bun run bundle && node smoke.mjs",
+    "start": "bun run bundle && env -u ELECTRON_RUN_AS_NODE electron .",
     "bundle": "bun bundle.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check ."
