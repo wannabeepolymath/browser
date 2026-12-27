@@ -9,6 +9,17 @@
         "typescript": "5.9.3",
       },
     },
+    "apps/cli": {
+      "name": "@pool/cli",
+      "bin": {
+        "pool": "./index.ts",
+      },
+      "dependencies": {
+        "@pool/protocol": "workspace:*",
+        "@pool/sdk": "workspace:*",
+        "@pool/service": "workspace:*",
+      },
+    },
     "apps/desktop": {
       "name": "@pool/desktop",
       "dependencies": {
@@ -24,6 +35,15 @@
         "electron": "45.8.2",
         "playwright-core": "1.65.2",
         "tailwindcss": "4.3.5",
+      },
+    },
+    "apps/service": {
+      "name": "@pool/service",
+      "dependencies": {
+        "@pool/browser-runtime": "workspace:*",
+        "@pool/core": "workspace:*",
+        "@pool/protocol": "workspace:*",
+        "@pool/storage": "workspace:*",
       },
     },
     "packages/browser-runtime": {
@@ -44,6 +64,12 @@
       "name": "@pool/protocol",
       "dependencies": {
         "zod": "4.6.7",
+      },
+    },
+    "packages/sdk": {
+      "name": "@pool/sdk",
+      "dependencies": {
+        "@pool/protocol": "workspace:*",
       },
     },
     "packages/storage": {
@@ -118,11 +144,17 @@
 
     "@pool/browser-runtime": ["@pool/browser-runtime@workspace:packages/browser-runtime"],
 
+    "@pool/cli": ["@pool/cli@workspace:apps/cli"],
+
     "@pool/core": ["@pool/core@workspace:packages/core"],
 
     "@pool/desktop": ["@pool/desktop@workspace:apps/desktop"],
 
     "@pool/protocol": ["@pool/protocol@workspace:packages/protocol"],
+
+    "@pool/sdk": ["@pool/sdk@workspace:packages/sdk"],
+
+    "@pool/service": ["@pool/service@workspace:apps/service"],
 
     "@pool/storage": ["@pool/storage@workspace:packages/storage"],
 
@@ -264,10 +296,6 @@
 
     "@tailwindcss/oxide-wasm32-wasi/tslib": ["tslib@2.9.1", "", { "bundled": true }, "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA=="],
 
-    "bun-types/@types/node": ["@types/node@26.6.12", "", { "dependencies": { "undici-types": "~8.9.0" } }, "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg=="],
-
     "@tailwindcss/oxide-wasm32-wasi/@napi-rs/wasm-runtime/@tybys/wasm-util": ["@tybys/wasm-util@0.11.3", "", {}, "sha512-XH2aTATkLWMdOSvCl33Ntplqo75WQThGtsY1Qo7Fw7tMVh4HimC06fVYlZnErRZbBUNvmK5caxo3CZJxyHTsiQ=="],
-
-    "bun-types/@types/node/undici-types": ["undici-types@8.9.0", "", {}, "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg=="],
   }
 }
