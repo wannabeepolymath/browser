@@ -27,7 +27,10 @@ import { grants } from "./grants";
 import { classifyClick } from "./policy";
 
 export class Fault extends Error {
-  constructor(readonly code: ErrorCode) {
+  constructor(
+    readonly code: ErrorCode,
+    readonly approvalId?: string,
+  ) {
     super(code);
   }
 }
@@ -251,7 +254,7 @@ export async function createHost(
   }
   function running(s: Live) {
     state(s);
-    if (s.task.state === "waiting_approval") throw new Fault("approval_required");
+    if (s.task.state === "waiting_approval") throw new Fault("approval_required", s.review?.id);
     if (s.task.state !== "running") throw new Fault("session_paused");
   }
   function info(s: Live) {
@@ -420,6 +423,7 @@ export async function createHost(
         store.approvals.create({ ...a, review: displayReview });
         s.review = a;
         event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
+        throw new Fault(code, a.id);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       throw new Fault(code);
