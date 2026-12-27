@@ -444,7 +444,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await always.click({ scroll: "none" });
     await granted.waitFor();
     assert.equal((await agent.approval_status(grantRequest)).status, "pending");
-    await approve.click();
+    await approve.scrollIntoViewIfNeeded();
+    await approve.click({ scroll: "none" });
     await approvals.waitFor({ state: "detached" });
     await save();
     await saved("Saved");
