@@ -105,6 +105,7 @@ const event = z.object({
   approvalId: id.optional(),
   requestId: id.optional(),
   multiple: z.boolean().optional(),
+  extensions: z.array(z.string()).optional(),
   human: z.boolean().optional(),
 });
 export type TaskEvent = z.infer<typeof event>;
@@ -281,7 +282,7 @@ export const operations = {
   ),
   files_answer: op(
     "human",
-    byTab.extend({ requestId: id, paths: z.array(z.string().min(1)).nullable() }),
+    controlledTab.extend({ requestId: id, paths: z.array(z.string().min(1)).min(1).nullable() }),
     ok,
     "consequential",
   ),

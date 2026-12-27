@@ -15,7 +15,7 @@ export type HumanInput =
   | ({ kind: "options" } & Point);
 type Choice = { label: string; value: string; selected: boolean; disabled: boolean };
 export type SelectOption = Choice & { menuId: string };
-export type FileRequest = { tabId: string; id: string; multiple: boolean };
+export type FileRequest = { tabId: string; id: string; multiple: boolean; extensions: string[] };
 
 const menus = new WeakMap<Page, { id: string; node: ElementHandle; choices: Choice[] }>();
 export function clearMenu(page: Page) {

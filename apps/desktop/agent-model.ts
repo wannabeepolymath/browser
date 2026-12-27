@@ -45,6 +45,20 @@ export function siteAccess({ review }: Approval) {
   return { agentId, operation, resources: [grantableOrigin], reusable: true };
 }
 
+export function siteGranted({ review }: Approval, grants: Centre["grants"]) {
+  const { agentId, operation, grantableOrigin } = review;
+  return (
+    !!grantableOrigin &&
+    grants.some(
+      (g) =>
+        g.agentId === agentId &&
+        g.operation === operation &&
+        g.resources.includes(grantableOrigin) &&
+        g.expiresAt > Date.now(),
+    )
+  );
+}
+
 export function pending(a: Pick<Approval, "expiresAt" | "status">, now: number) {
   return a.status === "pending" && now < a.expiresAt;
 }
@@ -134,6 +148,7 @@ export type Centre = {
   agents: Output<"agents_list">;
   identities: (Output<"identity_list">[number] & { taskId: string | undefined })[];
   signIn: {
+    saved: boolean;
     name: string;
     origin: string;
     sessionId: string;

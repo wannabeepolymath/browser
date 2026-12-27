@@ -17,10 +17,12 @@ import {
   type Status,
   siteAccess,
   siteDuration,
+  siteGranted,
 } from "./agent-model";
 import {
   type AgentAction,
   type Bridge,
+  type Chooser,
   type PreviewUpdate,
   promptDelay,
   type Remote,
@@ -76,6 +78,8 @@ export class Preview {
         tabId: string;
         generation: number | null;
         checking?: symbol | undefined;
+        file?: Chooser;
+        picking?: boolean;
         pressed: Map<string, () => Promise<unknown>>;
         send: Deliver;
         close: () => void;
@@ -87,6 +91,7 @@ export class Preview {
     if (view?.tabId === tabId && view.generation !== null) {
       view.generation = null;
       view.pressed.clear();
+      delete view.file;
       view.send("released");
     }
   }
@@ -300,13 +305,16 @@ export class Control {
             view &&
             view.tabId === e.tabId &&
             view.generation !== null
-          )
-            view.send({
+          ) {
+            view.file = {
               tabId: e.tabId,
               generation: view.generation,
               requestId: e.requestId,
               multiple: !!e.multiple,
-            });
+              extensions: e.extensions ?? [],
+            };
+            view.send(view.file);
+          }
           if (
             view &&
             view.tabId === e.tabId &&
@@ -386,7 +394,22 @@ export class Control {
           signIn?.tabId === tabId
             ? signIn.sessionId
             : cards.find((t) => t.tabs.includes(tabId))?.id;
-        const tabs = sessionId ? await c.tab_list({ sessionId }) : [];
+        const tabs = sessionId
+          ? await c.tab_list({ sessionId }).catch((error) => {
+              if (
+                signIn?.sessionId !== sessionId ||
+                !(error instanceof PoolError) ||
+                error.code !== "session_not_found"
+              )
+                throw error;
+              // A lost tab_close during resubscription must not stall every future refresh.
+              if (this.signIn === signIn) {
+                this.signIn = null;
+                this.preview.closedTab(tabId);
+              }
+              return [];
+            })
+          : [];
         const owner = tabs?.find((t) => t.id === tabId)?.ownership;
         if (this.preview.current === view && view.generation === generation) {
           if (owner?.controller !== "human" || owner.generation !== generation)
@@ -476,7 +499,11 @@ export class Control {
       this.preview.current.generation = this.signIn.generation;
   }
 
-  async remote(owner: object, [method, data]: Remote): ReturnType<Bridge["remote"]> {
+  async remote(
+    owner: object,
+    [method, data]: Remote,
+    pick?: (request: Chooser) => Promise<string[] | null>,
+  ): ReturnType<Bridge["remote"]> {
     const c = this.client;
     const view = this.preview.current;
     if (!c || this.status !== "connected") return false;
@@ -509,9 +536,30 @@ export class Control {
         return true;
       }
       if (view.checking) return false;
-      if (method === "files_answer") {
-        await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
-        return true;
+      if (method === "files_answer" || method === "files_choose") {
+        if (view.picking) return false;
+        view.picking = true;
+        try {
+          const file = view.file;
+          let paths: string[] | null = null;
+          if (method === "files_choose") {
+            if (!pick || file?.requestId !== data.requestId || file.generation !== data.generation)
+              return false;
+            paths = await pick(file);
+            if (
+              this.preview.current !== view ||
+              view.file !== file ||
+              view.generation !== data.generation ||
+              view.checking
+            )
+              return false;
+          }
+          await c.files_answer({ ...data, paths });
+          if (view.file?.requestId === data.requestId) delete view.file;
+          return true;
+        } finally {
+          view.picking = false;
+        }
       }
       if (method === "handback") {
         view.checking = handingBack;
@@ -554,6 +602,7 @@ export class Control {
         if (
           stale &&
           method !== "files_answer" &&
+          method !== "files_choose" &&
           !(method === "human_input" && data.input.kind === "options")
         )
           this.preview.revoke(data.tabId);
@@ -633,6 +682,7 @@ export class Control {
               });
               if (this.client !== c || tab.ownership.controller !== "human") return false;
               this.signIn = {
+                saved: false,
                 name: a[1],
                 origin,
                 identityId,
@@ -655,7 +705,13 @@ export class Control {
           if (this.signing || this.signIn?.sessionId !== sessionId) return false;
           this.signing = true;
           try {
-            if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
+            const login = this.signIn;
+            if (a[0] === "save_sign_in" && !login.saved) {
+              await c.identity_save({ sessionId });
+              login.saved = true;
+              this.preview.closedTab(login.tabId);
+              this.changed();
+            }
             await c.session_close({ sessionId });
             this.signIn = null;
           } finally {
@@ -663,6 +719,11 @@ export class Control {
           }
           break;
         }
+        case "delete_identity":
+          if (this.signIn?.identityId === a[1] || !this.data.identities.some((i) => i.id === a[1]))
+            return false;
+          await c.identity_delete({ identityId: a[1] });
+          break;
         case "refresh":
           clearTimeout(this.retry);
           this.retry = undefined;
@@ -685,7 +746,7 @@ export class Control {
           if (a[0] !== "reject" && performance.now() < this.approveAfter) return false;
           if (a[0] === "always_allow") {
             const grant = siteAccess(request);
-            if (!grant || this.data.stale) return false;
+            if (!grant || this.data.stale || siteGranted(request, this.data.grants)) return false;
             this.approveAfter = performance.now() + promptDelay;
             await c.grant_create({ ...grant, expiresAt: Date.now() + siteDuration });
           } else {
@@ -712,7 +773,8 @@ export class Control {
           return false;
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (a[0] === "delete_identity" && error instanceof PoolError) return error.code;
       return false;
     } finally {
       if (this.status === "connected") this.refresh();

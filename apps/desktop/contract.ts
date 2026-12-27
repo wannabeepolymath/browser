@@ -1,4 +1,10 @@
-import { type Output, operations, type PreviewFrame, type ServiceEvent } from "@pool/protocol";
+import {
+  type ErrorCode,
+  type Output,
+  operations,
+  type PreviewFrame,
+  type ServiceEvent,
+} from "@pool/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
@@ -83,7 +89,7 @@ export const agentAction = z.union([
     z.string().trim().min(1).max(80),
     z.string().trim().max(8192).refine(web),
   ]),
-  z.tuple([z.enum(["save_sign_in", "cancel_sign_in"]), id]),
+  z.tuple([z.enum(["save_sign_in", "cancel_sign_in", "delete_identity"]), id]),
   z.tuple([
     z.enum(["pause", "resume", "stop", "revoke", "approve_once", "always_allow", "reject"]),
     id,
@@ -123,22 +129,23 @@ export const remote = z.union([
   z.tuple([z.literal("handback"), operations.handback.input]),
   z.tuple([z.literal("release"), operations.handback.input]),
   z.tuple([z.literal("human_input"), operations.human_input.input]),
-  z.tuple([
-    z.literal("files_answer"),
-    operations.files_answer.input.extend({
-      generation: z.int().nonnegative(),
-      paths: z.null(),
-    }),
-  ]),
+  z.tuple([z.literal("files_choose"), operations.files_answer.input.omit({ paths: true })]),
+  z.tuple([z.literal("files_answer"), operations.files_answer.input.extend({ paths: z.null() })]),
 ]);
 export type Remote = z.infer<typeof remote>;
-export type Chooser = { tabId: string; generation: number; requestId: string; multiple: boolean };
+export type Chooser = {
+  tabId: string;
+  generation: number;
+  requestId: string;
+  multiple: boolean;
+  extensions: string[];
+};
 export type PreviewUpdate = PreviewFrame | Chooser | "paused" | "unavailable" | "released";
 export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
-  agent: (...args: AgentAction) => Promise<boolean>;
+  agent: (...args: AgentAction) => Promise<boolean | ErrorCode>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;

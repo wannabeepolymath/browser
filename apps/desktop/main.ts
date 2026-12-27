@@ -756,7 +756,21 @@ ipcMain.handle("remote", (e, ...args) => {
   if (w?.tabs.active.url !== "pool://agents/" || args.length !== 1) return false;
   if (!hidden && (!w.win.isFocused() || !e.sender.isFocused())) return false;
   const request = remote.safeParse(args[0]);
-  return request.success && control.remote(w, request.data);
+  return (
+    request.success &&
+    control.remote(w, request.data, async ({ multiple, extensions }) => {
+      const result = await dialog.showOpenDialog(w.win, {
+        properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
+        filters: extensions.length
+          ? [
+              { name: "Suggested files", extensions },
+              { name: "All files", extensions: ["*"] },
+            ]
+          : [],
+      });
+      return result.canceled ? null : result.filePaths;
+    })
+  );
 });
 ipcMain.on("preview", (e, ...args) => {
   const w = sender(e);

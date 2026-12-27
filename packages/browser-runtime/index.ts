@@ -1,6 +1,7 @@
+import { lstatSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@pool/core";
 import {
@@ -296,14 +297,24 @@ export class AgentSession {
     );
     if (owner === "human") tab.control.transfer("human");
     else this.writable.add(page);
-    page.on("filechooser", (chooser) => {
+    page.on("filechooser", async (chooser) => {
       if (tab.control.ownership.controller !== "human" || !this.options.onFileChooser) {
         void chooser.setFiles([]).catch(() => {});
         return;
       }
       const id = crypto.randomUUID();
       tab.chooser = { id, chooser };
-      this.options.onFileChooser({ tabId: tab.id, id, multiple: chooser.isMultiple() });
+      const accept = await chooser
+        .element()
+        .getAttribute("accept")
+        .catch(() => null);
+      if (tab.chooser?.id !== id || page.isClosed()) return;
+      const extensions = (accept ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^\.[a-z0-9]+$/i.test(s))
+        .map((s) => s.slice(1));
+      this.options.onFileChooser({ tabId: tab.id, id, multiple: chooser.isMultiple(), extensions });
     });
     page.on("framenavigated", () => {
       tab.chooser = undefined;
@@ -464,12 +475,24 @@ export class AgentSession {
       });
     });
   }
-  answerFiles(id: string, requestId: string, paths: string[] | null) {
-    return this.#human(id, undefined, async (tab) => {
+  answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
+    return this.#human(id, generation, async (tab) => {
       if (tab.chooser?.id !== requestId) throw new Refusal("stale", "File chooser expired");
       const { chooser } = tab.chooser;
-      tab.chooser = undefined;
+      if (
+        paths &&
+        (!paths.length ||
+          (!chooser.isMultiple() && paths.length > 1) ||
+          paths.some((p) => !isAbsolute(p) || !lstatSync(p, { throwIfNoEntry: false })?.isFile()))
+      )
+        throw new Refusal("invalid_request", "Choose individual files");
       await chooser.setFiles(paths ?? []);
+      if (tab.chooser?.id === requestId) tab.chooser = undefined;
+      if (paths) {
+        this.#stopDiagnosticsOnInput();
+        // A change handler can already have navigated away from the edited document.
+        await tab.elements.markInput(chooser.element()).catch(() => {});
+      }
     });
   }
   reject(review: Review) {

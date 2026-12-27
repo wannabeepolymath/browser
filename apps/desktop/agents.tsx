@@ -15,6 +15,7 @@ import {
   reviewText,
   siteAccess,
   siteDuration,
+  siteGranted,
 } from "./agent-model";
 import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
@@ -34,11 +35,13 @@ function elapsed(card: Card, now: number) {
 }
 
 function Review({
+  allowed,
   request,
   name,
   act,
   arming,
 }: {
+  allowed: boolean;
   request: Approval;
   name: string;
   act: Act;
@@ -48,7 +51,6 @@ function Review({
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
   const site = siteAccess(request);
-  const [allowed, allow] = useState(false);
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -113,7 +115,7 @@ function Review({
               onClick={async () => {
                 if (busy || !pending(request, Date.now())) return;
                 setBusy(true);
-                allow(await act("always_allow", id));
+                await act("always_allow", id);
                 setBusy(false);
               }}
             >
@@ -182,6 +184,7 @@ function LiveView({
   const [generation, control] = useState<number | null>(login ?? null);
   const [choices, show] = useState<Choices | null>(null);
   const [file, request] = useState<Chooser | null>(null);
+  const [picking, pickingFile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [retry, retrying] = useState(false);
   const [notice, say] = useState("");
@@ -235,11 +238,18 @@ function LiveView({
       if (result.length) show({ generation, x, y, items: result });
     }
   }
-  async function cancel({ generation, requestId }: Chooser) {
-    request(null);
+  async function answer(file: Chooser, pick: boolean) {
+    if (picking) return;
+    pickingFile(true);
+    say("");
+    const data = { tabId, generation: file.generation, requestId: file.requestId };
+    const ok = pick
+      ? await window.pool.remote("files_choose", data)
+      : await window.pool.remote("files_answer", { ...data, paths: null });
+    if (ok) request((current) => (current === file ? null : current));
+    else say("Couldn’t answer the file request. Try again or reopen it on the page.");
+    pickingFile(false);
     surface.current?.focus();
-    if (!(await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null })))
-      retrying(true);
   }
   async function transfer() {
     if (busy) return;
@@ -399,9 +409,21 @@ function LiveView({
       {notice && <p role="status">{notice}</p>}
       {file && file.generation === generation && (
         <div className="agent-row my-2">
-          The site asked for {file.multiple ? "files" : "a file"}. File selection isn’t available
-          yet.
-          <button type="button" className="secondary" onClick={() => cancel(file)}>
+          The site can read {file.multiple ? "the files you choose." : "the file you choose."}
+          <button
+            type="button"
+            className="primary"
+            disabled={picking}
+            onClick={() => answer(file, true)}
+          >
+            {file.multiple ? "Choose files" : "Choose file"}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={picking}
+            onClick={() => answer(file, false)}
+          >
             Cancel
           </button>
         </div>
@@ -598,7 +620,24 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   const [adding, add] = useState(false);
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
+  const [deletion, confirm] = useState<{ id: string; error?: string } | null>(null);
   const login = data.signIn;
+  async function remove(id: string) {
+    wait(true);
+    const result = await window.pool.agent("delete_identity", id).catch(() => false);
+    confirm(
+      result === true
+        ? null
+        : {
+            id,
+            error:
+              result === "busy"
+                ? "This sign-in is busy. Stop the task using it before deleting it."
+                : result || "Pool couldn’t delete this sign-in.",
+          },
+    );
+    wait(false);
+  }
   // The service only lists saved identities. The desktop owns the open draft.
   const identities = login
     ? [
@@ -671,7 +710,19 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           <p className="subtle">
             <bdi>{i.allowedSites.join(", ") || "No sites allowed"}</bdi>
           </p>
-          {login?.identityId === i.id ? (
+          {login?.identityId === i.id && login.saved ? (
+            <div className="agent-row mt-2">
+              <p role="status">Sign-in saved. Close the sign-in session before granting access.</p>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => finish(true)}
+              >
+                Close sign-in
+              </button>
+            </div>
+          ) : login?.identityId === i.id ? (
             <>
               <p className="mt-2">
                 Sign in on the page below. Save once the site shows you’re signed in.
@@ -727,6 +778,46 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
               </div>
             )
           )}
+          {login?.identityId !== i.id &&
+            (deletion?.id === i.id ? (
+              <div className="mt-3">
+                <p>
+                  Delete <bdi>{i.name}</bdi>? Agents will lose access to this sign-in.
+                </p>
+                {deletion.error && (
+                  <p role="alert" className="warning">
+                    {deletion.error}
+                  </p>
+                )}
+                <div className="agent-row mt-2">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => confirm(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary warning"
+                    disabled={busy}
+                    onClick={() => remove(i.id)}
+                  >
+                    Delete sign-in
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="link warning mt-2"
+                disabled={busy}
+                onClick={() => confirm({ id: i.id })}
+              >
+                Delete
+              </button>
+            ))}
         </div>
       ))}
       {!identities.length && !adding && <p className="subtle">No saved identities.</p>}
@@ -854,7 +945,7 @@ export function Agents({ state }: { state: AgentState }) {
   const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<AgentAction[0] | null>(null);
   useEffect(() => {
     void window.pool.agent("refresh");
   }, []);
@@ -864,9 +955,9 @@ export function Agents({ state }: { state: AgentState }) {
     return () => clearInterval(timer);
   }, [live]);
   async function act(...args: AgentAction) {
-    setError(false);
-    const ok = await window.pool.agent(...args);
-    if (!ok && !["approve_once", "reject"].includes(args[0])) setError(true);
+    setError(null);
+    const ok = (await window.pool.agent(...args)) === true;
+    if (!ok && !["approve_once", "reject"].includes(args[0])) setError(args[0]);
     return ok;
   }
   const cards = data?.cards.filter(
@@ -891,7 +982,7 @@ export function Agents({ state }: { state: AgentState }) {
           </button>
         )}
       </div>
-      {error && (
+      {error && !(error === "save_sign_in" && data?.signIn?.saved) && (
         <p role="alert" className="warning">
           Pool couldn’t make that change. Check the task and try again.
         </p>
@@ -933,6 +1024,7 @@ export function Agents({ state }: { state: AgentState }) {
               <Review
                 key={a.id}
                 arming={arming}
+                allowed={siteGranted(a, data.grants)}
                 request={a}
                 name={agentName(data, a.review.agentId)}
                 act={act}
