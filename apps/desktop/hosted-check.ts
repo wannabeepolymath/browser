@@ -168,10 +168,10 @@ async function until(test: () => boolean) {
   assert(test(), "Condition not met");
 }
 
-async function addFrame(wc: WebContents, src: string) {
+async function addFrame(wc: WebContents, src: string, allow = "") {
   await wc.executeJavaScript(`new Promise(resolve=>{
     const f=document.createElement('iframe'); f.onload=()=>resolve();
-    f.src=${JSON.stringify(src)}; document.body.append(f)
+    f.allow=${JSON.stringify(allow)}; f.src=${JSON.stringify(src)}; document.body.append(f)
   })`);
   const child = wc.mainFrame.frames.find((frame) => frame.url === src);
   assert(child);
@@ -615,6 +615,260 @@ async function checkDrafts(create: () => Hosted) {
   console.log("PASS draft storage, editor, cached edition and updates across tabs and sessions");
 }
 
+function record(wc: WebContents, name: string, result: unknown) {
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const state = { visible: win.isVisible(), focused: win.isFocused(), muted: wc.audioMuted };
+  console.log(Date.now(), name, result, state);
+  assert.deepEqual(state, { visible: false, focused: false, muted: true }, name);
+}
+
+async function checkQuiet(wc: WebContents) {
+  const count = created;
+  await wc.loadURL(`${url}/quiet`);
+  for (const [name, expected] of [
+    ["autofocus", /^(true|false)$/],
+    ["focus", /^true$/],
+    ["open", /^true$/],
+    ["sized", /^true$/],
+    ["alert", /^undefined$/],
+    ["confirm", /^false$/],
+    ["prompt", /^Error$/],
+    ["notifications", /^denied$/],
+    ["fullscreen", /^(pending|TypeError|NotAllowedError)$/],
+    ["webAudio", /^running$/],
+    ["audio", /^true$/],
+  ] as const) {
+    const result = await wc.executeJavaScript(`checkQuiet('${name}')`, true);
+    record(wc, name, result);
+    assert.match(result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("!!document.fullscreenElement"), false);
+  }
+  await navigate(wc, "checks.leave()");
+  const warning = await wc.executeJavaScript("sessionStorage.getItem('exit-warning')");
+  record(wc, "beforeunload", { warning, url: wc.getURL() });
+  assert.equal(warning, "requested");
+  assert.equal(wc.getURL(), `${url}/article`);
+}
+
+async function checkPermissions(wc: WebContents) {
+  assert(app.commandLine.hasSwitch("use-fake-device-for-media-stream"));
+  await wc.loadURL(`${url}/permissions`);
+  const unsupported = new Set(["usb", "hid", "serial", "bluetooth", "protocol-handler"]);
+  for (const [name, expected] of [
+    ["camera", "NotAllowedError"],
+    ["microphone", "NotAllowedError"],
+    ["geolocation", "error 1"],
+    ["persistent-storage", "false"],
+    ["display-capture"],
+    ["midi"],
+    ["idle-detection"],
+    ["clipboard-read"],
+    ["clipboard-write"],
+    ...Array.from(unsupported, (name) => [name] as const),
+  ] as const) {
+    const response = await wc.executeJavaScript(`checkPermission('${name}', ${!!expected})`, true);
+    record(wc, name, response);
+    assert.equal(response.state, unsupported.has(name) ? "TypeError" : "denied", name);
+    if (expected) assert.equal(response.result, expected, name);
+  }
+}
+
+async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
+  const { webContents: wc } = page;
+  const count = created;
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const request = async (name: string, expected: string) => {
+    const probe = (await page.snapshot()).elements.find((e) => e.testId === "probe");
+    assert(probe);
+    await wc.executeJavaScript(`prepare('${name}'); window.result = null`);
+    await page.act({ kind: "click", ref: probe.ref });
+    const response = await wc.executeJavaScript("window.result");
+    record(wc, name, { response, bounds: win.getBounds() });
+    assert.equal(response.active, true, name);
+    assert.equal(response.result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("document.pointerLockElement === null"), true);
+  };
+  for (const [name, expected] of [
+    ["move", "undefined"],
+    ["resize", "undefined"],
+    ["focus", "undefined"],
+    ["pointer", "WrongDocumentError"],
+    ["notification", "error"],
+    ["usb", "NotFoundError"],
+    ["hid", "devices 0"],
+    ["serial", "NotFoundError"],
+    ["midi", "NotAllowedError"],
+    ["display", "NotAllowedError"],
+  ] as const)
+    await request(name, expected);
+  for (const frame of [
+    wc.mainFrame,
+    await addFrame(wc, `${url}/permissions`),
+    await addFrame(wc, `${crossSite}/permissions`),
+  ]) {
+    const support = await frame.executeJavaScript("capabilities()");
+    record(wc, frame.url, support);
+    assert.deepEqual(support, {
+      initial: true,
+      blank: "undefined",
+      playing: true,
+      print: "undefined",
+      locked: true,
+      pip: "undefined",
+      enabled: false,
+      documentPip: "undefined",
+      bluetooth: "undefined",
+      protocol: "undefined",
+    });
+  }
+  // Only attempt calls after verifying that no native function is reachable.
+  for (const name of ["print", "pip", "bluetooth", "protocol"]) {
+    assert.equal(await wc.executeJavaScript("noNativeUI()"), true);
+    await request(name, "TypeError");
+  }
+  await signIn(wc, "member");
+  assert.equal(created, count);
+}
+
+async function checkSitePolicy(
+  create: (options: import("./hosted/network").NetworkOptions) => Hosted,
+) {
+  const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint, POOL_RAW: raw } = process.env;
+  assert(source && sink && hint && raw);
+  // Allow loopback for all fixtures so only allowedSites distinguishes the two sites.
+  const other = raw.replace("127.0.0.1", "localhost");
+  const host = create({
+    localOrigins: [source, sink, hint, other, raw],
+    allowedSites: [source, other, raw],
+  });
+  try {
+    const wc = (await host.openPage()).webContents;
+    const policy =
+      '[document.pictureInPictureEnabled,document.featurePolicy.allowsFeature("picture-in-picture")]';
+    for (const kind of ["none", "valid", "legacy", "bad", "size", "near", "mixed", "modern"]) {
+      await wc.loadURL(`${raw}/${kind}`);
+      const frame = await addFrame(wc, `${other}/${kind}`, "picture-in-picture");
+      if (kind === "valid") {
+        const camera = await wc.executeJavaScript('document.featurePolicy.allowsFeature("camera")');
+        assert.equal(camera, false);
+      }
+      for (const doc of [wc.mainFrame, frame]) {
+        assert.equal(await doc.executeJavaScript("document.title"), `/${kind}`);
+        assert.deepEqual(await doc.executeJavaScript(policy), [false, false], doc.url);
+      }
+    }
+    const blocked = new Set<string>();
+    wc.session.webRequest.onErrorOccurred(({ url, error }) => {
+      if (error === "net::ERR_BLOCKED_BY_CLIENT") blocked.add(url);
+    });
+    wc.session.on("preconnect", (_, target) => console.log("preconnect hint", target));
+    await wc.loadURL(source);
+    const base = `${sink}/policy/`;
+    const workers = await wc.executeJavaScript(`(async () => {
+      const base = ${JSON.stringify(base)};
+      const add = (tag, attrs) => {
+        const node = Object.assign(document.createElement(tag), attrs);
+        document.body.append(node);
+        return node;
+      };
+      add("iframe", {src:base+"iframe"});
+      add("iframe", {name:"result"});
+      add("form", {action:base+"form", method:"post", target:"result"}).submit();
+      add("img", {src:base+"image"});
+      add("script", {src:base+"script"});
+      add("link", {rel:"stylesheet", href:base+"stylesheet"});
+      new FontFace("Probe", "url(" + base + "font)").load().catch(()=>{});
+      fetch(base+"fetch").catch(()=>{});
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", base+"xhr"); xhr.send();
+      navigator.sendBeacon(base+"beacon","test");
+      const events = new EventSource(base+"events");
+      events.onerror = () => events.close();
+      const socket = new WebSocket(base.replace("http:", "ws:")+"socket");
+      socket.onopen = () => socket.close();
+      add("link", {rel:"prefetch", href:base+"prefetch"});
+      add("link", {rel:"preconnect", href:${JSON.stringify(hint)}});
+      add("link", {rel:"dns-prefetch", href:base+"dns"});
+      const result = [];
+      for (const request of [
+        () => navigator.serviceWorker.register(base+"service"),
+        () => new SharedWorker(base+"shared")
+      ]) {
+        try { await request(); result.push("started"); }
+        catch(error) { result.push(error.name); }
+      }
+      return result;
+    })()`);
+    record(wc, "service and shared worker registration", workers);
+    assert.deepEqual(workers, ["SecurityError", "SecurityError"]);
+    await until(() => blocked.has(`${base}iframe`) && blocked.has(`${base}form`));
+    // Give speculative hints a chance to run before replacing the document.
+    await delay(1000);
+    for (const target of [`${base}navigation`, `${source}/first/policy/redirect`])
+      await assert.rejects(wc.loadURL(target), /BLOCKED_BY_CLIENT/);
+    console.log("blocked documents", [...blocked]);
+  } finally {
+    await host.destroy();
+  }
+}
+
+async function checkExports(host: Hosted, wc: WebContents, directory: string) {
+  await wc.loadURL(`${url}/exports`);
+  for (const name of ["showOpenFilePicker", "showSaveFilePicker"]) {
+    const type = await wc.executeJavaScript(`typeof window.${name}`);
+    record(wc, name, type);
+    assert.equal(type, "undefined", name);
+  }
+
+  const sample = Buffer.byteLength("North pier, sample 42\n");
+  for (const [name, size] of [
+    ["link", sample],
+    ["header", Buffer.byteLength("Station report\n")],
+    ["blob", 4],
+    ["data", 4],
+    ["large", 5_000_000],
+    ["batch", sample],
+  ] as const) {
+    const start = host.downloads.length;
+    const count = name === "batch" ? 5 : 1;
+    const result = await wc.executeJavaScript(`download('${name}')`, true);
+    await until(
+      () =>
+        host.downloads.length === start + count &&
+        host.downloads.slice(start).every((file) => file.state === "completed"),
+    );
+    const files = host.downloads.slice(start);
+    record(wc, name, { result, sizes: files.map((file) => file.size) });
+    for (const file of files) {
+      assert.equal(dirname(file.path), directory);
+      assert.equal(file.size, size);
+      assert.equal(statSync(file.path).size, size);
+    }
+    assert.deepEqual(
+      readdirSync(directory).sort(),
+      host.downloads.map((file) => basename(file.path)).sort(),
+    );
+    assert.deepEqual(readdirSync(fallback), []);
+  }
+}
+
+async function checkPolicy(host: Hosted, directory: string) {
+  try {
+    const page = await host.openPage();
+    const wc = page.webContents;
+    await checkQuiet(wc);
+    await checkPermissions(wc);
+    await checkRequests(page);
+    await checkExports(host, wc, directory);
+  } finally {
+    await host.destroy();
+  }
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -634,6 +888,20 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  const policy = () => {
+    const directory = join(root, crypto.randomUUID());
+    return checkPolicy(
+      createHostedSession(directory, { localOrigins: [url, crossSite] }),
+      directory,
+    );
+  };
+  if (process.argv.includes("--policy")) {
+    await policy();
+    await checkSitePolicy(create);
+    assert.deepEqual(readdirSync(root), []);
+    assert.deepEqual(readdirSync(fallback), []);
+    return;
+  }
   const drafts = () => checkDrafts(() => create({ localOrigins: [url] }));
   if (process.argv.includes("--drafts")) {
     await drafts();
@@ -856,6 +1124,7 @@ async function check() {
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
   assert.equal(a.downloads[4]?.state, "cancelled");
+  await policy();
   await checkNetwork(create);
   await drafts();
   assert.deepEqual(readdirSync(root), []);

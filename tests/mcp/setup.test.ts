@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 
@@ -15,6 +23,23 @@ function setup(...args: string[]) {
 }
 
 const paths = { codex: ".codex/config.toml", claude: ".claude.json", cursor: ".cursor/mcp.json" };
+test("a global launcher passes arguments and exit status through the project Bun", () => {
+  const entry = join(root, "version.ts");
+  writeFileSync(entry, "console.log(process.execPath, process.argv[2]); process.exit(7)");
+  const run = `
+    import { runWithProjectBun } from "./apps/cli/runtime";
+    process.execPath = "/usr/local/bin/bun";
+    await runWithProjectBun(process.argv[1]);
+  `;
+  const p = Bun.spawnSync([process.execPath, "-e", run, entry, "two words"], {
+    cwd: join(import.meta.dir, "../.."),
+  });
+  expect(p.exitCode).toBe(7);
+  expect(p.stdout.toString().trim()).toBe(
+    `${realpathSync(join(import.meta.dir, "../../node_modules/.bin/bun"))} two words`,
+  );
+});
+
 test("dry run creates nothing, --all installs and removes under the override", () => {
   expect(setup("--all", "--dry-run").output).toContain("Would add");
   for (const path of Object.values(paths)) expect(existsSync(join(root, path))).toBe(false);
@@ -42,7 +67,7 @@ for (const [client, path] of Object.entries(paths)) {
     const servers = parse(installed)[toml ? "mcp_servers" : "mcpServers"];
     expect(servers.other).toEqual({ command: "other" });
     expect(servers.browser).toEqual({
-      command: process.execPath,
+      command: join(import.meta.dir, "../../node_modules/.bin/bun"),
       args: ["--no-install", cli, "mcp"],
       ...(!toml && { type: "stdio" }),
     });

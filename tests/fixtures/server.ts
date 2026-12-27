@@ -210,6 +210,11 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
         }
         return json(results);
       }
+      if (read && path === "/exports/report.bin") {
+        return new Response(new Uint8Array(5_000_000).fill(42), {
+          headers: { "Content-Disposition": 'attachment; filename="report.bin"' },
+        });
+      }
       if (read && path === "/files/small.txt") return new Response("North pier, sample 42\n");
       if (read && (path === "/files/large.bin" || path === "/files/attachment.txt")) {
         const large = path.endsWith(".bin");

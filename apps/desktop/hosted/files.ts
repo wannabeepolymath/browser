@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { DownloadItem, Session, WebContents } from "electron";
+import type { FileRequest } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 import type { takeover } from "./takeover";
@@ -51,10 +52,31 @@ export function watchFiles(
       if (pending && pending.generation === control.generation())
         return { id: pending.id, multiple: pending.multiple };
     },
-    async answerFiles(id: string, generation: number, choose: () => Promise<string[] | null>) {
+    async answerFiles(
+      id: string,
+      generation: number,
+      choose: (hints: Pick<FileRequest, "multiple" | "extensions">) => Promise<string[] | null>,
+    ) {
       // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
-      await control.asHuman(generation, async () => current(id));
-      const paths = (await choose())?.slice();
+      const hints = await control.asHuman(generation, async () => {
+        const { backendNodeId, session, multiple } = current(id);
+        const { node } = await wc.debugger.sendCommand(
+          "DOM.describeNode",
+          { backendNodeId },
+          session || undefined,
+        );
+        current(id);
+        const attributes: string[] = node.attributes ?? [];
+        const index = attributes.findIndex((key, i) => i % 2 === 0 && key === "accept");
+        const accept = index < 0 ? "" : (attributes[index + 1] ?? "");
+        const extensions = accept
+          .split(",")
+          .map((s) => s.trim())
+          .filter((s) => /^\.[a-z0-9]+$/i.test(s))
+          .map((s) => s.slice(1));
+        return { multiple, extensions };
+      });
+      const paths = (await choose(hints))?.slice();
       return control.asHuman(generation, async () => {
         const request = current(id);
         if (!paths) return clear();

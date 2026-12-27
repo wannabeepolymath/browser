@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { WebContents } from "electron";
+import type { HumanInput, SelectOption } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import * as dom from "../../../packages/browser-runtime/isolated.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -30,6 +31,41 @@ type AX = {
 };
 
 const stale = () => new Refusal("stale", "Observe the page again");
+
+type MenuInput = Extract<HumanInput, { kind: "options" | "select" }>;
+// Check node identity, option identity and apply the selection in a single renderer turn.
+function choose(input: MenuInput, generation: number, menuId: string) {
+  const pool = Reflect.get(globalThis, "pool");
+  const node = pool.query(document, `select:${input.x},${input.y}`);
+  const choices = node ? JSON.parse(pool.query(node, "options").textContent) : [];
+  if (input.kind === "options") {
+    pool.menu = { menuId, generation, node, choices };
+    return choices.map((choice: SelectOption) => ({ ...choice, menuId }));
+  }
+  const menu = pool.menu;
+  if (
+    !node ||
+    menu?.node !== node ||
+    menu.generation !== generation ||
+    menu.menuId !== input.menuId
+  )
+    return "stale";
+  const expected = menu.choices[input.index];
+  if (!expected || expected.disabled) return "denied";
+  const option = choices[input.index];
+  if (
+    !option ||
+    option.disabled ||
+    option.value !== expected.value ||
+    option.label !== expected.label
+  )
+    return "stale";
+  pool.menu = undefined;
+  node.selectedIndex = input.index;
+  node.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  node.dispatchEvent(new Event("change", { bubbles: true }));
+  return true;
+}
 
 export function observations(wc: WebContents) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
@@ -116,6 +152,27 @@ export function observations(wc: WebContents) {
     for (const session of [undefined, ...sessions.keys()])
       await read((await send("Page.getFrameTree", {}, session)).frameTree, session);
     return frames;
+  }
+
+  async function menu(input: MenuInput, generation: number): Promise<SelectOption[] | undefined> {
+    if (
+      !Number.isFinite(input.x) ||
+      !Number.isFinite(input.y) ||
+      (input.kind === "select" && !input.menuId)
+    )
+      throw new Refusal("invalid_request", "Expected menu identifier and point");
+    const [main] = await worlds();
+    if (!main) throw stale();
+    const { result } = await send("Runtime.callFunctionOn", {
+      executionContextId: main.executionContextId,
+      functionDeclaration: String(choose),
+      arguments: [{ value: input }, { value: generation }, { value: crypto.randomUUID() }],
+      returnByValue: true,
+    });
+    if (result.value === true) return;
+    if (Array.isArray(result.value)) return result.value;
+    if (result.value === "denied") throw new Refusal("denied", "Option unavailable");
+    throw new Refusal("stale", "Open the menu again");
   }
 
   async function query(frame: Frame, key: "mark" | "private") {
@@ -209,7 +266,7 @@ export function observations(wc: WebContents) {
       current.set(ref, node);
       info.push(
         facts(node, "info").then(({ tag, testId }) => {
-          el.tag = tag;
+          el.tag = dom.redact(tag, secrets).slice(0, 100);
           el.testId = testId === null ? null : dom.redact(testId, secrets).slice(0, 100);
         }),
       );
@@ -256,6 +313,7 @@ export function observations(wc: WebContents) {
   }
   return {
     snapshot,
+    menu,
     markInput,
     subframes: () => sessions.keys(),
     resolve,

@@ -13,8 +13,9 @@ export function takeover(
   {
     reset,
     markInput,
+    menu,
     subframes,
-  }: Pick<ReturnType<typeof observations>, "reset" | "markInput" | "subframes">,
+  }: Pick<ReturnType<typeof observations>, "reset" | "markInput" | "subframes" | "menu">,
 ) {
   const driver = { id: "hosted" };
   const control = new Control(driver);
@@ -25,6 +26,7 @@ export function takeover(
   let point = { x: 0, y: 0 };
   const human = () => control.ownership.controller === "human";
   let settled: number | undefined;
+  let pending = new AbortController();
   const emulated = new Set<string>();
   // A cross-site editor has its own renderer. Main-frame focus emulation doesn't
   // reach it, so the isolated selector would miss the field during "mark".
@@ -37,8 +39,12 @@ export function takeover(
     }
     if (!enabled) emulated.clear();
   }
-  async function exclusive<T>(act: () => Promise<T>, priority = true) {
-    const release = await queue.acquire(AbortSignal.timeout(2000), priority);
+  async function exclusive<T>(
+    act: () => Promise<T>,
+    priority = true,
+    signal = AbortSignal.timeout(2000),
+  ) {
+    const release = await queue.acquire(signal, priority);
     try {
       return await act();
     } finally {
@@ -52,12 +58,16 @@ export function takeover(
     return async (...args: A) => {
       const { generation } = control.ownership;
       control.check(driver, generation, mode);
-      return exclusive(async () => {
-        control.check(driver, generation, mode);
-        const result = await run(...args);
-        if (mode === "read") control.observed(driver, generation);
-        return result;
-      }, false);
+      return exclusive(
+        async () => {
+          control.check(driver, generation, mode);
+          const result = await run(...args);
+          if (mode === "read") control.observed(driver, generation);
+          return result;
+        },
+        false,
+        pending.signal,
+      );
     };
   }
   function asHuman<T>(generation: number, run: () => Promise<T>) {
@@ -125,19 +135,47 @@ export function takeover(
     agent,
     asHuman,
     generation: () => settled,
-    takeover: () =>
-      exclusive(async () => {
-        reset();
-        // Do not attribute pending renderer events to the incoming controller.
-        settled = undefined;
-        const generation = control.transfer("human");
-        await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-        await focusFrames(true);
-        settled = generation;
-        return { generation, settled: true };
-      }),
-    humanInput: (event: Input, generation: number) =>
+    async takeover() {
+      // A new human generation must drain any running mouse press before replacing it.
+      if (human())
+        return exclusive(async () => {
+          if (!human()) throw new Refusal("stale", "Ownership changed");
+          reset();
+          if (settled === undefined) {
+            await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+            await focusFrames(true);
+          }
+          settled = control.transfer("human");
+          return { generation: settled, settled: true };
+        });
+      pending.abort();
+      pending = new AbortController();
+      reset();
+      const generation = control.transfer("human");
+      // The deadline bounds the reply. Preparation stays ahead of all incoming input.
+      const ready = exclusive(
+        async () => {
+          await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+          await focusFrames(true);
+          settled = generation;
+          return true;
+        },
+        true,
+        pending.signal,
+      );
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), 2000);
+      });
+      try {
+        return { generation, settled: await Promise.race([ready, deadline]) };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    humanInput: (event: HumanInput, generation: number) =>
       asHuman(generation, async () => {
+        if (event.kind === "options" || event.kind === "select") return menu(event, generation);
         if (event.kind === "keyDown" || "text" in event) {
           await focusFrames(true); // Includes frames added since takeover.
           await markInput();

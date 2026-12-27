@@ -299,19 +299,14 @@ describe("MCP over stdio", () => {
 });
 
 async function coldStart(count: number) {
-  // Bun 1.3.1 can close Playwright's extra CDP pipes again during GC.
-  // Finalize them before their descriptors are reused for MCP stdio.
-  Bun.gc(true);
   const dir = mkdtempSync("/tmp/pool-cold-");
   const socketPath = `${dir}/pool.sock`;
   // Hold the shared read lock that another SQLite opener briefly needs during startup.
   const reader = count > 1 ? new Database(`${dir}/service.lock`) : undefined;
   reader?.run("BEGIN");
   reader?.query("SELECT * FROM sqlite_master").all();
-  const clients: Client[] = [];
+  const clients = await Promise.all(Array.from({ length: count }, () => modern(socketPath)));
   try {
-    // Finish stdio discovery first. The concurrent status calls below trigger startup.
-    for (let i = 0; i < count; i++) clients.push(await modern(socketPath));
     const first = await Promise.all(clients.map((client) => call(client, "status")));
     const notices = first.filter((r) => JSON.stringify(r.structuredContent).includes("Started"));
     expect(notices).toHaveLength(1);

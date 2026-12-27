@@ -1087,6 +1087,34 @@ for (const kind of ["keyDown", "keyUp", "select"] as const) {
   });
 }
 
+test("handback masks a private value copied into a custom tag and keeps unrelated tags", async () => {
+  const { s, id } = await visit("/form");
+  const h = human(s, id);
+  const { generation } = await s.takeover(id);
+  await h.click("name");
+  await h.send({ kind: "text", text: "cedar-fern" });
+  await h.page.evaluate(() => {
+    const value = (document.querySelector("#name") as HTMLInputElement).value;
+    for (const tag of [value, "field-note"]) {
+      const el = document.createElement(tag);
+      el.setAttribute("role", "button");
+      el.textContent = tag === value ? "Private" : "Ordinary";
+      document.body.append(el);
+    }
+    document.body.insertAdjacentHTML("beforeend", '<a href="/article">Report</a>');
+  });
+  const back = client(s, id, a, await s.handback(id, generation));
+  const snapshot = await back.run({ kind: "snapshot" });
+  expect(snapshot).toMatchObject({
+    elements: expect.arrayContaining([
+      expect.objectContaining({ label: "Private", tag: "…" }),
+      expect.objectContaining({ label: "Ordinary", tag: "field-note" }),
+      ...["input", "button", "a"].map((tag) => expect.objectContaining({ tag })),
+    ]),
+  });
+  expect(JSON.stringify(snapshot)).not.toContain("cedar-fern");
+});
+
 test("handback masks copies before truncation and releases the next registration document", async () => {
   const { s, id, fill, ref } = await visit("/form");
   const h = human(s, id);

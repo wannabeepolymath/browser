@@ -31,6 +31,18 @@ export function createHostedSession(directory: string, options: NetworkOptions =
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);
   partition.setDisplayMediaRequestHandler((_, done) => done(null));
+  // Also disable native video controls' PiP entry point in the document policy.
+  partition.webRequest.onHeadersReceived(({ resourceType, responseHeaders }, done) => {
+    if (resourceType !== "mainFrame" || !responseHeaders) return done({});
+    // Never combine site dictionaries with this denial. Invalid, oversized or
+    // differently cased fields can otherwise erase it. Child policies still apply.
+    for (const key of Object.keys(responseHeaders))
+      if (/^(permissions|feature)-policy$/i.test(key)) delete responseHeaders[key];
+    responseHeaders["Permissions-Policy"] = [
+      "picture-in-picture=(), camera=(), microphone=(), geolocation=()",
+    ];
+    done({ responseHeaders });
+  });
   const files = downloads(partition, directory);
 
   const pages = new Set<() => Promise<void>>();
@@ -65,7 +77,8 @@ export function createHostedSession(directory: string, options: NetworkOptions =
           contextIsolation: true,
           nodeIntegration: false,
           disableDialogs: true,
-          disableBlinkFeatures: "FileSystemAccessLocal",
+          disableBlinkFeatures:
+            "FileSystemAccessLocal,DocumentPictureInPictureAPI,WebBluetooth,NavigatorContentUtils",
           disableHtmlFullscreenWindowResize: true,
         },
       });
