@@ -30,26 +30,8 @@ export async function contain(
     clipboard = { origin: new URL(frame.url()).origin, text };
     return true;
   });
-  await context.addInitScript((key) => {
-    const write = Reflect.get(window, key);
-    Reflect.deleteProperty(window, key);
-    const denied = () => new DOMException("Task clipboard access denied", "NotAllowedError");
-    Object.defineProperty(Navigator.prototype, "clipboard", {
-      value: Object.freeze({
-        readText: async () => {
-          throw denied();
-        },
-        writeText: async (value: string) => {
-          if (window !== top || !(await write(String(value)))) throw denied();
-        },
-      }),
-    });
-    const exec = Document.prototype.execCommand;
-    Document.prototype.execCommand = function (command, ...args) {
-      return /^(copy|cut|paste)$/i.test(command) ? false : exec.call(this, command, ...args);
-    };
-    for (const name of ["copy", "cut", "paste"])
-      addEventListener(name, (e) => e.preventDefault(), true);
+  await context.addInitScript(installClipboard, binding);
+  await context.addInitScript(() => {
     const allowed = (url: string) =>
       !url || url === "about:blank" || /^https?:$/.test(new URL(url, location.href).protocol);
     const open = window.open;
@@ -65,8 +47,30 @@ export async function contain(
         },
         true,
       );
-  }, binding);
+  });
   return () => clipboard;
+}
+
+export function installClipboard(key: string) {
+  const write = Reflect.get(window, key);
+  Reflect.deleteProperty(window, key);
+  const denied = () => new DOMException("Task clipboard access denied", "NotAllowedError");
+  Object.defineProperty(Navigator.prototype, "clipboard", {
+    value: Object.freeze({
+      readText: async () => {
+        throw denied();
+      },
+      writeText: async (value: string) => {
+        if (window !== top || !(await write(String(value)))) throw denied();
+      },
+    }),
+  });
+  const exec = Document.prototype.execCommand;
+  Document.prototype.execCommand = function (command, ...args) {
+    return /^(copy|cut|paste)$/i.test(command) ? false : exec.call(this, command, ...args);
+  };
+  for (const name of ["copy", "cut", "paste"])
+    addEventListener(name, (e) => e.preventDefault(), true);
 }
 
 // Chromium writes directly to the session directory with GUID filenames, ignoring page paths.

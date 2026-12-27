@@ -160,7 +160,31 @@ export class Runtime {
     try {
       await Promise.all([...this.#sessions].map((s) => s.close()));
     } finally {
-      await this.browser.close();
+      await this.closeBrowser();
+    }
+  }
+
+  private async closeBrowser() {
+    // Playwright waits for both child cleanup and pipe disconnect. Either event
+    // can be missing even after Chromium exits.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), 2000);
+    });
+    try {
+      if ((await Promise.race([this.browser.close(), deadline])) !== "timeout") return;
+      // A stale CDP PID may have been reused. Only signal our own child.
+      const parent = Bun.spawnSync(["/bin/ps", "-p", String(this.pid), "-o", "ppid="], {
+        timeout: 500,
+      });
+      if (Number(parent.stdout.toString()) !== process.pid) return;
+      try {
+        process.kill(this.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

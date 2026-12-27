@@ -1,14 +1,17 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { basename, dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, type WebContents, webContents } from "electron";
 
 const dir = process.env.POOL_SMOKE_DIR;
 const url = process.env.POOL_FIXTURE;
 assert(dir && url);
+const crossSite = url.replace("127.0.0.1", "localhost");
 const root = mkdtempSync(join(dir, "agents-"));
 const fallback = mkdtempSync(join(dir, "fallback-"));
 app.setActivationPolicy("accessory");
@@ -165,6 +168,17 @@ async function until(test: () => boolean) {
   assert(test(), "Condition not met");
 }
 
+async function addFrame(wc: WebContents, src: string) {
+  await wc.executeJavaScript(`new Promise(resolve=>{
+    const f=document.createElement('iframe'); f.onload=()=>resolve();
+    f.src=${JSON.stringify(src)}; document.body.append(f)
+  })`);
+  const child = wc.mainFrame.frames.find((frame) => frame.url === src);
+  assert(child);
+  if (src.startsWith(crossSite)) assert.notEqual(child.processId, wc.mainFrame.processId);
+  return child;
+}
+
 async function checkFiles(host: Hosted) {
   // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
   const { pendingFiles, answerFiles } = await import("./hosted/files.ts");
@@ -221,14 +235,24 @@ async function checkFiles(host: Hosted) {
   assert.deepEqual(result, [
     { name: "approved.txt", size: 8, hash: createHash("sha256").update("approved").digest("hex") },
   ]);
-  await run(
-    `new Promise(resolve=>{const f=document.createElement('iframe'); f.onload=()=>resolve();f.src="/files";document.body.append(f)})`,
-  );
-  const child = wc.mainFrame.frames[0];
-  assert(child);
-  const nested = await choose(() => child.executeJavaScript("single.click()", true));
-  await answerFiles(page, nested.id, [path]);
-  assert.equal(await child.executeJavaScript("single.files[0].name"), "approved.txt");
+  for (const origin of [url, crossSite]) {
+    const child = await addFrame(wc, `${origin}/files`);
+    const click = (code: string) => choose(() => child.executeJavaScript(code, true));
+    const cancel = await click(
+      "multiple.oncancel=e=>window.cancelled=e.isTrusted; multiple.click()",
+    );
+    assert(cancel.multiple);
+    await answerFiles(page, cancel.id, null);
+    assert.equal(await child.executeJavaScript("window.cancelled"), true);
+    const nested = await click("single.click()");
+    assert(!nested.multiple);
+    await answerFiles(page, nested.id, [path]);
+    assert.deepEqual(
+      await child.executeJavaScript("[single.files[0].name,multiple.files.length]"),
+      ["approved.txt", 0],
+    );
+  }
+  assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
   const last = await choose(() => run("multiple.webkitdirectory=true; multiple.click()"));
   await assert.rejects(answerFiles(page, last.id, [dir]), /individual/);
   await page.destroy();
@@ -285,6 +309,152 @@ async function checkDownloads(a: Hosted, b: Hosted, left: WebContents, right: We
   console.log("PASS contained download names, origins and bytes");
 }
 
+const samples = createInterface({ input: process.stdin });
+async function unchanged(name: string, check: () => Promise<void>) {
+  for (let i = 0; i < 2; i++) {
+    const [before] = await once(samples, "line");
+    await check();
+    const [after] = await once(samples, "line");
+    if (before === after) return;
+    console.log("Pasteboard count moved during", name);
+  }
+  assert.fail(name);
+}
+
+async function checkChannels(wc: WebContents, frame: Electron.WebFrameMain, session?: string) {
+  const run = (script: string) => frame.executeJavaScript(script, true);
+  // Never exercise a native clipboard on a regression.
+  assert(
+    await run(
+      "Object.isFrozen(navigator.clipboard) && !Document.prototype.execCommand.toString().includes('[native code]')",
+    ),
+  );
+  await run(`clipboard.focus(); clipboard.select();
+    window.onkeydown = e => window.shortcut = [e.key, e.defaultPrevented, e.isTrusted];
+    window.addEventListener("paste", e => window.pasted = !!e.clipboardData?.types.length);`);
+  const text = frame === wc.mainFrame ? "task copy" : "frame copy";
+  for (const method of ["writeText", "readText", "read", "write"]) {
+    await unchanged(method, async () => {
+      const result = await run(`(async()=>{try {
+        await navigator.clipboard.${method}(${method === "writeText" ? JSON.stringify(text) : method === "write" ? "[]" : ""});
+        return "ok";
+      } catch(e) { return e.name }})()`);
+      assert.equal(
+        result,
+        !method.endsWith("Text")
+          ? "TypeError"
+          : method === "writeText" && frame === wc.mainFrame
+            ? "ok"
+            : "NotAllowedError",
+      );
+    });
+  }
+  for (const type of ["copy", "cut", "paste"]) {
+    await unchanged(type, async () => {
+      assert.equal(
+        await run(
+          `clipboard.dispatchEvent(new ClipboardEvent("${type}", {cancelable:true, bubbles:true}))`,
+        ),
+        false,
+      );
+      if (type === "paste") assert.equal(await run("pasted"), false);
+    });
+    await unchanged(`exec ${type}`, async () => {
+      assert.equal(await run(`document.execCommand("${type}")`), false);
+    });
+  }
+  for (const key of ["c", "x", "v"]) {
+    await unchanged(`command ${key}`, async () => {
+      await run("window.shortcut = null");
+      for (const type of ["rawKeyDown", "keyUp"])
+        await wc.debugger.sendCommand(
+          "Input.dispatchKeyEvent",
+          {
+            type,
+            key,
+            modifiers: 4,
+            code: `Key${key.toUpperCase()}`,
+            windowsVirtualKeyCode: key.toUpperCase().charCodeAt(0),
+          },
+          session,
+        );
+      assert.deepEqual(await run("window.shortcut"), [key, true, true]);
+      assert(await run("clipboard.value==='Station sample 42' && !window.pasted"));
+    });
+  }
+}
+
+async function checkClipboard(
+  wc: WebContents,
+  sibling: WebContents,
+  other: WebContents,
+  human: WebContents,
+) {
+  await checkChannels(wc, wc.mainFrame);
+  let childSession: string | undefined;
+  wc.debugger.on("message", (_, method, data) => {
+    if (method === "Target.attachedToTarget" && data.targetInfo.type === "iframe")
+      childSession = data.sessionId;
+  });
+  const child = await addFrame(wc, `${crossSite}/media`);
+  assert(childSession);
+  await checkChannels(wc, child, childSession);
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { paste } = await import("./hosted/clipboard.ts");
+  for (const [target, origin] of [
+    [other, url],
+    [sibling, url],
+    [sibling, crossSite],
+  ] as const) {
+    await target.loadURL(`${origin}/media`);
+    const run = (code: string) => target.executeJavaScript(code);
+    const send = target.debugger.sendCommand.bind(target.debugger);
+    const { root } = await send("DOM.getDocument");
+    const { nodeId } = await send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: "#clipboard",
+    });
+    const { node } = await send("DOM.describeNode", { nodeId });
+    const insert = () => paste({ webContents: target }, node.backendNodeId);
+    const refused = () =>
+      unchanged("refused paste", async () => {
+        await assert.rejects(insert(), /focused editable/);
+        assert.equal(await run("clipboard.value"), "");
+      });
+    await run("clipboard.value='';get('write').focus()");
+    await refused();
+    await run("clipboard.focus()");
+    if (target === other) {
+      await refused();
+      continue;
+    }
+    await run("clipboard.readOnly=true");
+    await refused();
+    await run("clipboard.readOnly=false");
+    const prefix = origin === crossSite ? "typed " : "";
+    if (prefix) await send("Input.insertText", { text: prefix });
+    const focused = await run("document.hasFocus()");
+    await unchanged("explicit paste", async () => {
+      await run(`clipboard.setSelectionRange(${prefix.length},clipboard.value.length)`);
+      assert.deepEqual(await insert(), { sourceOrigin: url, targetOrigin: origin });
+      assert.equal(await run("clipboard.value"), `${prefix}task copy`);
+      assert.equal(await run("document.hasFocus()"), focused);
+      assert(!target.isFocused());
+    });
+  }
+  await assert.rejects(paste({ webContents: human }, 1), /focused editable/);
+  assert.equal(
+    await human.executeJavaScript(
+      "typeof Object.getOwnPropertyDescriptor(Navigator.prototype,'clipboard').get",
+    ),
+    "function",
+  );
+  await sibling.loadURL(`${url}/auth/account`);
+  console.log(
+    "PASS private clipboard, same-site and cross-site, separate sessions, focused target",
+  );
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -306,7 +476,7 @@ async function check() {
     createHostedSession(join(root, crypto.randomUUID()), options);
   assert.throws(() => createHostedSession("relative"), /absolute/);
   assert.throws(() => createHostedSession(root), /EEXIST/);
-  const a = create({ localOrigins: [url, String(process.env.POOL_SOURCE)] });
+  const a = create({ localOrigins: [url, crossSite, String(process.env.POOL_SOURCE)] });
   const b = create({ localOrigins: [url] });
   const first = await a.openPage();
   const wc = first.webContents;
@@ -424,8 +594,7 @@ async function check() {
   await checkDownloads(a, b, wc, other);
   await wc.loadURL(`${url}/media`);
   assert.equal(await run("document.hasFocus()"), false);
-  assert.equal(await attempt("read", "status"), "Failed: NotAllowedError");
-  assert.equal(await attempt("write", "status"), "Failed: NotAllowedError");
+  await checkClipboard(wc, sibling, other, human.webContents);
   console.log("PASS refused UI, external protocols and permissions, ordinary link works");
 
   await run("get('audio').loop = true; get('audio').play()");
@@ -459,7 +628,16 @@ async function check() {
   mark("cleared B");
   assert(other.isDestroyed() && !human.isDestroyed());
   human.destroy();
-  for (let i = 0; i < 60 && app.getAppMetrics().some((p) => p.type === "Tab"); i++) await delay(50);
+  // The cross-site media renderer can linger for 10 s and leave app metrics before OS exit.
+  function running(pid: number) {
+    try {
+      return process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      return false;
+    }
+  }
+  for (let i = 0; i < 240 && renderers.some(running); i++) await delay(50);
   assert.equal(BrowserWindow.getAllWindows().length, 0);
   for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));

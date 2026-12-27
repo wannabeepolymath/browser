@@ -1240,6 +1240,8 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
         });
       submits++;
       const submission = await fetch(`${bookUrl}?drop=1`, {
+        // Bun can replay the POST on a socket reused from the bookings poll.
+        keepalive: false,
         method: "POST",
         body: JSON.stringify({ slot, holdId: hold.id }),
       });
@@ -1317,6 +1319,10 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     await c.approval_decide({ ...a, decision: "approve_once" });
     const result = click().catch((error) => error);
     await until(async () => (await bookings()).length === 1);
+    const clicks = async (client: Client) =>
+      (await client.events_list({ taskId: sessionId })).filter((e) => e.kind === "click");
+    const dispatched = await clicks(c);
+    expect(dispatched.map((e) => e.outcome)).toEqual([undefined, "approval_required", undefined]);
     expect(gone()).toBe(false);
     child.kill("SIGKILL");
     await child.exited;
@@ -1327,6 +1333,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     const recovered = await ready();
     expect(existsSync(`${dir}/profiles/${draft.id}`)).toBe(false);
     expect((await recovered.identity_list()).map((i) => i.id)).toEqual([identityId]);
+    expect(await clicks(recovered)).toEqual(dispatched);
     const tasks = await recovered.tasks_list();
     expect(tasks.find((t) => t.id === signin.session.id)).toMatchObject({
       state: "cancelled",
@@ -1392,3 +1399,54 @@ test("without a configured control token, public status works and human access s
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("one approved click reaches the page once and stays completed across restart", async () => {
+  const dir = mkdtempSync("/tmp/pool-click-");
+  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  const site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(
+        '<button data-testid="book" onclick="document.querySelector(\'output\').textContent += 1">Book</button><output></output>',
+        { headers: { "Content-Type": "text/html" } },
+      ),
+  });
+  let service = await startService(options);
+  let c = await connect({ ...options, name: "agent" });
+  try {
+    const { id: sessionId } = await c.session_create({ localOrigins: [site.url.origin] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const run = (action: Action) => c.action_run({ tabId, generation: 0, action });
+    await run({ kind: "goto", url: site.url.href });
+    const snap = (await run({ kind: "snapshot" })) as Observation;
+    const ref = snap.elements.find((el) => el.testId === "book")?.ref;
+    if (!ref) throw new Error("Missing booking control");
+    const click = () => run({ kind: "click", ref });
+    await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+    const approval = await c.approval_request({ sessionId });
+    await c.approval_decide({ ...approval, decision: "approve_once" });
+    await click();
+    expect(await run({ kind: "text" })).toMatch(/Book\s*1$/);
+    const clicks = async () =>
+      (await c.events_list({ taskId: sessionId })).filter((e) => e.kind === "click");
+    const history = await clicks();
+    expect(history.map((e) => e.outcome)).toEqual([
+      undefined,
+      "approval_required",
+      undefined,
+      "completed",
+    ]);
+    await c.close();
+    await service.close();
+    service = await startService(options);
+    c = await connect({ ...options, name: "restarted" });
+    expect(await clicks()).toEqual(history);
+    expect(await c.session_list()).toEqual([]);
+  } finally {
+    await c.close();
+    await service.close();
+    await site.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
