@@ -157,7 +157,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("Running");
     await take.click();
     await back.waitFor();
-    await card.locator(".agent-status").getByText("Under your control").waitFor();
+    await card.locator(".agent-status").getByText("You’re in control").waitFor();
     const period = { ...other, generation: (await agent.control_status(other)).generation };
     assert.equal(
       await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
@@ -301,7 +301,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const click = () => run({ kind: "click", ref: ref("checkout") });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
-      await approvals.getByText("Page label · Checkout").waitFor();
+      await approvals.getByText("Press “Checkout”").waitFor();
       await approve.click();
       await approvals.waitFor({ state: "detached" });
       await click();
@@ -315,7 +315,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       await approvals.getByText(`${site}/shop`, { exact: true }).waitFor();
       await approvals.getByText("Place order", { exact: true }).waitFor();
       await approvals.getByText(/Test payment/).waitFor();
-      await approvals.getByText("Review fingerprint").waitFor();
+      await approvals.getByText("Review details").waitFor();
       assert.equal(await approvals.locator(".review-detail *").count(), 0);
       await page.locator("header .agent-badge").getByText("1").waitFor();
       if (early) {
