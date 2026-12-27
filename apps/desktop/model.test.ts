@@ -25,7 +25,7 @@ test("scheme and origin boundaries", () => {
     expect(destination(bad)).toBeFalse();
     expect(external(bad)).toBeNull();
   }
-  expect(destination("view-source:" + url)).toBeTrue();
+  expect(destination(`view-source:${url}`)).toBeTrue();
   expect(destination(home)).toBeTrue();
   expect(web(home)).toBeFalse();
   expect(web(url)).toBeTrue();
@@ -57,7 +57,9 @@ test("workspaces restore independently, closed tabs return to their workspace", 
   expect(copy.active.url).toBe(home);
   expect(copy.all).toHaveLength(4);
   expect(restore([{ ...data, current: crypto.randomUUID() }])).toEqual([]);
-  data.spaces[0]!.tabs[0]!.url = "pool://chrome/";
+  const first = data.spaces[0]?.tabs[0];
+  if (!first) throw Error("No saved tab");
+  first.url = "pool://chrome/";
   expect(restore([data])).toEqual([]);
 });
 test("permissions fail closed for unknown types, cross-origin requests, subframes and mixed decisions", () => {
@@ -66,7 +68,7 @@ test("permissions fail closed for unknown types, cross-origin requests, subframe
   expect(requested("media", ["audio", "video"])).toEqual(["microphone", "camera"]);
   expect(requested("geolocation")).toEqual(["location"]);
   expect(requested("notifications")).toEqual(["notifications"]);
-  expect(sameSite(url, url + "chat", true)).toBeTrue();
+  expect(sameSite(url, `${url}chat`, true)).toBeTrue();
   expect(sameSite(url, "https://other.example", true)).toBeFalse();
   expect(sameSite(url, url, false)).toBeFalse();
   expect(decision([], url, [])).toBe("block");
@@ -129,4 +131,61 @@ test("only chrome main frame and structured messages", () => {
   }
   expect(query.safeParse("search").success).toBeTrue();
   expect(query.safeParse({}).success).toBeFalse();
+});
+
+import { filePath } from "./download.ts";
+import { defaults, frameAllowed } from "./model.ts";
+
+test("page frame policy distinguishes document navigation and embedded content", () => {
+  for (const address of [
+    "data:text/plain,test",
+    "blob:https://example.com/video",
+    "about:srcdoc",
+    "about:blank",
+  ]) {
+    expect(frameAllowed(address, true)).toBeFalse();
+    expect(frameAllowed(address, false)).toBeTrue();
+  }
+  for (const main of [true, false]) {
+    expect(frameAllowed(url, main)).toBeTrue();
+    expect(frameAllowed(chromeURL, main)).toBeFalse();
+    expect(frameAllowed("file:///etc", main)).toBeFalse();
+  }
+});
+test("download filenames stay in the chosen directory without replacing an existing file", () => {
+  expect(filePath("/Downloads", "docs.pdf", () => false)).toBe("/Downloads/docs.pdf");
+  expect(filePath("/Downloads", "../../docs.pdf", (p) => p.endsWith("docs.pdf"))).toBe(
+    "/Downloads/docs (1).pdf",
+  );
+  expect(filePath("/Downloads", "..", () => false)).toBe("/Downloads/download");
+});
+test("validated preferences, bookmark and permission changes", () => {
+  const id = crypto.randomUUID();
+  for (const [valid, invalid] of [
+    [
+      ["prefs", defaults],
+      ["prefs", { ...defaults, folder: "/tmp" }],
+    ],
+    [
+      ["prefs", { ...defaults, layout: "horizontal" }],
+      ["prefs", { ...defaults, layout: "invalid" }],
+    ],
+    [
+      ["move", id, id],
+      ["move", id, 1234],
+    ],
+    [
+      ["folder", url, "Travel"],
+      ["folder", url, "x".repeat(81)],
+    ],
+    [
+      ["revoke", url, "camera"],
+      ["revoke", url, "clipboard-read"],
+    ],
+    [["ready"], ["ready", null]],
+    [["focusPage"], ["focusPage", id]],
+  ]) {
+    expect(action.safeParse(valid).success).toBeTrue();
+    expect(action.safeParse(invalid).success).toBeFalse();
+  }
 });
