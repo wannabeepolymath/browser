@@ -436,6 +436,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal(await action("always_allow", grantRequest.approvalId), false);
     await always.click();
     await changes.getByText(/Grant created/).waitFor();
+    const granted = approvals.getByText(/Permission granted/);
+    await granted.waitFor();
+    await button("Revoke").click();
+    await always.click();
+    await granted.waitFor();
     assert.equal((await agent.approval_status(grantRequest)).status, "pending");
     await approve.click();
     await approvals.waitFor({ state: "detached" });
@@ -448,7 +453,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Reject").click();
     await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
-    await changes.getByText(/Grant revoked/).waitFor();
+    await changes.getByText(/Grant revoked/).nth(1).waitFor();
     await page.getByText("No active grants.").waitFor();
     await assert.rejects(save(), { code: "approval_required" });
     await button("Reject").click();

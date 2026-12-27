@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { type Client, PoolError } from "@pool/sdk";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
 import { agentAction, promptDelay, remote } from "./contract";
@@ -625,5 +627,131 @@ test("only the active chooser can open a dialog or receive its result", async ()
   await control.preview.stop(owner);
   expect(await pending).toBeFalse();
   expect(calls).toHaveLength(2);
+  await control.close();
+});
+
+async function centreHtml(control: Control) {
+  Object.assign(globalThis, { window: { pool: {} } });
+  try {
+    const { Agents } = await import("./agents");
+    return renderToStaticMarkup(createElement(Agents, { state: control.state(true) }));
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+}
+
+async function draft() {
+  const ctx = await connected();
+  const { control, client, refresh } = ctx;
+  const session = { id: crypto.randomUUID() };
+  const tab = { id: crypto.randomUUID(), ownership: { controller: "human", generation: 1 } };
+  Object.assign(client, {
+    identity_create: async () => ({ id: "draft" }),
+    identity_open: async () => ({ session, tab }),
+    session_list: async () => [session],
+    tab_list: async () => [tab],
+  });
+  await control.act(["sign_in", "Station", "https://station.test/login"]);
+  await refresh();
+  control.watch(ctx.owner, tab.id, () => {});
+  return { ...ctx, session };
+}
+
+test("a saved sign-in retries only closing when the service is busy", async () => {
+  const { control, client, session, refresh } = await draft();
+  const calls: string[] = [];
+  Object.assign(client, {
+    identity_save: async () => calls.push("save"),
+    session_close: async () => {
+      calls.push("close");
+      if (calls.length === 2) throw new PoolError("busy");
+      Object.assign(client, { session_list: async () => [] });
+    },
+  });
+  expect(await centreHtml(control)).toContain("Cancel sign-in");
+  await control.act(["save_sign_in", session.id]);
+  await refresh();
+  const html = await centreHtml(control);
+  expect(html).toContain("Sign-in saved");
+  expect(html).toContain("Close sign-in");
+  expect(html).not.toMatch(/Cancel sign-in|Save sign-in|discards it/);
+  expect(await control.act(["save_sign_in", session.id])).toBeTrue();
+  expect(calls).toEqual(["save", "close", "close"]);
+  await control.close();
+});
+
+test("a missed sign-in closure lets the rest of the centre refresh, unlike a busy lookup", async () => {
+  const { control, client, refresh } = await draft();
+  client.tab_list = busy;
+  await refresh();
+  expect(control.state(true).centre?.stale).toBeTrue();
+  expect(control.state(true).centre?.signIn).toBeTruthy();
+  Object.assign(client, {
+    session_list: async () => [],
+    agents_list: async () => [{ id: "next", name: "New agent" }],
+    tab_list: async () => {
+      throw new PoolError("session_not_found");
+    },
+  });
+  await refresh();
+  expect(control.state(true).centre).toMatchObject({
+    stale: false,
+    signIn: null,
+    agents: [{ id: "next", name: "New agent" }],
+  });
+  expect(control.preview.current).toBeUndefined();
+  client.agents_list = async () => [];
+  await refresh();
+  expect(control.state(true).centre?.agents).toHaveLength(0);
+  await control.close();
+});
+
+test("a reopened review follows matching live grants, including revocation", async () => {
+  const { control, client, refresh } = await connected();
+  const origin = "https://survey.test",
+    expiresAt = Date.now() + 60000;
+  const review = {
+    agentId: "agent",
+    taskId: "task",
+    operation: "submit",
+    details: "Notes",
+    destination: origin,
+    grantableOrigin: origin,
+  };
+  const grant = {
+    id: "g",
+    agentId: "agent",
+    operation: "submit",
+    resources: [origin],
+    reusable: true,
+    expiresAt,
+  };
+  let grants = [grant],
+    created = 0;
+  Object.assign(client, {
+    approvals_list: async () => [{ id: "r", status: "pending", review, expiresAt }],
+    grants_list: async () => grants,
+    grant_create: async () => created++,
+  });
+  await refresh();
+  const html = await centreHtml(control);
+  expect(html).toContain("Permission granted.");
+  expect(html).not.toContain("Always allow");
+  expect(await control.act(["always_allow", "r"])).toBeFalse();
+  expect(created).toBe(0);
+  for (const other of [
+    { agentId: "other" },
+    { operation: "send" },
+    { resources: [`${origin}.example`] },
+    { expiresAt: Date.now() },
+  ]) {
+    grants = [{ ...grant, ...other }];
+    await refresh();
+    expect(await centreHtml(control)).toContain("Always allow");
+  }
+  grants = [];
+  await refresh();
+  expect(await control.act(["always_allow", "r"])).toBeTrue();
+  expect(created).toBe(1);
   await control.close();
 });
