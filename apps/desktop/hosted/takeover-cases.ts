@@ -119,6 +119,31 @@ export async function checkTakeover(
   );
   console.log("PASS ownership, trusted input and release before agent actions");
   await checkMenu(page);
+  await checkFileHints(page, until);
+}
+
+async function checkFileHints(page: Page, until: (predicate: () => boolean) => Promise<void>) {
+  const { generation } = await page.takeover();
+  for (const multiple of [false, true]) {
+    const accept = multiple ? " .txt, image/*, .CSV, .tar.gz, ./folder, .mp3 " : "";
+    await page.webContents.executeJavaScript(
+      `(()=>{
+     const file=document.createElement("input");file.type="file";file.multiple=${multiple};
+     file.accept=${JSON.stringify(accept)};document.body.append(file);file.click()
+   })()`,
+      true,
+    );
+    await until(() => !!page.pendingFiles());
+    const request = page.pendingFiles();
+    assert(request);
+    await page.answerFiles(request.id, generation, async (hints) => {
+      assert.deepEqual(hints, { multiple, extensions: multiple ? ["txt", "CSV", "mp3"] : [] });
+      return null;
+    });
+    assert.equal(page.pendingFiles(), undefined);
+  }
+  await page.handback(generation);
+  console.log("PASS chooser receives only simple file extensions");
 }
 
 async function checkMenu(page: Page) {
