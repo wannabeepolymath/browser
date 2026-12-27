@@ -164,9 +164,10 @@ test("only deliberate pointer presses or keyboard activations after arming count
 
 test("agent IPC accepts only the scoped operations, ids and grant fields", () => {
   const id = crypto.randomUUID();
-  const grant = ["grant", id, "upload", "/work/report.txt", false];
+  const grant = ["grant", id, "identity", "work", false];
   for (const good of [
     grant,
+    ["always_allow", id],
     ["grant", id, "identity", "work", true],
     ["sign_in", "Survey team", "https://accounts.example.org/login"],
     ["save_sign_in", id],
@@ -187,6 +188,8 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["resume", 12],
     ["approve_once", "arbitrary"],
     ["reject", id, "extra"],
+    ["always_allow", id, "https://other.test"],
+    ["grant", id, "upload", "/work/report.txt", false],
     ["grant", id, "send", "resource", true],
     ["grant", id, "upload", " ", false],
     ["grant", id, "identity", "resource", "yes"],
@@ -422,5 +425,52 @@ test("the held tab can be handed back with its exact generation after preview cl
   expect(await control.remote(owner, ["handback", { ...period, generation: 6 }])).toBeFalse();
   expect(await control.remote(owner, ["handback", period])).toBeTrue();
   expect(await control.remote(owner, ["handback", period])).toBeFalse();
+  await control.close();
+});
+
+test("always allow uses only the current review's eligible site, agent and operation", async () => {
+  const { control, client, refresh } = await connected();
+  const id = crypto.randomUUID(),
+    agentId = crypto.randomUUID();
+  const origin = "https://survey.test";
+  const review = {
+    agentId,
+    taskId: crypto.randomUUID(),
+    operation: "submit",
+    destination: `${origin}/send`,
+    actionLabel: "Always allow https://other.test",
+    grantableOrigin: null as string | null,
+    details: "Survey",
+  };
+  const created: unknown[] = [];
+  const expiresAt = Date.now() + 30000;
+  Object.assign(client, {
+    approvals_list: async () => [{ id, review, status: "pending", expiresAt }],
+    grant_create: async (request: unknown) => created.push(request),
+  });
+  const allow = () => control.act(["always_allow", id]);
+  await refresh();
+  expect(await allow()).toBeFalse();
+  review.grantableOrigin = origin;
+  review.operation = "purchase";
+  await refresh();
+  expect(await allow()).toBeFalse();
+  expect(created).toHaveLength(0);
+  review.operation = "submit";
+  await refresh();
+  const start = Date.now();
+  expect(await allow()).toBeTrue();
+  expect(await allow()).toBeFalse();
+  expect(created).toHaveLength(1);
+  expect(created[0]).toEqual({
+    agentId,
+    operation: "submit",
+    resources: [origin],
+    reusable: true,
+    expiresAt: expect.any(Number),
+  });
+  const end = (created[0] as { expiresAt: number }).expiresAt;
+  expect(end - start).toBeGreaterThanOrEqual(8 * 3600000);
+  expect(end - Date.now()).toBeLessThanOrEqual(8 * 3600000);
   await control.close();
 });

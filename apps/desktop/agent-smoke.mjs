@@ -373,15 +373,47 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await agent.session_close({ sessionId: first.sessionId });
     await agent.session_close({ sessionId: second.sessionId });
     console.log("PASS private service startup and approval re-arming on list and position changes");
-    await button("New grant").click();
-    await page.locator('select[name="agent"]').selectOption(agent.agentId);
-    await page.getByLabel("File path").fill("/tmp/synthetic.txt");
-    await button("Create grant").click();
-    await page.getByText(/synthetic.txt/).waitFor();
+    const notes = await agent.session_create(shop);
+    const note = await agent.tab_create({ sessionId: notes.id });
+    const edit = (action) => agent.action_run({ tabId: note.id, generation: 0, action });
+    await edit({ kind: "goto", url: `${site}/collab` });
+    async function saved(text) {
+      for (let n = 0; n < 100; n++) {
+        if ((await edit({ kind: "text" })).includes(text)) return;
+        await delay(30);
+      }
+      assert.fail("Fixture note did not update");
+    }
+    await saved("Loaded");
+    const field = await observe(edit);
+    await edit({ kind: "fill", ref: field("text"), value: "Survey checked" });
+    const save = () => edit({ kind: "click", ref: field("save") });
+    await assert.rejects(save(), { code: "approval_required" });
+    const grantRequest = await agent.approval_request({ sessionId: notes.id });
+    const always = approvals.getByRole("button", { name: /Always allow/ });
+    await always.waitFor();
+    assert.ok((await always.innerText()).includes(site));
+    assert.equal(await action("always_allow", grantRequest.approvalId), false);
+    await always.click();
     await changes.getByText(/Grant created/).waitFor();
+    assert.equal((await agent.approval_status(grantRequest)).status, "pending");
+    await approve.click();
+    await approvals.waitFor({ state: "detached" });
+    await save();
+    await saved("Saved");
+    await save();
+    const purchase = await pendingShop();
+    await approve.waitFor();
+    assert.equal(await always.count(), 0);
+    await button("Reject").click();
+    await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
     await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
+    await assert.rejects(save(), { code: "approval_required" });
+    await button("Reject").click();
+    await agent.session_close({ sessionId: notes.id });
+    console.log("PASS reusable site grant, separate approval, purchase exclusion and revocation");
     const identities = page.getByRole("region", { name: "Identities" });
     await button("Watch tab 1", card).click();
     await live();
@@ -410,7 +442,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Add sign-in").waitFor();
     await button("New grant").click();
     await page.locator('select[name="agent"]').selectOption(agent.agentId);
-    await page.locator('select[name="operation"]').selectOption("identity");
+    assert.equal(await page.getByText("Upload a file").count(), 0);
     const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
     await page.getByLabel("Allow more than one use").check();
     await button("Create grant").click();
@@ -423,9 +455,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
     await visit({ kind: "goto", url: `${site}/auth/account` });
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
-    await agent.session_close({ sessionId: signed.id });
+    await identities.getByText(new RegExp(signed.id.slice(0, 8))).waitFor();
+    await page.getByText(/prevents future use/i).waitFor();
     await button("Revoke").click();
     await page.getByText("No active grants.").waitFor();
+    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
+    await button("Stop", identities).click();
+    await identities.getByText(/Only one session/).waitFor({ state: "detached" });
     await assert.rejects(open(), { code: "permission_denied" });
     console.log("PASS sign-in, scoped grant, exclusive hold and revocation");
     await button("Pause", card).click();
