@@ -52,7 +52,7 @@ export function watchFiles(
       if (pending && pending.generation === control.generation())
         return { id: pending.id, multiple: pending.multiple };
     },
-    fileHints(id: string, generation:number) {
+    fileHints(id: string, generation: number) {
       return control.asHuman(generation, async () => {
         const { backendNodeId, session, multiple } = current(id);
         const { node } = await wc.debugger.sendCommand(
@@ -78,7 +78,7 @@ export function watchFiles(
       choose: (hints: Pick<FileRequest, "multiple" | "extensions">) => Promise<string[] | null>,
     ) {
       // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
-      const hints = await this.fileHints(id,generation);
+      const hints = await this.fileHints(id, generation);
       const paths = (await choose(hints))?.slice();
       return control.asHuman(generation, async () => {
         const request = current(id);

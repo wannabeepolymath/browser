@@ -206,19 +206,19 @@ export function observations(wc: WebContents) {
   }
 
   let top: string | undefined;
-  function main(ref:string) {
-    const node=current(ref);
-    if(node.frameId!==top) throw new Refusal("denied","Target unavailable");
+  function main(ref: string) {
+    const node = current(ref);
+    if (node.frameId !== top) throw new Refusal("denied", "Target unavailable");
     return node;
   }
-  async function snapshot(scope?:string) {
-    const root=scope ? main(scope) : undefined;
+  async function snapshot(scope?: string) {
+    const root = scope ? main(scope) : undefined;
     const current = (refs = new Map<string, NodeRef>());
     const contexts = await worlds();
-    top=contexts[0]?.frameId;
+    top = contexts[0]?.frameId;
     const frames: { frame: Frame; nodes: AX[] }[] = [];
     for (const frame of contexts) {
-      if(root && root.frameId!==frame.frameId) continue;
+      if (root && root.frameId !== frame.frameId) continue;
       const { nodes } = await send(
         "Accessibility.getFullAXTree",
         { frameId: frame.frameId },
@@ -232,8 +232,10 @@ export function observations(wc: WebContents) {
     function* items(): Generator<dom.Aria | string> {
       for (const { frame, nodes } of frames) {
         const tree = new Map(nodes.map((n) => [n.nodeId, n]));
-        const start=root ? nodes.find(n=>n.backendDOMNodeId===root.backendNodeId) : nodes[0];
-        if(root && !start) throw stale();
+        const start = root
+          ? nodes.find((n) => n.backendDOMNodeId === root.backendNodeId)
+          : nodes[0];
+        if (root && !start) throw stale();
         const stack = [start];
         while (stack.length) {
           const node = stack.pop();
@@ -323,19 +325,23 @@ export function observations(wc: WebContents) {
     }
   }
   return {
-    snapshot, main,
+    snapshot,
+    main,
     secrets: async () => privateValues(await worlds()),
-    async text(ref?:string) {
-      let value:string;
-      if(ref) value=await call(main(ref),"function(){return this.innerText}",null,ref);
+    async text(ref?: string) {
+      let value: string;
+      if (ref) value = await call(main(ref), "function(){return this.innerText}", null, ref);
       else {
-        const [frame]=await worlds();
-        if(!frame) throw stale();
-        const {result}=await send("Runtime.evaluate",{contextId:frame.executionContextId,expression:"document.body.innerText"});
-        if(typeof result.value!=="string") throw stale();
-        value=result.value;
+        const [frame] = await worlds();
+        if (!frame) throw stale();
+        const { result } = await send("Runtime.evaluate", {
+          contextId: frame.executionContextId,
+          expression: "document.body.innerText",
+        });
+        if (typeof result.value !== "string") throw stale();
+        value = result.value;
       }
-      return dom.redact(value,await privateValues(await worlds()));
+      return dom.redact(value, await privateValues(await worlds()));
     },
     menu,
     markInput,

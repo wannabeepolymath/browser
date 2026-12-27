@@ -889,7 +889,7 @@ async function check() {
     const { checkDriver } = await import("./hosted/driver-cases.ts");
     hooks.deregister();
     assert(url);
-    await checkDriver(root, url,until);
+    await checkDriver(root, url, until);
     assert.deepEqual(readdirSync(root), []);
     assert.equal(BrowserWindow.getAllWindows().length, 0);
     return;

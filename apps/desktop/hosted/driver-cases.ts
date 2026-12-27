@@ -1,93 +1,111 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { BrowserWindow,nativeImage } from "electron";
+import { BrowserWindow, nativeImage } from "electron";
 import type { PageEvent } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDriver } from "./driver.ts";
 
-export async function checkDriver(root:string,url:string,until:(check:()=>boolean)=>Promise<void>){
-  const session=hostedDriver(join(root,crypto.randomUUID()),{localOrigins:[url]});
-  const events:PageEvent[]=[];
-  const page=await session.openPage(event=>events.push(event));
-  const wc=BrowserWindow.getAllWindows()[0]?.webContents;
+export async function checkDriver(
+  root: string,
+  url: string,
+  until: (check: () => boolean) => Promise<void>,
+) {
+  const session = hostedDriver(join(root, crypto.randomUUID()), { localOrigins: [url] });
+  const events: PageEvent[] = [];
+  const page = await session.openPage((event) => events.push(event));
+  const wc = BrowserWindow.getAllWindows()[0]?.webContents;
   assert(wc);
-  const stale={code:"stale"};
-  const denied={code:"denied"};
-  let generation=0;
-  const run=(action:Parameters<typeof page.execute>[1])=>page.execute(generation,action);
-  async function ref(id:string){
-    const snapshot=await run({kind:"snapshot"});
-    assert(snapshot && typeof snapshot==="object" && "elements" in snapshot);
-    const node=snapshot.elements.find(e=>e.testId===id);
-    assert(node,id);
+  const stale = { code: "stale" };
+  const denied = { code: "denied" };
+  let generation = 0;
+  const run = (action: Parameters<typeof page.execute>[1]) => page.execute(generation, action);
+  async function ref(id: string) {
+    const snapshot = await run({ kind: "snapshot" });
+    assert(snapshot && typeof snapshot === "object" && "elements" in snapshot);
+    const node = snapshot.elements.find((e) => e.testId === id);
+    assert(node, id);
     return node.ref;
   }
-  const go=(path:string)=>run({kind:"goto",url:url+path});
+  const go = (path: string) => run({ kind: "goto", url: url + path });
   try {
     await go("/article");
-    assert.deepEqual(events.at(-1),{type:"navigation",origin:url});
-    const contents=await ref("contents");
-    assert.match(String(await run({kind:"text",ref:contents})),/Findings/);
-    const scope=await run({kind:"snapshot",ref:contents});
+    assert.deepEqual(events.at(-1), { type: "navigation", origin: url });
+    const contents = await ref("contents");
+    assert.match(String(await run({ kind: "text", ref: contents })), /Findings/);
+    const scope = await run({ kind: "snapshot", ref: contents });
+    assert.match(JSON.stringify(scope), /Findings/);
     assert(!JSON.stringify(scope).includes("North Pier"));
-    await assert.rejects(run({kind:"text",ref:contents}),stale);
-    await run({kind:"hover",ref:await ref("related")});
-    await run({kind:"scroll",x:0,y:-100});
-    const image=await run({kind:"screenshot",width:200});
+    await assert.rejects(run({ kind: "text", ref: contents }), stale);
+    await run({ kind: "hover", ref: await ref("related") });
+    await run({ kind: "scroll", x: 0, y: -100 });
+    const image = await run({ kind: "screenshot", width: 200 });
     assert(Buffer.isBuffer(image));
-    assert.equal(nativeImage.createFromBuffer(image).getSize().width,200);
-    assert(Buffer.isBuffer(await run({kind:"screenshot",ref:await ref("contents")})));
-    assert(Buffer.isBuffer(await run({kind:"screenshot",fullPage:true,width:400})));
-    let received=false;
-    const stop=await page.preview({width:400,height:300,quality:60},f=>{if(f.data.length)received=true});
-    await wc.executeJavaScript(`(async()=>{for(let i=0;i<10;i++){document.body.style.background=i%2?"red":"white";await new Promise(requestAnimationFrame)}})()`);
-    await until(()=>received);
+    assert.equal(nativeImage.createFromBuffer(image).getSize().width, 200);
+    await assert.rejects(run({ kind: "screenshot", fullPage: true, width: 400 }), denied);
+    await run({ kind: "hover", ref: await ref("contents") });
+    assert(Buffer.isBuffer(await run({ kind: "screenshot", ref: await ref("contents") })));
+    let received = false;
+    const stop = await page.preview({ width: 400, height: 300, quality: 60 }, (f) => {
+      if (f.data.length) received = true;
+    });
+    await wc.executeJavaScript(
+      `(async()=>{for(let i=0;i<10;i++){document.body.style.background=i%2?"red":"white";await new Promise(requestAnimationFrame)}})()`,
+    );
+    await until(() => received);
     await stop();
     await go("/media");
-    await run({kind:"back"});
-    await run({kind:"forward"});
-    await run({kind:"reload"});
+    await run({ kind: "back" });
+    await run({ kind: "forward" });
+    await run({ kind: "reload" });
     assert(await wc.executeJavaScript("Object.isFrozen(navigator.clipboard)"));
     await wc.executeJavaScript('navigator.clipboard.writeText("sample")');
-    await run({kind:"fill",ref:await ref("clipboard"),value:""});
-    assert.deepEqual(await run({kind:"paste",ref:await ref("clipboard")}),{sourceOrigin:url,targetOrigin:url});
-    await wc.executeJavaScript(`new Promise(done=>{const f=document.createElement("iframe");f.src="/form";f.onload=()=>done();document.body.append(f)})`);
-    const child=await ref("name");
-    await assert.rejects(run({kind:"paste",ref:child}),denied);
-    await assert.rejects(run({kind:"fill",ref:child,value:"test"}),denied);
+    await run({ kind: "fill", ref: await ref("clipboard"), value: "" });
+    assert.deepEqual(await run({ kind: "paste", ref: await ref("clipboard") }), {
+      sourceOrigin: url,
+      targetOrigin: url,
+    });
+    await wc.executeJavaScript(
+      `new Promise(done=>{const f=document.createElement("iframe");f.src="/form";f.onload=()=>done();document.body.append(f)})`,
+    );
+    const child = await ref("name");
+    await assert.rejects(run({ kind: "paste", ref: child }), denied);
+    await assert.rejects(run({ kind: "fill", ref: child, value: "test" }), denied);
     await go("/form");
+    assert(Buffer.isBuffer(await run({ kind: "screenshot", fullPage: true })));
     await wc.executeJavaScript('get("step-2").hidden=false');
-    await run({kind:"select",ref:await ref("workshop"),value:"birds"});
-    await page.setControl(1,true);
-    await assert.rejects(run({kind:"snapshot"}),stale);
-    await assert.rejects(page.setControl(0,false),stale);
-    await assert.rejects(page.humanInput(0,{kind:"text",text:"old"}),stale);
+    await run({ kind: "select", ref: await ref("workshop"), value: "birds" });
+    await page.setControl(1, true);
+    await assert.rejects(run({ kind: "snapshot" }), stale);
+    await assert.rejects(page.setControl(0, false), stale);
+    await assert.rejects(page.humanInput(0, { kind: "text", text: "old" }), stale);
     await wc.executeJavaScript('get("name").focus()');
-    await page.humanInput(1,{kind:"text",text:"private-canary"});
+    await page.humanInput(1, { kind: "text", text: "private-canary" });
     await wc.executeJavaScript('get("error").textContent=get("name").value');
-    await page.setControl(2,false);
-    generation=2;
-    await assert.rejects(run({kind:"text"}),stale);
+    await page.setControl(2, false);
+    generation = 2;
+    await assert.rejects(run({ kind: "text" }), stale);
     await ref("name");
-    assert.match(String(await run({kind:"text"})),/…/);
-    await assert.rejects(run({kind:"screenshot"}),denied);
+    assert.match(String(await run({ kind: "text" })), /…/);
+    await assert.rejects(run({ kind: "screenshot" }), denied);
     await go("/files");
-    await page.setControl(3,true);
-    await wc.executeJavaScript('single.accept=".txt";single.click()',true);
-    await until(()=>events.some(e=>e.type==="chooser"));
-    const request=events.find(e=>e.type==="chooser")?.request;
+    await page.setControl(3, true);
+    await wc.executeJavaScript('single.accept=".txt";single.click()', true);
+    await until(() => events.some((e) => e.type === "chooser"));
+    const request = events.find((e) => e.type === "chooser")?.request;
     assert(request);
-    assert.deepEqual(request.extensions,["txt"]);
-    await assert.rejects(page.answerFiles(1,request.id,null),stale);
-    await page.answerFiles(3,request.id,null);
+    assert.deepEqual(request.extensions, ["txt"]);
+    await assert.rejects(page.answerFiles(1, request.id, null), stale);
+    await page.answerFiles(3, request.id, null);
     await session.stopDiagnostics();
-    assert.equal(await page.diagnostics(),undefined);
+    assert.equal(await page.diagnostics(), undefined);
     await page.close();
-    assert.equal(events.at(-1)?.type,"closed");
-    await session.openPage(event=>events.push(event));
+    assert.equal(events.at(-1)?.type, "closed");
+    await session.openPage((event) => events.push(event));
     BrowserWindow.getAllWindows()[0]?.webContents.debugger.detach();
-    await until(()=>events.at(-1)?.type==="lost");
-    await assert.rejects(run({kind:"snapshot"}),{code:"closed"});
-  } finally {await session.close();}
+    await until(() => events.at(-1)?.type === "lost");
+    await assert.rejects(run({ kind: "snapshot" }), { code: "closed" });
+  } finally {
+    await session.close();
+  }
   console.log("PASS hosted driver reads, ownership, privacy, input, files and close");
 }
