@@ -282,7 +282,7 @@ export class AgentSession {
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
   #dispatching = false;
-  #grant: (() => void) | undefined;
+  #reserved: (() => void) | undefined;
   private driver: SessionDriver;
   constructor(
     connect: Awaited<ReturnType<typeof playwrightSession>>["connect"],
@@ -300,6 +300,7 @@ export class AgentSession {
       this.#popup.bind(this),
       () => this.#fail(),
       () => this.#stopDiagnosticsOnInput(),
+      (page) => this.#ownership(page),
     );
   }
 
@@ -331,7 +332,11 @@ export class AgentSession {
   }
 
   #running(check?: () => void) {
-    if (this.#state !== "running" || this.#dispatching || (this.#grant && this.#grant !== check))
+    if (
+      this.#state !== "running" ||
+      this.#dispatching ||
+      (this.#reserved && this.#reserved !== check)
+    )
       throw new Refusal("closed", this.#state);
   }
   #tab(id: string) {
@@ -378,9 +383,11 @@ export class AgentSession {
       }
     };
   }
+  #ownership(page: PageDriver) {
+    for (const tab of this.#tabs.values()) if (tab.page === page) return tab.control.ownership;
+  }
   #popup(opener: PageDriver, adopt: (receive: (event: PageEvent) => void) => PageDriver) {
-    const owner = [...this.#tabs.values()].find((tab) => tab.page === opener)?.control.ownership
-      .controller;
+    const owner = this.#ownership(opener)?.controller;
     if (!owner) return false;
     const slot =
       (owner === "human" || this.#state === "running") && !this.#stop.signal.aborted
@@ -454,14 +461,17 @@ export class AgentSession {
     const previous = tab.control.ownership.controller;
     const generation = tab.control.transfer(owner, observers);
     if (previous === "human") tab.needsObservation = true;
-    if (tab.releasing || (previous === "human" && owner !== "human")) {
-      // A synchronous host transfer must queue cleanup ahead of the agent's first action.
-      // Further transfers must reach the driver in order while that release drains.
-      tab.releasing = true;
+    const update = () => tab.page.setControl(generation, owner === "human");
+    const drain = tab.page.releaseInputs;
+    const returning = previous === "human" && owner !== "human";
+    // Local ownership changes immediately. Only held inputs need the queue.
+    if (drain || (!tab.releasing && !returning)) void update().catch(() => this.#fail());
+    if (tab.releasing || returning) {
+      tab.releasing = !drain;
       void tab.queue.acquire(this.#stop.signal, true).then(
         async (release) => {
           try {
-            await tab.page.setControl(generation, owner === "human");
+            await (drain ?? update)();
             if (tab.control.ownership.generation === generation) tab.releasing = false;
           } catch {
             this.#fail();
@@ -471,7 +481,7 @@ export class AgentSession {
         },
         () => {},
       );
-    } else void tab.page.setControl(generation, owner === "human").catch(() => this.#fail());
+    }
     this.#discardReview(id);
     return generation;
   }
@@ -501,7 +511,8 @@ export class AgentSession {
   handback(id: string, generation: number) {
     return this.#human(id, generation, async (tab) => {
       const { signal } = tab.pending;
-      await tab.page.setControl(generation + 1, false, signal);
+      if (tab.page.releaseInputs) await tab.page.releaseInputs();
+      else await tab.page.setControl(generation + 1, false, signal);
       signal.throwIfAborted();
       return this.transfer(id, this.agent);
     });
@@ -577,6 +588,8 @@ export class AgentSession {
     check();
     const signal = cancel ? AbortSignal.any([cancel, tab.pending.signal]) : tab.pending.signal;
     const done = await this.#acquire(tab.queue, signal);
+    const cleanup: (() => Promise<void>)[] = [];
+    const defer = (dispose: () => Promise<void>) => cleanup.push(dispose);
     const cancelEffects = this.driver.cancelEffects;
     if (cancelEffects) signal.addEventListener("abort", cancelEffects);
     try {
@@ -588,7 +601,10 @@ export class AgentSession {
           check();
           break;
         case "wait":
-          await delay(action.ms, undefined, { signal: tab.closed.signal });
+          await delay(action.ms, undefined, { signal: tab.closed.signal }).catch(() => {
+            // Closing a page interrupts the wait independently of caller cancellation.
+            throw Error("Page closed");
+          });
           return;
         case "snapshot": {
           const snapshot = await page.execute(generation, action);
@@ -608,7 +624,7 @@ export class AgentSession {
       // The protocol groups click, hover and paste into a single union member.
       if (action.kind !== "click")
         return await page.execute(generation, action as DriverAction, check);
-      const info = await page.inspectClick(generation, action.ref);
+      const info = await page.inspectClick(generation, action.ref, defer);
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
         throw new Refusal("denied", "Ambiguous activation target");
@@ -627,28 +643,23 @@ export class AgentSession {
       }
       const operation = match === "granted" && declined ? declined : match;
       if (operation === "browse") {
-        await page.activate(generation, action.ref, undefined, check);
+        await page.activate(generation, action.ref, undefined, check, check, defer);
         return;
       }
       let dispatched = false;
       const beforeDispatch = () => {
         check();
         this.driver.cancelEffects?.();
-        this.#grant = undefined;
+        this.#reserved = undefined;
         dispatched = this.#dispatching = true;
-      };
-      const completed = () => {
-        // Playwright can resolve a click when browser loss ends its navigation wait.
-        this.#stop.signal.throwIfAborted();
-        dispatched = this.#dispatching = false;
       };
       try {
         if (operation === "granted") {
           // A grant must not leave a previous one-shot approval reusable.
           this.#approvals = new Approvals();
           // Exclude sibling actions while the adapter resolves the granted target.
-          this.#grant = check;
-          await page.activate(generation, action.ref, undefined, beforeDispatch, check, completed);
+          this.#reserved = check;
+          await page.activate(generation, action.ref, undefined, beforeDispatch, check, defer);
         } else {
           const review = {
             taskId: this.id,
@@ -660,13 +671,14 @@ export class AgentSession {
             actionLabel: info.name.slice(0, 160),
           };
           this.#approvals.require(review, Date.now());
+          if (!info.link && !info.submits) this.#reserved = check;
           const result = await page.activate(
             generation,
             action.ref,
             info.link || info.submits ? { details, destination, method: info.method } : undefined,
             beforeDispatch,
             check,
-            completed,
+            defer,
           );
           if (result) {
             // A remote check after the write can still require fresh approval.
@@ -683,7 +695,8 @@ export class AgentSession {
             this.#approvals.require(refreshed, Date.now());
           }
         }
-        if (dispatched) completed();
+        // Playwright can resolve a click when browser loss ends its navigation wait.
+        if (dispatched) this.#stop.signal.throwIfAborted();
       } catch (error) {
         if (error instanceof Error && "dispatched" in error && error.dispatched === false)
           throw error;
@@ -697,11 +710,12 @@ export class AgentSession {
         }
         throw error;
       } finally {
-        if (this.#grant === check) this.#grant = undefined;
+        if (this.#reserved === check) this.#reserved = undefined;
         if (dispatched) this.#dispatching = false;
       }
     } finally {
       if (cancelEffects) signal.removeEventListener("abort", cancelEffects);
+      for (const dispose of cleanup) await dispose().catch(() => {});
       done();
     }
   }

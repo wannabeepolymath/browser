@@ -16,6 +16,8 @@ export type ClickFacts = ClickInfo & {
 };
 type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
 type Activation = { changed: ClickFacts } | null;
+// Local handles live until the session has settled review and dispatch.
+type Defer = (dispose: () => Promise<void>) => void;
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
@@ -35,16 +37,17 @@ export interface PageDriver {
     check?: () => void,
     acquireCapture?: () => Promise<() => void>,
   ): Promise<Result>;
-  inspectClick(generation: number, ref: string): Promise<ClickFacts>;
+  inspectClick(generation: number, ref: string, defer?: Defer): Promise<ClickFacts>;
   activate(
     generation: number,
     ref: string,
     expected?: Expected,
     beforeDispatch?: () => void,
     check?: () => void,
-    completed?: () => void,
+    defer?: Defer,
   ): Promise<Activation>;
   setControl(generation: number, human: boolean, signal?: AbortSignal): Promise<void>;
+  releaseInputs?(): Promise<void>;
   humanInput(
     generation: number,
     input: HumanInput,

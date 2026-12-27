@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@pool/core";
+import type { Ownership } from "@pool/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
 import { contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
@@ -15,25 +16,23 @@ import type { Previews } from "./preview";
 function playwrightPage(
   page: Page,
   clipboard: Awaited<ReturnType<typeof contain>>,
-  writable: Set<Page>,
+  ownership: (driver: PageDriver) => Ownership | undefined,
   previews: Previews,
   collectDiagnostics: boolean,
   onEdit: () => void,
   receive: (event: PageEvent) => void,
 ) {
-  let generation = 0;
-  let human = false;
+  const human = () => ownership(driver)?.controller === "human";
   const elements = new Elements(page);
-  const log = collectDiagnostics ? diagnostics(page, () => !human) : undefined;
+  const log = collectDiagnostics ? diagnostics(page, () => !human()) : undefined;
   const keys = new Set<string>();
   const buttons = new Set<"left" | "middle" | "right">();
   let pending: { id: string; chooser: FileChooser } | undefined;
   function check(expected: number) {
-    if (generation !== expected) throw new Refusal("stale", "Ownership changed");
+    if (ownership(driver)?.generation !== expected) throw new Refusal("stale", "Ownership changed");
   }
-  writable.add(page);
   page.on("filechooser", async (chooser) => {
-    if (!human) {
+    if (!human()) {
       void chooser.setFiles([]).catch(() => {});
       return;
     }
@@ -60,35 +59,23 @@ function playwrightPage(
     pending = undefined;
     if (frame === page.mainFrame()) navigated();
   });
-  page.once("close", () => {
-    writable.delete(page);
-    receive({ type: "closed" });
-  });
+  page.once("close", () => receive({ type: "closed" }));
   page.once("crash", () => receive({ type: "lost" }));
   const driver: PageDriver = {
-    async setControl(next, isHuman, signal) {
-      if (next === generation && human === isHuman) return;
-      check(next - 1);
-      if (human && !isHuman) {
-        for (const key of keys) {
-          await page.keyboard.up(key);
-          keys.delete(key);
-          signal?.throwIfAborted();
-        }
-        for (const button of buttons) {
-          await page.mouse.up({ button });
-          buttons.delete(button);
-          signal?.throwIfAborted();
-        }
-        check(next - 1);
+    async releaseInputs() {
+      for (const key of keys) {
+        await page.keyboard.up(key);
+        keys.delete(key);
       }
-      generation = next;
-      human = isHuman;
+      for (const button of buttons) {
+        await page.mouse.up({ button });
+        buttons.delete(button);
+      }
+    },
+    async setControl() {
       elements.reset();
       clearMenu(page);
       pending = undefined;
-      if (human) writable.delete(page);
-      else writable.add(page);
     },
     async humanInput(expected, input, signal) {
       check(expected);
@@ -127,7 +114,7 @@ function playwrightPage(
       }
     },
     diagnostics: async () => log?.read(),
-    preview: (options, onFrame) => previews.start(page, options, () => human, onFrame),
+    preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close: () => page.close(),
     async execute(expected, action, allowed, acquireCapture) {
       check(expected);
@@ -194,7 +181,7 @@ function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(expected, ref) {
+    async inspectClick(expected, ref, defer) {
       check(expected);
       const node = await elements.get(ref);
       try {
@@ -202,10 +189,11 @@ function playwrightPage(
         check(expected);
         return facts;
       } finally {
-        await node.dispose().catch(() => {});
+        if (defer) defer(() => node.dispose());
+        else await node.dispose().catch(() => {});
       }
     },
-    async activate(owner, ref, expected, beforeDispatch, allowed, completed) {
+    async activate(owner, ref, expected, beforeDispatch, allowed, defer) {
       check(owner);
       const node = await elements.get(ref);
       try {
@@ -216,13 +204,12 @@ function playwrightPage(
           check(owner);
           beforeDispatch?.();
           await dispatch();
-          completed?.();
           return null;
         }
         const frame = await node.ownerFrame();
         check(owner);
         allowed?.();
-        const result = await activateReviewed(
+        return await activateReviewed(
           expected,
           {
             mainFrame: frame === page.mainFrame(),
@@ -239,10 +226,9 @@ function playwrightPage(
           },
           beforeDispatch,
         );
-        if (!result) completed?.();
-        return result;
       } finally {
-        await node.dispose().catch(() => {});
+        if (defer) defer(() => node.dispose());
+        else await node.dispose().catch(() => {});
       }
     },
   };
@@ -268,11 +254,11 @@ export async function playwrightSession(
     serviceWorkers: "block",
   });
   try {
-    const writable = new Set<Page>();
+    const writable = new WeakMap<Page, () => boolean>();
     const clipboard = await contain(
       context,
       options.dialogs ?? "dismiss",
-      (page) => writable.has(page),
+      (page) => writable.get(page)?.() ?? false,
       policy,
     );
     const close = () => context.close();
@@ -284,22 +270,26 @@ export async function playwrightSession(
         popup: (opener: PageDriver, adopt: (receive: Receive) => PageDriver) => boolean,
         lost: () => void,
         onEdit: () => void,
+        ownership: (driver: PageDriver) => Ownership | undefined,
       ): SessionDriver {
         context.on("close", lost);
-        const logs = new Set<() => void>();
-        let disabled = false;
+        let logs: Set<() => void> | undefined = new Set();
         function track(page: Page, receive: Receive) {
           const { driver, stop } = playwrightPage(
             page,
             clipboard,
-            writable,
+            ownership,
             previews,
-            !disabled,
+            !!logs,
             onEdit,
             receive,
           );
-          logs.add(stop);
-          page.once("close", () => logs.delete(stop));
+          writable.set(page, () => {
+            const owner = ownership(driver);
+            return !!owner && owner.controller !== "human";
+          });
+          logs?.add(stop);
+          page.once("close", () => logs?.delete(stop));
           page.on("popup", (child) => {
             const discard = () => child.close().catch(() => {});
             if (
@@ -324,8 +314,9 @@ export async function playwrightSession(
             }
           },
           async stopDiagnostics() {
-            disabled = true;
+            if (!logs) return;
             for (const stop of logs) stop();
+            logs = undefined;
           },
           ...(identity && { saveIdentity: () => identity.save(context) }),
           close,
