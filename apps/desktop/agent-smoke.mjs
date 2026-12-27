@@ -94,7 +94,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         .trim()
         .replace(/^\S*bun /, "") === `${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
-    const shop = { localOrigins: [site] };
+    const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
     const { id: sessionId } = await agent.session_create(shop);
     await page
       .locator(".agent-link")
@@ -143,6 +143,55 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await preview.waitFor({ state: "detached" });
     await button("Watch tab 2", card).click();
     await live();
+    const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
+    const other = { tabId: otherTab.id };
+    const take = button("Take over", preview);
+    const back = button("Hand back to agent", preview);
+    await take.click();
+    await back.waitFor();
+    const period = { ...other, generation: (await agent.control_status(other)).generation };
+    assert.equal(
+      await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
+      false,
+    );
+    await back.click();
+    await take.waitFor();
+    assert.equal(await remote("handback", period), false);
+    await take.click();
+    await preview.getByText("You’re in control", { exact: true }).waitFor();
+    assert.equal(
+      await remote("human_input", { ...period, input: { kind: "text", text: "late" } }),
+      false,
+    );
+    const img = preview.locator("img");
+    const box = await img.boundingBox();
+    await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
+    await page.keyboard.press("Escape");
+    await page.keyboard.type("Ada");
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await preview.getByText("Input paused").waitFor();
+    await page.keyboard.type("invalid@");
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "ada@example.test");
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
+    });
+    await page.keyboard.press("Enter");
+    await back.click();
+    await take.waitFor();
+    const after = (await agent.control_status(other)).generation;
+    const actOther = (action) => agent.action_run({ ...other, generation: after, action });
+    await assert.rejects(actOther({ kind: "scroll", x: 0, y: 10 }), { code: "stale_snapshot" });
+    const snapshot = await actOther({ kind: "snapshot" });
+    assert.ok(snapshot.text.includes("Choose a workshop"));
+    await actOther({ kind: "scroll", x: 0, y: 10 });
+    const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+    assert.ok(!JSON.stringify([log, await agent.diagnostics(other)]).includes("ada@example.test"));
+    console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");

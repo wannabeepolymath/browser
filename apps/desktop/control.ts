@@ -16,7 +16,7 @@ import {
   pending,
   type Status,
 } from "./agent-model";
-import { type AgentAction, type PreviewUpdate, promptDelay } from "./contract";
+import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
 
 const name = "Pool desktop";
 const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [], cards: [] });
@@ -51,7 +51,17 @@ type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscr
 // the old subscription has not returned its ID yet. Never put frames in Centre.
 export class Preview {
   private idle = Promise.resolve();
-  private current: { owner: object; tabId: string; close: () => void } | undefined;
+  current:
+    | { owner: object; tabId: string; generation: number | null; send: Deliver; close: () => void }
+    | undefined;
+
+  revoke(tabId: string) {
+    const view = this.current;
+    if (view?.tabId === tabId && view.generation !== null) {
+      view.generation = null;
+      view.send("released");
+    }
+  }
 
   stop(owner?: object) {
     const view = this.current;
@@ -72,6 +82,8 @@ export class Preview {
     const view = {
       owner,
       tabId,
+      send,
+      generation: null,
       close: () => {
         done.resolve();
         send("paused");
@@ -237,6 +249,8 @@ export class Control {
         if (e.type === "state") {
           this.dirty.add(e.taskId);
           if (e.operation === "tab_close" && e.tabId) this.preview.closedTab(e.tabId);
+          if (e.tabId && (e.operation === "handback" || e.operation === "takeover"))
+            this.preview.revoke(e.tabId);
         }
         // Agent changes have no task and are only available on the live stream.
         else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
@@ -280,6 +294,19 @@ export class Control {
             ? { ...old, currentOrigin: task.currentOrigin }
             : await summary(c, task, live, old),
         );
+      }
+      const view = this.preview.current;
+      if (view && view.generation !== null) {
+        const { tabId, generation } = view;
+        const card = cards.find((t) => t.tabs.includes(tabId));
+        const tabs = card && (await c.tab_list({ sessionId: card.id }).catch(() => []));
+        const owner = tabs?.find((t) => t.id === tabId)?.ownership;
+        if (
+          this.preview.current === view &&
+          view.generation === generation &&
+          (owner?.controller !== "human" || owner.generation !== generation)
+        )
+          this.preview.revoke(tabId);
       }
       if (this.client !== c) return;
       const people = agents.filter(
@@ -326,6 +353,43 @@ export class Control {
     )
       return send("unavailable");
     this.preview.open(this.client, owner, tabId, send);
+  }
+
+  async remote(owner: object, [method, data]: Remote) {
+    const c = this.client;
+    const view = this.preview.current;
+    if (
+      !c ||
+      this.status !== "connected" ||
+      !view ||
+      view.owner !== owner ||
+      view.tabId !== data.tabId
+    )
+      return false;
+    try {
+      if (method === "takeover") {
+        const result = await c.takeover(data);
+        if (this.preview.current !== view || !result.settled || result.controller !== "human")
+          return false;
+        view.generation = result.generation;
+        return result.generation;
+      }
+      if (data.generation !== view.generation) return false;
+      if (method === "handback") {
+        view.generation = null;
+        await c.handback(data);
+        return true;
+      }
+      return await c.human_input(data);
+    } catch {
+      if (
+        this.preview.current === view &&
+        "generation" in data &&
+        data.generation === view.generation
+      )
+        this.preview.revoke(data.tabId);
+      return false;
+    }
   }
 
   async timeline(taskId: string) {

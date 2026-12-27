@@ -4,6 +4,7 @@ import type { Bridge, PreviewUpdate, Signal, State } from "./contract";
 const bridge: Bridge = {
   send: (...args) => ipcRenderer.send("action", args),
   agent: (...args) => ipcRenderer.invoke("agent", args),
+  remote: (...args) => ipcRenderer.invoke("remote", args),
   timeline: (taskId) => ipcRenderer.invoke("timeline", taskId),
   preview(tabId, receive) {
     const key = crypto.randomUUID();

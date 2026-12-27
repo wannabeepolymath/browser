@@ -1,6 +1,6 @@
-import type { ServiceEvent } from "@pool/protocol";
+import type { Input, ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -10,6 +10,7 @@ import {
   group,
   labels,
   pending,
+  point,
   reviewText,
 } from "./agent-model";
 import type { AgentAction } from "./contract";
@@ -128,40 +129,170 @@ function Timeline({ card }: { card: Card }) {
 
 function LiveView({ tabId }: { tabId: string }) {
   const image = useRef<HTMLImageElement>(null);
+  const surface = useRef<HTMLButtonElement>(null);
+  const viewport = useRef({ width: 0, height: 0 });
+  const [generation, control] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, say] = useState("");
+  const [focused, focus] = useState(true);
   const [status, setStatus] = useState("Connecting…");
   const watching = status === "Connecting…" || status === "Live";
+  const released = useCallback(() => {
+    control(null);
+    say("The agent has this tab now.");
+  }, []);
   useEffect(() => {
     if (!watching) return;
     return window.pool.preview(tabId, (frame) => {
       if (!image.current) return;
+      if (frame === "released") return released();
       if (typeof frame === "string") {
+        control(null);
         image.current.removeAttribute("src");
         setStatus(frame === "paused" ? "Preview paused" : "Preview unavailable");
       } else {
+        viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
         image.current.src = `data:image/jpeg;base64,${frame.base64}`;
       }
     });
-  }, [tabId, watching]);
+  }, [tabId, watching, released]);
+  async function transfer() {
+    if (busy) return;
+    setBusy(true);
+    say("");
+    if (generation === null) {
+      const result = await window.pool.remote("takeover", { tabId });
+      if (typeof result === "number") control(result);
+      else say("Couldn’t take control. Try again.");
+    } else {
+      control(null);
+      if (!(await window.pool.remote("handback", { tabId, generation }))) released();
+    }
+    setBusy(false);
+  }
+  useEffect(() => {
+    const target = surface.current;
+    if (!target || generation === null || status !== "Live") return;
+    target.focus({ preventScroll: true });
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    let active = true;
+    window.addEventListener(
+      "blur",
+      () => {
+        active = false;
+        focus(false);
+      },
+      options,
+    );
+    window.addEventListener(
+      "focus",
+      () => {
+        active = true;
+        focus(true);
+      },
+      options,
+    );
+    function input(input: Input<"human_input">["input"]) {
+      if (
+        !active ||
+        document.activeElement !== target ||
+        events.signal.aborted ||
+        generation === null
+      )
+        return;
+      void window.pool.remote("human_input", { tabId, generation, input }).then((result) => {
+        if (result === false && !events.signal.aborted) {
+          events.abort();
+          released();
+        }
+      });
+    }
+    function pointer(e: MouseEvent) {
+      const { width, height } = viewport.current;
+      const pos =
+        image.current &&
+        point(image.current.getBoundingClientRect(), width, height, e.clientX, e.clientY);
+      if (!pos) return;
+      if (e.type === "mousedown") target?.focus();
+      if (e instanceof WheelEvent) {
+        e.preventDefault();
+        return input({ ...pos, kind: "wheel", deltaX: e.deltaX, deltaY: e.deltaY });
+      }
+      const kind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "move";
+      input({
+        ...pos,
+        kind,
+        button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
+        clickCount: Math.min(3, e.detail || 1),
+      });
+    }
+    function key(e: KeyboardEvent) {
+      e.stopPropagation();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;
+      if (e.key === "Tab" && e.shiftKey) return;
+      e.preventDefault();
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+        if (e.type === "keydown") input({ kind: "text", text: e.key });
+      } else input({ kind: e.type === "keydown" ? "keyDown" : "keyUp", key: e.key });
+    }
+    target.addEventListener("mousedown", pointer, options);
+    target.addEventListener("mouseup", pointer, options);
+    target.addEventListener("mousemove", pointer, options);
+    target.addEventListener("wheel", pointer, options);
+    target.addEventListener("contextmenu", (e) => e.preventDefault(), options);
+    target.addEventListener("keydown", key, options);
+    target.addEventListener("keyup", key, options);
+    target.addEventListener(
+      "paste",
+      (e) => {
+        e.preventDefault();
+        input({ kind: "paste", text: e.clipboardData?.getData("text/plain") ?? "" });
+      },
+      options,
+    );
+    return () => events.abort();
+  }, [tabId, generation, status, released]);
   return (
     <section aria-label="Page preview" className="mt-3">
-      <div className="agent-row mb-2">
-        <span role="status">{status}</span>
+      <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
+        <span role="status">
+          {generation === null ? status : focused ? "You’re in control" : "Input paused"}
+        </span>
+        {status === "Live" && (
+          <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
+            {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
+          </button>
+        )}
         {!watching && (
           <button type="button" className="secondary" onClick={() => setStatus("Connecting…")}>
             {status === "Preview paused" ? "Resume preview" : "Try again"}
           </button>
         )}
       </div>
-      <div className="aspect-video rounded-lg overflow-hidden bg-[var(--field)]">
+      {notice && <p role="status">{notice}</p>}
+      <p className="subtle mb-2">
+        While you’re in control, the agent can’t see what you do. When you hand back, it can see the
+        page again, including anything the site shows later. Fields you typed in stay hidden on this
+        page.
+      </p>
+      <button
+        ref={surface}
+        type="button"
+        aria-label="Agent page"
+        aria-disabled={generation === null}
+        tabIndex={generation === null ? -1 : 0}
+        className="flex w-full items-center justify-center aspect-video overflow-hidden bg-[var(--field)]"
+      >
         <img
           ref={image}
           alt="Live view of the agent’s tab"
           draggable={false}
           hidden={status !== "Live"}
-          className="size-full object-contain"
+          className="max-w-full max-h-full"
           onLoad={() => setStatus("Live")}
         />
-      </div>
+      </button>
     </section>
   );
 }

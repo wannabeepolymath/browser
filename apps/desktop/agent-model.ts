@@ -46,6 +46,18 @@ export function activation(armed: boolean, detail: number, samePress: boolean) {
   return armed && (!detail || samePress);
 }
 
+export function point(
+  box: Pick<DOMRect, "left" | "top" | "width" | "height">,
+  width: number,
+  height: number,
+  clientX: number,
+  clientY: number,
+) {
+  const x = (clientX - box.left) / box.width;
+  const y = (clientY - box.top) / box.height;
+  return x >= 0 && y >= 0 && x < 1 && y < 1 ? { x: x * width, y: y * height } : null;
+}
+
 // The runtime binds the visible page text and a digest of the reviewed target.
 // Older or different detail formats must stay visible verbatim.
 export function reviewText(details: string) {

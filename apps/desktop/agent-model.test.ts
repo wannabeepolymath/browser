@@ -1,9 +1,23 @@
 import { expect, test } from "bun:test";
 import type { Client } from "@pool/sdk";
-import { activation, activity, group, labels, pending, reviewText } from "./agent-model";
-import { agentAction, promptDelay } from "./contract";
+import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
+import { agentAction, promptDelay, remote } from "./contract";
 import { Preview } from "./control";
 import { resolve } from "./model";
+
+test("preview input carries its original control period and maps the displayed image", () => {
+  const box = { left: 40, top: 20, width: 320, height: 200 };
+  expect(point(box, 1280, 800, 120, 170)).toEqual({ x: 320, y: 600 });
+  expect(point(box, 1280, 800, 39, 170)).toBeNull();
+  expect(point(box, 1280, 800, 120, 220)).toBeNull();
+  const tabId = crypto.randomUUID();
+  const input = { kind: "text" as const, text: "Ada" };
+  const data = { tabId, generation: 7, input };
+  expect(remote.parse(["human_input", data])).toEqual(["human_input", data]);
+  expect(remote.safeParse(["human_input", { tabId, input }]).success).toBeFalse();
+  expect(remote.safeParse(["handback", { tabId }]).success).toBeFalse();
+  expect(remote.safeParse(["handback", { tabId, generation: 7 }]).success).toBeTrue();
+});
 
 test("preview waits for teardown, ignores stale frames and releases a pending subscription", async () => {
   const preview = new Preview();

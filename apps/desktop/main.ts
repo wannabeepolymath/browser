@@ -26,6 +26,7 @@ import {
   promptDelay,
   query,
   type Right,
+  remote,
   type Signal,
   type State,
   sameOrigin,
@@ -744,6 +745,13 @@ ipcMain.handle("agent", (e, ...args) => {
   if (!a.success) return false;
   if (a.data[0] === "approve_once" && performance.now() < w.approveAfter) return false;
   return control.act(a.data);
+});
+ipcMain.handle("remote", (e, ...args) => {
+  const w = sender(e);
+  if (w?.tabs.active.url !== "pool://agents/" || args.length !== 1) return false;
+  if (!hidden && (!w.win.isFocused() || !e.sender.isFocused())) return false;
+  const request = remote.safeParse(args[0]);
+  return request.success && control.remote(w, request.data);
 });
 ipcMain.on("preview", (e, ...args) => {
   const w = sender(e);
