@@ -1,0 +1,54 @@
+<label>Station <input data-testid="station" autofocus></label>
+<label>Reading <input data-testid="reading"></label>
+<audio data-testid="tone" src="/media/tone.wav"></audio>
+<script>
+  const checks = {
+    autofocus: async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return document.activeElement === get('station');
+    },
+    focus: () => {
+      get('reading').focus();
+      return document.activeElement === get('reading');
+    },
+    open: () => window.open('/article') === null,
+    sized: () => window.open('/article', '_blank', 'width=320,height=240') === null,
+    alert: () => alert('Reading recorded'),
+    confirm: () => confirm('Save reading?'),
+    prompt: () => prompt('Station?'),
+    notifications: () => Notification.requestPermission(),
+    fullscreen: () => document.documentElement.requestFullscreen(),
+    webAudio: async () => {
+      const context = new AudioContext();
+      const tone = context.createOscillator();
+      tone.connect(context.destination);
+      tone.start();
+      tone.stop(context.currentTime + 0.25);
+      tone.onended = () => context.close();
+      await context.resume();
+      return context.state;
+    },
+    audio: async () => {
+      await get('tone').play();
+      return !get('tone').paused;
+    },
+    leave: () => {
+      window.onbeforeunload = event => {
+        sessionStorage.setItem('exit-warning', 'requested');
+        event.preventDefault();
+        event.returnValue = true;
+      };
+      location.assign('/article');
+    },
+  };
+  async function checkQuiet(name) {
+    try {
+      return String(await Promise.race([
+        checks[name](),
+        new Promise(resolve => setTimeout(() => resolve('pending'), 1500)),
+      ]));
+    } catch (error) {
+      return error.name;
+    }
+  }
+</script>

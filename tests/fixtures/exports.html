@@ -1,0 +1,17 @@
+<a data-testid="link" href="/files/small.txt" download="sample.txt">Sample</a>
+<a data-testid="header" href="/files/attachment.txt">Attachment</a>
+<a data-testid="blob" download="blob.txt">Blob</a>
+<a data-testid="data" href="data:text/plain,data" download="data.txt">Data</a>
+<a data-testid="large" href="/exports/report.bin">Report</a>
+<script>
+  get('blob').href = URL.createObjectURL(new Blob(['blob'], {type: 'text/plain'}));
+
+  function download(name) {
+    if (name !== 'batch') return get(name).click();
+    for (let i = 0; i < 5; i++) {
+      const link = get('link').cloneNode();
+      link.download = 'sample-' + i + '.txt';
+      link.click();
+    }
+  }
+</script>

@@ -615,6 +615,117 @@ async function checkDrafts(create: () => Hosted) {
   console.log("PASS draft storage, editor, cached edition and updates across tabs and sessions");
 }
 
+function record(wc: WebContents, name: string, result: unknown) {
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const state = { visible: win.isVisible(), focused: win.isFocused(), muted: wc.audioMuted };
+  console.log(Date.now(), name, result, state);
+  assert.deepEqual(state, { visible: false, focused: false, muted: true }, name);
+}
+
+async function checkQuiet(wc: WebContents) {
+  const count = created;
+  await wc.loadURL(`${url}/quiet`);
+  for (const [name, expected] of [
+    ["autofocus", /^(true|false)$/],
+    ["focus", /^true$/],
+    ["open", /^true$/],
+    ["sized", /^true$/],
+    ["alert", /^undefined$/],
+    ["confirm", /^false$/],
+    ["prompt", /^Error$/],
+    ["notifications", /^denied$/],
+    ["fullscreen", /^(pending|TypeError|NotAllowedError)$/],
+    ["webAudio", /^running$/],
+    ["audio", /^true$/],
+  ] as const) {
+    const result = await wc.executeJavaScript(`checkQuiet('${name}')`, true);
+    record(wc, name, result);
+    assert.match(result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("!!document.fullscreenElement"), false);
+  }
+  await navigate(wc, "checks.leave()");
+  const warning = await wc.executeJavaScript("sessionStorage.getItem('exit-warning')");
+  record(wc, "beforeunload", { warning, url: wc.getURL() });
+  assert.equal(warning, "requested");
+  assert.equal(wc.getURL(), `${url}/article`);
+}
+
+async function checkPermissions(wc: WebContents) {
+  assert(app.commandLine.hasSwitch("use-fake-device-for-media-stream"));
+  await wc.loadURL(`${url}/permissions`);
+  const unsupported = new Set(["usb", "hid", "serial", "bluetooth", "protocol-handler"]);
+  for (const [name, expected] of [
+    ["camera", "NotAllowedError"],
+    ["microphone", "NotAllowedError"],
+    ["geolocation", "error 1"],
+    ["persistent-storage", "false"],
+    ["display-capture"],
+    ["midi"],
+    ["idle-detection"],
+    ["clipboard-read"],
+    ["clipboard-write"],
+    ...Array.from(unsupported, (name) => [name] as const),
+  ] as const) {
+    const response = await wc.executeJavaScript(`checkPermission('${name}', ${!!expected})`, true);
+    record(wc, name, response);
+    assert.equal(response.state, unsupported.has(name) ? "TypeError" : "denied", name);
+    if (expected) assert.equal(response.result, expected, name);
+  }
+}
+
+async function checkExports(host: Hosted, wc: WebContents, directory: string) {
+  await wc.loadURL(`${url}/exports`);
+  for (const name of ["showOpenFilePicker", "showSaveFilePicker"]) {
+    const type = await wc.executeJavaScript(`typeof window.${name}`);
+    record(wc, name, type);
+    assert.equal(type, "undefined", name);
+  }
+
+  const sample = Buffer.byteLength("North pier, sample 42\n");
+  for (const [name, size] of [
+    ["link", sample],
+    ["header", Buffer.byteLength("Station report\n")],
+    ["blob", 4],
+    ["data", 4],
+    ["large", 5_000_000],
+    ["batch", sample],
+  ] as const) {
+    const start = host.downloads.length;
+    const count = name === "batch" ? 5 : 1;
+    const result = await wc.executeJavaScript(`download('${name}')`, true);
+    await until(
+      () =>
+        host.downloads.length === start + count &&
+        host.downloads.slice(start).every((file) => file.state === "completed"),
+    );
+    const files = host.downloads.slice(start);
+    record(wc, name, { result, sizes: files.map((file) => file.size) });
+    for (const file of files) {
+      assert.equal(dirname(file.path), directory);
+      assert.equal(file.size, size);
+      assert.equal(statSync(file.path).size, size);
+    }
+    assert.deepEqual(
+      readdirSync(directory).sort(),
+      host.downloads.map((file) => basename(file.path)).sort(),
+    );
+    assert.deepEqual(readdirSync(fallback), []);
+  }
+}
+
+async function checkPolicy(host: Hosted, directory: string) {
+  try {
+    const { webContents: wc } = await host.openPage();
+    await checkQuiet(wc);
+    await checkPermissions(wc);
+    await checkExports(host, wc, directory);
+  } finally {
+    await host.destroy();
+  }
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -634,6 +745,16 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  const policy = () => {
+    const directory = join(root, crypto.randomUUID());
+    return checkPolicy(createHostedSession(directory, { localOrigins: [url] }), directory);
+  };
+  if (process.argv.includes("--policy")) {
+    await policy();
+    assert.deepEqual(readdirSync(root), []);
+    assert.deepEqual(readdirSync(fallback), []);
+    return;
+  }
   const drafts = () => checkDrafts(() => create({ localOrigins: [url] }));
   if (process.argv.includes("--drafts")) {
     await drafts();
@@ -856,6 +977,7 @@ async function check() {
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
   assert.equal(a.downloads[4]?.state, "cancelled");
+  await policy();
   await checkNetwork(create);
   await drafts();
   assert.deepEqual(readdirSync(root), []);
