@@ -74,7 +74,10 @@ export async function checkTakeover(
     get('error').textContent='Public '+value; void 0`);
   assert(await run("Object.isFrozen(navigator.clipboard)"));
   await unchanged("human page write", async () => {
-    await run("navigator.clipboard.writeText('human-only')");
+    assert.equal(
+      await run("navigator.clipboard.writeText('human-only').then(()=> 'ok',e=>e.name)"),
+      "NotAllowedError",
+    );
   });
   await input({ kind: "wheel", ...point, deltaX: 0, deltaY: 80 });
   assert.equal(
