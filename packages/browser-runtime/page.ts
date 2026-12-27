@@ -12,24 +12,34 @@ function isolated() {
     return result;
   };
   function target(node: Element) {
-    const control = node.closest("button,input,a[href],area[href]");
+    const linkSelector = "a[*|href],area[href]";
+    const link = node.closest(linkSelector);
+    const activation = node.closest(`button,input,label,${linkSelector}`);
+    const control = activation instanceof HTMLLabelElement ? activation.control : activation;
+    const ancestor = control?.closest(linkSelector) ?? link;
+    const ambiguous =
+      (activation instanceof HTMLLabelElement && !!link && !!control) ||
+      !!node.querySelector("button,input,a[*|href],select,textarea");
     let destination = location.href === "about:srcdoc" ? document.baseURI : location.href;
     let method = "",
       target = "";
-    if (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) {
+    if (
+      (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
+      control.form &&
+      (control.type === "submit" || control.type === "image")
+    ) {
       const form = control.form;
-      if (form && (control.type === "submit" || control.type === "image")) {
-        destination = control.hasAttribute("formaction") ? control.formAction : form.action;
-        method = control.hasAttribute("formmethod") ? control.formMethod : form.method;
-        target = control.hasAttribute("formtarget") ? control.formTarget : form.target;
-      }
-    } else if (control instanceof HTMLAnchorElement || control instanceof HTMLAreaElement) {
-      destination = control.href;
-      target = control.target;
-    } else if (control instanceof SVGAElement) {
-      destination = control.href.baseVal;
-      target = control.target.baseVal;
+      destination = control.hasAttribute("formaction") ? control.formAction : form.action;
+      method = control.hasAttribute("formmethod") ? control.formMethod : form.method;
+      target = control.hasAttribute("formtarget") ? control.formTarget : form.target;
+    } else if (ancestor instanceof HTMLAnchorElement || ancestor instanceof HTMLAreaElement) {
+      destination = ancestor.href;
+      target = ancestor.target;
+    } else if (ancestor instanceof SVGAElement) {
+      destination = ancestor.href.baseVal;
+      target = ancestor.target.baseVal;
     }
+    destination = new URL(destination, document.baseURI).href;
     const fields = Array.from(
       document.querySelectorAll<HTMLInputElement>("input,textarea,select"),
       (e) => [e.name, e.value, e.checked],
@@ -38,10 +48,20 @@ function isolated() {
       area: node instanceof HTMLAreaElement,
       url: location.href,
       testId: node.getAttribute("data-testid"),
-      destination: new URL(String(destination), document.baseURI).href,
+      destination,
+      ambiguous,
       // biome-ignore lint/performance/useDomNodeTextContent: bind approval to visible content only
       summary: document.body.innerText,
-      payload: JSON.stringify([location.href, node.outerHTML, method, target, fields]),
+      payload: JSON.stringify([
+        location.href,
+        node.outerHTML,
+        destination,
+        ancestor?.outerHTML,
+        control?.outerHTML,
+        method,
+        target,
+        fields,
+      ]),
     };
   }
   function query(root: unknown, key: string): Element | null {
@@ -74,15 +94,20 @@ function isolated() {
         tag: root.localName,
         testId: root.getAttribute("data-testid")?.slice(0, 100) ?? null,
       });
-    if (key === "focused") {
-      if (root !== document.activeElement) return null;
+    if (key.startsWith("paste:")) {
+      if (!document.hasFocus() || root !== document.activeElement) return null;
       const editable =
         root instanceof HTMLTextAreaElement ||
         (root instanceof HTMLInputElement &&
           ["text", "search", "url", "tel", "email", "password"].includes(root.type));
-      return (editable && !root.disabled && !root.readOnly) ||
-        (root instanceof HTMLElement && root.isContentEditable)
-        ? root
+      if (
+        !(editable && !root.disabled && !root.readOnly) &&
+        !(root instanceof HTMLElement && root.isContentEditable)
+      )
+        return null;
+      // No yield to page script between the focus check and the text edit.
+      return document.execCommand("insertText", false, decodeURIComponent(key.slice(6)))
+        ? metadata(location.origin)
         : null;
     }
     return metadata(target(root));
@@ -199,15 +224,24 @@ export class Elements {
     if (!node) throw stale();
     return node as ElementHandle<Element>;
   }
-  async focused(node: ElementHandle<Element>) {
-    const focused = await node.$("poolnode=focused");
-    await focused?.dispose();
-    return !!focused;
+  async paste(node: ElementHandle<Element>, clip: { origin: string; text: string } | undefined) {
+    const result = clip && (await node.$(`poolnode=paste:${encodeURIComponent(clip.text)}`));
+    if (!result)
+      throw new Refusal("denied", "Paste requires task text and a focused editable target");
+    try {
+      return {
+        sourceOrigin: clip.origin,
+        targetOrigin: JSON.parse(String(await result.textContent())) as string,
+      };
+    } finally {
+      await result.dispose();
+    }
   }
   async clickTarget(node: ElementHandle<Element>) {
     const result = await node.$("poolnode=review");
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: {
+      ambiguous: boolean;
       area: boolean;
       destination: string;
       url: string;
@@ -220,6 +254,7 @@ export class Elements {
     } finally {
       await result.dispose();
     }
+    if (target.ambiguous) throw new Refusal("denied", "Ambiguous activation target");
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
     const { payload, summary, ...rest } = target;
     return {

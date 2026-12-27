@@ -297,13 +297,8 @@ export class AgentSession {
         }
         if (!node) throw new Refusal("stale", "Missing target");
         switch (action.kind) {
-          case "paste": {
-            const clip = this.clipboard();
-            if (!clip || !(await elements.focused(node)))
-              throw new Refusal("denied", "Paste requires task text and a focused editable target");
-            check();
-            return await page.keyboard.insertText(clip.text);
-          }
+          case "paste":
+            return await elements.paste(node, this.clipboard());
           case "fill":
             return await node.fill(action.value);
           case "select":

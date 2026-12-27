@@ -192,9 +192,17 @@ test("reviews reflect browser link and form resolution", async () => {
     <img alt="map" usemap="#map" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
     <svg width="100" height="60"><a data-testid="svg" href="vector"><text y="25">Visit</text></a></svg>
     <a href="link"><button data-testid="nested" form="f">Submit</button></a>
+    <a href="button"><button type="button" data-testid="button">Help</button></a>
+    <a href="input"><input type="submit" data-testid="input"></a>
+    <a href="span"><span role="button" data-testid="span">Help</span></a>
+    <button form="f"><a href="inner" data-testid="inner">More</a></button>
+    <label data-testid="label" for="press">Press here</label><button id="press" form="f">Press</button>
+    <svg width="100" height="60"><a data-testid="xlink" xlink:href="old"><text y="25">Visit</text></a></svg>
+    <a href="other"><label data-testid="ambiguous" for="press">Buy</label></a>
     <a data-testid="base" href="plain">Browse</a>
     <a data-testid="blank" href="popup" target="_blank">Open</a>`);
   const ref = await c.observe();
+  await expect(c.click(ref("ambiguous"))).rejects.toMatchObject({ code: "denied" });
   const requests: string[] = [];
   await contextOf(c.s).route("**/base/**", async (route) => {
     requests.push(new URL(route.request().url()).pathname);
@@ -209,6 +217,12 @@ test("reviews reflect browser link and form resolution", async () => {
     "area",
     "svg",
     "nested",
+    "button",
+    "span",
+    "label",
+    "inner",
+    "input",
+    "xlink",
     "base",
     "blank",
   ]) {
@@ -231,6 +245,12 @@ test("reviews reflect browser link and form resolution", async () => {
     area: "/base/area",
     svg: "/base/vector",
     nested: "/base/order",
+    button: "/base/button",
+    span: "/base/span",
+    label: "/base/order",
+    inner: "/base/inner",
+    input: "/base/input",
+    xlink: "/base/old",
     base: "/base/plain",
     blank: "/base/popup",
   });
@@ -281,7 +301,7 @@ test("task clipboard denies page reads and frame writes, accepts explicit agent 
     const paste = () => c.run({ kind: "paste", ref: ref("clipboard") });
     await expect(paste()).rejects.toMatchObject({ code: "denied" });
     await c.fill(ref("clipboard"), "");
-    await paste();
+    expect(await paste()).toEqual({ sourceOrigin: server.url, targetOrigin: other.url });
     expect(await page.getByTestId("clipboard").inputValue()).toBe("sample");
 
     const d = await visit("/media", b);
@@ -325,4 +345,28 @@ test("observations bound the visible tree and issue refs only from structured no
   await expect(c.click(button.ref)).rejects.toMatchObject({ code: "stale" });
   await c.click((await c.observe())("add-book"));
   expect(await c.text()).toContain("Items 1");
+});
+
+test("paste stays on the focused element, reporting the same origin too", async () => {
+  const c = await visit("/media");
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw Error("missing page");
+  await c.click(c.ref("write"));
+  await page.getByText("Succeeded", { exact: true }).last().waitFor();
+  const ref = c.ref("clipboard");
+  await c.fill(ref, "");
+  await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", "<input id=other>"));
+  const insert = page.keyboard.insertText.bind(page.keyboard);
+  page.keyboard.insertText = async (text) => {
+    await page.locator("#other").focus();
+    await insert(text);
+  };
+  expect(await c.run({ kind: "paste", ref })).toEqual({
+    sourceOrigin: server.url,
+    targetOrigin: server.url,
+  });
+  expect(await page.getByTestId("clipboard").inputValue()).toBe("Station sample 42");
+  expect(await page.locator("#other").inputValue()).toBe("");
+  await page.locator("#other").focus();
+  await expect(c.run({ kind: "paste", ref })).rejects.toMatchObject({ code: "denied" });
 });
