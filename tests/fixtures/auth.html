@@ -1,0 +1,14 @@
+<p>Use member / member-test or admin / admin-test.</p>
+<form method="post" action="/auth/login" data-testid="login">
+  <label for="user">Username</label>
+  <input id="user" name="username" data-testid="username" autocomplete="username" required>
+  <label for="pass">Password</label>
+  <input id="pass" name="password" data-testid="password" type="password" autocomplete="current-password" required>
+  <button data-testid="sign-in">Sign in</button>
+  <p role="alert" data-testid="login-error"></p>
+</form>
+<script>
+  const params = new URLSearchParams(location.search);
+  if (params.has('error')) get('login-error').textContent = 'Invalid login';
+  if (params.has('ttl')) get('login').action = '/auth/login?ttl=' + encodeURIComponent(params.get('ttl'));
+</script>

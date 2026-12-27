@@ -1,0 +1,52 @@
+<h2>Field supplies</h2>
+<ul data-testid="products">
+  <li>Notebook · $8 <button data-testid="add-book">Add notebook</button></li>
+  <li>Pen · $2 <button data-testid="add-pen">Add pen</button></li>
+</ul>
+<section data-testid="cart" aria-label="Cart">
+  <h2>Cart</h2>
+  <p>Items <span data-testid="quantity">0</span> · Total <span data-testid="total">$0</span></p>
+  <button data-testid="clear">Clear cart</button>
+  <button disabled data-testid="checkout">Checkout</button>
+</section>
+<form hidden data-testid="payment" autocomplete="off">
+  <fieldset>
+    <legend>Test payment</legend>
+    <p>Use 4242424242424242, 12/40 and 123. Payment details stay on this page.</p>
+    <label for="card">Test card number</label>
+    <input id="card" data-testid="card" required pattern="4242424242424242" inputmode="numeric">
+    <label for="expiry">Expiry (MM/YY)</label>
+    <input id="expiry" data-testid="expiry" required pattern="(0[1-9]|1[0-2])/[0-9]{2}">
+    <label for="cvv">Security code</label>
+    <input id="cvv" data-testid="cvv" required pattern="[0-9]{3}" inputmode="numeric">
+    <button data-testid="place-order">Place order</button>
+  </fieldset>
+</form>
+<p role="status" data-testid="order-status"></p>
+<output data-testid="order-id" aria-label="Order ID"></output>
+<script>
+  const items = [];
+  function render() {
+    get('quantity').textContent = items.length;
+    get('total').textContent = '$' + items.reduce((total, item) => total + (item === 'book' ? 8 : 2), 0);
+    get('checkout').disabled = !items.length;
+    if (!items.length) get('payment').hidden = true;
+  }
+  for (const item of ['book', 'pen']) {
+    get('add-' + item).onclick = () => { items.push(item); render(); };
+  }
+  get('clear').onclick = () => { items.length = 0; render(); };
+  get('checkout').onclick = () => { get('payment').hidden = false; };
+  get('payment').onsubmit = async event => {
+    event.preventDefault();
+    const response = await post('/shop/api/orders', { items });
+    const order = await response.json();
+    get('order-status').textContent = response.ok ? 'Order confirmed' : order.error;
+    if (response.ok) {
+      get('order-id').textContent = order.id;
+      get('payment').reset();
+      items.length = 0;
+      render();
+    }
+  };
+</script>

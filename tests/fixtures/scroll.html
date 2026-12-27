@@ -1,0 +1,21 @@
+<p>Loaded <span data-testid="count">0</span> observations</p>
+<ol data-testid="items" aria-label="Observations"></ol>
+<p data-testid="sentinel" role="status">Loading observations…</p>
+<script>
+  let page = 1;
+  const sentinel = get('sentinel');
+  const observer = new IntersectionObserver(async entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.unobserve(sentinel);
+    const items = await (await fetch('/scroll/api/items?page=' + page++)).json();
+    for (const number of items) {
+      const item = document.createElement('li');
+      item.dataset.testid = 'item-' + number;
+      item.textContent = 'Observation ' + number;
+      get('items').append(item);
+    }
+    get('count').textContent = get('items').childElementCount;
+    observer.observe(sentinel);
+  });
+  observer.observe(sentinel);
+</script>

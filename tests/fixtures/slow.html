@@ -1,0 +1,19 @@
+<p>Set ms for the delay, failures for the number of errors, and key for a separate retry count.</p>
+<button data-testid="delay">Delayed response</button>
+<output data-testid="delay-result" aria-label="Delayed response"></output>
+<button data-testid="never">Start a stalled request</button>
+<output data-testid="never-result" aria-label="Stalled request"></output>
+<button data-testid="flaky">Try flaky endpoint</button>
+<output data-testid="flaky-result" aria-label="Retry result"></output>
+<button data-testid="error">Request a server error</button>
+<output data-testid="error-result" aria-label="Server error"></output>
+<script>
+  for (const id of ['delay', 'never', 'flaky', 'error']) {
+    get(id).onclick = async () => {
+      const result = get(id + '-result');
+      result.textContent = 'Pending';
+      const response = await fetch('/slow/api/' + id + location.search);
+      result.textContent = response.status + ' ' + await response.text();
+    };
+  }
+</script>

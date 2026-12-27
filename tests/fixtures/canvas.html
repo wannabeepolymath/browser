@@ -1,0 +1,25 @@
+<p>Click inside any circle. The drawing is 480 by 240 pixels.</p>
+<canvas width="480" height="240" data-testid="canvas" aria-label="Three circular targets"></canvas>
+<p>Hits <span data-testid="hits">0</span></p>
+<script>
+  const canvas = get('canvas');
+  const ctx = canvas.getContext('2d');
+  const targets = [[80, 60], [240, 180], [400, 80]];
+  ctx.fillStyle = '#e3eeeb';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#155445';
+  for (const [x, y] of targets) {
+    ctx.beginPath();
+    ctx.arc(x, y, 24, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  let hits = 0;
+  canvas.onclick = event => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (event.clientX - rect.left) * canvas.width / rect.width;
+    const y = (event.clientY - rect.top) * canvas.height / rect.height;
+    if (targets.some(([cx, cy]) => Math.hypot(x - cx, y - cy) <= 24)) {
+      get('hits').textContent = ++hits;
+    }
+  };
+</script>

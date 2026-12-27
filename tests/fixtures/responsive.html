@@ -1,0 +1,29 @@
+<style>
+  :root { color-scheme: light dark; }
+  [data-testid=layout] { display:grid; gap:1rem; }
+  [data-testid=layout] section { border:1px solid currentColor; padding:1rem; }
+  @media (min-width:600px) { [data-testid=layout] { grid-template-columns:repeat(2,1fr); } }
+  @media (min-width:960px) { [data-testid=layout] { grid-template-columns:repeat(3,1fr); } }
+  @media (prefers-reduced-motion:no-preference) {
+    [data-testid=layout] { animation:appear .35s; }
+    @keyframes appear { from { transform:translateY(8px); opacity:.4 } }
+  }
+</style>
+<div data-testid="layout">
+  <section><h2>Layout</h2><p data-testid="breakpoint"></p></section>
+  <section><h2>Color scheme</h2><p data-testid="color-scheme"></p></section>
+  <section><h2>Reduced motion</h2><p data-testid="reduced-motion"></p></section>
+</div>
+<script>
+  const desktop = matchMedia('(min-width:960px)');
+  const tablet = matchMedia('(min-width:600px)');
+  const dark = matchMedia('(prefers-color-scheme:dark)');
+  const reduced = matchMedia('(prefers-reduced-motion:reduce)');
+  function update() {
+    get('breakpoint').textContent = desktop.matches ? 'desktop' : tablet.matches ? 'tablet' : 'mobile';
+    get('color-scheme').textContent = dark.matches ? 'dark' : 'light';
+    get('reduced-motion').textContent = reduced.matches ? 'reduce' : 'no-preference';
+  }
+  for (const query of [desktop, tablet, dark, reduced]) query.addEventListener('change', update);
+  update();
+</script>

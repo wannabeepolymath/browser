@@ -1,0 +1,58 @@
+<p>Choose a visit time to hold the slot. The deadline is in UTC.</p>
+<fieldset data-testid="slots">
+  <legend>Visit times</legend>
+  <button data-testid="slot-9" value="09:00">Hold 09:00</button>
+  <button data-testid="slot-10" value="10:00">Hold 10:00</button>
+</fieldset>
+<p>Deadline <time data-testid="deadline">—</time> · <span data-testid="remaining">No hold</span></p>
+<button disabled data-testid="book">Book visit</button>
+<p role="status" data-testid="booking-status"></p>
+<output aria-label="Booking ID" data-testid="booking-id"></output>
+<a data-testid="bookings" href="/booking/api/bookings">Check recorded bookings</a>
+<script>
+  const statusLine = get('booking-status');
+  let hold, slot, timer;
+  function countdown() {
+    const ms = hold.expiresAt - Date.now();
+    get('remaining').textContent = Math.max(0, Math.ceil(ms / 1000)) + 's left';
+    if (ms <= 0) {
+      clearInterval(timer);
+      get('book').disabled = true;
+      get('slots').disabled = false;
+      statusLine.textContent = 'Hold expired';
+    }
+  }
+  get('slots').onclick = async event => {
+    if (!event.target.matches('button')) return;
+    get('slots').disabled = true;
+    slot = event.target.value;
+    const response = await post('/booking/api/hold' + location.search, { slot });
+    hold = await response.json();
+    if (!response.ok) {
+      get('slots').disabled = false;
+      statusLine.textContent = hold.error;
+      return;
+    }
+    get('booking-id').textContent = '';
+    get('deadline').textContent = new Date(hold.expiresAt).toISOString();
+    get('book').disabled = false;
+    statusLine.textContent = 'Held ' + slot;
+    timer = setInterval(countdown, 100);
+    countdown();
+  };
+  get('book').onclick = async () => {
+    clearInterval(timer);
+    get('book').disabled = true;
+    statusLine.textContent = 'Submitting';
+    try {
+      const response = await post('/booking/api/bookings' + location.search, { slot, holdId: hold.id });
+      const result = await response.json();
+      statusLine.textContent = response.ok ? 'Booking confirmed' : result.error;
+      get('booking-id').textContent = result.id ?? '';
+    } catch {
+      statusLine.textContent = 'Outcome unknown. Check recorded bookings before retrying.';
+    }
+    get('remaining').textContent = 'No hold';
+    get('slots').disabled = false;
+  };
+</script>

@@ -1,0 +1,34 @@
+<h2>Uploads</h2>
+<form data-testid="upload-single" enctype="multipart/form-data">
+  <label for="single">One file</label>
+  <input required type="file" id="single" name="files" data-testid="single">
+  <button data-testid="send-single">Upload file</button>
+  <output data-testid="single-result" for="single" aria-label="Received file"></output>
+</form>
+<form data-testid="upload-multiple" enctype="multipart/form-data">
+  <label for="multiple">Several files</label>
+  <input required type="file" id="multiple" name="files" data-testid="multiple" multiple>
+  <button data-testid="send-multiple">Upload files</button>
+  <output data-testid="multiple-result" for="multiple" aria-label="Received files"></output>
+</form>
+<h2>Downloads</h2>
+<ul>
+  <li><a href="/files/small.txt" data-testid="small">Open sample text</a></li>
+  <li><a href="/files/large.bin" data-testid="large">Download 1 MiB</a></li>
+  <li><a href="/files/attachment.txt" data-testid="attachment">Download attachment</a></li>
+  <li><a href="/files/small.txt" data-testid="download" download="sample.txt">Save sample text</a></li>
+</ul>
+<script>
+  for (const mode of ['single', 'multiple']) {
+    get('upload-' + mode).onsubmit = async event => {
+      event.preventDefault();
+      const body = new FormData(event.currentTarget);
+      // Bun 1.3.1 loses the multipart filename for a zero-byte file.
+      body.getAll('files').forEach((file, index) => {
+        if (!file.size) body.append('empty-' + index, file.name);
+      });
+      const response = await fetch('/files/api/upload', { method: 'POST', body });
+      get(mode + '-result').textContent = JSON.stringify(await response.json());
+    };
+  }
+</script>

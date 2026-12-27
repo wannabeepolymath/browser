@@ -1,0 +1,29 @@
+<h2>One-second test tone</h2>
+<audio data-testid="audio" aria-label="Audio tone" controls src="/media/tone.wav"></audio>
+<output data-testid="audio-status" aria-label="Audio autoplay"></output>
+<video data-testid="video" aria-label="Video tone" controls playsinline src="/media/tone.wav"></video>
+<output data-testid="video-status" aria-label="Video autoplay"></output>
+<label for="clipboard">Clipboard text</label>
+<input id="clipboard" data-testid="clipboard" value="Station sample 42">
+<button data-testid="write">Write to clipboard</button>
+<output data-testid="write-status" aria-label="Write status"></output>
+<button data-testid="read">Read clipboard</button>
+<output data-testid="read-status" aria-label="Read status"></output>
+<script>
+  async function report(id, run) {
+    const output = document.createElement('span');
+    get(id + '-status').replaceChildren(output);
+    output.textContent = 'Pending';
+    try {
+      await run();
+      output.textContent = 'Succeeded';
+    } catch (error) {
+      output.textContent = 'Failed: ' + error.name;
+    }
+  }
+  for (const id of ['audio', 'video']) report(id, () => get(id).play());
+  get('write').onclick = () => report('write', () => navigator.clipboard.writeText(get('clipboard').value));
+  get('read').onclick = () => report('read', async () => {
+    get('clipboard').value = await navigator.clipboard.readText();
+  });
+</script>

@@ -1,0 +1,29 @@
+<form data-testid="record">
+  <p>Version <span data-testid="version">—</span></p>
+  <label for="text">Field note</label>
+  <textarea rows="4" cols="48" data-testid="text" id="text" required disabled></textarea>
+  <button data-testid="save" disabled>Save note</button>
+  <button data-testid="reload" type="button">Reload note</button>
+</form>
+<output data-testid="status" aria-label="Save status"></output>
+<script>
+  const endpoint = '/collab/api/record';
+  function display(record, status) {
+    get('version').textContent = record.version;
+    get('text').value = record.text;
+    get('text').disabled = get('save').disabled = false;
+    get('status').textContent = status;
+  }
+  async function load() {
+    display(await (await fetch(endpoint)).json(), 'Loaded');
+  }
+  get('reload').onclick = load;
+  get('record').onsubmit = async event => {
+    event.preventDefault();
+    const response = await post(endpoint, { version: Number(get('version').textContent), text: get('text').value });
+    const result = await response.json();
+    if (response.ok) display(result, 'Saved');
+    else get('status').textContent = response.status === 409 ? 'Conflict. Reload version ' + result.version : result.error;
+  };
+  load();
+</script>

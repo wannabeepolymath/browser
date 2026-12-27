@@ -1,0 +1,79 @@
+<h2>New windows</h2>
+<button data-testid="open-one">Open one window</button>
+<output aria-label="Window result" data-testid="open-one-result"></output>
+<button data-testid="open-many">Open three windows</button>
+<output aria-label="Windows result" data-testid="open-many-result"></output>
+<a href="/article" target="_blank" rel="noopener" data-testid="blank">Open article in a new tab</a>
+<output aria-label="New tab result" data-testid="blank-result"></output>
+<h2>Dialogs</h2>
+<button data-testid="alert">Show alert</button>
+<output aria-label="Alert result" data-testid="alert-result"></output>
+<button data-testid="confirm">Confirm visit</button>
+<output aria-label="Confirmation result" data-testid="confirm-result"></output>
+<button data-testid="prompt">Prompt for name</button>
+<output aria-label="Prompt result" data-testid="prompt-result"></output>
+<button data-testid="beforeunload" aria-pressed="false">Toggle exit warning</button>
+<output aria-label="Warning state" data-testid="beforeunload-result"></output>
+<a href="/article" data-testid="leave">Leave this page</a>
+<output aria-label="Navigation result" data-testid="leave-result"></output>
+<h2>Device and browser requests</h2>
+<button data-testid="fullscreen">Request fullscreen</button>
+<output aria-label="Fullscreen result" data-testid="fullscreen-result"></output>
+<a data-testid="mail" href="mailto:station@example.invalid">Open mail app</a>
+<output aria-label="Mail request" data-testid="mail-result"></output>
+<a data-testid="custom" href="fixture-test://station/1">Open fixture protocol</a>
+<output aria-label="Protocol request" data-testid="custom-result"></output>
+<button data-testid="notifications">Request notifications</button>
+<output aria-label="Notification permission" data-testid="notifications-result"></output>
+<button data-testid="camera">Request camera</button>
+<output aria-label="Camera permission" data-testid="camera-result"></output>
+<button data-testid="microphone">Request microphone</button>
+<output aria-label="Microphone permission" data-testid="microphone-result"></output>
+<button data-testid="location">Request location</button>
+<output aria-label="Location permission" data-testid="location-result"></output>
+<script>
+  function attempt(id, run) {
+    get(id).onclick = async () => {
+      const output = get(id + '-result');
+      output.textContent = 'Requested';
+      try {
+        output.textContent = String(await run());
+      } catch (error) {
+        output.textContent = error.name ?? 'Location error ' + error.code;
+      }
+    };
+  }
+  const openWindow = () => window.open('/article', '_blank') ? 'opened' : 'blocked';
+  attempt('open-one', openWindow);
+  attempt('open-many', () => Array.from({length: 3}, openWindow).join(', '));
+  attempt('alert', () => { alert('Survey complete'); return 'dismissed'; });
+  attempt('confirm', () => confirm('Confirm visit?'));
+  attempt('prompt', () => prompt('Station name?'));
+  for (const link of ['blank', 'mail', 'custom', 'leave']) {
+    attempt(link, () => 'Navigation requested');
+  }
+  attempt('beforeunload', () => {
+    const armed = !window.onbeforeunload;
+    window.onbeforeunload = armed ? event => {
+      get('leave-result').textContent = 'Exit warning requested';
+      event.preventDefault();
+      event.returnValue = true;
+    } : null;
+    get('beforeunload').setAttribute('aria-pressed', String(armed));
+    return armed ? 'armed' : 'disarmed';
+  });
+  attempt('fullscreen', async () => {
+    await document.documentElement.requestFullscreen();
+    return document.fullscreenElement ? 'entered' : 'inactive';
+  });
+  attempt('notifications', () => Notification.requestPermission());
+  async function media(constraints) {
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    stream.getTracks().forEach(track => track.stop());
+    return 'granted';
+  }
+  attempt('camera', () => media({video: true}));
+  attempt('microphone', () => media({audio: true}));
+  attempt('location', () => new Promise((resolve, reject) =>
+    navigator.geolocation.getCurrentPosition(() => resolve('granted'), reject, {timeout: 5000})));
+</script>

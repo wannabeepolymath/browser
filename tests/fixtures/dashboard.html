@@ -1,0 +1,29 @@
+<p>Update <span data-testid="tick">0</span></p>
+<dl>
+  <dt>Samples</dt><dd data-testid="samples"></dd>
+  <dt>Alerts</dt><dd data-testid="alerts"></dd>
+</dl>
+<h2>Stations by activity</h2>
+<ol data-testid="rankings">
+  <li data-testid="north"></li><li data-testid="east"></li>
+  <li data-testid="south"></li><li data-testid="west"></li>
+</ol>
+<script>
+  const seed = new URLSearchParams(location.search).get('seed') ?? '1';
+  let state = Array.from(seed).reduce((n, c) => (31 * n + c.charCodeAt(0)) >>> 0, 0);
+  const stations = ['north', 'east', 'south', 'west'];
+  let tick = 0, samples = state % 100, alerts = state % 7;
+  function update() {
+    state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+    get('tick').textContent = tick++;
+    get('samples').textContent = samples += 1 + state % 12;
+    get('alerts').textContent = alerts += state % 3;
+    for (let i = 0; i < stations.length; i++) {
+      const name = stations[(state + i) % stations.length];
+      get(name).textContent = name + ' · ' + (100 - i * 20 - state % 17);
+      get('rankings').append(get(name));
+    }
+  }
+  update();
+  setInterval(update, 1000);
+</script>

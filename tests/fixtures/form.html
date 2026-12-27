@@ -1,0 +1,76 @@
+<form data-testid="registration" novalidate>
+  <fieldset data-testid="step-1">
+    <legend>Step 1 of 3 · Contact details</legend>
+    <label for="name">Full name</label>
+    <input id="name" data-testid="name" name="name" required>
+    <label for="email">Email</label>
+    <input type="email" id="email" data-testid="email" name="email" required>
+    <button data-testid="next">Next</button>
+  </fieldset>
+  <fieldset data-testid="step-2" hidden>
+    <legend>Step 2 of 3 · Choose a workshop</legend>
+    <label for="workshop">Workshop</label>
+    <select required name="workshop" id="workshop" data-testid="workshop">
+      <option value="">Select a workshop</option>
+      <option value="birds">Bird count</option><option value="plants">Plant survey</option>
+    </select>
+    <button type="button" data-testid="back">Back</button>
+    <button data-testid="review">Review</button>
+  </fieldset>
+  <fieldset data-testid="step-3" hidden>
+    <legend>Step 3 of 3 · Review registration</legend>
+    <p data-testid="summary"></p>
+    <button type="button" data-testid="edit">Edit details</button>
+    <button data-testid="submit">Submit registration</button>
+  </fieldset>
+  <p role="alert" data-testid="error"></p>
+</form>
+<section hidden data-testid="confirmation">
+  <h2>Registration confirmed</h2>
+  <p>Confirmation ID <strong data-testid="confirmation-id"></strong></p>
+</section>
+<script>
+  const requested = new URLSearchParams(location.search).get('step');
+  const draft = JSON.parse(sessionStorage.getItem('registration') || '{}');
+  const step = draft.name && ['1', '2', '3'].includes(requested) ? Number(requested) : 1;
+  if (requested === 'confirmed' && draft.id) {
+    get('registration').hidden = true;
+    get('confirmation-id').textContent = draft.id;
+    get('confirmation').hidden = false;
+  } else if (requested && draft.name) {
+    for (const field of ['name', 'email', 'workshop']) get(field).value = draft[field];
+    get('step-1').hidden = true;
+    get('step-' + step).hidden = false;
+    get('summary').textContent = [draft.name, draft.email, get('workshop').selectedOptions[0].text].join(' · ');
+  }
+  function show(number, data) {
+    sessionStorage.setItem('registration', JSON.stringify(data));
+    location.assign('/form?step=' + number);
+  }
+  get('back').onclick = get('edit').onclick = () => show(1, draft);
+  get('registration').onsubmit = async event => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget));
+    if (step === 1) {
+      if (!data.name.trim() || !get('email').validity.valid) {
+        get('error').textContent = 'Enter your name and a valid email.';
+        return;
+      }
+      return show(2, data);
+    }
+    if (step === 2) {
+      if (!data.workshop) {
+        get('error').textContent = 'Choose a workshop.';
+        return;
+      }
+      return show(3, data);
+    }
+    const response = await post('/form/api/register', data);
+    const result = await response.json();
+    if (!response.ok) {
+      get('error').textContent = result.error;
+      return;
+    }
+    show('confirmed', result);
+  };
+</script>
