@@ -11,25 +11,18 @@ import {
   type Review,
   type TaskState,
 } from "@pool/protocol";
-import {
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  chromium,
-  type Page,
-} from "playwright-core";
-import { contain, downloads } from "./containment";
+import { type Browser, type BrowserContext, type CDPSession, chromium } from "playwright-core";
 import {
   DestinationChanged,
   type DestinationPolicy,
   destinations,
   intercept,
 } from "./destinations";
-import type { DriverAction, PageDriver, PageEvent } from "./driver";
+import type { DriverAction, PageDriver, PageEvent, SessionDriver } from "./driver";
 import { reserve } from "./identity";
 import type { FileRequest, HumanInput } from "./input";
 import { type ClickInfo, registered } from "./page";
-import { playwrightPage } from "./playwright";
+import { playwrightSession } from "./playwright";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { Diagnostics } from "./diagnostics";
@@ -192,7 +185,7 @@ export class Runtime {
       await identity?.release();
       slot?.();
     };
-    let context: BrowserContext | undefined;
+    let adapter: Awaited<ReturnType<typeof playwrightSession>> | undefined;
     try {
       slot = await this.scheduler.tasks.acquire(stop);
       const waited = performance.now() - start;
@@ -203,33 +196,23 @@ export class Runtime {
         ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= 4096)
       )
         throw new Refusal("invalid_request", "Invalid viewport");
-      context = await this.browser.newContext({
-        ...(viewport && { viewport }),
-        ...(await identity?.load()),
-        acceptDownloads: false,
-        // Fetch interception is keyed by frame, which cannot cover worker-originated requests.
-        serviceWorkers: "block",
-      });
-      const writable = new Set<Page>();
-      const clipboard = await contain(
-        context,
-        options.dialogs ?? "dismiss",
-        (page) => writable.has(page),
-        policy,
-      );
-      stop.throwIfAborted();
-      const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
-      const session = new AgentSession(
-        context,
+      adapter = await playwrightSession(
+        this.browser,
         this.cdp,
-        clipboard,
-        writable,
-        { ...agent },
-        this.scheduler,
         this.#previews,
         this.attach,
         policy,
         identity,
+        options,
+      );
+      stop.throwIfAborted();
+      const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
+      const session = new AgentSession(
+        adapter.connect,
+        adapter.testContext,
+        { ...agent },
+        this.scheduler,
+        policy,
         options,
         dir,
         waited,
@@ -246,7 +229,7 @@ export class Runtime {
       return session;
     } catch (error) {
       try {
-        await context?.close();
+        await adapter?.close();
       } finally {
         await release();
       }
@@ -276,9 +259,9 @@ class AgentTab {
   readonly queue = new Slots(1);
   pending = new AbortController();
   needsObservation = false;
+  releasing = false;
   origin: string | null = null;
   page!: PageDriver;
-  stop!: () => void;
   constructor(agent: Agent) {
     this.control = new Control(agent);
   }
@@ -297,25 +280,30 @@ export class AgentSession {
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
   #dispatching = false;
+  private driver: SessionDriver;
   constructor(
-    private context: BrowserContext,
-    private cdp: CDPSession,
-    private clipboard: Awaited<ReturnType<typeof contain>>,
-    private writable: Set<Page>,
+    connect: Awaited<ReturnType<typeof playwrightSession>>["connect"],
+    private testContext: () => BrowserContext,
     private agent: Agent,
     private scheduler: Scheduler,
-    private previews: Previews,
-    private attach: Awaited<ReturnType<typeof intercept>>,
     private allows: DestinationPolicy,
-    private identity: Awaited<ReturnType<typeof reserve>> | undefined,
     private options: Options,
     readonly directory: string,
     private queueMs: number,
     private release: () => Promise<void>,
   ) {
-    context.on("close", () => this.#fail());
+    this.driver = connect(
+      directory,
+      this.#popup.bind(this),
+      () => this.#fail(),
+      () => this.#stopDiagnosticsOnInput(),
+    );
   }
 
+  // biome-ignore lint/correctness/noUnusedPrivateClassMembers: tests only, for independent browser observations.
+  private get context() {
+    return this.testContext();
+  }
   get queueWaitMs() {
     return this.queueMs;
   }
@@ -363,9 +351,8 @@ export class AgentSession {
       this.#state = transition(this.#state, "running");
     }
   }
-  #track(page: Page, release: () => void, owner: Ownership["controller"]) {
-    const tab = new AgentTab(owner === "human" ? this.agent : owner);
-    const receive = (event: PageEvent) => {
+  #events(tab: AgentTab, release: () => void) {
+    return (event: PageEvent) => {
       if (event.type === "navigation")
         tab.origin = /^https?:/.test(event.origin) ? event.origin : null;
       else if (event.type === "chooser") {
@@ -380,40 +367,29 @@ export class AgentSession {
         tab.pending.abort();
         this.#discardReview(tab.id);
         this.#tabs.delete(tab.id);
-
         release();
         this.#notify();
       }
     };
-    const adapter = playwrightPage(
-      page,
-      this.clipboard,
-      this.writable,
-      this.previews,
-      !this.#diagnosticsDisabled,
-      () => this.#stopDiagnosticsOnInput(),
-      receive,
-    );
-    tab.page = adapter.driver;
-    tab.stop = adapter.stop;
+  }
+  #popup(opener: PageDriver, adopt: (receive: (event: PageEvent) => void) => PageDriver) {
+    const owner = [...this.#tabs.values()].find((tab) => tab.page === opener)?.control.ownership
+      .controller;
+    if (!owner) return false;
+    const slot =
+      (owner === "human" || this.#state === "running") && !this.#stop.signal.aborted
+        ? this.scheduler.pages.tryAcquire()
+        : undefined;
+    if (!slot) {
+      if (this.#state === "running") this.#state = transition(this.#state, "paused");
+      return false;
+    }
+    const tab = new AgentTab(owner === "human" ? this.agent : owner);
+    tab.page = adopt(this.#events(tab, slot));
     this.#tabs.set(tab.id, tab);
     if (owner === "human") this.transfer(tab.id, "human");
-    page.on("popup", (popup) => {
-      const owner = tab.control.ownership.controller;
-      const slot =
-        (owner === "human" || this.#state === "running") && !this.#stop.signal.aborted
-          ? this.scheduler.pages.tryAcquire()
-          : undefined;
-      if (slot) {
-        void this.attach(popup, this.allows).catch(() => popup.close().catch(() => {}));
-        this.#track(popup, slot, owner);
-      } else {
-        void popup.close().catch(() => {});
-        if (this.#state === "running") this.#state = transition(this.#state, "paused");
-      }
-    });
     this.#notify();
-    return tab.id;
+    return true;
   }
 
   resume() {
@@ -427,18 +403,18 @@ export class AgentSession {
     this.#running();
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
     const release = await this.#acquire(this.scheduler.pages, stop);
-    let page: Page | undefined;
+    const tab = new AgentTab(this.agent);
     try {
       this.#running();
       stop.throwIfAborted();
-      page = await this.context.newPage();
-      await downloads(this.cdp, await this.attach(page, this.allows), this.directory);
+      tab.page = await this.driver.openPage(this.#events(tab, release));
       this.#running();
-      const id = this.#track(page, release, this.agent);
+      this.#tabs.set(tab.id, tab);
+      this.#notify();
       if (signal?.aborted) this.options.onCancelTooLate?.(signal);
-      return id;
+      return tab.id;
     } catch (error) {
-      await page?.close().catch(() => {});
+      await tab.page?.close().catch(() => {});
       release();
       throw error;
     }
@@ -455,7 +431,7 @@ export class AgentSession {
   #stopDiagnosticsOnInput() {
     if (this.#diagnosticsDisabled) return;
     this.#diagnosticsDisabled = true;
-    for (const tab of this.#tabs.values()) tab.stop();
+    void this.driver.stopDiagnostics().catch(() => this.#fail());
   }
   preview(id: string, options: PreviewOptions, onFrame: FrameHandler) {
     return this.#tab(id).page.preview(options, onFrame);
@@ -471,13 +447,15 @@ export class AgentSession {
     const previous = tab.control.ownership.controller;
     const generation = tab.control.transfer(owner, observers);
     if (previous === "human") tab.needsObservation = true;
-    if (previous === "human" && owner !== "human") {
+    if (tab.releasing || (previous === "human" && owner !== "human")) {
       // A synchronous host transfer must queue cleanup ahead of the agent's first action.
+      // Further transfers must reach the driver in order while that release drains.
+      tab.releasing = true;
       void tab.queue.acquire(this.#stop.signal, true).then(
         async (release) => {
           try {
-            if (tab.control.ownership.generation === generation)
-              await tab.page.setControl(generation, false);
+            await tab.page.setControl(generation, owner === "human");
+            if (tab.control.ownership.generation === generation) tab.releasing = false;
           } catch {
             this.#fail();
           } finally {
@@ -669,7 +647,7 @@ export class AgentSession {
           const result = await page.activate(
             generation,
             action.ref,
-            info.link || info.submits ? info : undefined,
+            info.link || info.submits ? { details, destination, method: info.method } : undefined,
             beforeDispatch,
           );
           if (result) {
@@ -704,9 +682,9 @@ export class AgentSession {
   }
 
   async saveIdentity() {
-    if (!this.identity) throw new Refusal("denied", "No session identity");
+    if (!this.driver.saveIdentity) throw new Refusal("denied", "No session identity");
     this.#stop.signal.throwIfAborted();
-    await this.identity.save(this.context);
+    await this.driver.saveIdentity();
     this.#saved = true;
   }
 
@@ -726,12 +704,12 @@ export class AgentSession {
         this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "cancelled");
       const save =
         this.#state === "cancelled" &&
-        this.identity &&
+        this.driver.saveIdentity &&
         (!this.options.identity?.provisional || this.#saved)
-          ? this.identity.save(this.context)
+          ? this.driver.saveIdentity()
           : Promise.resolve();
       this.#closing = save
-        .finally(() => this.context.close())
+        .finally(() => this.driver.close())
         .finally(async () => {
           try {
             await rm(this.directory, { recursive: true, force: true });

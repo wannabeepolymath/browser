@@ -1,16 +1,18 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@pool/core";
-import type { FileChooser, Page } from "playwright-core";
-import type { contain } from "./containment";
-import { expectNavigation } from "./destinations";
+import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
+import { contain, downloads } from "./containment";
+import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
-import { activateReviewed, type PageDriver, type PageEvent } from "./driver";
+import { activateReviewed, type PageDriver, type PageEvent, type SessionDriver } from "./driver";
+import type { reserve } from "./identity";
+import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
 import { capture, Elements, redact } from "./page";
 import type { Previews } from "./preview";
 
-export function playwrightPage(
+function playwrightPage(
   page: Page,
   clipboard: Awaited<ReturnType<typeof contain>>,
   writable: Set<Page>,
@@ -184,7 +186,7 @@ export function playwrightPage(
       check(expected);
       const node = await elements.get(ref);
       try {
-        const { area, ...facts } = await elements.clickTarget(node, ref);
+        const facts = await elements.clickTarget(node, ref);
         check(expected);
         return facts;
       } finally {
@@ -212,10 +214,7 @@ export function playwrightPage(
             hover: async () => {
               if (!area) await node.hover();
             },
-            inspect: async () => {
-              const { area, ...facts } = await elements.clickTarget(node, ref);
-              return facts;
-            },
+            inspect: () => elements.clickTarget(node, ref),
             check: () => check(owner),
             expectNavigation: (destination, method) => expectNavigation(page, destination, method),
             dispatch,
@@ -228,4 +227,93 @@ export function playwrightPage(
     },
   };
   return { driver, stop: () => log?.stop() };
+}
+
+type Receive = (event: PageEvent) => void;
+export async function playwrightSession(
+  browser: Browser,
+  cdp: CDPSession,
+  previews: Previews,
+  attach: Awaited<ReturnType<typeof intercept>>,
+  policy: DestinationPolicy,
+  identity: Awaited<ReturnType<typeof reserve>> | undefined,
+  options: Options,
+) {
+  const { viewport } = options;
+  const context = await browser.newContext({
+    ...(viewport && { viewport }),
+    ...(await identity?.load()),
+    acceptDownloads: false,
+    // Fetch interception is keyed by frame, which cannot cover worker-originated requests.
+    serviceWorkers: "block",
+  });
+  try {
+    const writable = new Set<Page>();
+    const clipboard = await contain(
+      context,
+      options.dialogs ?? "dismiss",
+      (page) => writable.has(page),
+      policy,
+    );
+    const close = () => context.close();
+    return {
+      testContext: () => context,
+      close,
+      connect(
+        directory: string,
+        popup: (opener: PageDriver, adopt: (receive: Receive) => PageDriver) => boolean,
+        lost: () => void,
+        onEdit: () => void,
+      ): SessionDriver {
+        context.on("close", lost);
+        const logs = new Set<() => void>();
+        let disabled = false;
+        function track(page: Page, receive: Receive) {
+          const { driver, stop } = playwrightPage(
+            page,
+            clipboard,
+            writable,
+            previews,
+            !disabled,
+            onEdit,
+            receive,
+          );
+          logs.add(stop);
+          page.once("close", () => logs.delete(stop));
+          page.on("popup", (child) => {
+            const discard = () => child.close().catch(() => {});
+            if (
+              !popup(driver, (events) => {
+                void attach(child, policy).catch(discard);
+                return track(child, events);
+              })
+            )
+              void discard();
+          });
+          return driver;
+        }
+        return {
+          async openPage(receive) {
+            const page = await context.newPage();
+            try {
+              await downloads(cdp, await attach(page, policy), directory);
+              return track(page, receive);
+            } catch (error) {
+              await page.close().catch(() => {});
+              throw error;
+            }
+          },
+          async stopDiagnostics() {
+            disabled = true;
+            for (const stop of logs) stop();
+          },
+          ...(identity && { saveIdentity: () => identity.save(context) }),
+          close,
+        };
+      },
+    };
+  } catch (error) {
+    await context.close();
+    throw error;
+  }
 }

@@ -1362,11 +1362,11 @@ test("cancelled downloads report only a display name, byte count and state", asy
     await c.click(c.ref("attachment"));
     await (await event).cancel();
     const log = () => c.s.diagnostics(c.id);
-    await until(() => log().downloads?.[0]?.state === "cancelled");
-    expect(log().downloads).toEqual([
+    await until(async () => (await log()).downloads?.[0]?.state === "cancelled");
+    expect((await log()).downloads).toEqual([
       { state: "cancelled", name: "partial.txt", bytes: expect.any(Number) },
     ]);
-    expect(JSON.stringify(log())).not.toContain(c.s.directory);
+    expect(JSON.stringify(await log())).not.toContain(c.s.directory);
   } finally {
     await slow.stop(true);
   }
@@ -1387,13 +1387,13 @@ test("simultaneous downloads land exclusively in the initiating session director
   expect((await onlyFile(second.s)).length).toBe(2 ** 20);
   expect(readdirSync(first.s.directory)).toHaveLength(1);
   for (const { s, id } of [first, second]) {
-    await until(() => s.diagnostics(id).downloads?.[0]?.state === "completed");
-    expect(JSON.stringify(s.diagnostics(id))).not.toContain(s.directory);
+    await until(async () => (await s.diagnostics(id)).downloads?.[0]?.state === "completed");
+    expect(JSON.stringify(await s.diagnostics(id))).not.toContain(s.directory);
   }
-  expect(first.s.diagnostics(first.id).downloads).toEqual([
+  expect((await first.s.diagnostics(first.id)).downloads).toEqual([
     { state: "completed", name: "attachment.txt", bytes: 15 },
   ]);
-  expect(second.s.diagnostics(second.id).downloads).toEqual([
+  expect((await second.s.diagnostics(second.id)).downloads).toEqual([
     { state: "completed", name: "large.bin", bytes: 2 ** 20 },
   ]);
 });
