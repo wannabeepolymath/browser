@@ -508,7 +508,10 @@ export class AgentSession {
           case "hover":
             return await node.hover();
           case "click": {
-            const { area, url, testId, destination, details } = await elements.clickTarget(node);
+            const { area, url, testId, destination, details } = await elements.clickTarget(
+              node,
+              action.ref,
+            );
             check();
             if (!(await this.allows(new URL(destination), true)))
               throw new Refusal("denied", "Destination blocked");

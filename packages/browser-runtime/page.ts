@@ -8,6 +8,7 @@ function isolated() {
   const nodes = new Map<string, Element>();
   // Keep field identities in the isolated document, never a transcript of host input.
   const edited = new Set<HTMLElement>();
+  let reviewed: Element | undefined;
   const metadata = (value: unknown) => {
     const result = document.createElement("span");
     result.textContent = JSON.stringify(value);
@@ -42,6 +43,10 @@ function isolated() {
       target = ancestor.target.baseVal;
     }
     destination = new URL(destination, document.baseURI).href;
+    const form =
+      control instanceof HTMLButtonElement || control instanceof HTMLInputElement
+        ? control.form
+        : node.closest("form");
     const fields = Array.from(
       document.querySelectorAll<HTMLInputElement>("input,textarea,select"),
       (e) => [e.name, e.value, e.checked],
@@ -52,8 +57,9 @@ function isolated() {
       testId: node.getAttribute("data-testid"),
       destination,
       ambiguous,
-      // biome-ignore lint/performance/useDomNodeTextContent: bind approval to visible content only
-      summary: document.body.innerText,
+      // Keep visible transaction terms, excluding unrelated page updates.
+      // biome-ignore lint/performance/useDomNodeTextContent: include only rendered terms
+      summary: form?.innerText ?? "",
       payload: JSON.stringify([
         location.href,
         node.outerHTML,
@@ -153,6 +159,8 @@ function isolated() {
         ? metadata(location.origin)
         : null;
     }
+    if (key === "same") return root === reviewed ? root : null;
+    reviewed = root;
     return metadata(target(root));
   }
   return {
@@ -311,7 +319,17 @@ export class Elements {
       await result.dispose();
     }
   }
-  async clickTarget(node: ElementHandle<Element>) {
+  async clickTarget(node: ElementHandle<Element>, ref: string) {
+    const refs = this.#refs;
+    const locator = refs.get(ref);
+    if (!locator) throw stale();
+    // Recompute the accessible name in Playwright's isolated world on every retry.
+    const [accessible] = (await locator.ariaSnapshotJSON({ mode: "ai", depth: 1 })) as Aria[];
+    const name = accessible?.name ?? "";
+    // A scoped tree replaces Playwright's ref table. Restore siblings without issuing
+    // any new agent refs. A renamed element may receive a new Playwright id.
+    await this.page.ariaSnapshotJSON({ mode: "ai" });
+    if (this.#refs.get(ref) !== locator) throw stale();
     const result = await node.$("poolnode=review");
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: {
@@ -328,14 +346,18 @@ export class Elements {
     } finally {
       await result.dispose();
     }
+    if (accessible?.ref && !ref.endsWith(`-${accessible.ref}`)) {
+      const updated = this.page.getByRef(accessible.ref);
+      if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
+    }
     if (target.ambiguous) throw new Refusal("denied", "Ambiguous activation target");
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
     const { payload, summary, ...rest } = target;
     return {
       ...rest,
       details: JSON.stringify([
-        redact(summary, await this.privateValues()),
-        new Bun.CryptoHasher("sha256").update(payload).digest("hex"),
+        redact([name, summary].filter(Boolean).join("\n"), await this.privateValues()),
+        new Bun.CryptoHasher("sha256").update(JSON.stringify([payload, name])).digest("hex"),
       ]),
     };
   }
