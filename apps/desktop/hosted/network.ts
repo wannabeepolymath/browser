@@ -26,4 +26,5 @@ export function restrictNetwork(
     }
     respond({ cancel: !allow });
   });
+  return policy;
 }
