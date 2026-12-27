@@ -221,7 +221,7 @@ for (const orderly of [true, false]) {
       controlToken = crypto.randomUUID();
     // Exercise the real service-child stdin/exit handlers without launching Chromium.
     const script = `
-      import { Runtime } from "@pool/browser-runtime";
+      import { Runtime } from "../../packages/browser-runtime";
       Runtime.start = async () => ({ onDisconnect() {}, async close() {} });
       await import("./service-child.ts");
     `;
