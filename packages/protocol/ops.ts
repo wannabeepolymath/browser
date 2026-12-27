@@ -269,7 +269,7 @@ export const operations = {
     "agent",
     byTab.extend({
       afterGeneration: timestamp.optional(),
-      waitMs: z.int().min(0).max(5000).optional(),
+      waitMs: z.int().min(0).max(30000).optional(),
     }),
     ownership,
     "readOnly",

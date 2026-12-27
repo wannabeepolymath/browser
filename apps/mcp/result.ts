@@ -16,7 +16,7 @@ const advice: Record<ErrorCode, string> = {
   tab_not_found: "Use tab_list to find a tab in your session.",
   session_paused: "Check session_status before resuming.",
   not_owner:
-    "Use control_status with the last seen afterGeneration and waitMs 5000 to wait for handback. Take a fresh snapshot when control returns.",
+    "Use control_status with afterGeneration set to the last generation and waitMs 30000. While the human has control, repeat for up to two minutes. Take a fresh snapshot when control returns.",
   permission_denied: "Ask the user for permission.",
   unauthorized: "Reconnect to the service.",
   busy: "Check service status and available capacity before retrying.",
