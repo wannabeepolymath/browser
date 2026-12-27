@@ -342,6 +342,22 @@ describe("service", () => {
     await refused(a.session_status(by), "session_not_found");
   });
 
+  test("cancelling a queued action during takeover keeps the sibling page open", async () => {
+    const a = await agent();
+    const p = await page(a);
+    const sibling = await a.tab_create({ sessionId: p.sessionId });
+    const controller = new AbortController();
+    const waiting = refused(p.run({ kind: "wait", ms: 400 }), "cancelled");
+    const queued = refused(p.run({ kind: "text" }, 0, controller.signal), "cancelled");
+    await a.status();
+    await human.takeover({ tabId: sibling.id });
+    controller.abort();
+    await Promise.all([waiting, queued]);
+    await human.handback({ tabId: sibling.id });
+    const { generation } = await a.control_status({ tabId: p.tabId });
+    expect(await p.run({ kind: "text" }, generation)).toContain("Contact details");
+  });
+
   test("takeover survives expiry of a disconnected agent until the last handback", async () => {
     const a = await agent();
     const by = { sessionId: (await a.session_create()).id };
