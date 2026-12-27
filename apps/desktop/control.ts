@@ -719,6 +719,11 @@ export class Control {
           }
           break;
         }
+        case "delete_identity":
+          if (this.signIn?.identityId === a[1] || !this.data.identities.some((i) => i.id === a[1]))
+            return false;
+          await c.identity_delete({ identityId: a[1] });
+          break;
         case "refresh":
           clearTimeout(this.retry);
           this.retry = undefined;
@@ -768,7 +773,8 @@ export class Control {
           return false;
       }
       return true;
-    } catch {
+    } catch (error) {
+      if (a[0] === "delete_identity" && error instanceof PoolError) return error.code;
       return false;
     } finally {
       if (this.status === "connected") this.refresh();

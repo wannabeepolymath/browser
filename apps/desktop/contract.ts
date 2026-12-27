@@ -1,4 +1,10 @@
-import { type Output, operations, type PreviewFrame, type ServiceEvent } from "@pool/protocol";
+import {
+  type ErrorCode,
+  type Output,
+  operations,
+  type PreviewFrame,
+  type ServiceEvent,
+} from "@pool/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
@@ -83,7 +89,7 @@ export const agentAction = z.union([
     z.string().trim().min(1).max(80),
     z.string().trim().max(8192).refine(web),
   ]),
-  z.tuple([z.enum(["save_sign_in", "cancel_sign_in"]), id]),
+  z.tuple([z.enum(["save_sign_in", "cancel_sign_in", "delete_identity"]), id]),
   z.tuple([
     z.enum(["pause", "resume", "stop", "revoke", "approve_once", "always_allow", "reject"]),
     id,
@@ -139,7 +145,7 @@ export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
-  agent: (...args: AgentAction) => Promise<boolean>;
+  agent: (...args: AgentAction) => Promise<boolean | ErrorCode>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;

@@ -620,7 +620,24 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   const [adding, add] = useState(false);
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
+  const [deletion, confirm] = useState<{ id: string; error?: string } | null>(null);
   const login = data.signIn;
+  async function remove(id: string) {
+    wait(true);
+    const result = await window.pool.agent("delete_identity", id).catch(() => false);
+    confirm(
+      result === true
+        ? null
+        : {
+            id,
+            error:
+              result === "busy"
+                ? "This sign-in is busy. Stop the task using it before deleting it."
+                : result || "Pool couldn’t delete this sign-in.",
+          },
+    );
+    wait(false);
+  }
   // The service only lists saved identities. The desktop owns the open draft.
   const identities = login
     ? [
@@ -761,6 +778,46 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
               </div>
             )
           )}
+          {login?.identityId !== i.id &&
+            (deletion?.id === i.id ? (
+              <div className="mt-3">
+                <p>
+                  Delete <bdi>{i.name}</bdi>? Agents will lose access to this sign-in.
+                </p>
+                {deletion.error && (
+                  <p role="alert" className="warning">
+                    {deletion.error}
+                  </p>
+                )}
+                <div className="agent-row mt-2">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={busy}
+                    onClick={() => confirm(null)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary warning"
+                    disabled={busy}
+                    onClick={() => remove(i.id)}
+                  >
+                    Delete sign-in
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="link warning mt-2"
+                disabled={busy}
+                onClick={() => confirm({ id: i.id })}
+              >
+                Delete
+              </button>
+            ))}
         </div>
       ))}
       {!identities.length && !adding && <p className="subtle">No saved identities.</p>}
@@ -899,7 +956,7 @@ export function Agents({ state }: { state: AgentState }) {
   }, [live]);
   async function act(...args: AgentAction) {
     setError(null);
-    const ok = await window.pool.agent(...args);
+    const ok = (await window.pool.agent(...args)) === true;
     if (!ok && !["approve_once", "reject"].includes(args[0])) setError(args[0]);
     return ok;
   }
