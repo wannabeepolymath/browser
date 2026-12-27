@@ -122,6 +122,7 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
+        elements, control, driver,
         ...chooser,
         preview: (options: PreviewOptions, handler: FrameHandler) =>
           preview(wc, options, control.human, handler),

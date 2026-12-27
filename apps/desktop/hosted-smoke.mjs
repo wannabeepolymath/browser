@@ -159,6 +159,7 @@ try {
       join(import.meta.dir, "hosted-check.ts"),
       ...(process.argv.includes("--empty") ? ["--empty"] : []),
       ...(process.argv.includes("--policy") ? ["--policy"] : []),
+      ...(process.argv.includes("--driver") ? ["--driver"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
@@ -232,7 +233,7 @@ try {
     ])
       expected.push(`GET /policy/${name}`);
     assert.deepEqual(hits.sort(), expected.sort());
-  } else if (process.argv.includes("--drafts")) assert.deepEqual(hits, []);
+  } else if (process.argv.includes("--drafts") || process.argv.includes("--driver")) assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
   if (raw) raw.stop(true);

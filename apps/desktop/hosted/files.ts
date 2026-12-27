@@ -52,13 +52,8 @@ export function watchFiles(
       if (pending && pending.generation === control.generation())
         return { id: pending.id, multiple: pending.multiple };
     },
-    async answerFiles(
-      id: string,
-      generation: number,
-      choose: (hints: Pick<FileRequest, "multiple" | "extensions">) => Promise<string[] | null>,
-    ) {
-      // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
-      const hints = await control.asHuman(generation, async () => {
+    fileHints(id: string, generation:number) {
+      return control.asHuman(generation, async () => {
         const { backendNodeId, session, multiple } = current(id);
         const { node } = await wc.debugger.sendCommand(
           "DOM.describeNode",
@@ -76,6 +71,14 @@ export function watchFiles(
           .map((s) => s.slice(1));
         return { multiple, extensions };
       });
+    },
+    async answerFiles(
+      id: string,
+      generation: number,
+      choose: (hints: Pick<FileRequest, "multiple" | "extensions">) => Promise<string[] | null>,
+    ) {
+      // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
+      const hints = await this.fileHints(id,generation);
       const paths = (await choose(hints))?.slice();
       return control.asHuman(generation, async () => {
         const request = current(id);
