@@ -65,12 +65,52 @@ export function destinations(origins: readonly string[] = [], sites?: readonly s
 }
 export type DestinationPolicy = ReturnType<typeof destinations>;
 
+export class DestinationChanged extends Refusal {
+  constructor() {
+    super("denied", "Native destination changed");
+  }
+}
+
+// Only the first native document request in this frame. Script navigation, delayed handlers,
+// fetch/XHR, fragments and new targets retain ordinary destination policy.
+const activations = new WeakMap<
+  Page,
+  { url: URL; method: string; requested?: string; refused: boolean }
+>();
+export function expectNavigation(page: Page, destination: string, method: string) {
+  const guard = {
+    url: new URL(destination),
+    method: method.toUpperCase() || "GET",
+    refused: false,
+  };
+  activations.set(page, guard);
+  return { guard, clear: () => activations.delete(page) };
+}
+
 // Playwright route() skips subsequent redirect hops. Browser-wide Fetch sees those
 // and popup requests even before Playwright exposes the new Page.
 export async function intercept(browser: CDPSession) {
   const policies = new Map<string, DestinationPolicy>();
   const frames = new Map<string, DestinationPolicy>();
+  const main = new Map<string, Page>();
   browser.on("Fetch.requestPaused", async ({ frameId, resourceType, request, requestId }) => {
+    const page = main.get(frameId);
+    const guard = page && activations.get(page);
+    if (page && guard && resourceType === "Document" && guard.requested === request.url) {
+      activations.delete(page);
+      const { origin, pathname } = new URL(request.url);
+      if (
+        origin !== guard.url.origin ||
+        pathname !== guard.url.pathname ||
+        request.method !== guard.method
+      ) {
+        guard.refused = true;
+        await browser
+          .send("Fetch.failRequest", { requestId, errorReason: "Aborted" })
+          .catch(() => {});
+        return;
+      }
+    }
     let allow = false;
     try {
       let policy = frames.get(frameId);
@@ -103,6 +143,18 @@ export async function intercept(browser: CDPSession) {
       });
     }
     const ids = new Set([targetId]);
+    main.set(targetId, page);
+    cdp.on("Page.frameRequestedNavigation", ({ frameId, disposition, reason, url }) => {
+      const guard = activations.get(page);
+      if (!guard || frameId !== targetId || disposition !== "currentTab") return;
+      if (
+        reason === "anchorClick" ||
+        reason === "formSubmissionGet" ||
+        reason === "formSubmissionPost"
+      )
+        guard.requested = url.split("#", 1)[0] ?? "";
+      else delete guard.requested;
+    });
     frames.set(targetId, policy);
     cdp.on("Page.frameAttached", ({ frameId }) => {
       ids.add(frameId);
@@ -113,6 +165,7 @@ export async function intercept(browser: CDPSession) {
       frames.delete(frameId);
     });
     page.once("close", () => {
+      main.delete(targetId);
       for (const id of ids) frames.delete(id);
     });
     await cdp.send("Page.enable");
