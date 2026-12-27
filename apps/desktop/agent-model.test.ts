@@ -19,6 +19,20 @@ test("preview input carries its original control period and maps the displayed i
   expect(remote.safeParse(["handback", { tabId, generation: 7 }]).success).toBeTrue();
 });
 
+test("a file chooser can only be cancelled and select input stays scoped to the takeover", () => {
+  const period = { tabId: crypto.randomUUID(), generation: 2 };
+  const request = { ...period, requestId: crypto.randomUUID(), paths: null };
+  expect(remote.safeParse(["files_answer", request]).success).toBeTrue();
+  expect(
+    remote.safeParse(["files_answer", { ...request, paths: ["/tmp/private"] }]).success,
+  ).toBeFalse();
+  const pick = (index: number) =>
+    remote.safeParse(["human_input", { ...period, input: { kind: "select", x: 75, y: 80, index } }])
+      .success;
+  expect(pick(2)).toBeTrue();
+  expect(pick(-1)).toBeFalse();
+});
+
 test("preview waits for teardown, ignores stale frames and releases a pending subscription", async () => {
   const preview = new Preview();
   const calls: string[] = [];
@@ -45,7 +59,7 @@ test("preview waits for teardown, ignores stale frames and releases a pending su
   const owner = {};
   const open = (id: string) =>
     preview.open(client, owner, id, (frame) => {
-      if (typeof frame !== "string") frames.push(frame.timestamp);
+      if (typeof frame !== "string" && "timestamp" in frame) frames.push(frame.timestamp);
     });
   const frame = (tabId: string, subscriptionId: string, timestamp: number) =>
     emit({

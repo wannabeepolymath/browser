@@ -249,6 +249,20 @@ export class Control {
         if (e.type === "state") {
           this.dirty.add(e.taskId);
           if (e.operation === "tab_close" && e.tabId) this.preview.closedTab(e.tabId);
+          const view = this.preview.current;
+          if (
+            e.operation === "file_chooser" &&
+            e.requestId &&
+            view &&
+            view.tabId === e.tabId &&
+            view.generation !== null
+          )
+            view.send({
+              tabId: e.tabId,
+              generation: view.generation,
+              requestId: e.requestId,
+              multiple: !!e.multiple,
+            });
           if (e.tabId && (e.operation === "handback" || e.operation === "takeover"))
             this.preview.revoke(e.tabId);
         }
@@ -375,6 +389,10 @@ export class Control {
         return result.generation;
       }
       if (data.generation !== view.generation) return false;
+      if (method === "files_answer") {
+        await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
+        return true;
+      }
       if (method === "handback") {
         view.generation = null;
         await c.handback(data);

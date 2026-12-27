@@ -1,4 +1,4 @@
-import type { Input, ServiceEvent } from "@pool/protocol";
+import type { Input, Output, ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -13,7 +13,7 @@ import {
   point,
   reviewText,
 } from "./agent-model";
-import type { AgentAction } from "./contract";
+import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -127,11 +127,20 @@ function Timeline({ card }: { card: Card }) {
   );
 }
 
+type Choices = {
+  x: number;
+  y: number;
+  generation: number;
+  items: NonNullable<Output<"human_input">>;
+};
+
 function LiveView({ tabId }: { tabId: string }) {
   const image = useRef<HTMLImageElement>(null);
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
   const [generation, control] = useState<number | null>(null);
+  const [choices, show] = useState<Choices | null>(null);
+  const [file, request] = useState<Chooser | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, say] = useState("");
   const [focused, focus] = useState(true);
@@ -150,12 +159,28 @@ function LiveView({ tabId }: { tabId: string }) {
         control(null);
         image.current.removeAttribute("src");
         setStatus(frame === "paused" ? "Preview paused" : "Preview unavailable");
+      } else if ("requestId" in frame) {
+        request(frame);
       } else {
         viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
         image.current.src = `data:image/jpeg;base64,${frame.base64}`;
       }
     });
   }, [tabId, watching, released]);
+  async function choose({ generation, x, y }: Choices, index: number) {
+    show(null);
+    surface.current?.focus();
+    await window.pool.remote("human_input", {
+      tabId,
+      generation,
+      input: { kind: "select", x, y, index },
+    });
+  }
+  async function cancel({ generation, requestId }: Chooser) {
+    request(null);
+    surface.current?.focus();
+    await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null });
+  }
   async function transfer() {
     if (busy) return;
     setBusy(true);
@@ -201,8 +226,12 @@ function LiveView({ tabId }: { tabId: string }) {
         generation === null
       )
         return;
+      const hit = input.kind === "options" ? input : null;
       void window.pool.remote("human_input", { tabId, generation, input }).then((result) => {
-        if (result === false && !events.signal.aborted) {
+        if (events.signal.aborted) return;
+        if (hit && Array.isArray(result) && result.length)
+          show({ x: hit.x, y: hit.y, generation, items: result });
+        if (result === false) {
           events.abort();
           released();
         }
@@ -214,7 +243,10 @@ function LiveView({ tabId }: { tabId: string }) {
         image.current &&
         point(image.current.getBoundingClientRect(), width, height, e.clientX, e.clientY);
       if (!pos) return;
-      if (e.type === "mousedown") target?.focus();
+      if (e.type === "mousedown") {
+        show(null);
+        target?.focus();
+      }
       if (e instanceof WheelEvent) {
         e.preventDefault();
         return input({ ...pos, kind: "wheel", deltaX: e.deltaX, deltaY: e.deltaY });
@@ -226,6 +258,7 @@ function LiveView({ tabId }: { tabId: string }) {
         button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
         clickCount: Math.min(3, e.detail || 1),
       });
+      if (kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
     }
     function key(e: KeyboardEvent) {
       e.stopPropagation();
@@ -251,7 +284,11 @@ function LiveView({ tabId }: { tabId: string }) {
       },
       options,
     );
-    return () => events.abort();
+    return () => {
+      events.abort();
+      show(null);
+      request(null);
+    };
   }, [tabId, generation, status, released]);
   return (
     <section aria-label="Page preview" className="mt-3">
@@ -271,6 +308,44 @@ function LiveView({ tabId }: { tabId: string }) {
         )}
       </div>
       {notice && <p role="status">{notice}</p>}
+      {file && file.generation === generation && (
+        <div className="agent-row my-2">
+          The site asked for {file.multiple ? "files" : "a file"}. File selection isn’t available
+          yet.
+          <button type="button" className="secondary" onClick={() => cancel(file)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {choices && choices.generation === generation && (
+        <fieldset className="agent-card max-h-44 overflow-auto">
+          <legend>Choose an option</legend>
+          {choices.items.map((item, index) => (
+            <button
+              // biome-ignore lint/suspicious/noArrayIndexKey: the service addresses this fixed list by index.
+              key={index}
+              type="button"
+              className="secondary block w-full text-left"
+              disabled={item.disabled}
+              aria-pressed={item.selected}
+              onClick={() => choose(choices, index)}
+            >
+              <bdi>{item.label || "No label"}</bdi>
+              {item.selected && " · Selected"}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="link mt-2"
+            onClick={() => {
+              show(null);
+              surface.current?.focus();
+            }}
+          >
+            Dismiss
+          </button>
+        </fieldset>
+      )}
       <p className="subtle mb-2">
         While you’re in control, the agent can’t see what you do. When you hand back, it can see the
         page again, including anything the site shows later. Fields you typed in stay hidden on this

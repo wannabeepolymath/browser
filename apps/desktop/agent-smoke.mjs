@@ -183,7 +183,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.keyboard.press("Enter");
     await back.click();
     await take.waitFor();
-    const after = (await agent.control_status(other)).generation;
+    let after = (await agent.control_status(other)).generation;
     const actOther = (action) => agent.action_run({ ...other, generation: after, action });
     await assert.rejects(actOther({ kind: "scroll", x: 0, y: 10 }), { code: "stale_snapshot" });
     const snapshot = await actOther({ kind: "snapshot" });
@@ -192,6 +192,29 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
     assert.ok(!JSON.stringify([log, await agent.diagnostics(other)]).includes("ada@example.test"));
     console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
+    await take.click();
+    await back.waitFor();
+    await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
+    await button("Plant survey", preview).click();
+    await back.click();
+    await take.waitFor();
+    after = (await agent.control_status(other)).generation;
+    const chosen = await actOther({ kind: "snapshot" });
+    assert.ok(
+      chosen.text
+        .split("\n")
+        .some((line) => line.includes("Plant survey") && line.includes("selected")),
+    );
+    await actOther({ kind: "goto", url: `${site}/files` });
+    await take.click();
+    await back.waitFor();
+    for (const key of ["Tab", "Tab", "Enter"]) await page.keyboard.press(key);
+    const cancel = button("Cancel", preview);
+    await cancel.click();
+    await cancel.waitFor({ state: "detached" });
+    await back.click();
+    await take.waitFor();
+    console.log("PASS service-backed select menu and file cancellation without a system dialog");
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");
@@ -202,7 +225,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card
       .getByRole("list")
       .getByText(/Navigate · completed/)
-      .nth(1)
+      .nth(2)
       .waitFor();
     await button("Hide activity", card).click();
     console.log(
