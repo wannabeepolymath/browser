@@ -76,7 +76,25 @@ async function visit(html: string, options: Options = {}) {
     s.approve(review, Date.now() + 15000);
     return { review, go };
   }
-  return { s, id, c, page, approve, url, block, held: held.promise, sent };
+  // The session awaits policy after inspection. Finish the page change inside that
+  // wait so the click cannot race it, and leave the actual policy in force.
+  async function clickAfterChange(ref: string, change: () => Promise<unknown>) {
+    // biome-ignore lint/complexity/useLiteralKeys: intercept only this session's policy wait
+    const allows = s["allows"];
+    let changed = false;
+    // biome-ignore lint/complexity/useLiteralKeys: intercept only this session's policy wait
+    s["allows"] = async (...args) => {
+      if (!changed) {
+        await change();
+        changed = true;
+      }
+      return allows(...args);
+    };
+    const result = await c.click(ref).catch((e) => e);
+    expect(changed).toBe(true);
+    return result;
+  }
+  return { s, id, c, page, approve, url, block, held: held.promise, sent, clickAfterChange };
 }
 
 for (const reason of ["abort", "sibling review"]) {
@@ -240,6 +258,222 @@ for (const [kind, target] of [
     }
   });
 }
+
+async function expectFreshReview(c: ReturnType<typeof client>, result: unknown) {
+  // A stale snapshot may require observing again before requesting review.
+  if (codeOf(result) === "stale_snapshot") {
+    const next = (await c.observe())("go");
+    await expect(c.click(next)).rejects.toMatchObject({ code: "approval_required" });
+  } else expect(result).toMatchObject({ code: "approval_required" });
+}
+
+async function changeFragment(page: Page, frame = page.mainFrame()) {
+  await Promise.all([
+    page.waitForEvent("framenavigated", (f) => f === frame),
+    frame.evaluate(() => {
+      location.hash = "changed";
+    }),
+  ]);
+}
+
+const postForm = '<form id="post" method="post" action="/send"></form>';
+for (const navigation of ["an unrelated iframe fragment change", "same-URL pushState"]) {
+  test(`an approved button becoming a POST submitter during ${navigation} needs fresh review`, async () => {
+    const { s, c, page, approve, sent, url, clickAfterChange } = await visit(
+      `${postForm}${button}<iframe srcdoc="Child"></iframe>`,
+    );
+    const { go, review } = await approve();
+    expect(review.destination).toBe(`${url}/`);
+    const result = await clickAfterChange(go, async () => {
+      await page.evaluate(() => {
+        document.querySelector("button")?.setAttribute("form", "post");
+      });
+      if (navigation === "same-URL pushState") {
+        await Promise.all([
+          page.waitForEvent("framenavigated", (f) => f === page.mainFrame()),
+          page.evaluate(() => history.pushState({}, "", location.href)),
+        ]);
+      } else {
+        const child = page.mainFrame().childFrames()[0];
+        if (!child) throw Error("Missing iframe");
+        await changeFragment(page, child);
+      }
+    });
+    expect(sent).toEqual([]);
+    expect(await page.title()).toBe("");
+    await expectFreshReview(c, result);
+    expect(s.pending?.destination).toBe(`${url}/send`);
+    expect(sent).toEqual([]);
+  });
+}
+
+for (const kind of ["browse link", "approved button"]) {
+  test(`${kind} changed to mailto during destination policy is denied before click`, async () => {
+    const browse = kind === "browse link";
+    const { c, page, approve, clickAfterChange } = await visit(
+      browse
+        ? '<a data-testid="go" href="/first" onclick="event.preventDefault();document.title+=1">Contact</a>'
+        : `<form id="contact" action="mailto:test@example.invalid" onsubmit="event.preventDefault()"></form>${button}`,
+      { classifyClick: () => (browse ? "browse" : "submit") },
+    );
+    const go = browse ? (await c.observe())("go") : (await approve()).go;
+    const result = await clickAfterChange(go, () =>
+      page.evaluate(() => {
+        document.querySelector("a")?.setAttribute("href", "mailto:test@example.invalid");
+        document.querySelector("button")?.setAttribute("form", "contact");
+      }),
+    );
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("permission_denied");
+  });
+}
+
+test("an approved Send button renamed Delete after inspection needs fresh review", async () => {
+  const { s, c, page, approve, clickAfterChange } = await visit(button);
+  const { go, review } = await approve();
+  expect(review).toMatchObject({ actionLabel: "Send" });
+  const result = await clickAfterChange(go, () =>
+    page.locator("button").evaluate((el) => {
+      el.textContent = "Delete";
+    }),
+  );
+  expect(await page.title()).toBe("");
+  await expectFreshReview(c, result);
+  expect(s.pending).toMatchObject({ actionLabel: "Delete" });
+  expect(await page.title()).toBe("");
+});
+
+const childButton =
+  '<iframe srcdoc="<button data-testid=go onclick=parent.document.title+=1>Send</button>"></iframe>';
+for (const change of [
+  "main document reload",
+  "target iframe replacement",
+  "target iframe detachment",
+]) {
+  test(`${change} after inspection makes the click stale`, async () => {
+    const { page, approve, clickAfterChange } = await visit(
+      change === "main document reload" ? button : childButton,
+    );
+    const { go } = await approve();
+    const result = await clickAfterChange(go, async () => {
+      if (change === "main document reload") return page.reload();
+      const iframe = page.locator("iframe");
+      if (change === "target iframe detachment") return iframe.evaluate((el) => el.remove());
+      await iframe.evaluate(
+        (el: HTMLIFrameElement) =>
+          new Promise<void>((resolve) => {
+            el.onload = () => resolve();
+            el.srcdoc = "Replacement";
+          }),
+      );
+    });
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("stale_snapshot");
+  });
+}
+
+for (const target of ["main frame", "target iframe"]) {
+  test(`an iframe button is stale when only the ${target} changes fragment`, async () => {
+    const { page, approve, clickAfterChange } = await visit(childButton);
+    const { go } = await approve();
+    const main = page.mainFrame();
+    const child = main.childFrames()[0];
+    if (!child) throw Error("Missing iframe");
+    const [changed, unchanged] = target === "main frame" ? [main, child] : [child, main];
+    const original = unchanged.url();
+    const result = await clickAfterChange(go, () => changeFragment(page, changed));
+    expect(new URL(changed.url()).hash).toBe("#changed");
+    expect(unchanged.url()).toBe(original);
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("stale_snapshot");
+  });
+}
+
+for (const reason of ["abort", "takeover", "fragment change", "no interruption"]) {
+  const outcome =
+    reason === "no interruption" ? "clicks once when uncovered" : `does not click after ${reason}`;
+  test(`a covered approved button ${outcome}`, async () => {
+    const { s, id, page, approve } = await visit(
+      `<div style="height:200vh"></div>${button}<div id="cover" style="position:fixed;inset:0"></div>`,
+    );
+    const { go } = await approve();
+    const cancel = new AbortController();
+    const action = { kind: "click", ref: go };
+    const retryWindow = 1500;
+    page.setDefaultTimeout(retryWindow);
+    const click = s.run(agent, { tabId: id, generation: 0, action }, cancel.signal).catch((e) => e);
+    // Playwright scrolls the button into view before retrying the covered click.
+    const covered = await page.waitForFunction(() => {
+      const box = document.querySelector("button")?.getBoundingClientRect();
+      return box && scrollY > 0 && document.elementFromPoint(box.x + 1, box.y + 1)?.id === "cover";
+    });
+    await covered.dispose();
+    expect(await page.title()).toBe("");
+    if (reason === "takeover") {
+      await page.evaluate(() => {
+        for (const type of ["pointermove", "pointerdown", "pointerup", "click"])
+          document.addEventListener(
+            type,
+            () => document.body.setAttribute("data-input", type),
+            true,
+          );
+      });
+    }
+    const takeover = reason === "takeover" ? s.takeover(id) : undefined;
+    if (takeover) expect(s.tabs[0]?.ownership.controller).toBe("human");
+    if (reason === "abort") cancel.abort();
+    if (reason === "fragment change") await changeFragment(page);
+    await page.locator("#cover").evaluate((el) => el.remove());
+    const result = await click;
+    if (reason === "no interruption") {
+      expect(result).toBeUndefined();
+      expect(await page.title()).toBe("1");
+      return;
+    }
+    // A rejected promise alone must not leave a Playwright retry running.
+    await Bun.sleep(retryWindow);
+    if (takeover) {
+      const { generation } = await takeover;
+      expect(s.tabs[0]?.ownership).toMatchObject({ controller: "human", generation });
+      expect({
+        input: await page.locator("body").getAttribute("data-input"),
+        title: await page.title(),
+      }).toEqual({ input: null, title: "" });
+    }
+    expect(await page.title()).toBe("");
+    expect(result).toBeInstanceOf(Error);
+  });
+}
+
+test("a click follows the same button when it moves after inspection", async () => {
+  const { page, approve, clickAfterChange } = await visit(`<div>${button}</div>`);
+  const { go } = await approve();
+  const result = await clickAfterChange(go, () =>
+    page.locator("div").evaluate((el) => {
+      el.style.marginLeft = "200px";
+    }),
+  );
+  expect(result).toBeUndefined();
+  expect(await page.title()).toBe("1");
+});
+
+test("one approval clicks an unchanged button only once", async () => {
+  const { c, page, approve } = await visit(button);
+  const { go } = await approve();
+  expect(await c.click(go)).toBeUndefined();
+  await expect(c.click(go)).rejects.toMatchObject({ code: "approval_required" });
+  expect(await page.title()).toBe("1");
+});
+
+test("a browse link can change its same-site href on mousedown", async () => {
+  const { c, page, url, sent } = await visit(
+    '<a data-testid="go" href="/first" onmousedown="this.href=\'/send\'">Go</a>',
+    { classifyClick: () => "browse" },
+  );
+  expect(await c.click((await c.observe())("go"))).toBeUndefined();
+  expect(page.url()).toBe(`${url}/send`);
+  expect(sent).toEqual(["GET"]);
+});
 
 for (const abort of [true, false]) {
   const outcome = abort ? "cancelled on abort at handle resolution" : "denied without abort";
