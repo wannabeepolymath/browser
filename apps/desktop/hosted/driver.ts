@@ -1,0 +1,151 @@
+import type { Action } from "@pool/protocol";
+import type {
+  PageDriver,
+  PageEvent,
+  SessionDriver,
+} from "../../../packages/browser-runtime/driver";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { Refusal } from "../../../packages/core/index.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { paste } from "./clipboard.ts";
+import type { NetworkOptions } from "./network";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { createHostedSession } from "./windows.ts";
+
+type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"]>>;
+
+function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
+  const { webContents: wc, control, elements } = page;
+  wc.once("destroyed", () => receive({ type: page.failure ? "lost" : "closed" }));
+  wc.on("did-navigate", (_, url) => receive({ type: "navigation", origin: new URL(url).origin }));
+  wc.debugger.on("message", (_, method) => {
+    if (method !== "Page.fileChooserOpened") return;
+    const request = page.pendingFiles();
+    const generation = control.generation();
+    if (!request || generation === undefined) return;
+    void page.fileHints(request.id, generation).then(
+      (hints) => {
+        if (page.pendingFiles()?.id === request.id)
+          receive({ type: "chooser", request: { ...request, ...hints } });
+      },
+      () => {},
+    ); // Navigation or handback can invalidate the chooser.
+  });
+  function check(generation: number) {
+    if (wc.isDestroyed()) throw new Refusal("closed", "Page closed");
+    if (generation !== control.owner().generation) throw new Refusal("stale", "Ownership changed");
+  }
+  const screenshot = async (action: Extract<Action, { kind: "screenshot" }>) => {
+    if ((await elements.secrets()).length)
+      throw new Refusal("denied", "Private fields are still populated");
+    // CDP captures beyond the viewport can leave hidden pages without preview frames.
+    const { cssContentSize: content, cssLayoutViewport: v } =
+      await wc.debugger.sendCommand("Page.getLayoutMetrics");
+    const box = action.ref
+      ? await elements.call(
+          elements.main(action.ref),
+          `function(){
+            const r=this.getBoundingClientRect(), x=Math.floor(r.x), y=Math.floor(r.y);
+            return {x,y,width:Math.ceil(r.right)-x,height:Math.ceil(r.bottom)-y};
+          }`,
+          null,
+          action.ref,
+        )
+      : action.fullPage
+        ? content
+        : undefined;
+    if (
+      box &&
+      (box.x < 0 ||
+        box.y < 0 ||
+        box.width <= 0 ||
+        box.height <= 0 ||
+        box.x + box.width > v.clientWidth ||
+        box.y + box.height > v.clientHeight)
+    )
+      throw new Refusal("denied", "Capture exceeds viewport");
+    const image = await wc.capturePage(box);
+    const { width, height } = image.getSize();
+    const scale = Math.min(
+      (action.width ?? Infinity) / width,
+      (action.height ?? Infinity) / height,
+      1,
+    );
+    return image
+      .resize({
+        width: Math.max(1, Math.round(width * scale)),
+        height: Math.max(1, Math.round(height * scale)),
+      })
+      .toPNG();
+  };
+  return {
+    async execute(generation, action) {
+      check(generation);
+      if (action.kind === "snapshot") return page.snapshot(action.ref);
+      return control.agent(async () => {
+        check(generation);
+        if ("ref" in action && action.ref) elements.main(action.ref);
+        switch (action.kind) {
+          case "text":
+            return elements.text(action.ref);
+          case "screenshot": {
+            const image = await screenshot(action);
+            check(generation);
+            return image;
+          }
+          case "paste":
+            return paste(page, elements.main(action.ref).backendNodeId);
+          case "hover":
+            await page.driver.act({ kind: "hover", ref: action.ref });
+            return undefined;
+          case "back":
+          case "forward":
+          case "reload":
+          case "goto":
+          case "fill":
+          case "select":
+          case "scroll":
+            await page.driver.act(action);
+            return undefined;
+          default:
+            throw new Refusal("invalid_request", "Unsupported driver action");
+        }
+      })();
+    },
+    async setControl(generation, human) {
+      const old = control.owner().generation;
+      if (generation === old && human === control.human()) return check(generation);
+      check(generation - 1);
+      if (human) await page.takeover();
+      else if (control.human()) await page.handback(old);
+      else control.transferAgent();
+      check(generation);
+    },
+    async humanInput(generation, input) {
+      check(generation);
+      return (await page.humanInput(input, generation)) ?? undefined;
+    },
+    async answerFiles(generation, id, paths) {
+      check(generation);
+      await page.answerFiles(id, generation, async () => paths);
+    },
+    preview: page.preview,
+    diagnostics: async () => undefined,
+    close: page.destroy,
+    async inspectClick() {
+      throw new Refusal("denied", "Activation unavailable");
+    },
+    async activate() {
+      throw new Refusal("denied", "Activation unavailable");
+    },
+  };
+}
+
+export function hostedDriver(directory: string, options: NetworkOptions): SessionDriver {
+  const session = createHostedSession(directory, options);
+  return {
+    openPage: async (receive) => adapt(await session.openPage(), receive),
+    stopDiagnostics: async () => {},
+    close: session.destroy,
+  };
+}

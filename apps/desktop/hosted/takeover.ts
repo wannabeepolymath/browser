@@ -135,6 +135,13 @@ export function takeover(
     agent,
     asHuman,
     generation: () => settled,
+    owner: () => control.ownership,
+    transferAgent() {
+      pending.abort();
+      pending = new AbortController();
+      reset();
+      return control.transfer(driver);
+    },
     async takeover() {
       // A new human generation must drain any running mouse press before replacing it.
       if (human())

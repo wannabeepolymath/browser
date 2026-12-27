@@ -884,6 +884,16 @@ async function check() {
   });
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
+  if (process.argv.includes("--driver")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { checkDriver } = await import("./hosted/driver-cases.ts");
+    hooks.deregister();
+    assert(url);
+    await checkDriver(root, url, until);
+    assert.deepEqual(readdirSync(root), []);
+    assert.equal(BrowserWindow.getAllWindows().length, 0);
+    return;
+  }
   hooks.deregister();
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
