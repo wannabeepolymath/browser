@@ -382,17 +382,20 @@ describe("service", () => {
       const ref = await p.observe();
       const first = ref("first");
       const pending = await p.pending(first);
-      const grant = await human.grant_create({
-        agentId: a.agentId,
-        resources: [site.url.origin],
-        operation: "submit",
-        reusable: true,
-        expiresAt: Date.now() + 30000,
-      });
+      const allow = (reusable: boolean) =>
+        human.grant_create({
+          agentId: a.agentId,
+          resources: [site.url.origin],
+          operation: "submit",
+          reusable,
+          expiresAt: Date.now() + 30000,
+        });
+      let grant = await allow(true);
       try {
         await human.approval_decide({ ...pending, decision: "reject" });
         const retry = await p.pending(first);
         expect(retry.approvalId).not.toBe(pending.approvalId);
+        expect((await human.approvals_list())[0]?.review.grantableOrigin).toBeNull();
         await human.approval_decide({ ...retry, decision: "reject" });
         await p.run({ kind: "click", ref: ref("other") });
         const approved = await p.approve(first);
@@ -403,6 +406,14 @@ describe("service", () => {
         const fresh = snap.elements.find((e) => e.testId === "first")?.ref ?? "missing";
         const next = await p.pending(fresh);
         expect(next.approvalId).not.toBe(approved.approvalId);
+        await human.approval_decide({ ...next, decision: "reject" });
+        await human.grant_revoke({ grantId: grant.id });
+        grant = await allow(false);
+        await p.pending(fresh);
+        expect(await human.grants_list()).toContainEqual(grant);
+        const other = await page(a, "/", site.url.origin);
+        await other.run({ kind: "click", ref: (await other.observe())("first") });
+        expect(await human.grants_list()).not.toContainEqual(grant);
       } finally {
         await human.grant_revoke({ grantId: grant.id });
       }
