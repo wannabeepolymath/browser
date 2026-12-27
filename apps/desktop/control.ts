@@ -30,6 +30,7 @@ import {
   promptDelay,
   type Remote,
 } from "./contract";
+import { fromService, pipeReader } from "./driver-pipe";
 
 const handingBack = Symbol();
 const name = "Pool desktop";
@@ -252,7 +253,16 @@ export class Control {
       child.stdin.write(`${controlToken}\n`);
       child.once("error", () => finish(false));
       child.once("exit", () => finish(false));
-      child.stdout.once("data", (data) => finish(data.toString().trim() === "ready"));
+      function invalid() {
+        finish(false);
+        child.stdin.end();
+      }
+      // No hosted endpoint is enabled yet. Reject unsolicited messages.
+      child.stdout.on(
+        "data",
+        pipeReader(fromService, (line) => finish(line === "ready"), invalid, invalid),
+      );
+      child.stdout.once("error", invalid);
     });
     if (this.closed) return;
     try {
