@@ -277,6 +277,116 @@ describe("service", () => {
     await a.session_close({ sessionId: p.sessionId });
   });
 
+  test("only the human can release a human pause, including after another pause or reconnect", async () => {
+    const a = await agent();
+    const p = await page(a);
+    const by = { sessionId: p.sessionId };
+    await a.session_pause(by);
+    await human.session_pause(by);
+    await refused(a.session_resume(by), "permission_denied");
+    await a.session_pause(by);
+    await refused(a.session_resume(by), "permission_denied");
+    await refused(p.run({ kind: "text" }), "session_paused");
+    const resumed = await a.reconnect();
+    clients.push(resumed);
+    await refused(resumed.session_resume(by), "permission_denied");
+    expect((await human.session_resume(by)).task.state).toBe("running");
+    await resumed.session_pause(by);
+    await resumed.session_resume(by);
+    expect(
+      await resumed.action_run({ tabId: p.tabId, generation: 0, action: { kind: "text" } }),
+    ).toContain("Contact details");
+  });
+
+  test("takeover prevents the agent from closing the session until handback", async () => {
+    const a = await agent();
+    const p = await page(a);
+    const by = { sessionId: p.sessionId };
+    const tab = { tabId: p.tabId };
+    await human.takeover(tab);
+    await refused(a.session_close(by), "not_owner");
+    expect((await a.control_status(tab)).controller).toBe("human");
+    await human.handback(tab);
+    await a.session_close(by);
+    await refused(a.session_status(by), "session_not_found");
+  });
+
+  test("takeover protects sibling tabs and task completion, including during a pause", async () => {
+    const a = await agent();
+    const by = { sessionId: (await a.session_create()).id };
+    const tab = { tabId: (await a.tab_create(by)).id };
+    const sibling = { tabId: (await a.tab_create(by)).id };
+    const task = { taskId: by.sessionId };
+    await human.takeover(tab);
+    await refused(a.tab_close(sibling), "not_owner");
+    await refused(a.task_complete(task), "not_owner");
+    await a.session_pause(by);
+    await refused(a.session_close(by), "not_owner");
+    await a.session_resume(by);
+    await human.handback(tab);
+    await a.tab_close(sibling);
+    await a.task_complete(task);
+    expect((await human.tasks_list()).find((t) => t.id === task.taskId)?.state).toBe("completed");
+  });
+
+  test("the human can close a taken-over tab or the whole session", async () => {
+    const a = await agent();
+    const by = { sessionId: (await a.session_create()).id };
+    const tab = { tabId: (await a.tab_create(by)).id };
+    const sibling = { tabId: (await a.tab_create(by)).id };
+    await human.takeover(tab);
+    await human.tab_close(tab);
+    expect((await a.session_status(by)).task.state).toBe("running");
+    await human.takeover(sibling);
+    await human.session_close(by);
+    await refused(a.session_status(by), "session_not_found");
+  });
+
+  test("cancelling a queued action during takeover keeps the sibling page open", async () => {
+    const a = await agent();
+    const p = await page(a);
+    const sibling = await a.tab_create({ sessionId: p.sessionId });
+    const controller = new AbortController();
+    const waiting = refused(p.run({ kind: "wait", ms: 400 }), "cancelled");
+    const queued = refused(p.run({ kind: "text" }, 0, controller.signal), "cancelled");
+    await a.status();
+    await human.takeover({ tabId: sibling.id });
+    controller.abort();
+    await Promise.all([waiting, queued]);
+    await human.handback({ tabId: sibling.id });
+    const { generation } = await a.control_status({ tabId: p.tabId });
+    expect(await p.run({ kind: "text" }, generation)).toContain("Contact details");
+  });
+
+  test("takeover survives expiry of a disconnected agent until the last handback", async () => {
+    const a = await agent();
+    const by = { sessionId: (await a.session_create()).id };
+    const tab = { tabId: (await a.tab_create(by)).id };
+    const sibling = { tabId: (await a.tab_create(by)).id };
+    await human.takeover(tab);
+    await human.takeover(sibling);
+    await a.close();
+    await Bun.sleep(800);
+    await refused(agent({ resumeToken: a.resumeToken }), "unauthorized");
+    await human.tab_close(tab);
+    expect((await human.status()).counts.tabs).toBe(1);
+    await human.handback(sibling);
+    expect((await human.status()).counts.sessions).toBe(0);
+  });
+
+  test("emergency stops end human-controlled sessions and leave nothing to resume", async () => {
+    const a = await agent();
+    for (const all of [false, true]) {
+      const by = { sessionId: (await a.session_create()).id };
+      await human.takeover({ tabId: (await a.tab_create(by)).id });
+      await human.session_pause(by);
+      if (all) await a.stop_all();
+      else await a.stop_task({ taskId: by.sessionId });
+      await refused(a.session_resume(by), "session_not_found");
+      await refused(human.session_resume(by), "session_not_found");
+    }
+  });
+
   test("disconnect pauses, tokens rotate, and expired sessions close", async () => {
     const a = await agent();
     const p = await page(a);
