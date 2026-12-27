@@ -455,7 +455,6 @@ export class AgentSession {
 
   transfer(id: string, owner: Ownership["controller"], observers: Agent[] = []) {
     const tab = this.#tab(id);
-    if (tab.control.ownership.controller === "human") this.driver.cancelEffects?.();
     tab.pending.abort();
     tab.pending = new AbortController();
     const previous = tab.control.ownership.controller;
@@ -490,7 +489,6 @@ export class AgentSession {
     // A mouse press can still be waiting for its move. Drain the current human
     // operation before changing generation, while keeping agent takeover immediate.
     if (tab.control.ownership.controller === "human") {
-      this.driver.cancelEffects?.();
       tab.pending.abort();
       tab.pending = new AbortController();
       const generation = await this.#human(id, undefined, async () => this.transfer(id, "human"));
@@ -545,7 +543,9 @@ export class AgentSession {
     );
   }
   answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
-    return this.#human(id, generation, (tab) => tab.page.answerFiles(generation, requestId, paths));
+    return this.#human(id, generation, (tab) =>
+      tab.page.answerFiles(generation, requestId, paths, tab.pending.signal),
+    );
   }
   reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
@@ -590,8 +590,6 @@ export class AgentSession {
     const done = await this.#acquire(tab.queue, signal);
     const cleanup: (() => Promise<void>)[] = [];
     const defer = (dispose: () => Promise<void>) => cleanup.push(dispose);
-    const cancelEffects = this.driver.cancelEffects;
-    if (cancelEffects) signal.addEventListener("abort", cancelEffects);
     try {
       check();
       switch (action.kind) {
@@ -614,8 +612,12 @@ export class AgentSession {
           return snapshot;
         }
         case "screenshot": {
-          const image = await page.execute(generation, action, check, () =>
-            this.#acquire(this.scheduler.screenshots, signal),
+          const image = await page.execute(
+            generation,
+            action,
+            check,
+            () => this.#acquire(this.scheduler.screenshots, signal),
+            signal,
           );
           tab.control.check(agent, generation, "read");
           return image;
@@ -623,8 +625,9 @@ export class AgentSession {
       }
       // The protocol groups click, hover and paste into a single union member.
       if (action.kind !== "click")
-        return await page.execute(generation, action as DriverAction, check);
-      const info = await page.inspectClick(generation, action.ref, defer);
+        return await page.execute(generation, action as DriverAction, check, undefined, signal);
+      const scope = { check, defer, signal };
+      const info = await page.inspectClick(generation, action.ref, scope);
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
         throw new Refusal("denied", "Ambiguous activation target");
@@ -643,7 +646,7 @@ export class AgentSession {
       }
       const operation = match === "granted" && declined ? declined : match;
       if (operation === "browse") {
-        await page.activate(generation, action.ref, undefined, check, check, defer);
+        await page.activate(generation, action.ref, undefined, check, scope);
         return;
       }
       let dispatched = false;
@@ -659,7 +662,7 @@ export class AgentSession {
           this.#approvals = new Approvals();
           // Exclude sibling actions while the adapter resolves the granted target.
           this.#reserved = check;
-          await page.activate(generation, action.ref, undefined, beforeDispatch, check, defer);
+          await page.activate(generation, action.ref, undefined, beforeDispatch, scope);
         } else {
           const review = {
             taskId: this.id,
@@ -677,8 +680,7 @@ export class AgentSession {
             action.ref,
             info.link || info.submits ? { details, destination, method: info.method } : undefined,
             beforeDispatch,
-            check,
-            defer,
+            scope,
           );
           if (result) {
             // A remote check after the write can still require fresh approval.
@@ -714,7 +716,6 @@ export class AgentSession {
         if (dispatched) this.#dispatching = false;
       }
     } finally {
-      if (cancelEffects) signal.removeEventListener("abort", cancelEffects);
       for (const dispose of cleanup) await dispose().catch(() => {});
       done();
     }

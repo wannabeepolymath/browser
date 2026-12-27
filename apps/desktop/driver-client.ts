@@ -74,11 +74,23 @@ export function driverClient(output: Writable) {
     } else page({ type: message.event });
   }
 
-  function call<T>(request: Call, decode: (result: Result) => T, before?: () => void) {
+  function cancel(id: string) {
+    const entry = pending.get(id);
+    if (!entry?.cancelSession) return;
+    delete entry.cancelSession;
+    void writer.send({ v: 1, op: "cancel", id }).catch(() => close());
+  }
+  function call<T>(
+    request: Call,
+    decode: (result: Result) => T,
+    before?: () => void,
+    signal?: AbortSignal,
+  ) {
+    const id = crypto.randomUUID();
+    const abort = () => cancel(id);
     return new Promise<T>((resolve, reject) => {
       if (closed) throw new Fault("engine_unavailable");
       if (pending.size >= 64) throw new Fault("busy");
-      const id = crypto.randomUUID();
       const effect =
         request.op === "activate" ||
         request.op === "humanInput" ||
@@ -110,6 +122,7 @@ export function driverClient(output: Writable) {
       }
       void writer
         .send({ v: 1, id, ...request }, () => {
+          signal?.throwIfAborted();
           before?.();
           const entry: Pending = { finish, fail };
           if (
@@ -120,12 +133,13 @@ export function driverClient(output: Writable) {
           )
             entry.cancelSession = request.sessionId;
           pending.set(id, entry);
+          if (entry.cancelSession) signal?.addEventListener("abort", abort);
         })
         .catch((error) => {
           if (pending.has(id)) close();
           else reject(error);
         });
-    });
+    }).finally(() => signal?.removeEventListener("abort", abort));
   }
 
   async function session(
@@ -149,11 +163,7 @@ export function driverClient(output: Writable) {
     if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
     return {
       cancelEffects() {
-        for (const [id, entry] of pending) {
-          if (entry.cancelSession !== sessionId) continue;
-          delete entry.cancelSession;
-          void writer.send({ v: 1, op: "cancel", id }).catch(() => close());
-        }
+        for (const [id, entry] of pending) if (entry.cancelSession === sessionId) cancel(id);
       },
       stopDiagnostics: () => call({ op: "stopDiagnostics", sessionId }, empty),
       async close() {
@@ -179,7 +189,7 @@ export function driverClient(output: Writable) {
         });
         if (!pages.has(pageId)) throw new Fault("engine_unavailable");
         return {
-          async execute(generation, action, check, acquireCapture) {
+          async execute(generation, action, check, acquireCapture, signal) {
             const release = action.kind === "screenshot" && (await acquireCapture?.());
             try {
               return await call(
@@ -201,6 +211,7 @@ export function driverClient(output: Writable) {
                   }
                 },
                 check,
+                signal,
               );
             } finally {
               if (release) release();
@@ -210,22 +221,31 @@ export function driverClient(output: Writable) {
             call({ ...page, generation, op: "inspectClick", ref }, (r) =>
               r && typeof r === "object" && "details" in r ? r : invalid(),
             ),
-          activate: (generation, ref, expected, before) =>
+          activate: (generation, ref, expected, before, scope) =>
             call(
               { ...page, generation, op: "activate", ref, expected },
               (r) => (r === null || (typeof r === "object" && "changed" in r) ? r : invalid()),
               before,
+              scope?.signal,
             ),
-          setControl(generation, human) {
+          setControl(generation, human, signal) {
             page.generation = generation;
-            return call({ ...page, op: "setControl", human }, empty);
+            return call({ ...page, op: "setControl", human }, empty, undefined, signal);
           },
-          humanInput: (generation, input) =>
-            call({ ...page, generation, op: "humanInput", input }, (r) =>
-              Array.isArray(r) ? r : empty(r),
+          humanInput: (generation, input, signal) =>
+            call(
+              { ...page, generation, op: "humanInput", input },
+              (r) => (Array.isArray(r) ? r : empty(r)),
+              undefined,
+              signal,
             ),
-          answerFiles: (generation, requestId, paths) =>
-            call({ ...page, generation, op: "answerFiles", requestId, paths }, empty),
+          answerFiles: (generation, requestId, paths, signal) =>
+            call(
+              { ...page, generation, op: "answerFiles", requestId, paths },
+              empty,
+              undefined,
+              signal,
+            ),
           diagnostics: () => call({ ...page, op: "diagnostics" }, empty),
           close: () => call({ ...page, op: "closePage" }, empty),
           async preview(options, frame) {
