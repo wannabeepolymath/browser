@@ -379,3 +379,38 @@ test("aborted setControl keeps the last written chooser generation", async () =>
   send({ ...chooser, generation: 1, sequence: 2 });
   expect(events).toEqual(["chooser"]);
 });
+
+test("a lost session leaves an already pending sibling read intact", async () => {
+  const { client, open, reply, send, last } = await pair();
+  const page = await open();
+  const other = client.session([], () => {});
+  const { sessionId } = last();
+  reply();
+  await other;
+  const read = page.execute(0, { kind: "text" });
+  send({ event: "sessionLost", sessionId, sequence: 1 });
+  reply("sibling");
+  expect(await read).toBe("sibling");
+  client.close();
+});
+
+test("cancelled hosted opens release pipe capacity without waiting for either reply", async () => {
+  const { client, open, send, last, sent } = await pair();
+  const page = await open();
+  const stop = new AbortController();
+  const opening = client.session([], () => {}, stop.signal);
+  const { sessionId, id } = last();
+  stop.abort();
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(last()).toMatchObject({ op: "closeSession", sessionId });
+  const cleanup = last().id;
+  const first = sent.length;
+  const calls = Array.from({ length: 64 }, () => page.execute(0, { kind: "text" }));
+  const results = Promise.all(calls);
+  send({ id, dispatched: false, result: null });
+  send({ id: cleanup, dispatched: false, result: null });
+  for (const msg of sent.slice(first)) send({ id: msg.id, dispatched: false, result: "ok" });
+  expect(await results).toEqual(Array(64).fill("ok"));
+  expect(client.available).toBe(true);
+  client.close();
+});
