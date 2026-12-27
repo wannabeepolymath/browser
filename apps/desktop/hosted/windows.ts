@@ -2,6 +2,8 @@ import { BrowserWindow, session } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { clearClipboard } from "./clipboard.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { attachDebugger } from "./debugger.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { downloads } from "./files.ts";
@@ -89,6 +91,7 @@ export function createHostedSession(directory: string, options: NetworkOptions =
     async destroy() {
       destroyed = true;
       await Promise.all([files.destroy(), ...Array.from(pages, (close) => close())]);
+      clearClipboard(partition);
       await partition.clearData();
     },
   };

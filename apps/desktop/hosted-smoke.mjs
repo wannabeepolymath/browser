@@ -102,11 +102,14 @@ const probe = spawn("swift", [join(import.meta.dir, "../../tests/desktop.swift")
 });
 const closed = once(probe, "close");
 const samples = [];
-const lines = createInterface({ input: probe.stdout })[Symbol.asyncIterator]();
+const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
 console.log("Bun, Swift, profile", process.pid, probe.pid, dir);
 try {
-  assert(!(await lines.next()).done, "Desktop probe failed");
+  assert(
+    await Promise.race([once(lines, "line"), closed.then(() => false)]),
+    "Desktop probe failed",
+  );
   const child = Bun.spawn(
     [
       executablePath,
@@ -128,11 +131,20 @@ try {
         POOL_SOURCE: source.url.origin,
         POOL_SINK: sink.url.origin,
       },
+      stdin: "pipe",
       stdout: "inherit",
       stderr: "inherit",
     },
   );
   console.log(Date.now(), "Electron", child.pid);
+  lines.on("line", (line) => {
+    const sample = JSON.parse(line);
+    samples.push(sample);
+    if (child.exitCode === null) {
+      child.stdin.write(`${sample.clipboard}\n`);
+      child.stdin.flush();
+    }
+  });
   pids.add(child.pid);
   const timeout = setTimeout(() => {
     console.error(Date.now(), "Watchdog fired", child.pid);
@@ -147,7 +159,6 @@ try {
   console.log(Date.now(), "Electron exit", status, "tracked PIDs", [...pids]);
   assert.equal(probe.exitCode, null, "Desktop probe stopped early");
   probe.stdin.end("stop");
-  for await (const line of lines) samples.push(JSON.parse(line));
   assert.equal((await closed)[0], 0);
   assert(samples.length > 2, "Insufficient desktop samples");
   for (const { front, windows } of samples) {
