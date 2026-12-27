@@ -39,7 +39,7 @@ export class Runtime {
     const browser = await chromium.launch({
       headless: true,
       chromiumSandbox: true,
-      args: ["--mute-audio"],
+      args: ["--mute-audio", "--disable-audio-output", "--disable-audio-input"],
     });
     try {
       const cdp = await browser.newBrowserCDPSession();
