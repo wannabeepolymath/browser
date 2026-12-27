@@ -212,7 +212,20 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await take.click();
     await back.waitFor();
     await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
-    await button("Plant survey", preview).click();
+    const plant = button("Plant survey", preview);
+    await plant.waitFor();
+    // Supersede exactly the displayed menu without changing ownership.
+    const current = await agent.control_status(other);
+    const options = await remote("human_input", {
+      ...other,
+      generation: current.generation,
+      input: { kind: "options", x: 104, y: 228 },
+    });
+    assert.ok(options.some((item) => item.label === "Plant survey" && item.menuId));
+    await plant.click();
+    await preview.getByText(/choose again/i).waitFor();
+    await plant.click();
+    await plant.waitFor({ state: "detached" });
     await back.click();
     await take.waitFor();
     after = (await agent.control_status(other)).generation;
@@ -473,6 +486,15 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.locator(".agent-status").getByText("Running").waitFor();
     await button("Stop", card).click();
     await card.locator(".agent-status").getByText("Stopped").waitFor();
+    async function draft() {
+      await button("Add sign-in").click();
+      await page.getByLabel("Identity name").fill("Unfinished");
+      await page.getByLabel("Start URL").fill(`${site}/auth`);
+      await button("Open site").click();
+      await identities.getByText("You’re in control", { exact: true }).waitFor();
+      await identities.getByText(/discard/i).waitFor();
+    }
+    await draft();
     for (const shortcut of [false, true]) {
       const ids = [(await agent.session_create()).id, (await agent.session_create()).id];
       if (shortcut) await menu("Alt+Shift+.", "Stop All Agents");
@@ -480,10 +502,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       for (const id of ids)
         await page.locator(`[data-task="${id}"] .agent-status`).getByText("Stopped").waitFor();
       assert.equal((await agent.session_list()).length, 0);
+      await button("Add sign-in").waitFor();
+      assert.equal(await identities.getByText("Unfinished").count(), 0);
     }
     console.log(
       "PASS grant creation and revocation, filter, pause, resume, stop, stop all and shortcut",
     );
+    await draft();
     const crash = await agent.session_create();
     const recovered = page.locator(`[data-task="${crash.id}"]`);
     await recovered.locator(".agent-status").getByText("Running").waitFor();
@@ -494,6 +519,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Restart service").click();
     await recovered.locator(".agent-status").getByText("Recovering").waitFor({ timeout: 12000 });
     assert.equal(await button("Resume", recovered).count(), 0);
+    await button("Add sign-in").waitFor();
+    assert.equal(await identities.getByText("Unfinished").count(), 0);
+    await identities.getByText("Station", { exact: true }).waitFor();
+    assert.equal(
+      await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),
+      0,
+    );
     await button("Stop", recovered).click();
     await recovered.locator(".agent-status").getByText("Stopped").waitFor();
     await send("command", "close");

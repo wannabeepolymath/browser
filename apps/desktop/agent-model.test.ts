@@ -27,11 +27,14 @@ test("a file chooser can only be cancelled and select input stays scoped to the 
   expect(
     remote.safeParse(["files_answer", { ...request, paths: ["/tmp/private"] }]).success,
   ).toBeFalse();
-  const pick = (index: number) =>
-    remote.safeParse(["human_input", { ...period, input: { kind: "select", x: 75, y: 80, index } }])
-      .success;
-  expect(pick(2)).toBeTrue();
-  expect(pick(-1)).toBeFalse();
+  const pick = (index: number, menuId?: string) =>
+    remote.safeParse([
+      "human_input",
+      { ...period, input: { kind: "select", x: 75, y: 80, index, menuId } },
+    ]).success;
+  expect(pick(2)).toBeFalse();
+  expect(pick(2, "current-menu")).toBeTrue();
+  expect(pick(-1, "current-menu")).toBeFalse();
 });
 
 test("preview waits for teardown, ignores stale frames and releases a pending subscription", async () => {
@@ -473,4 +476,84 @@ test("always allow uses only the current review's eligible site, agent and opera
   expect(end - start).toBeGreaterThanOrEqual(8 * 3600000);
   expect(end - Date.now()).toBeLessThanOrEqual(8 * 3600000);
   await control.close();
+});
+
+test("a superseded menu offers the latest choices without replaying the old choice", async () => {
+  const { control, client, period, owner, notices } = await connected();
+  const calls: string[] = [];
+  const fresh = [
+    { menuId: "new", label: "Plant survey", value: "plants", disabled: false, selected: false },
+  ];
+  Object.assign(client, {
+    human_input: async ({ input }: { input: { kind: string; menuId?: string } }) => {
+      calls.push(input.kind);
+      if (input.kind === "options") return fresh;
+      if (input.menuId !== "new") throw new PoolError("stale_snapshot");
+      return null;
+    },
+  });
+  const choose = (menuId: string) =>
+    control.remote(owner, [
+      "human_input",
+      { ...period, input: { kind: "select", x: 73, y: 24, index: 0, menuId } },
+    ]);
+  expect(await choose("old")).toEqual(fresh);
+  expect(calls).toEqual(["select", "options"]);
+  expect(notices).not.toContain("released");
+  expect(await choose("new")).toBeNull();
+  await control.close();
+});
+
+test("after restart only agent takeovers appear in tasks and the waiting count", async () => {
+  const { control, client, refresh } = await connected();
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("Expected the live agent");
+  Object.assign(client, {
+    agentId: "new-desktop",
+    tasks_list: async () => [
+      { ...task, humanSignIn: false },
+      { ...task, id: "draft", agent: { id: "previous-desktop" }, humanSignIn: true },
+    ],
+  });
+  await refresh();
+  expect(control.state(true).centre?.cards.map((t) => t.id)).toEqual([task.id]);
+  expect(control.state(true).waiting).toBe(1);
+  await control.close();
+});
+
+test("cancel closes a provisional sign-in, save commits before close and stop drops the draft", async () => {
+  for (const outcome of ["cancel_sign_in", "save_sign_in", "stop"] as const) {
+    const { control, client, refresh } = await connected();
+    const session = { id: crypto.randomUUID() },
+      calls: string[] = [];
+    let live = true;
+    Object.assign(client, {
+      identity_create: async () => ({ id: "draft" }),
+      identity_open: async () => ({
+        session,
+        tab: { id: "login", ownership: { controller: "human", generation: 1 } },
+      }),
+      session_list: async () => (live ? [session] : []),
+      session_close: async () => {
+        calls.push("close");
+        live = false;
+      },
+      identity_save: async () => calls.push("save"),
+      identity_delete: async () => calls.push("delete"),
+    });
+    expect(await control.act(["sign_in", "Station", "https://station.test/login"])).toBeTrue();
+    await refresh();
+    expect(control.state(true).centre?.signIn).toMatchObject({
+      name: "Station",
+      origin: "https://station.test",
+    });
+    if (outcome === "stop") live = false;
+    else expect(await control.act([outcome, session.id])).toBeTrue();
+    await refresh();
+    expect(control.state(true).centre?.signIn).toBeNull();
+    expect(calls).toEqual(
+      outcome === "save_sign_in" ? ["save", "close"] : outcome === "stop" ? [] : ["close"],
+    );
+    await control.close();
+  }
 });
