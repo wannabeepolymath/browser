@@ -26,6 +26,7 @@ import {
   type Right,
   type Signal,
   type State,
+  sameOrigin,
   trusted,
 } from "./contract.ts";
 import { menus } from "./menus.ts";
@@ -254,8 +255,10 @@ class Shell {
     const wc = view.webContents;
     const { store } = this.profile;
     wc.audioMuted = t.muted;
-    wc.setWindowOpenHandler(({ url, disposition, postBody }) => {
-      if (this.page === wc && !postBody) {
+    // Electron supplies the requesting referrer, not a frame, here. A stripped
+    // referrer cannot establish whose permission to use.
+    wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
+      if (this.page === wc && !postBody && sameOrigin(wc.getURL(), referrer.url)) {
         if (web(url))
           this.ask(["popups"], (ok) => {
             if (ok) this.open(url, disposition === "background-tab");
@@ -265,15 +268,13 @@ class Shell {
       return { action: "deny" };
     });
     wc.on("will-navigate", (e) => {
-      if (!web(e.url)) {
-        e.preventDefault();
-        if (this.page === wc) this.outside(e.url);
-      }
+      if (!web(e.url)) e.preventDefault();
     });
     wc.on("will-frame-navigate", (e) => {
       if (!frameAllowed(e.url, e.isMainFrame)) {
         e.preventDefault();
-        if (e.isMainFrame && this.page === wc) this.outside(e.url);
+        if (e.isMainFrame && this.page === wc && sameOrigin(wc.getURL(), e.initiator?.origin ?? ""))
+          this.outside(e.url);
       }
     });
     wc.on("will-redirect", (e) => {

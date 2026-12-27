@@ -160,13 +160,73 @@ try {
   await tabCount(2);
   await cmd("close");
   await tabCount(1);
+  const other = url.replace("127.0.0.1", "localhost");
+  await local.evaluate(
+    (src) =>
+      new Promise((resolve) => {
+        const f = document.createElement("iframe");
+        f.onload = () => resolve();
+        f.src = src;
+        document.body.append(f);
+      }),
+    other,
+  );
+  const child = local.frame({ url: other });
+  assert.ok(child);
+  const openChild = () =>
+    child.evaluate(() => {
+      window.open("/two");
+    });
+  await openChild();
+  await delay(150);
+  assert.equal(await page.locator(".tab").count(), 1);
   await send("revoke", new URL(url).origin, "popups");
   console.log(
     "PASS stable bounds, early, held and repeated input ignored, deliberate Allow remembered",
   );
-  await local.evaluate(() => {
-    window.open("/two");
+  await openChild();
+  await child.evaluate(() => {
+    window.open("mailto:reader@example.com");
   });
+  const mail = () => {
+    const link = document.createElement("a");
+    link.href = "mailto:reader@example.com";
+    link.target = "_top";
+    link.click();
+  };
+  await child.evaluate(mail);
+  await local.evaluate(() => {
+    window.open("/two", "_blank", "noreferrer");
+  });
+  const cancelled = app.evaluate(
+    ({ BrowserWindow }) =>
+      new Promise((resolve) => {
+        BrowserWindow.getAllWindows()[0]
+          .contentView.children.at(-1)
+          .webContents.session.once("will-download", (e, item) =>
+            resolve([e.defaultPrevented, item.getInitiatorOrigin()]),
+          );
+      }),
+  );
+  await child.evaluate(() => {
+    const link = document.createElement("a");
+    link.href = "/file";
+    link.download = "child.txt";
+    link.click();
+  });
+  assert.deepEqual(await Promise.race([cancelled, delay(3500)]), [true, new URL(other).origin]);
+  assert.equal(await tray.count(), 0);
+  assert.equal(await page.locator(".tab").count(), 1);
+  await local.evaluate(mail);
+  await tray.getByLabel("Dismiss").click();
+  await local.evaluate(() => {
+    window.open("mailto:reader@example.com");
+  });
+  await tray.getByLabel("Dismiss").click();
+  console.log(
+    "PASS cross-origin popup, external links and download refused, same-origin external links prompt",
+  );
+  await openPopup();
   await page.getByRole("alert").waitFor();
   assert.equal(await page.locator(".tab").count(), 1);
   await send("answer", "00000000-0000-4000-8000-000000000001", "allow");

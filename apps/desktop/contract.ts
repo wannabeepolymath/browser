@@ -113,8 +113,11 @@ export function requested(permission: string, media: string[] = []): Right[] {
     return media.map((t) => (t === "video" ? "camera" : "microphone"));
   return [];
 }
+export function sameOrigin(page: string, request: string) {
+  return web(page) && web(request) && new URL(page).origin === new URL(request).origin;
+}
 export function sameSite(page: string, request: string, top: boolean) {
-  return top && web(page) && web(request) && new URL(page).origin === new URL(request).origin;
+  return top && sameOrigin(page, request);
 }
 export function decision(grants: Grant[], origin: string, needs: Right[]) {
   if (!needs.length) return "block";

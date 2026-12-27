@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { app, type DownloadItem, session, shell, type WebContents } from "electron";
-import { decision, type Right, requested, sameSite, type Transfer } from "./contract.ts";
+import {
+  decision,
+  type Right,
+  requested,
+  sameOrigin,
+  sameSite,
+  type Transfer,
+} from "./contract.ts";
 import { filePath } from "./download.ts";
 import { defaults, internal, newId, pages, preferences, web } from "./model.ts";
 import { Store } from "./store.ts";
@@ -59,6 +66,9 @@ export class Profile {
     ses.on("will-download", (event, item, wc) => {
       if (!wc || wc.isDestroyed() || (!web(wc.getURL()) && !web(item.getURL())))
         return event.preventDefault();
+      // Browser-initiated downloads can have no initiating origin.
+      const origin = item.getInitiatorOrigin();
+      if (origin && !sameOrigin(wc.getURL(), origin)) return event.preventDefault();
       const path = filePath(
         this.folder,
         item.getFilename(),
