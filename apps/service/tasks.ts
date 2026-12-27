@@ -430,7 +430,7 @@ export async function createHost(
         signal.throwIfAborted();
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
-        store.tasks.create(task);
+        store.tasks.create(task, humanOnly);
         store.sessions.create({ id: browser.id, task }, identityId);
         if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
         event(task);

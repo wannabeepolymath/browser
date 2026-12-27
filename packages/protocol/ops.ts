@@ -289,7 +289,7 @@ export const operations = {
   tasks_list: op(
     "human",
     empty,
-    task.extend({ currentOrigin: z.string().nullable() }).array(),
+    task.extend({ currentOrigin: z.string().nullable(), humanSignIn: z.boolean() }).array(),
     "readOnly",
   ),
   events_list: op(

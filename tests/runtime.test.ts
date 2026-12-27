@@ -658,7 +658,7 @@ test("closing a signed-in provisional identity never writes browser state", asyn
     });
     sessions.push(s);
     const c = client(s, await s.open(), a);
-    await c.goto(server.url + "/auth");
+    await c.goto(`${server.url}/auth`);
     const ref = await c.observe();
     await c.fill(ref("username"), "member");
     await c.fill(ref("password"), "member-test");

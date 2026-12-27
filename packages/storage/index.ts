@@ -108,10 +108,15 @@ function store(db: Database) {
       JSON.stringify(i.allowedAgents),
       i.lastUsed,
     ] as const;
-  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?)");
+  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?, ?)");
   const tasks = read(
     "tasks",
-    ({ id, agentId, state }: TaskRow): Task => ({ id, agent: { id: agentId }, state }),
+    ({ id, agentId, state, humanSignIn }: TaskRow & { humanSignIn: number }) => ({
+      id,
+      agent: { id: agentId },
+      state,
+      humanSignIn: Boolean(humanSignIn),
+    }),
   );
   const updateTask = write("UPDATE tasks SET state=? WHERE id=? AND state=?");
   const deleteTask = db.query<{ id: string }, string>("DELETE FROM tasks WHERE id=? RETURNING id");
@@ -163,6 +168,8 @@ function store(db: Database) {
     SELECT taskId FROM actions WHERE ${unresolved})`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
+  const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
+    WHERE humanSignIn AND state NOT IN ('cancelled','completed','failed','outcome_unknown') RETURNING id`);
   const disconnect = write("UPDATE connections SET closed=1 WHERE NOT closed");
   const unlock = write("UPDATE sessions SET held=0 WHERE held");
 
@@ -211,7 +218,7 @@ function store(db: Database) {
     },
     tasks: {
       ...tasks,
-      create: (t: Task) => addTask(t.id, t.agent.id, t.state),
+      create: (t: Task, humanSignIn = false) => addTask(t.id, t.agent.id, t.state, humanSignIn),
       update(id: string, state: Task["state"]) {
         const task = tasks.get(id);
         if (!task) return false;
@@ -350,6 +357,14 @@ function store(db: Database) {
     },
     recoverAfterRestart: db.transaction(() => {
       unknown();
+      for (const { id: taskId } of abandonSignIns.all()) {
+        const at = Date.now();
+        append(
+          taskId,
+          at,
+          JSON.stringify({ taskId, at, type: "state", state: "cancelled", operation: "restart" }),
+        );
+      }
       recover();
       disconnect();
       unlock();

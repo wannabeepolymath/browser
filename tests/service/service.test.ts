@@ -961,7 +961,7 @@ describe("service", () => {
       const { session } = await human.identity_open({
         identityId: id,
         localOrigins: [site.url],
-        url: site.url + "/auth",
+        url: `${site.url}/auth`,
       });
       if (stop) await human.stop_all();
       else await human.session_close({ sessionId: session.id });

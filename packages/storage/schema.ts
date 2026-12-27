@@ -59,6 +59,7 @@ const migrations = [
   CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
   `,
   "ALTER TABLE identities ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE tasks ADD COLUMN humanSignIn INTEGER NOT NULL DEFAULT 0",
 ];
 
 export function migrate(db: Database) {
