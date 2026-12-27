@@ -271,7 +271,7 @@ function Browser() {
   if (!s || !space || !tab) return null;
   const horizontal = s.prefs.layout === "horizontal";
   const compact = !horizontal && s.collapsed;
-  const secure = tab.url.startsWith("https:");
+  const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
   const prompt = s.prompt;
