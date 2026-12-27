@@ -8,8 +8,12 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
-    "test": "bun test",
-    "bench": "bun tests/bench.ts"
+    "test": "./node_modules/.bin/bun test",
+    "pool": "./node_modules/.bin/bun apps/cli/index.ts",
+    "mcp": "./node_modules/.bin/bun apps/cli/index.ts mcp",
+    "service": "./node_modules/.bin/bun apps/service/index.ts",
+    "smoke:hosted": "./node_modules/.bin/bun apps/desktop/hosted-smoke.mjs",
+    "bench": "./node_modules/.bin/bun tests/bench.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

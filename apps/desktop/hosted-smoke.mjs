@@ -8,7 +8,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import executablePath from "electron";
 import { startFixtureServer } from "../../tests/fixtures/server.ts";
+import { runWithProjectBun } from "../cli/runtime.ts";
 import { gone, tree } from "./agent-smoke.mjs";
+
+await runWithProjectBun(import.meta.path);
 
 function networkFixtures() {
   const hits = [];

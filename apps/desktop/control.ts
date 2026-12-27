@@ -237,7 +237,8 @@ export class Control {
     const socketPath = this.socketPath;
     // A competing service holds the exclusive store lock. Only the child that
     // successfully bound this socket signals readiness on our private pipe.
-    const child = spawn("bun", [join(this.root, "service-child.ts")], {
+    const bun = join(this.root, "../../node_modules/.bin/bun");
+    const child = spawn(bun, [join(this.root, "service-child.ts")], {
       env: { ...process.env, POOL_SOCKET: socketPath },
       stdio: ["pipe", "pipe", "ignore"],
     });

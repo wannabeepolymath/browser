@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "@pool/sdk";
 
+const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
+
 export function tree(pid) {
   const table = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
     .trim()
@@ -31,7 +33,7 @@ export async function gone(pids) {
 }
 
 export async function external(socketPath, launch) {
-  const service = spawn("bun", ["../service/index.ts"], {
+  const service = spawn(bun, ["../service/index.ts"], {
     env: { ...process.env, POOL_SOCKET: socketPath, POOL_CONTROL_TOKEN: "" },
     stdio: "ignore",
   });
@@ -67,7 +69,7 @@ export async function external(socketPath, launch) {
 }
 
 export async function exerciseAgents(page, app, socketPath, menu) {
-  const fixture = spawn("bun", ["../../tests/fixtures/server.ts"], {
+  const fixture = spawn(bun, ["../../tests/fixtures/server.ts"], {
     stdio: ["ignore", "pipe", "inherit"],
   });
   let agent;
@@ -92,9 +94,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok(environment.includes(`POOL_SOCKET=${socketPath}`));
     const privateLaunch =
       !environment.includes("POOL_CONTROL_TOKEN=") &&
-      launchInfo("ww")
-        .trim()
-        .replace(/^\S*bun /, "") === `${process.cwd()}/service-child.ts`;
+      launchInfo("ww").trim() === `${bun} ${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
     const { id: sessionId } = await agent.session_create(shop);
