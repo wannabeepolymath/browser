@@ -439,8 +439,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const granted = approvals.getByText(/Permission granted/);
     await granted.waitFor();
     await button("Revoke").click();
+    // A click retry can scroll again and re-arm the review under the pointer.
     await always.scrollIntoViewIfNeeded();
-    await always.click();
+    await always.click({ scroll: "none" });
     await granted.waitFor();
     assert.equal((await agent.approval_status(grantRequest)).status, "pending");
     await approve.click();
