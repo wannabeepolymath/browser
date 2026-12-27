@@ -1,0 +1,280 @@
+import { Database } from "bun:sqlite";
+import { timingSafeEqual } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import {
+  type Agent,
+  type ErrorCode,
+  hello,
+  isOperation,
+  lines,
+  maxRequestBytes,
+  maxResponseBytes,
+  operations,
+  type ServiceEvent,
+} from "@pool/protocol";
+import { openStore } from "@pool/storage";
+import { codeOf, createHost, Fault, type Principal } from "./tasks";
+
+type Options = {
+  socketPath?: string;
+  controlToken?: string | undefined;
+  graceMs?: number;
+  approvalMs?: number;
+};
+type Peer = Principal & { id: string; token: string };
+type Id = number | string;
+function failure(id: Id | null, code: ErrorCode, number = -32000) {
+  return { jsonrpc: "2.0", id, error: { code: number, message: code, data: { code } } };
+}
+
+export async function startService({
+  socketPath = process.env.POOL_SOCKET ?? join(homedir(), ".pool", "service.sock"),
+  controlToken,
+  graceMs = 30000,
+  approvalMs = 60000,
+}: Options = {}) {
+  const directory = dirname(socketPath);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(directory);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
+    throw new Error("Service requires a private directory");
+  // A kernel-backed SQLite lock is released even on SIGKILL, without a PID reuse race.
+  const lock = new Database(join(directory, "service.lock"));
+  const sockets = new Set<Socket>();
+  const work = new Set<Promise<void>>();
+  const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
+  const listeners = new Set<(e: ServiceEvent) => void>();
+  let stopping = false;
+  let store: ReturnType<typeof openStore> | undefined;
+  let host: Awaited<ReturnType<typeof createHost>> | undefined;
+  const server = createServer(serve);
+  function track(p: Promise<void>) {
+    work.add(p);
+    void p.catch(() => {}).finally(() => work.delete(p));
+  }
+  function serve(socket: Socket) {
+    if (!store || !host || stopping) return socket.destroy();
+    const db = store;
+    const tasks = host;
+    sockets.add(socket);
+    const requests = new Map<Id, AbortController>();
+    const subscriptions = new Map<Id, (e: ServiceEvent) => void>();
+    let peer: Peer | undefined;
+    function write(value: unknown) {
+      if (socket.destroyed || !socket.writable) return;
+      const line = JSON.stringify(value);
+      if (Buffer.byteLength(line) > maxResponseBytes || socket.writableLength > maxResponseBytes)
+        return socket.destroy();
+      socket.write(`${line}\n`);
+    }
+    function cancel(id: Id) {
+      requests.get(id)?.abort(new Fault("cancelled"));
+      const sub = subscriptions.get(id);
+      if (sub) listeners.delete(sub);
+      subscriptions.delete(id);
+    }
+    function register(params: unknown) {
+      const parsed = hello.safeParse(params);
+      if (peer || !parsed.success) throw new Fault("invalid_request");
+      const { name, resumeToken, controlToken: presented } = parsed.data;
+      const saved = resumeToken && resumes.get(resumeToken);
+      if (resumeToken && !saved) throw new Fault("unauthorized");
+      const actual = Buffer.from(presented ?? "");
+      const expected = Buffer.from(controlToken ?? "");
+      const human =
+        expected.length > 0 &&
+        expected.length === actual.length &&
+        timingSafeEqual(actual, expected);
+      const agent = saved ? saved.agent : { id: crypto.randomUUID() };
+      if (saved && resumeToken) {
+        clearTimeout(saved.timer);
+        resumes.delete(resumeToken);
+      } else db.agents.create(agent, name);
+      const id = crypto.randomUUID();
+      peer = { agent, human, id, token: crypto.randomUUID() };
+      db.connections.create({ id, agent });
+      return { agentId: agent.id, connectionId: id, resumeToken: peer.token };
+    }
+
+    async function handle(line: string) {
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        write(failure(null, "invalid_request", -32700));
+        return;
+      }
+      if (msg?.jsonrpc !== "2.0" || typeof msg.method !== "string") {
+        write(failure(null, "invalid_request", -32600));
+        return;
+      }
+      const { method, id, params = {} } = msg;
+      if (method === "$/cancelRequest" && id === undefined) return cancel(params?.id);
+      if (
+        (!Number.isSafeInteger(id) && !(typeof id === "string" && id.length <= 256)) ||
+        requests.has(id) ||
+        subscriptions.has(id)
+      ) {
+        write(failure(null, "invalid_request", -32600));
+        return;
+      }
+      const reply = (result: unknown) => write({ jsonrpc: "2.0", id, result });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        if (method === "hello") {
+          reply(register(params));
+          return;
+        }
+        if (!isOperation(method)) {
+          write(failure(id, "invalid_request", -32601));
+          return;
+        }
+        const op = operations[method];
+        if (op.role === "human" && !peer?.human) throw new Fault("unauthorized");
+        if (!peer) register({ name: "anonymous" });
+        if (!peer) throw new Fault("unauthorized");
+        if (
+          requests.size + subscriptions.size >= 64 &&
+          method !== "stop_task" &&
+          method !== "stop_all"
+        )
+          throw new Fault("busy");
+        const parsed = op.input.safeParse(params);
+        if (!parsed.success) {
+          write(failure(id, "invalid_request", -32602));
+          return;
+        }
+        if (method === "events_subscribe") {
+          const sub = (event: ServiceEvent) => {
+            if (!params.taskId || params.taskId === event.taskId)
+              write({ jsonrpc: "2.0", method: "event", params: { id, event } });
+          };
+          listeners.add(sub);
+          subscriptions.set(id, sub);
+          reply(null);
+          return;
+        }
+        const controller = new AbortController();
+        const { signal } = controller;
+        requests.set(id, controller);
+        const kind = method === "action_run" ? params.action.kind : "";
+        const timeout =
+          kind === "wait"
+            ? 40000
+            : ["goto", "back", "forward", "reload"].includes(kind)
+              ? 30000
+              : 10000;
+        const cancelled = new Promise<never>((_, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        });
+        timer = setTimeout(() => controller.abort(new Fault("timeout")), timeout);
+        // The table validates the input before dispatch. Handlers are checked against its mapped type.
+        const result = Promise.resolve(
+          tasks.handlers[method](parsed.data as never, { principal: peer, signal }),
+        );
+        track(result.then(() => {}));
+        const value = await Promise.race([result, cancelled]);
+        const output = op.output.safeParse(value ?? null);
+        if (!output.success) throw new Fault("invalid_request");
+        reply(output.data);
+      } catch (error) {
+        write(failure(id, codeOf(error)));
+      } finally {
+        clearTimeout(timer);
+        requests.delete(id);
+      }
+    }
+    socket.on(
+      "data",
+      lines(
+        maxRequestBytes,
+        (line) => {
+          if (!stopping && socket.writable) track(handle(line));
+        },
+        () => socket.end(`${JSON.stringify(failure(null, "invalid_request", -32600))}\n`),
+      ),
+    );
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => {
+      sockets.delete(socket);
+      for (const id of subscriptions.keys()) cancel(id);
+      for (const id of requests.keys()) cancel(id);
+      if (!peer) return;
+      const { agent, token, id } = peer;
+      db.connections.close(id);
+      if (stopping) return;
+      tasks.pause(agent);
+      const timer = setTimeout(() => {
+        resumes.delete(token);
+        track(tasks.disconnect(agent));
+      }, graceMs);
+      resumes.set(token, { agent, timer });
+    });
+  }
+
+  async function close() {
+    if (stopping) return;
+    stopping = true;
+    for (const { timer } of resumes.values()) clearTimeout(timer);
+    const closed = server.listening
+      ? new Promise<void>((resolve) => server.close(() => resolve()))
+      : undefined;
+    for (const s of sockets) s.destroy();
+    try {
+      await closed;
+      await host?.shutdown();
+      await Promise.allSettled(work);
+    } finally {
+      store?.close();
+      if (closed) rmSync(socketPath, { force: true });
+      lock.close();
+    }
+  }
+  try {
+    lock.run("BEGIN EXCLUSIVE");
+    if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
+      throw new Error("Invalid socket path");
+    rmSync(socketPath, { force: true });
+    store = openStore(join(directory, "pool.sqlite"));
+    store.recoverAfterRestart();
+    host = await createHost(
+      store,
+      directory,
+      approvalMs,
+      (e) => {
+        for (const send of listeners) send(e);
+      },
+      () => sockets.size,
+    );
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(socketPath, resolve);
+    });
+    chmodSync(socketPath, 0o600);
+    return { socketPath, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+if (import.meta.main) {
+  const controlToken = process.env.POOL_CONTROL_TOKEN;
+  delete process.env.POOL_CONTROL_TOKEN;
+  try {
+    const service = await startService({ controlToken });
+    const stop = () => {
+      void service.close().catch(() => {
+        process.exitCode = 1;
+      });
+    };
+    process.once("SIGTERM", stop);
+    process.once("SIGINT", stop);
+  } catch {
+    console.error("Pool service startup failed. Check the service lock and directory permissions.");
+    process.exitCode = 1;
+  }
+}

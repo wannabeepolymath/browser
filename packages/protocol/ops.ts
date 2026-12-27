@@ -75,7 +75,7 @@ const identityFields = z.strictObject({
   allowedSites: z.array(z.httpUrl()),
   allowedAgents: z.array(id),
 });
-const identity = identityFields.extend({ id, lastUsed: timestamp.nullable() });
+const identity = identityFields.extend({ id, lastUsed: timestamp.nullable() }).strip();
 const grantFields = z.strictObject({
   agentId: id,
   operation: z.enum(["identity", "upload"]),
