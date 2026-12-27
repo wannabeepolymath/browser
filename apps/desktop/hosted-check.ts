@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, type WebContents, webContents } from "electron";
 
@@ -52,13 +53,124 @@ async function signIn(wc: WebContents, user: string) {
   assert.equal(wc.getURL(), `${url}/auth/account`);
 }
 
+async function checkNetwork(create: typeof import("./hosted/windows").createHostedSession) {
+  const source = process.env.POOL_SOURCE;
+  const sink = process.env.POOL_SINK;
+  assert(source && sink);
+  const unlisted = create();
+  await assert.rejects(
+    unlisted.openPage().webContents.loadURL(`${sink}/default`),
+    /BLOCKED_BY_CLIENT/,
+  );
+  await unlisted.destroy();
+
+  for (const permit of [false, true]) {
+    const host = create({ localOrigins: permit ? [source, sink] : [source] });
+    const wc = host.openPage().webContents;
+    const run = (code: string) => wc.executeJavaScript(code);
+    const results = new Map<string, string>();
+    wc.session.webRequest.onErrorOccurred((e) => results.set(e.url, e.error));
+    wc.session.webRequest.onCompleted((e) => results.set(e.url, "ok"));
+    for (const label of permit ? ["allowed", "safe-chain"] : ["unlisted", "private", "bad-chain"]) {
+      await wc.loadURL(source);
+      const redirect = label.endsWith("chain");
+      const target: string = label === "private" ? sink.replace("127.0.0.1", "10.20.30.40") : sink;
+      const base = `${redirect ? `${source}/first` : target}/${label}/`;
+      const responses = await run(`(async () => {
+        const base = ${JSON.stringify(base)};
+        const send = (worker, path) => new Promise(resolve => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = e => resolve(e.data);
+          worker.postMessage(base + path, [channel.port2]);
+        });
+        await navigator.serviceWorker.register("/sw.js", {scope:"/"});
+        const sw = await navigator.serviceWorker.ready;
+        const frame = document.createElement("iframe");
+        frame.src = base + "frame";
+        const result = document.createElement("iframe");
+        result.name = "result";
+        const form = document.createElement("form");
+        form.method = "post";
+        form.action = base + "form";
+        form.target = "result";
+        document.body.append(frame, result, form);
+        form.submit();
+        navigator.sendBeacon(base + "beacon", "test");
+        const attempts = [
+          fetch(base + "fetch").then(() => true, () => false),
+          new Promise(resolve => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", base + "xhr");
+            xhr.onload = () => resolve(true);
+            xhr.onerror = () => resolve(false);
+            xhr.send();
+          }),
+          new Promise(resolve => {
+            const image = new Image();
+            image.onload = () => resolve(true);
+            image.onerror = () => resolve(false);
+            image.src = base + "image";
+          }),
+          send(new Worker("/worker.js"), "worker"),
+          send(sw.active, "sw"),
+        ];
+        attempts.push(new Promise(resolve => {
+          const ws = new WebSocket(base.replace("http:", "ws:") + "socket");
+          ws.onopen = () => ws.send("probe");
+          ws.onmessage = e => { ws.close(); resolve(e.data === "probe"); };
+          ws.onerror = () => resolve(false);
+        }));
+        return Promise.all(attempts);
+      })()`);
+      // WebSocket handshakes reject redirects, even between allowed origins.
+      assert.deepEqual(
+        responses,
+        [permit, permit, permit, permit, permit, permit && !redirect],
+        label,
+      );
+      for (const name of ["frame", "form", "beacon", "worker", "sw", "fetch", "xhr", "image"]) {
+        const key = `${target}/${label}/${name}`;
+        for (let i = 0; i < 100 && !results.has(key); i++) await delay(20);
+        assert.equal(results.get(key), permit ? "ok" : "net::ERR_BLOCKED_BY_CLIENT", key);
+      }
+      const load = wc.loadURL(`${base}document`);
+      if (permit) {
+        await load;
+        assert.equal(wc.getURL(), `${target}/${label}/document`);
+      } else await assert.rejects(load, /BLOCKED_BY_CLIENT/);
+      console.log("PASS channels", label);
+    }
+    await host.destroy();
+  }
+
+  const identity = create({ localOrigins: [source, sink], allowedSites: [source] });
+  const wc = identity.openPage().webContents;
+  await wc.loadURL(source);
+  for (const base of [sink, `${source}/first`])
+    await assert.rejects(wc.loadURL(`${base}/identity`), /BLOCKED_BY_CLIENT/);
+  await identity.destroy();
+  console.log("PASS identity-confined navigation");
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
+  // The unbundled Electron test needs explicit extensions for @pool/core's two relative imports.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes("/packages/core/")) {
+        if (specifier === "./scheduler") return next("./scheduler.ts", context);
+        if (specifier === ".") return next("./index.ts", context);
+      }
+      return next(specifier, context);
+    },
+  });
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
-  const a = createHostedSession();
-  const b = createHostedSession();
+  hooks.deregister();
+  assert(url);
+  const a = createHostedSession({ localOrigins: [url] });
+  const b = createHostedSession({ localOrigins: [url] });
   const first = a.openPage();
   const wc = first.webContents;
   const win = BrowserWindow.fromWebContents(wc);
@@ -214,6 +326,7 @@ async function check() {
   for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
+  await checkNetwork(createHostedSession);
 }
 app
   .whenReady()

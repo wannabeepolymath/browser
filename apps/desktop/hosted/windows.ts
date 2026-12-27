@@ -1,13 +1,16 @@
 import { BrowserWindow, session } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
 }
 
-export function createHostedSession() {
+export function createHostedSession(options: NetworkOptions = {}) {
   const partition = session.fromPartition(crypto.randomUUID());
+  restrictNetwork(partition, options);
   partition.setPermissionCheckHandler(() => false);
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);

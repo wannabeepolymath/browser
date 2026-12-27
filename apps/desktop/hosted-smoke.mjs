@@ -10,7 +10,73 @@ import executablePath from "electron";
 import { startFixtureServer } from "../../tests/fixtures/server.ts";
 import { gone, tree } from "./agent-smoke.mjs";
 
+function networkFixtures() {
+  const hits = [];
+  const local = { hostname: "127.0.0.1", port: 0, development: false };
+  const sink = Bun.serve({
+    ...local,
+    fetch(req, server) {
+      const { pathname } = new URL(req.url);
+      hits.push(`${req.method} ${pathname}`);
+      if (server.upgrade(req)) return;
+      const image = pathname.endsWith("/image");
+      return new Response(
+        image
+          ? '<svg xmlns="http://www.w3.org/2000/svg" width="5" height="5"/>'
+          : '<link rel="icon" href="data:,">ok',
+        {
+          headers: {
+            "Access-Control-Allow-Origin": "*",
+            "Cache-Control": "no-store",
+            "Content-Type": image ? "image/svg+xml" : "text/html",
+          },
+        },
+      );
+    },
+    websocket: {
+      message(ws, text) {
+        ws.send(text);
+      },
+    },
+  });
+  const source = Bun.serve({
+    ...local,
+    fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/first" || pathname.startsWith("/first/"))
+        return Response.redirect(pathname.replace("/first", "/last"), 307);
+      if (pathname.startsWith("/last/"))
+        return Response.redirect(sink.url.origin + pathname.slice(5), 307);
+      if (pathname === "/worker.js" || pathname === "/sw.js")
+        return new Response(
+          `onmessage = e => {
+          const result = fetch(e.data, {mode: "no-cors"}).then(() => true, () => false)
+            .then(ok => e.ports[0].postMessage(ok));
+          e.waitUntil?.(result);
+        }`,
+          { headers: { "Content-Type": "text/javascript" } },
+        );
+      return new Response('<!doctype html><link rel="icon" href="data:,"><body>source', {
+        headers: { "Content-Type": "text/html" },
+      });
+    },
+  });
+  return { source, sink, hits };
+}
+
+function checkSink(hits) {
+  const expected = ["GET /allowed/socket"];
+  for (const label of ["allowed", "safe-chain"]) {
+    for (const name of ["document", "frame", "worker", "sw", "image", "fetch", "xhr"])
+      expected.push(`GET /${label}/${name}`);
+    for (const name of ["form", "beacon"]) expected.push(`POST /${label}/${name}`);
+  }
+  assert.deepEqual(hits.sort(), expected.sort());
+  console.log("PASS sink received exactly the allowed requests", hits.length);
+}
+
 delete process.env.ELECTRON_RUN_AS_NODE;
+const { source, sink, hits } = networkFixtures();
 const fixture = await startFixtureServer();
 const dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
 const probe = spawn("swift", [join(import.meta.dir, "../../tests/desktop.swift")], {
@@ -31,10 +97,19 @@ try {
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
       "--no-error-dialogs",
+      "--no-proxy-server",
+      "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
       `--user-data-dir=${dir}`,
     ],
     {
-      env: { ...process.env, POOL_SMOKE_DIR: dir, POOL_FIXTURE: fixture.url },
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "--experimental-transform-types",
+        POOL_SMOKE_DIR: dir,
+        POOL_FIXTURE: fixture.url,
+        POOL_SOURCE: source.url.origin,
+        POOL_SINK: sink.url.origin,
+      },
       stdout: "inherit",
       stderr: "inherit",
     },
@@ -62,10 +137,12 @@ try {
     assert(!windows.includes(child.pid), "Electron owned an on-screen window");
   }
   console.log("PASS desktop safety", samples.length, "samples");
+  console.log("Sink", hits);
   assert.equal(status, 0);
+  if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
   probe.stdin.end();
-  await fixture.close();
+  await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);
   await gone([...pids]);
   rmSync(dir, { recursive: true, force: true });
 }
