@@ -7,11 +7,10 @@ import { startFixtureServer } from "./fixtures/server";
 
 const scheduler = new Scheduler({ tasks: 1, pages: 2 });
 const agent = { id: "owner" };
-let runtime: Runtime, server: Awaited<ReturnType<typeof startFixtureServer>>;
+let runtime: Runtime | undefined, server: Awaited<ReturnType<typeof startFixtureServer>>;
 let current: AgentSession | undefined;
 beforeAll(async () => {
   server = await startFixtureServer();
-  runtime = await Runtime.launch(scheduler);
 });
 afterEach(async () => {
   const session = current;
@@ -19,11 +18,12 @@ afterEach(async () => {
   await session?.close();
 });
 afterAll(async () => {
-  await runtime.close();
+  await runtime?.close();
   await server.close();
 });
 
 async function pair() {
+  runtime ??= await Runtime.launch(scheduler);
   const s = await runtime.session(agent, { localOrigins: [server.url] });
   current = s;
   const id = await s.open(),
@@ -142,8 +142,15 @@ test("repeat takeover keeps an active click in its period and drops input behind
   expect(await name.inputValue()).toBe("Current");
 });
 
+// The shutdown tests replace browser.close. Release the shared fixture before launching theirs.
+async function standaloneRuntime() {
+  await runtime?.close();
+  runtime = undefined;
+  return Runtime.launch();
+}
+
 test("runtime shutdown waits for a graceful browser close", async () => {
-  const owner = await Runtime.launch();
+  const owner = await standaloneRuntime();
   // biome-ignore lint/complexity/useLiteralKeys: observe Playwright cleanup after disconnection
   const browser = owner["browser"];
   const close = browser.close.bind(browser);
@@ -159,7 +166,7 @@ test("runtime shutdown waits for a graceful browser close", async () => {
 });
 
 test("runtime shutdown ends its browser even when Playwright close never settles", async () => {
-  const owner = await Runtime.launch();
+  const owner = await standaloneRuntime();
   // biome-ignore lint/complexity/useLiteralKeys: simulate a stuck Playwright transport
   const browser = owner["browser"];
   const close = browser.close.bind(browser);
