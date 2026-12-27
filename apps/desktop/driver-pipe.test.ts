@@ -1,15 +1,9 @@
 import { expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
+import { text } from "node:stream/consumers";
 import { maxRequestBytes, maxResponseBytes } from "@pool/protocol";
 import { fromDesktop, fromService, pipeReader, pipeWriter } from "./driver-pipe";
 
-const readLines = (stream: PassThrough): unknown[] =>
-  stream
-    .read()
-    .toString()
-    .trimEnd()
-    .split("\n")
-    .map((line: string) => JSON.parse(line));
 const call = {
   v: 1,
   id: "c",
@@ -93,7 +87,14 @@ test("one frame per stream until ack, oversized previews drop and screenshots fa
   expect(await writer.send(frame)).toBe(true);
   const screenshot = { v: 1, id: "c", result: { base64: "YWJj" } } as const;
   expect(await writer.send(screenshot)).toBe(true);
-  expect(readLines(stream)).toEqual([frame, frame, screenshot]);
+  stream.end();
+  const messages = await text(stream);
+  expect(
+    messages
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+  ).toEqual([frame, frame, screenshot]);
   stream.destroy();
 });
 
