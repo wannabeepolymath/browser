@@ -9,6 +9,7 @@ import { app, BrowserWindow, type WebContents, webContents } from "electron";
 const dir = process.env.POOL_SMOKE_DIR;
 const url = process.env.POOL_FIXTURE;
 assert(dir && url);
+const crossSite = url.replace("127.0.0.1", "localhost");
 const root = mkdtempSync(join(dir, "agents-"));
 const fallback = mkdtempSync(join(dir, "fallback-"));
 app.setActivationPolicy("accessory");
@@ -165,6 +166,17 @@ async function until(test: () => boolean) {
   assert(test(), "Condition not met");
 }
 
+async function addFrame(wc: WebContents, src: string) {
+  await wc.executeJavaScript(`new Promise(resolve=>{
+    const f=document.createElement('iframe'); f.onload=()=>resolve();
+    f.src=${JSON.stringify(src)}; document.body.append(f)
+  })`);
+  const child = wc.mainFrame.frames.find((frame) => frame.url === src);
+  assert(child);
+  if (src.startsWith(crossSite)) assert.notEqual(child.processId, wc.mainFrame.processId);
+  return child;
+}
+
 async function checkFiles(host: Hosted) {
   // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
   const { pendingFiles, answerFiles } = await import("./hosted/files.ts");
@@ -221,14 +233,24 @@ async function checkFiles(host: Hosted) {
   assert.deepEqual(result, [
     { name: "approved.txt", size: 8, hash: createHash("sha256").update("approved").digest("hex") },
   ]);
-  await run(
-    `new Promise(resolve=>{const f=document.createElement('iframe'); f.onload=()=>resolve();f.src="/files";document.body.append(f)})`,
-  );
-  const child = wc.mainFrame.frames[0];
-  assert(child);
-  const nested = await choose(() => child.executeJavaScript("single.click()", true));
-  await answerFiles(page, nested.id, [path]);
-  assert.equal(await child.executeJavaScript("single.files[0].name"), "approved.txt");
+  for (const origin of [url, crossSite]) {
+    const child = await addFrame(wc, `${origin}/files`);
+    const click = (code: string) => choose(() => child.executeJavaScript(code, true));
+    const cancel = await click(
+      "multiple.oncancel=e=>window.cancelled=e.isTrusted; multiple.click()",
+    );
+    assert(cancel.multiple);
+    await answerFiles(page, cancel.id, null);
+    assert.equal(await child.executeJavaScript("window.cancelled"), true);
+    const nested = await click("single.click()");
+    assert(!nested.multiple);
+    await answerFiles(page, nested.id, [path]);
+    assert.deepEqual(
+      await child.executeJavaScript("[single.files[0].name,multiple.files.length]"),
+      ["approved.txt", 0],
+    );
+  }
+  assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
   const last = await choose(() => run("multiple.webkitdirectory=true; multiple.click()"));
   await assert.rejects(answerFiles(page, last.id, [dir]), /individual/);
   await page.destroy();
@@ -306,7 +328,7 @@ async function check() {
     createHostedSession(join(root, crypto.randomUUID()), options);
   assert.throws(() => createHostedSession("relative"), /absolute/);
   assert.throws(() => createHostedSession(root), /EEXIST/);
-  const a = create({ localOrigins: [url, String(process.env.POOL_SOURCE)] });
+  const a = create({ localOrigins: [url, crossSite, String(process.env.POOL_SOURCE)] });
   const b = create({ localOrigins: [url] });
   const first = await a.openPage();
   const wc = first.webContents;
