@@ -414,8 +414,8 @@ export async function createHost(
           ...(viewport && { viewport }),
           ...(identity && { identity }),
           onCancelTooLate: (signal) => late.add(signal),
-          onFileChooser: ({ tabId, id, multiple }) =>
-            event(task, { operation: "file_chooser", tabId, requestId: id, multiple }),
+          onFileChooser: ({ tabId, id, multiple, extensions }) =>
+            event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
           classifyClick: (url, _id, info) => {
             const op = classifyClick(info);
             if (op === "browse") return op;
@@ -570,8 +570,8 @@ export async function createHost(
       if (s.generations.has(tabId)) active(s, tabId);
       return result;
     },
-    files_answer: ({ tabId, requestId, paths }) =>
-      tab(tabId).s.browser.answerFiles(tabId, requestId, paths),
+    files_answer: ({ tabId, requestId, paths, generation }) =>
+      tab(tabId).s.browser.answerFiles(tabId, requestId, paths, generation),
     approval_request({ sessionId }, ctx) {
       const s = session(sessionId, ctx);
       expire(s);
