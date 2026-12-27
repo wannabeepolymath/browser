@@ -24,6 +24,7 @@ export type Identity = {
   allowedSites: readonly string[];
   allowedAgents: readonly string[];
   lastUsed: number | null;
+  provisional: boolean;
 };
 export type StoredSession = Session & { identityId: string | null; held: boolean };
 export type StoredGrant = Grant & { id: string };
@@ -94,7 +95,7 @@ function store(db: Database) {
 
   const addAgent = write("INSERT INTO agents(id, name) VALUES (?, ?)");
   const connect = write("INSERT INTO connections(id, agentId) VALUES (?, ?)");
-  const addIdentity = write("INSERT INTO identities VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const addIdentity = write("INSERT INTO identities VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const editIdentity = write(`UPDATE identities SET name=?2, colour=?3, allowedSites=?5,
     allowedAgents=?6, lastUsed=?7 WHERE id=?1 AND profileDir=?4`);
   const identityValues = (i: Identity) =>
@@ -190,17 +191,21 @@ function store(db: Database) {
         ({
           allowedSites,
           allowedAgents,
+          provisional,
           ...row
-        }: Omit<Identity, "allowedSites" | "allowedAgents"> & {
+        }: Omit<Identity, "allowedSites" | "allowedAgents" | "provisional"> & {
+          provisional: number;
           allowedSites: string;
           allowedAgents: string;
         }): Identity => ({
           ...row,
+          provisional: Boolean(provisional),
           allowedSites: JSON.parse(allowedSites),
           allowedAgents: JSON.parse(allowedAgents),
         }),
       ),
-      create: (i: Identity) => addIdentity(...identityValues(i)),
+      create: (i: Identity) => addIdentity(...identityValues(i), i.provisional),
+      save: write<[id: string]>("UPDATE identities SET provisional=0 WHERE id=?"),
       update: (i: Identity) => editIdentity(...identityValues(i)),
       delete: write<[id: string]>("DELETE FROM identities WHERE id=?"),
     },

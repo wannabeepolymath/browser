@@ -33,7 +33,7 @@ export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export type Options = {
   localOrigins?: readonly string[];
-  identity?: { profileDir: string; allowedSites: readonly string[] };
+  identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
   onCancelTooLate?: (signal: AbortSignal) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
@@ -191,6 +191,7 @@ export class AgentSession {
   #listeners = new Set<() => void>();
   #tabs = new Map<string, AgentTab>();
   #diagnosticsDisabled = false;
+  #saved = false;
   #stop = new AbortController();
   #rejected: Review | undefined;
   #approvals = new Approvals();
@@ -617,6 +618,7 @@ export class AgentSession {
     if (!this.identity) throw new Refusal("denied", "No session identity");
     this.#stop.signal.throwIfAborted();
     await this.identity.save(this.context);
+    this.#saved = true;
   }
 
   #fail() {
@@ -632,7 +634,9 @@ export class AgentSession {
       if (this.#state !== "failed" && this.#state !== "outcome_unknown")
         this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "cancelled");
       const save =
-        this.#state === "cancelled" && this.identity
+        this.#state === "cancelled" &&
+        this.identity &&
+        (!this.options.identity?.provisional || this.#saved)
           ? this.identity.save(this.context)
           : Promise.resolve();
       this.#closing = save

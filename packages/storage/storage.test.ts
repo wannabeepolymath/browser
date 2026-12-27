@@ -37,6 +37,7 @@ const identity: Identity = {
   allowedSites: ["https://shop.example"],
   allowedAgents: [agent.id],
   lastUsed: null,
+  provisional: false,
 };
 const session = { id: "checkout", task };
 const tab: Tab = {
@@ -80,7 +81,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
