@@ -1,9 +1,11 @@
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
+import type { DestinationPolicy } from "./destinations";
 
 export async function contain(
   context: BrowserContext,
   dialogs: "accept" | "dismiss",
   canWrite: (page: Page) => boolean,
+  policy: DestinationPolicy,
 ) {
   context.setDefaultTimeout(5000);
   await context.grantPermissions([]);
@@ -13,6 +15,12 @@ export async function contain(
     (url) => !["http:", "https:", "about:", "data:", "blob:"].includes(url.protocol),
     (route) => route.abort("blockedbyclient"),
   );
+  await context.routeWebSocket("**/*", async (socket) => {
+    const url = new URL(socket.url());
+    url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+    if (await policy(url, false)) socket.connectToServer();
+    else await socket.close();
+  });
   context.on("dialog", (dialog) => void dialog[dialogs]().catch(() => {}));
   let clipboard: { origin: string; text: string } | undefined;
   const binding = `__write_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -61,18 +69,11 @@ export async function contain(
 }
 
 // Chromium writes directly to the session directory with GUID filenames, ignoring page paths.
-export async function downloads(browser: CDPSession, page: Page, dir: string) {
-  const cdp = await page.context().newCDPSession(page);
-  try {
-    const { targetInfo } = await cdp.send("Target.getTargetInfo");
-    if (!targetInfo.browserContextId) throw new Error("Missing isolated context");
-    await browser.send("Browser.setDownloadBehavior", {
-      behavior: "allowAndName",
-      browserContextId: targetInfo.browserContextId,
-      downloadPath: dir,
-      eventsEnabled: true,
-    });
-  } finally {
-    await cdp.detach();
-  }
+export async function downloads(browser: CDPSession, browserContextId: string, dir: string) {
+  await browser.send("Browser.setDownloadBehavior", {
+    behavior: "allowAndName",
+    browserContextId,
+    downloadPath: dir,
+    eventsEnabled: true,
+  });
 }

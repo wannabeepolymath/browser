@@ -1,3 +1,4 @@
+import { type DestinationPolicy, destinations, intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
 
 export type { Diagnostics } from "./diagnostics";
@@ -35,6 +36,7 @@ import { type FileRequest, type HumanInput, sendInput } from "./input";
 
 export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type Options = {
+  localOrigins?: readonly string[];
   identity?: { profileDir: string; allowedSites: readonly string[] };
   onCancelTooLate?: (signal: AbortSignal) => void;
   onFileChooser?: (request: FileRequest) => void;
@@ -53,6 +55,7 @@ export class Runtime {
     private cdp: CDPSession,
     private scheduler: Scheduler,
     readonly pid: number,
+    private attach: Awaited<ReturnType<typeof intercept>>,
   ) {}
 
   static async launch(scheduler = new Scheduler()) {
@@ -68,7 +71,7 @@ export class Runtime {
 
       const pid = processInfo.find((p) => p.type === "browser")?.id;
       if (!pid) throw new Error("Missing Chromium process");
-      return new Runtime(browser, cdp, scheduler, pid);
+      return new Runtime(browser, cdp, scheduler, pid, await intercept(cdp));
     } catch (error) {
       await browser.close();
       throw error;
@@ -79,6 +82,7 @@ export class Runtime {
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
     const start = performance.now();
     stop.throwIfAborted();
+    const policy = destinations(options.localOrigins, options.identity?.allowedSites);
     const identity =
       options.identity && (await reserve(options.identity.profileDir, this.#identities));
     let slot: (() => void) | undefined;
@@ -106,20 +110,12 @@ export class Runtime {
         acceptDownloads: false,
         serviceWorkers: "block",
       });
-      if (options.identity) {
-        const sites = new Set(options.identity.allowedSites);
-        await context.route("**/*", (route) => {
-          const url = new URL(route.request().url());
-          return route.request().isNavigationRequest() &&
-            !sites.has(url.origin) &&
-            !sites.has(url.hostname)
-            ? route.abort("blockedbyclient")
-            : route.fallback();
-        });
-      }
       const writable = new Set<Page>();
-      const clipboard = await contain(context, options.dialogs ?? "dismiss", (page) =>
-        writable.has(page),
+      const clipboard = await contain(
+        context,
+        options.dialogs ?? "dismiss",
+        (page) => writable.has(page),
+        policy,
       );
       stop.throwIfAborted();
       const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
@@ -131,6 +127,8 @@ export class Runtime {
         { ...agent },
         this.scheduler,
         this.#previews,
+        this.attach,
+        policy,
         identity,
         options,
         dir,
@@ -203,6 +201,8 @@ export class AgentSession {
     private agent: Agent,
     private scheduler: Scheduler,
     private previews: Previews,
+    private attach: Awaited<ReturnType<typeof intercept>>,
+    private allows: DestinationPolicy,
     private identity: Awaited<ReturnType<typeof reserve>> | undefined,
     private options: Options,
     readonly directory: string,
@@ -284,8 +284,10 @@ export class AgentSession {
         (owner === "human" || this.#state === "running") && !this.#stop.signal.aborted
           ? this.scheduler.pages.tryAcquire()
           : undefined;
-      if (slot) this.#track(popup, slot, owner);
-      else {
+      if (slot) {
+        void this.attach(popup, this.allows).catch(() => popup.close().catch(() => {}));
+        this.#track(popup, slot, owner);
+      } else {
         void popup.close().catch(() => {});
         if (this.#state === "running") this.#state = transition(this.#state, "paused");
       }
@@ -303,7 +305,7 @@ export class AgentSession {
       this.#running();
       stop.throwIfAborted();
       page = await this.context.newPage();
-      await downloads(this.cdp, page, this.directory);
+      await downloads(this.cdp, await this.attach(page, this.allows), this.directory);
       this.#running();
       const id = this.#track(page, release, this.agent);
       if (signal?.aborted) this.options.onCancelTooLate?.(signal);
@@ -430,6 +432,9 @@ export class AgentSession {
       check();
       switch (action.kind) {
         case "goto":
+          if (!(await this.allows(new URL(action.url), true)))
+            throw new Refusal("denied", "Destination blocked");
+          check();
           await page.goto(action.url);
           return;
         case "back":
@@ -487,6 +492,9 @@ export class AgentSession {
             return await node.hover();
           case "click": {
             const { area, url, testId, destination, details } = await elements.clickTarget(node);
+            check();
+            if (!(await this.allows(new URL(destination), true)))
+              throw new Refusal("denied", "Destination blocked");
             check();
             const operation = this.options.classifyClick?.(url, testId) ?? "submit";
             // Image-map areas have no layout box of their own.

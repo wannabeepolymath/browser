@@ -25,8 +25,11 @@ afterAll(async () => {
   await server.close();
 });
 
-async function visit(route: string, agent = a, review = false) {
-  const s = await runtime.session(agent, review ? {} : { classifyClick: () => "browse" });
+async function visit(route: string, agent = a, review = false, localOrigins = [server.url]) {
+  const s = await runtime.session(agent, {
+    localOrigins,
+    ...(review ? {} : { classifyClick: () => "browse" as const }),
+  });
   sessions.push(s);
   const id = await s.open();
   const c = client(s, id, agent);
@@ -260,7 +263,8 @@ test("reviews reflect browser link and form resolution", async () => {
 });
 
 test("task clipboard denies page reads and frame writes, accepts explicit agent paste", async () => {
-  const c = await visit("/media");
+  const other = await startFixtureServer();
+  const c = await visit("/media", a, false, [server.url, other.url]);
   const page = contextOf(c.s).pages()[0];
   if (!page) throw new Error("missing page");
   await c.fill(c.ref("clipboard"), "sample");
@@ -268,7 +272,6 @@ test("task clipboard denies page reads and frame writes, accepts explicit agent 
   await until(
     async () => (await c.run({ kind: "text", ref: c.ref("write-status") })) === "Succeeded",
   );
-  const other = await startFixtureServer();
   try {
     const childURL = `${other.url}/article`;
     await page.evaluate(
@@ -378,7 +381,10 @@ test("preview drops frames while the host is busy without resizing or focusing t
   await expect(runtime.session(a, { viewport: { width: 0, height: 400 } })).rejects.toMatchObject({
     code: "invalid_request",
   });
-  const s = await runtime.session(a, { viewport: { width: 960, height: 640 } });
+  const s = await runtime.session(a, {
+    localOrigins: [server.url],
+    viewport: { width: 960, height: 640 },
+  });
   sessions.push(s);
   const id = await s.open();
   await client(s, id, a).goto(`${server.url}/scroll`);
@@ -544,7 +550,10 @@ test("the human keeps popups and receives tab changes", async () => {
 });
 test("only the host can answer a current human file chooser", async () => {
   const requests: import("../packages/browser-runtime").FileRequest[] = [];
-  const s = await runtime.session(a, { onFileChooser: (req) => requests.push(req) });
+  const s = await runtime.session(a, {
+    localOrigins: [server.url],
+    onFileChooser: (req) => requests.push(req),
+  });
   sessions.push(s);
   const id = await s.open();
   await client(s, id, a).goto(`${server.url}/files`);
@@ -572,7 +581,10 @@ test("only the host can answer a current human file chooser", async () => {
 });
 test("cancellation stops queued work and leaves dispatched outcomes intact", async () => {
   const late: AbortSignal[] = [];
-  const s = await runtime.session(a, { onCancelTooLate: (signal) => late.push(signal) });
+  const s = await runtime.session(a, {
+    localOrigins: [server.url],
+    onCancelTooLate: (signal) => late.push(signal),
+  });
   sessions.push(s);
   const id = await s.open(),
     tab = client(s, id, a);
@@ -612,7 +624,11 @@ test("identity state survives restart only for the reserved directory and allowe
   const profileDir = await mkdtemp(join(tmpdir(), "pool-identity-"));
   const identity = { profileDir, allowedSites: [server.url] };
   const open = async () => {
-    const s = await runtime.session(a, { identity, classifyClick: () => "browse" });
+    const s = await runtime.session(a, {
+      localOrigins: [server.url, server.url.replace("127.0.0.1", "localhost")],
+      identity,
+      classifyClick: () => "browse",
+    });
     sessions.push(s);
     const id = await s.open();
     return { s, id, ...client(s, id, a) };
@@ -709,4 +725,104 @@ test("diagnostics are bounded copies and omit URL secrets, headers, bodies and h
   const back = client(c.s, c.id, a, c.s.transfer(c.id, a));
   expect(JSON.stringify(await back.run({ kind: "snapshot" }))).not.toContain("human secret");
   expect(JSON.stringify(log())).not.toMatch(/human.secret/);
+});
+
+test("normal sessions refuse private destinations and unsafe schemes, development permits only named origins", async () => {
+  const s = await runtime.session(a);
+  sessions.push(s);
+  const id = await s.open();
+  const c = client(s, id, a);
+  for (const url of [
+    server.url,
+    "http://localhost:3000",
+    "http://[::1]",
+    "http://[::ffff:7f00:1]",
+    "http://10.20.30.40",
+    "http://172.20.1.1",
+    "http://192.168.1.1",
+    "http://[fe80::1]",
+    "http://[fd00:ec2::254]",
+    "http://169.254.169.254",
+    "http://metadata.google.internal",
+  ]) {
+    await expect(c.goto(url)).rejects.toMatchObject({ code: "denied" });
+  }
+  for (const url of [
+    "file:///tmp/example",
+    "javascript:void(0)",
+    "chrome://settings",
+    "devtools://devtools/",
+  ]) {
+    await expect(c.goto(url)).rejects.toMatchObject({ code: "invalid_request" });
+  }
+  await expect(runtime.session(b, { localOrigins: ["http://10.20.30.40"] })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  const other = await visit("/shop", b);
+  expect(await other.text()).toContain("Notebook");
+  await expect(other.goto(server.url.replace("127.0.0.1", "localhost"))).rejects.toMatchObject({
+    code: "denied",
+  });
+  const page = human(other.s, other.id).page;
+  await page.setContent(
+    '<a data-testid="bad" href="javascript:void(0)">Run</a><a data-testid="local" href="/shop">Items</a>',
+  );
+  const ref = await other.observe();
+  await expect(other.click(ref("bad"))).rejects.toMatchObject({ code: "denied" });
+  await other.click(ref("local"));
+  expect(await other.text()).toContain("Notebook");
+});
+
+test("subresources and redirects are checked on every hop, including a popup's initial navigation", async () => {
+  let reached = 0;
+  const sink = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      reached++;
+      return new Response("secret");
+    },
+  });
+  const target = `http://127.0.0.1:${sink.port}/blocked`;
+  const hop = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      const path = new URL(req.url).pathname;
+      if (path === "/")
+        return new Response("<html>hello</html>", { headers: { "Content-Type": "text/html" } });
+      return Response.redirect(
+        path === "/safe" ? `${server.url}/article` : path === "/first" ? "/second" : target,
+        302,
+      );
+    },
+  });
+  try {
+    const base = `http://127.0.0.1:${hop.port}`;
+    const c = await visit("/article", a, false, [server.url, base]);
+    await c.goto(`${base}/safe`);
+    expect(await c.text()).toContain("terns");
+    await c.goto(base);
+    const page = human(c.s, c.id).page;
+    expect(
+      await page.evaluate(async (url) => {
+        const read = (u: string) =>
+          fetch(u, { mode: "no-cors" }).then(
+            () => true,
+            () => false,
+          );
+        return Promise.all([read("/safe"), read(url), read("/first")]);
+      }, target),
+    ).toEqual([true, false, false]);
+    await page.evaluate(() => {
+      window.open("/first", "_blank");
+    });
+    await until(() => c.s.tabs.length === 2);
+    await expect(c.goto(`${base}/first`)).rejects.toThrow();
+    expect(reached).toBe(0);
+    expect(c.s.diagnostics(c.id).network.some((r) => r.failure?.includes("BLOCKED"))).toBe(true);
+  } finally {
+    await hop.stop(true);
+    await sink.stop(true);
+  }
 });
