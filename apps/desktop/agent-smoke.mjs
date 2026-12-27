@@ -439,6 +439,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const granted = approvals.getByText(/Permission granted/);
     await granted.waitFor();
     await button("Revoke").click();
+    await always.scrollIntoViewIfNeeded();
     await always.click();
     await granted.waitFor();
     assert.equal((await agent.approval_status(grantRequest)).status, "pending");
