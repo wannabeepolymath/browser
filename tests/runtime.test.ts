@@ -1329,6 +1329,40 @@ test("review still binds amount, recipient, destination, input values and extern
   }
 });
 
+test("cancelled downloads report only a display name, byte count and state", async () => {
+  const slow = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(65536));
+          },
+        }),
+        { headers: { "Content-Disposition": 'attachment; filename="partial.txt"' } },
+      ),
+  });
+  try {
+    const c = await visit("/files", a, false, [server.url, slow.url.origin]);
+    const page = human(c.s, c.id).page;
+    await page
+      .getByTestId("attachment")
+      .evaluate((node, url) => node.setAttribute("href", url), slow.url.href);
+    const event = page.waitForEvent("download");
+    await c.click(c.ref("attachment"));
+    await (await event).cancel();
+    const log = () => c.s.diagnostics(c.id);
+    await until(() => log().downloads?.[0]?.state === "cancelled");
+    expect(log().downloads).toEqual([
+      { state: "cancelled", name: "partial.txt", bytes: expect.any(Number) },
+    ]);
+    expect(JSON.stringify(log())).not.toContain(c.s.directory);
+  } finally {
+    await slow.stop(true);
+  }
+});
+
 test("simultaneous downloads land exclusively in the initiating session directory", async () => {
   const [first, second] = await Promise.all([visit("/files"), visit("/files", b)]);
   await Promise.all([first.click(first.ref("attachment")), second.click(second.ref("large"))]);
@@ -1343,6 +1377,16 @@ test("simultaneous downloads land exclusively in the initiating session director
   expect((await onlyFile(second.s)).every((b) => b === 42)).toBe(true);
   expect((await onlyFile(second.s)).length).toBe(2 ** 20);
   expect(readdirSync(first.s.directory)).toHaveLength(1);
+  for (const { s, id } of [first, second]) {
+    await until(() => s.diagnostics(id).downloads?.[0]?.state === "completed");
+    expect(JSON.stringify(s.diagnostics(id))).not.toContain(s.directory);
+  }
+  expect(first.s.diagnostics(first.id).downloads).toEqual([
+    { state: "completed", name: "attachment.txt", bytes: 15 },
+  ]);
+  expect(second.s.diagnostics(second.id).downloads).toEqual([
+    { state: "completed", name: "large.bin", bytes: 2 ** 20 },
+  ]);
 });
 
 test("a scoped canvas capture matches the target pixels at the requested height", async () => {

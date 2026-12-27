@@ -827,6 +827,28 @@ describe("service", () => {
       await human.human_input({ ...period, input: { kind, key } });
   }
 
+  test("download diagnostics belong to the initiating tab and stop after human input", async () => {
+    const a = await agent(),
+      b = await agent();
+    const p = await page(a, "/files");
+    const tab = { tabId: p.tabId };
+    const log = () => a.diagnostics(tab);
+    const other = await page(b, "/files");
+    expect(Object.keys(await log()).sort()).toEqual(["console", "errors", "network"]);
+    await p.run({ kind: "click", ref: (await p.observe())("download") });
+    await until(async () => (await log()).downloads?.[0]?.state === "completed");
+    const result = await log();
+    expect(result.downloads).toEqual([{ state: "completed", name: "sample.txt", bytes: 22 }]);
+    expect(JSON.stringify(result)).not.toContain("agent-task-");
+    await refused(b.diagnostics(tab), "tab_not_found");
+    expect((await b.diagnostics({ tabId: other.tabId })).downloads).toBeUndefined();
+    const period = await take(tab);
+    await refused(log(), "not_owner");
+    await key(period, "ArrowDown");
+    await human.handback(period);
+    await refused(log(), "permission_denied");
+  });
+
   test("loopback is explicit, links and GET searches run freely, diagnostics stay private", async () => {
     const a = await agent(),
       b = await agent();
