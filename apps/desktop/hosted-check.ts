@@ -649,11 +649,52 @@ async function checkPermissions(wc: WebContents) {
   }
 }
 
-async function checkPolicy(host: Hosted) {
+async function checkExports(host: Hosted, wc: WebContents, directory: string) {
+  await wc.loadURL(`${url}/exports`);
+  for (const name of ["showOpenFilePicker", "showSaveFilePicker"]) {
+    const type = await wc.executeJavaScript(`typeof window.${name}`);
+    record(wc, name, type);
+    assert.equal(type, "undefined", name);
+  }
+
+  const sample = Buffer.byteLength("North pier, sample 42\n");
+  for (const [name, size] of [
+    ["link", sample],
+    ["header", Buffer.byteLength("Station report\n")],
+    ["blob", 4],
+    ["data", 4],
+    ["large", 5_000_000],
+    ["batch", sample],
+  ] as const) {
+    const start = host.downloads.length;
+    const count = name === "batch" ? 5 : 1;
+    const result = await wc.executeJavaScript(`download('${name}')`, true);
+    await until(
+      () =>
+        host.downloads.length === start + count &&
+        host.downloads.slice(start).every((file) => file.state === "completed"),
+    );
+    const files = host.downloads.slice(start);
+    record(wc, name, { result, sizes: files.map((file) => file.size) });
+    for (const file of files) {
+      assert.equal(dirname(file.path), directory);
+      assert.equal(file.size, size);
+      assert.equal(statSync(file.path).size, size);
+    }
+    assert.deepEqual(
+      readdirSync(directory).sort(),
+      host.downloads.map((file) => basename(file.path)).sort(),
+    );
+    assert.deepEqual(readdirSync(fallback), []);
+  }
+}
+
+async function checkPolicy(host: Hosted, directory: string) {
   try {
     const { webContents: wc } = await host.openPage();
     await checkQuiet(wc);
     await checkPermissions(wc);
+    await checkExports(host, wc, directory);
   } finally {
     await host.destroy();
   }
@@ -678,7 +719,10 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
-  const policy = () => checkPolicy(create({ localOrigins: [url] }));
+  const policy = () => {
+    const directory = join(root, crypto.randomUUID());
+    return checkPolicy(createHostedSession(directory, { localOrigins: [url] }), directory);
+  };
   if (process.argv.includes("--policy")) {
     await policy();
     assert.deepEqual(readdirSync(root), []);

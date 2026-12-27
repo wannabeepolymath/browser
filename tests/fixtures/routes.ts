@@ -42,6 +42,7 @@ const sites = [
     "Try windows, dialogs and permission requests.",
     "open-one open-many blank alert confirm prompt beforeunload leave fullscreen mail custom notifications camera microphone location",
   ],
+  ["/exports", "Download station reports.", "link header blob data large"],
   [
     "/files",
     "Upload samples and download generated files.",
