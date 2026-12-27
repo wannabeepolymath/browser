@@ -219,10 +219,12 @@ function store(db: Database) {
     tasks: {
       ...tasks,
       create: (t: Task, humanSignIn = false) => addTask(t.id, t.agent.id, t.state, humanSignIn),
-      createWithSession: db.transaction((t: Task, humanSignIn: boolean, identityId: string | null) => {
-        addTask(t.id, t.agent.id, t.state, humanSignIn);
-        addSession(t.id, t.id, identityId, identityId !== null);
-      }),
+      createWithSession: db.transaction(
+        (t: Task, humanSignIn: boolean, identityId: string | null) => {
+          addTask(t.id, t.agent.id, t.state, humanSignIn);
+          addSession(t.id, t.id, identityId, identityId !== null);
+        },
+      ),
       update(id: string, state: Task["state"]) {
         const task = tasks.get(id);
         if (!task) return false;
