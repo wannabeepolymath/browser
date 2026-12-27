@@ -55,6 +55,53 @@ export type Options = {
   ) => "browse" | "granted" | Consequence;
 };
 
+function gone(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+export function matchesLaunch(row: string, tag: string) {
+  const [parent, ...args] = row.trim().split(/\s+/);
+  return Number(parent) === process.pid && args.includes(tag);
+}
+
+function endChild(pid: number, tag?: string) {
+  const info = Bun.spawnSync(
+    ["/bin/ps", "-ww", "-p", String(pid), "-o", tag ? "ppid=,command=" : "ppid="],
+    { timeout: 500 },
+  );
+  if (tag && info.exitCode !== 0 && !gone(pid)) throw Error("Cannot verify browser identity");
+  const row = info.stdout.toString();
+  if (tag ? !matchesLaunch(row, tag) : Number(row) !== process.pid) return false;
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+  return true;
+}
+
+async function bounded<T>(work: Promise<T>, ms: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function confirmedExit(pid: number) {
+  for (let i = 0; i < 20 && !gone(pid); i++) await Bun.sleep(20);
+  if (!gone(pid)) throw Error("Browser exit unconfirmed");
+}
+
 export class Runtime {
   #identities = new Set<string>();
   #previews = new Previews();
@@ -68,12 +115,18 @@ export class Runtime {
     private attach: Awaited<ReturnType<typeof intercept>>,
   ) {}
 
-  static async launch(scheduler = new Scheduler()) {
+  static async launch(scheduler = new Scheduler(), tag?: string, timeout = 30000) {
     await registered;
     const browser = await chromium.launch({
+      timeout,
       headless: true,
       chromiumSandbox: true,
-      args: ["--mute-audio", "--disable-audio-output", "--disable-audio-input"],
+      args: [
+        ...(tag ? [tag] : []),
+        "--mute-audio",
+        "--disable-audio-output",
+        "--disable-audio-input",
+      ],
     });
     try {
       const cdp = await browser.newBrowserCDPSession();
@@ -86,6 +139,44 @@ export class Runtime {
       await browser.close();
       throw error;
     }
+  }
+
+  onDisconnect(listener: () => void) {
+    if (this.browser.isConnected()) this.browser.once("disconnected", listener);
+    else listener();
+  }
+
+  async retire() {
+    const closed = await bounded(this.close(), 2400);
+    if (closed === null) throw Error("Engine cleanup stalled");
+    await confirmedExit(this.pid);
+  }
+
+  static async start(scheduler: Scheduler, attempts: 1 | 2 = 1) {
+    const limit = attempts === 1 ? 8000 : 2300;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt) await Bun.sleep(200);
+      const tag = `--pool-launch-id=${crypto.randomUUID()}`;
+      const pending = Runtime.launch(scheduler, tag, limit - 300);
+      const ready = await bounded(
+        pending.catch(() => null),
+        limit,
+      );
+      if (ready) return ready;
+      void pending.then((runtime) => runtime.close()).catch(() => {});
+      // CDP may never return a PID. Recheck direct parent and this launch's unique
+      // argument immediately before signalling. Unrelated children are left alone.
+      const children = Bun.spawnSync(["/usr/bin/pgrep", "-P", String(process.pid)], {
+        timeout: 500,
+      });
+      if (children.exitCode !== 0 && children.exitCode !== 1)
+        throw Error("Cannot verify browser exit");
+      for (const id of children.stdout.toString().trim().split(/\s+/)) {
+        const pid = Number(id);
+        if (pid > 1 && endChild(pid, tag)) await confirmedExit(pid);
+      }
+    }
+    throw Error("Engine unavailable");
   }
 
   async session(agent: Agent, options: Options = {}, signal?: AbortSignal) {
@@ -177,25 +268,7 @@ export class Runtime {
   private async closeBrowser() {
     // Playwright waits for both child cleanup and pipe disconnect. Either event
     // can be missing even after Chromium exits.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timeout">((resolve) => {
-      timer = setTimeout(() => resolve("timeout"), 2000);
-    });
-    try {
-      if ((await Promise.race([this.browser.close(), deadline])) !== "timeout") return;
-      // A stale CDP PID may have been reused. Only signal our own child.
-      const parent = Bun.spawnSync(["/bin/ps", "-p", String(this.pid), "-o", "ppid="], {
-        timeout: 500,
-      });
-      if (Number(parent.stdout.toString()) !== process.pid) return;
-      try {
-        process.kill(this.pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    } finally {
-      clearTimeout(timer);
-    }
+    if ((await bounded(this.browser.close(), 2000)) === null) endChild(this.pid);
   }
 }
 
