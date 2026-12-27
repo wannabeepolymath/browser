@@ -127,6 +127,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     };
     await button("Watch tab 1", card).click();
     await live();
+    await preview.locator("img").dispatchEvent("error");
+    await preview.getByText("Preview unavailable").waitFor();
+    await button("Try again", preview).click();
+    await live();
     assert.ok(
       await page.evaluate(async (id) => {
         const rows = await window.pool.timeline(id);
@@ -145,18 +149,30 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await live();
     const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
     const other = { tabId: otherTab.id };
+    assert.ok(await agent.diagnostics(other));
     const take = button("Take over", preview);
     const back = button("Hand back to agent", preview);
+    await page.getByLabel("Filter tasks").selectOption("Running");
     await take.click();
     await back.waitFor();
+    await card.locator(".agent-status").getByText("Under your control").waitFor();
     const period = { ...other, generation: (await agent.control_status(other)).generation };
     assert.equal(
       await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
       false,
     );
-    await back.click();
-    await take.waitFor();
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("Tab");
+    await page.keyboard.up("Shift");
+    await button("Close preview", card).click();
+    await preview.waitFor({ state: "detached" });
+    await card.getByText(/You’re in control of/).waitFor();
+    await button("Hand back to agent", card).click();
+    await card.locator(".agent-status").getByText("Running").waitFor();
+    await page.getByLabel("Filter tasks").selectOption("All tasks");
     assert.equal(await remote("handback", period), false);
+    await button("Watch tab 2", card).click();
+    await live();
     await take.click();
     await preview.getByText("You’re in control", { exact: true }).waitFor();
     assert.equal(
@@ -190,12 +206,26 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok(snapshot.text.includes("Choose a workshop"));
     await actOther({ kind: "scroll", x: 0, y: 10 });
     const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
-    assert.ok(!JSON.stringify([log, await agent.diagnostics(other)]).includes("ada@example.test"));
+    assert.ok(!JSON.stringify(log).includes("ada@example.test"));
+    await assert.rejects(agent.diagnostics(other), { code: "permission_denied" });
     console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
     await take.click();
     await back.waitFor();
     await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
-    await button("Plant survey", preview).click();
+    const plant = button("Plant survey", preview);
+    await plant.waitFor();
+    // Supersede exactly the displayed menu without changing ownership.
+    const current = await agent.control_status(other);
+    const options = await remote("human_input", {
+      ...other,
+      generation: current.generation,
+      input: { kind: "options", x: 104, y: 228 },
+    });
+    assert.ok(options.some((item) => item.label === "Plant survey" && item.menuId));
+    await plant.click();
+    await preview.getByText(/choose again/i).waitFor();
+    await plant.click();
+    await plant.waitFor({ state: "detached" });
     await back.click();
     await take.waitFor();
     after = (await agent.control_status(other)).generation;
@@ -356,22 +386,62 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await agent.session_close({ sessionId: first.sessionId });
     await agent.session_close({ sessionId: second.sessionId });
     console.log("PASS private service startup and approval re-arming on list and position changes");
-    await button("New grant").click();
-    await page.locator('select[name="agent"]').selectOption(agent.agentId);
-    await page.getByLabel("File path").fill("/tmp/synthetic.txt");
-    await button("Create grant").click();
-    await page.getByText(/synthetic.txt/).waitFor();
+    const notes = await agent.session_create(shop);
+    const note = await agent.tab_create({ sessionId: notes.id });
+    const edit = (action) => agent.action_run({ tabId: note.id, generation: 0, action });
+    await edit({ kind: "goto", url: `${site}/collab` });
+    async function saved(text) {
+      for (let n = 0; n < 100; n++) {
+        if ((await edit({ kind: "text" })).includes(text)) return;
+        await delay(30);
+      }
+      assert.fail("Fixture note did not update");
+    }
+    await saved("Loaded");
+    const field = await observe(edit);
+    await edit({ kind: "fill", ref: field("text"), value: "Survey checked" });
+    const save = () => edit({ kind: "click", ref: field("save") });
+    await assert.rejects(save(), { code: "approval_required" });
+    const grantRequest = await agent.approval_request({ sessionId: notes.id });
+    const always = approvals.getByRole("button", { name: /Always allow/ });
+    await always.waitFor();
+    assert.ok((await always.innerText()).includes(site));
+    assert.equal(await action("always_allow", grantRequest.approvalId), false);
+    await always.click();
     await changes.getByText(/Grant created/).waitFor();
+    assert.equal((await agent.approval_status(grantRequest)).status, "pending");
+    await approve.click();
+    await approvals.waitFor({ state: "detached" });
+    await save();
+    await saved("Saved");
+    await save();
+    const purchase = await pendingShop();
+    await approve.waitFor();
+    assert.equal(await always.count(), 0);
+    await button("Reject").click();
+    await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
     await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
+    await assert.rejects(save(), { code: "approval_required" });
+    await button("Reject").click();
+    await agent.session_close({ sessionId: notes.id });
+    console.log("PASS reusable site grant, separate approval, purchase exclusion and revocation");
     const identities = page.getByRole("region", { name: "Identities" });
+    await button("Watch tab 1", card).click();
+    await live();
     await button("Add sign-in").click();
     await page.getByLabel("Identity name").fill("Station");
     await page.getByLabel("Start URL").fill(`${site}/auth`);
     await button("Open site").click();
     await identities.getByText("You’re in control", { exact: true }).waitFor();
     await identities.getByText(site, { exact: true }).waitFor();
+    await preview.getByText("Preview paused").waitFor();
+    await button("Resume preview", preview).click();
+    await live();
+    await button("Resume preview", identities).click();
+    await identities.getByText("You’re in control", { exact: true }).waitFor();
+    await button("Close preview", card).click();
     await button("Agent page", identities).focus();
     await page.keyboard.press("Tab");
     for (const text of ["member", "member-test"]) {
@@ -385,7 +455,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Add sign-in").waitFor();
     await button("New grant").click();
     await page.locator('select[name="agent"]').selectOption(agent.agentId);
-    await page.locator('select[name="operation"]').selectOption("identity");
+    assert.equal(await page.getByText("Upload a file").count(), 0);
     const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
     await page.getByLabel("Allow more than one use").check();
     await button("Create grant").click();
@@ -398,9 +468,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
     await visit({ kind: "goto", url: `${site}/auth/account` });
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
-    await agent.session_close({ sessionId: signed.id });
+    await identities.getByText(new RegExp(signed.id.slice(0, 8))).waitFor();
+    await page.getByText(/prevents future use/i).waitFor();
     await button("Revoke").click();
     await page.getByText("No active grants.").waitFor();
+    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
+    await button("Stop", identities).click();
+    await identities.getByText(/Only one session/).waitFor({ state: "detached" });
     await assert.rejects(open(), { code: "permission_denied" });
     console.log("PASS sign-in, scoped grant, exclusive hold and revocation");
     await button("Pause", card).click();
@@ -412,6 +486,15 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.locator(".agent-status").getByText("Running").waitFor();
     await button("Stop", card).click();
     await card.locator(".agent-status").getByText("Stopped").waitFor();
+    async function draft() {
+      await button("Add sign-in").click();
+      await page.getByLabel("Identity name").fill("Unfinished");
+      await page.getByLabel("Start URL").fill(`${site}/auth`);
+      await button("Open site").click();
+      await identities.getByText("You’re in control", { exact: true }).waitFor();
+      await identities.getByText(/discard/i).waitFor();
+    }
+    await draft();
     for (const shortcut of [false, true]) {
       const ids = [(await agent.session_create()).id, (await agent.session_create()).id];
       if (shortcut) await menu("Alt+Shift+.", "Stop All Agents");
@@ -419,10 +502,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       for (const id of ids)
         await page.locator(`[data-task="${id}"] .agent-status`).getByText("Stopped").waitFor();
       assert.equal((await agent.session_list()).length, 0);
+      await button("Add sign-in").waitFor();
+      assert.equal(await identities.getByText("Unfinished").count(), 0);
     }
     console.log(
       "PASS grant creation and revocation, filter, pause, resume, stop, stop all and shortcut",
     );
+    await draft();
     const crash = await agent.session_create();
     const recovered = page.locator(`[data-task="${crash.id}"]`);
     await recovered.locator(".agent-status").getByText("Running").waitFor();
@@ -433,6 +519,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Restart service").click();
     await recovered.locator(".agent-status").getByText("Recovering").waitFor({ timeout: 12000 });
     assert.equal(await button("Resume", recovered).count(), 0);
+    await button("Add sign-in").waitFor();
+    assert.equal(await identities.getByText("Unfinished").count(), 0);
+    await identities.getByText("Station", { exact: true }).waitFor();
+    assert.equal(
+      await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),
+      0,
+    );
     await button("Stop", recovered).click();
     await recovered.locator(".agent-status").getByText("Stopped").waitFor();
     await send("command", "close");

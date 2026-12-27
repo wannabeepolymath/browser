@@ -1,4 +1,4 @@
-import type { Output, ServiceEvent, TaskEvent, TaskState } from "@pool/protocol";
+import type { Input, Output, ServiceEvent, TaskEvent, TaskState } from "@pool/protocol";
 
 export const labels = {
   created: "Starting",
@@ -38,12 +38,40 @@ export function group(state: TaskState) {
 
 type Request = Output<"approvals_list">[number];
 export type Approval = Omit<Request, "review"> & { review: Omit<Request["review"], "request"> };
+export const siteDuration = 8 * 3600000;
+export function siteAccess({ review }: Approval) {
+  const { operation, grantableOrigin, agentId } = review;
+  if (operation === "purchase" || !grantableOrigin) return null;
+  return { agentId, operation, resources: [grantableOrigin], reusable: true };
+}
+
 export function pending(a: Pick<Approval, "expiresAt" | "status">, now: number) {
   return a.status === "pending" && now < a.expiresAt;
 }
 
 export function activation(armed: boolean, detail: number, samePress: boolean) {
   return armed && (!detail || samePress);
+}
+
+type HumanInput = Input<"human_input">["input"];
+
+// One sender per control period. Never replay a move across a button press or key.
+export function forwardInput(send: (input: HumanInput) => Promise<void>) {
+  let moving = false;
+  let latest: HumanInput | undefined;
+  return function forward(input: HumanInput) {
+    latest = undefined;
+    if (input.kind !== "move") return void send(input);
+    if (moving) {
+      latest = input;
+      return;
+    }
+    moving = true;
+    void send(input).finally(() => {
+      moving = false;
+      if (latest) forward(latest);
+    });
+  };
 }
 
 export function point(
@@ -101,9 +129,18 @@ export type Card = ListedTask & {
   tail: number;
 };
 export type Centre = {
+  stale: boolean;
+  held: Record<string, number>;
   agents: Output<"agents_list">;
-  identities: (Output<"identity_list">[number] & { held: boolean })[];
-  signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;
+  identities: (Output<"identity_list">[number] & { taskId: string | undefined })[];
+  signIn: {
+    name: string;
+    origin: string;
+    sessionId: string;
+    identityId: string;
+    tabId: string;
+    generation: number;
+  } | null;
   changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;
   approvals: Approval[];
