@@ -38,6 +38,7 @@ async function visit(html: string, options: Options = {}) {
         return new Response("ok");
       }
       if (path === "/send") sent.push(req.method);
+      if (path === "/slow") await Bun.sleep(1500);
       return new Response(
         `<script>function hold() {
         const xhr = new XMLHttpRequest();
@@ -444,6 +445,72 @@ for (const reason of ["abort", "takeover", "fragment change", "no interruption"]
     expect(result).toBeInstanceOf(Error);
   });
 }
+
+test("a browse click waits for a slow server response and completes navigation", async () => {
+  const { c, url, page } = await visit('<a data-testid="go" href="/slow">Read more</a>', {
+    classifyClick: () => "browse",
+  });
+  await c.click((await c.observe())("go"));
+  expect(page.url()).toBe(`${url}/slow`);
+});
+
+test("an outer frame overlay receives no click and protects the iframe underneath", async () => {
+  const { page, c } = await visit(
+    `${childButton}<div style="position:fixed;inset:0" onclick="document.title='overlay'"></div>`,
+    { classifyClick: () => "browse" },
+  );
+  const go = (await c.observe())("go");
+  page.setDefaultTimeout(1000);
+  await expect(c.click(go)).rejects.toBeInstanceOf(Error);
+  expect(await page.title()).toBe("");
+});
+
+for (const phase of ["click", "hover"] as const) {
+  test(`aborting Playwright's ${phase} behind an outer overlay stops the pending input`, async () => {
+    const { s, id, page, c, approve } = await visit(
+      `<iframe srcdoc="<a href=/send data-testid=go onpointermove=parent.document.title+=1>Go</a>"></iframe>
+       <div id="cover" style="position:fixed;inset:0" onclick="document.title='overlay'"></div>`,
+      { classifyClick: () => (phase === "click" ? "browse" : "submit") },
+    );
+    const started = Promise.withResolvers<void>();
+    onHandle(page, (node) => {
+      const send = node[phase].bind(node);
+      node[phase] = (options?: Parameters<Handle["click"]>[0]) => {
+        started.resolve();
+        return send(options);
+      };
+    });
+    const ref = phase === "click" ? (await c.observe())("go") : (await approve()).go;
+    const abort = new AbortController();
+    const action = { kind: "click", ref };
+    const result = s.run(agent, { tabId: id, generation: 0, action }, abort.signal).catch((e) => e);
+    await started.promise;
+    await Bun.sleep(75);
+    abort.abort();
+    await page.locator("#cover").evaluate((el) => el.remove());
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(await page.title()).toBe("");
+  });
+}
+
+test("twenty browse clicks survive a 300 ms host stall during each dispatch", async () => {
+  const { page, c } = await visit(button, { classifyClick: () => "browse" });
+  let stalls = 0;
+  onHandle(page, (node) => {
+    const click = node.click.bind(node);
+    node.click = async (options) => {
+      const result = click(options);
+      await Bun.sleep(10);
+      Bun.sleepSync(300);
+      stalls++;
+      return result;
+    };
+  });
+  const go = (await c.observe())("go");
+  for (let i = 0; i < 20; i++) await c.click(go);
+  expect(stalls).toBe(20);
+  expect(await page.title()).toBe("1".repeat(20));
+}, 30000);
 
 test("a click follows the same button when it moves after inspection", async () => {
   const { page, approve, clickAfterChange } = await visit(`<div>${button}</div>`);
