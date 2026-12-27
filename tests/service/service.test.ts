@@ -1145,12 +1145,12 @@ describe("service", () => {
       const { id: sessionId } = await a.session_create({ identityId, localOrigins });
       const { id: tabId } = await a.tab_create({ sessionId });
       const run = (action: Action) => a.action_run({ tabId, generation: 0, action });
-      async function save(origin: string) {
+      async function save(origin: string, value = "Field observations") {
         await run({ kind: "goto", url: `${origin}/collab` });
         await until(async () => String(await run({ kind: "text" })).includes("Loaded"));
         const snap = (await run({ kind: "snapshot" })) as Observation;
         const ref = (id: string) => snap.elements.find((e) => e.testId === id)?.ref ?? "missing";
-        await run({ kind: "fill", ref: ref("text"), value: "Field observations" });
+        await run({ kind: "fill", ref: ref("text"), value });
         return run({ kind: "click", ref: ref("save") });
       }
       await refused(save(site.url), "approval_required");
@@ -1163,9 +1163,14 @@ describe("service", () => {
         operation: "submit",
         resources: [site.url],
       });
-      await save(site.url);
+      await refused(save(site.url), "approval_required");
+      await human.approval_decide({
+        ...(await a.approval_request({ sessionId })),
+        decision: "reject",
+      });
+      await save(site.url, "New field observations");
       await until(async () => String(await run({ kind: "text" })).includes("Saved"));
-      await refused(save(other.url), "approval_required");
+      await refused(save(other.url, "New field observations"), "approval_required");
       await human.grant_revoke({ grantId: grant.id });
       await a.session_close({ sessionId });
       await human.identity_delete({ identityId });
