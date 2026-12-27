@@ -73,3 +73,51 @@ test("only current human input marks private fields, before dispatch", async () 
   await page.humanInput({ kind: "paste", text: "new" }, generation);
   expect(calls).toEqual(["mark", "Input.insertText"]);
 });
+
+test("takeover reports a busy page at two seconds and gates input until it drains", async () => {
+  const calls: string[] = [];
+  const wc = {
+    debugger: {
+      async sendCommand(command: string) {
+        calls.push(command);
+      },
+    },
+  } as unknown as WebContents;
+  const page = takeover(wc, {
+    reset() {},
+    subframes: () => new Map<string, string>().keys(),
+    async menu() {
+      return [];
+    },
+    async markInput() {},
+  });
+  const running = Promise.withResolvers<void>(),
+    finish = Promise.withResolvers<void>();
+  const active = page.agent(async () => {
+    running.resolve();
+    await finish.promise;
+    calls.push("finished");
+  })();
+  await running.promise;
+  const queued = page
+    .agent(async () => calls.push("queued"))()
+    .catch((e) => e.code);
+  const start = Date.now();
+  try {
+    const result = await page.takeover();
+    expect(result).toEqual({ generation: 1, settled: false });
+    expect(Date.now() - start).toBeGreaterThanOrEqual(1900);
+    expect(await queued).toBe("closed");
+    await expect(page.agent(async () => {})()).rejects.toMatchObject({ code: "denied" });
+    const edit = page.humanInput({ kind: "text", text: "next" }, result.generation);
+    await Bun.sleep(5);
+    expect(calls).toEqual([]);
+    finish.resolve();
+    await Promise.all([active, edit]);
+    expect(calls).toEqual(["finished", "Emulation.setFocusEmulationEnabled", "Input.insertText"]);
+    await page.handback(result.generation);
+    expect(await page.takeover()).toEqual({ generation: 3, settled: true });
+  } finally {
+    finish.resolve();
+  }
+});
