@@ -18,10 +18,16 @@ import { createHostedSession } from "./windows.ts";
 
 type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"]>>;
 
-function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
+type Receive = (event: PageEvent) => void;
+type Effect = (dispatch?: boolean) => void;
+
+function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
+  const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
   wc.once("destroyed", () => receive({ type: page.failure ? "lost" : "closed" }));
-  wc.on("did-navigate", (_, url) => receive({ type: "navigation", origin: new URL(url).origin }));
+  wc.on("did-navigate", (_, url) =>
+    receive({ type: "navigation", origin: /^https?:/.test(url) ? new URL(url).origin : "null" }),
+  );
   wc.debugger.on("message", (_, method) => {
     if (method !== "Page.fileChooserOpened") return;
     const request = page.pendingFiles();
@@ -68,6 +74,7 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
         box.y + box.height > v.clientHeight)
     )
       throw new Refusal("denied", "Capture exceeds viewport");
+    checkPending();
     const image = await wc.capturePage(box);
     const { width, height } = image.getSize();
     const scale = Math.min(
@@ -98,9 +105,9 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
             return image;
           }
           case "paste":
-            return paste(page, elements.main(action.ref).backendNodeId);
+            return paste(page, elements.main(action.ref).backendNodeId, effect);
           case "hover":
-            await page.driver.act({ kind: "hover", ref: action.ref });
+            await page.driver.act({ kind: "hover", ref: action.ref }, effect);
             return undefined;
           case "back":
           case "forward":
@@ -109,7 +116,7 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
           case "fill":
           case "select":
           case "scroll":
-            await page.driver.act(action);
+            await page.driver.act(action, effect);
             return undefined;
           default:
             throw new Refusal("invalid_request", "Unsupported driver action");
@@ -121,17 +128,17 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
       if (generation === old && human === control.human()) return check(generation);
       check(generation - 1);
       if (human) await page.takeover();
-      else if (control.human()) await page.handback(old);
+      else if (control.human()) await page.handback(old, checkPending);
       else control.transferAgent();
       check(generation);
     },
     async humanInput(generation, input) {
       check(generation);
-      return (await page.humanInput(input, generation)) ?? undefined;
+      return (await page.humanInput(input, generation, effect)) ?? undefined;
     },
     async answerFiles(generation, id, paths) {
       check(generation);
-      await page.answerFiles(id, generation, async () => paths);
+      await page.answerFiles(id, generation, async () => paths, effect);
     },
     preview: page.preview,
     diagnostics: async () => undefined,
@@ -151,16 +158,20 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
         elements.main(ref);
         const target = await page.driver.clickTarget(ref);
         check(generation);
-        const input = page.driver.pointer(ref, target.area);
-        if (!expected) {
-          await input.dispatch(() => {
+        const input = page.driver.pointer(ref, target.area, checkPending);
+        const dispatch = () =>
+          input.dispatch(() => {
             check(generation);
+            effect?.();
             beforeDispatch?.();
           });
+        if (!expected) {
+          await dispatch();
           return null;
         }
         return activateReviewed(expected, {
-          ...input,
+          dispatch,
+          hover: () => input.hover(checkPending),
           mainFrame: true,
           async inspect() {
             const { area, ...facts } = await input.inspect();
@@ -168,17 +179,18 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
           },
           check: () => check(generation),
           expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
-        }, beforeDispatch);
+        });
       })();
     },
   };
 }
 
-export function hostedDriver(directory: string, options: NetworkOptions): SessionDriver {
+export function hostedDriver(directory: string, options: NetworkOptions) {
   const session = createHostedSession(directory, options);
   return {
-    openPage: async (receive) => adapt(await session.openPage(), receive),
+    openPage: async (receive: Receive, effect?: Effect) =>
+      adapt(await session.openPage(), receive, effect),
     stopDiagnostics: async () => {},
     close: session.destroy,
-  };
+  } satisfies SessionDriver;
 }

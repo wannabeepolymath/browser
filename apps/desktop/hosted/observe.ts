@@ -86,7 +86,13 @@ export function observations(wc: WebContents) {
     if (!node) throw stale();
     return node;
   }
-  async function call(node: NodeRef, functionDeclaration: string, value: unknown, ref?: string) {
+  async function call(
+    node: NodeRef,
+    functionDeclaration: string,
+    value: unknown,
+    ref?: string,
+    before?: () => void,
+  ) {
     const { session, backendNodeId, executionContextId } = node;
     const { object } = await send(
       "DOM.resolveNode",
@@ -97,6 +103,7 @@ export function observations(wc: WebContents) {
     });
     try {
       if (ref && current(ref) !== node) throw stale();
+      before?.();
       const { result } = await send(
         "Runtime.callFunctionOn",
         {
@@ -154,7 +161,11 @@ export function observations(wc: WebContents) {
     return frames;
   }
 
-  async function menu(input: MenuInput, generation: number): Promise<SelectOption[] | undefined> {
+  async function menu(
+    input: MenuInput,
+    generation: number,
+    before?: () => void,
+  ): Promise<SelectOption[] | undefined> {
     if (
       !Number.isFinite(input.x) ||
       !Number.isFinite(input.y) ||
@@ -163,6 +174,7 @@ export function observations(wc: WebContents) {
       throw new Refusal("invalid_request", "Expected menu identifier and point");
     const [main] = await worlds();
     if (!main) throw stale();
+    before?.();
     const { result } = await send("Runtime.callFunctionOn", {
       executionContextId: main.executionContextId,
       functionDeclaration: String(choose),
@@ -188,8 +200,9 @@ export function observations(wc: WebContents) {
     return JSON.parse(result.value);
   }
 
-  async function markInput(file?: { frameId: string; backendNodeId: number }) {
+  async function markInput(file?: { frameId: string; backendNodeId: number }, check?: () => void) {
     const frames = await worlds();
+    check?.();
     if (!file) return void (await Promise.all(frames.map((frame) => query(frame, "mark"))));
     const frame = frames.find((f) => f.frameId === file.frameId);
     if (!frame) throw stale();
@@ -197,6 +210,8 @@ export function observations(wc: WebContents) {
       { ...frame, backendNodeId: file.backendNodeId },
       'function(){return pool.query(this,"mark")?.textContent}',
       null,
+      undefined,
+      check,
     );
   }
 

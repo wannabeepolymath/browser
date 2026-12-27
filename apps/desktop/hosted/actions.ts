@@ -101,9 +101,10 @@ export function actions(
     if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
     return info;
   }
-  async function act(action: HostedAction) {
+  async function act(action: HostedAction, before?: () => void) {
     if (action.kind === "goto") {
       await check(action.url);
+      before?.();
       await wc.loadURL(action.url);
       return;
     }
@@ -114,6 +115,7 @@ export function actions(
         (action.kind === "forward" && !history.canGoForward())
       )
         return;
+      before?.();
       const done = once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
       if (action.kind === "reload") wc.reload();
       else if (action.kind === "back") history.goBack();
@@ -127,6 +129,7 @@ export function actions(
         frameId: frameTree.frame.id,
         worldName: "pool-observe",
       });
+      before?.();
       await send("Runtime.evaluate", {
         contextId: executionContextId,
         expression: `scrollBy(...${JSON.stringify([action.x, action.y])})`,
@@ -141,7 +144,7 @@ export function actions(
       const target = action.kind === "click" ? await clickTarget(ref) : undefined;
       if (target) await check(target.destination);
       const input = pointer(ref, target?.area ?? false);
-      await input.hover();
+      await input.hover(before);
       if (!target) return;
       if (!isDeepStrictEqual(target, await input.inspect()))
         throw new Refusal("stale", "Target changed");
@@ -150,7 +153,7 @@ export function actions(
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
     try {
-      if (!(await elements.call(node, String(interact), action, ref)))
+      if (!(await elements.call(node, String(interact), action, ref, before)))
         throw new Refusal("denied", "Target unavailable");
     } finally {
       if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: false }, session);
@@ -192,11 +195,11 @@ export function actions(
     if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
   }
 
-  function pointer(ref: string, area: boolean) {
+  function pointer(ref: string, area: boolean, checkPending?: () => void) {
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
     async function position() {
-      if (!(await elements.call(node, String(interact), { kind: "click", ref }, ref)))
+      if (!(await elements.call(node, String(interact), { kind: "click", ref }, ref, checkPending)))
         throw new Refusal("denied", "Target unavailable");
       const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
       const q = quads[0];
@@ -205,10 +208,11 @@ export function actions(
     }
     let point: Awaited<ReturnType<typeof position>>;
     return {
-      async hover() {
+      async hover(before?: () => void) {
         if (area) return;
         point = await position();
         elements.current(ref);
+        before?.();
         await send(
           "Input.dispatchMouseEvent",
           { type: "mouseMoved", x: point.x, y: point.y },
@@ -223,7 +227,6 @@ export function actions(
       async dispatch(beforeDispatch?: () => void) {
         if (!area && !point) point = await position();
         elements.current(ref);
-        beforeDispatch?.();
         // Chromium can queue form submission until after the next animation frame.
         // Keep the request guard installed until that navigation finishes.
         let pending = false;
@@ -245,14 +248,23 @@ export function actions(
         wc.debugger.on("message", navigation);
         wc.on("did-stop-loading", stopped);
         try {
-          if (area) await elements.call(node, "function(){this.click();return true}", null, ref);
-          else
+          if (area)
+            await elements.call(
+              node,
+              "function(){this.click();return true}",
+              null,
+              ref,
+              beforeDispatch,
+            );
+          else {
+            beforeDispatch?.();
             for (const type of ["mousePressed", "mouseReleased"])
               await send(
                 "Input.dispatchMouseEvent",
                 { type, x: point.x, y: point.y, button: "left", clickCount: 1 },
                 session,
               );
+          }
           await settled(node);
           if (pending) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
         } finally {
