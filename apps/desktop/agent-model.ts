@@ -146,12 +146,78 @@ export function activity(e: LiveEvent) {
   );
 }
 
+const actions = new Map<string, [string, string]>([
+  ["goto", ["Opening a page", "Opened a page"]],
+  ["back", ["Going back", "Went back"]],
+  ["forward", ["Going forward", "Went forward"]],
+  ["reload", ["Reloading the page", "Reloaded the page"]],
+  ["wait", ["Waiting", "Finished waiting"]],
+  ["snapshot", ["Checking the page", "Checked the page"]],
+  ["text", ["Reading the page", "Read the page"]],
+  ["click", ["Clicking an element", "Clicked an element"]],
+  ["hover", ["Hovering over an element", "Hovered over an element"]],
+  ["paste", ["Pasting into a field", "Pasted into a field"]],
+  ["fill", ["Filling in a field", "Filled in a field"]],
+  ["select", ["Choosing an option", "Chose an option"]],
+  ["scroll", ["Scrolling the page", "Scrolled the page"]],
+  ["screenshot", ["Taking a screenshot", "Took a screenshot"]],
+]);
+
+const operations = new Map([
+  ["tab_create", "Opened a tab"],
+  ["tab_close", "Closed a tab"],
+  ["approval_request", "Asked for approval"],
+  ["approval_approved", "Approval granted"],
+  ["approval_denied", "Approval declined or expired"],
+  ["handoff_request", "Asked you to take over"],
+  ["takeover", "You took control"],
+  ["handback", "Returned control to the agent"],
+]);
+
+export type Recent = { at: number; text: string; agent: boolean; actionId?: string | undefined };
+
+export function recordActivity(recent: Recent[], e: TaskEvent) {
+  const { operation, actionId, outcome } = e;
+  if (!operation || e.human) return;
+  const transfer = operation === "takeover" || operation === "handback";
+  if (!transfer && (e.state === "human_controlled" || e.state === "paused")) return;
+  const agent = operation === "task_progress";
+  let text = operations.get(operation);
+  if (agent) {
+    text = e.message
+      ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+      .replace(/https?:\/\/\S+/gi, (url) => URL.parse(url)?.origin ?? "[link]")
+      .trim();
+    if (text && text.length > 120) text = `${text.slice(0, 119)}…`;
+  }
+  if (operation === "action_run" && e.kind) {
+    const verbs = actions.get(e.kind);
+    if (!verbs) return;
+    if (actionId && outcome) {
+      const start = recent.findIndex((row) => row.actionId === actionId);
+      if (start >= 0) recent.splice(start, 1);
+    }
+    if (outcome === "approval_required") return;
+    text = !outcome
+      ? verbs[0]
+      : outcome === "completed"
+        ? verbs[1]
+        : outcome === "outcome_unknown"
+          ? `${verbs[0]} · result unknown`
+          : `${verbs[0]} · failed`;
+  }
+  if (!text) return;
+  recent.unshift({ at: e.at, text, agent, actionId });
+  if (recent.length > 8) recent.pop();
+}
+
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
   tabs: string[];
   start: number;
-  last: TaskEvent | null;
+  lastAt: number;
+  recent: Recent[];
   revision: number;
   tail: number;
 };

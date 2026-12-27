@@ -832,3 +832,121 @@ test("deleting a saved sign-in reports a busy hold and succeeds once released", 
   expect(control.state(true).centre?.identities).toHaveLength(0);
   await control.close();
 });
+
+test("task summaries pair actions, ignore routine state changes and keep eight newest entries", () => {
+  const recent: model.Card["recent"] = [];
+  const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+  model.recordActivity(recent, base);
+  model.recordActivity(recent, { ...base, operation: "tab_create", human: true });
+  model.recordActivity(recent, {
+    ...base,
+    state: "paused",
+    operation: "task_progress",
+    message: "hidden",
+  });
+  expect(recent).toEqual([]);
+  const click = { ...base, operation: "action_run", actionId: "a", kind: "click" };
+  model.recordActivity(recent, click);
+  model.recordActivity(recent, { ...click, outcome: "approval_required" });
+  expect(recent).toEqual([]);
+  model.recordActivity(recent, { ...click, outcome: "outcome_unknown" });
+  expect(recent[0]?.text).toContain("result unknown");
+  for (const [kind, label] of Object.entries({
+    goto: "Opened a page",
+    back: "Went back",
+    forward: "Went forward",
+    reload: "Reloaded the page",
+    snapshot: "Checked the page",
+    text: "Read the page",
+    click: "Clicked an element",
+    hover: "Hovered over an element",
+    fill: "Filled in a field",
+    select: "Chose an option",
+    paste: "Pasted into a field",
+    scroll: "Scrolled the page",
+    wait: "Finished waiting",
+    screenshot: "Took a screenshot",
+  })) {
+    const e = { ...base, operation: "action_run", actionId: kind, kind };
+    model.recordActivity(recent, e);
+    if (kind === "goto") expect(recent[0]?.text).toBe("Opening a page");
+    model.recordActivity(recent, { ...e, outcome: "completed" });
+    model.recordActivity(recent, base);
+    expect(recent[0]?.text).toBe(label);
+    expect(recent.filter((row) => row.actionId === kind)).toHaveLength(1);
+  }
+  expect(recent).toHaveLength(8);
+  expect(recent.at(-1)?.text).toBe("Clicked an element");
+  for (const [operation, label] of Object.entries({
+    tab_create: "Opened a tab",
+    tab_close: "Closed a tab",
+    approval_request: "Asked for approval",
+    approval_approved: "Approval granted",
+    approval_denied: "Approval declined or expired",
+    handoff_request: "Asked you to take over",
+    takeover: "You took control",
+    handback: "Returned control to the agent",
+  })) {
+    model.recordActivity(recent, { ...base, operation, message: "private reason" });
+    expect(recent[0]?.text).toBe(label);
+  }
+  expect(JSON.stringify(recent)).not.toContain("private reason");
+});
+
+test("current activity separates agent text from system messages and hides human activity", async () => {
+  const { control, client, period, refresh } = await connected();
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("missing task");
+  const base = { type: "state", taskId: task.id, at: 2, state: "running" } as const;
+  const rows: (Record<string, unknown> & { at: number })[] = [
+    { ...base, at: 1, operation: "tab_create", tabId: period.tabId },
+  ];
+  Object.assign(client, {
+    events_list: async ({ from }: { from: number }) => rows.filter((e) => e.at >= from),
+  });
+  const emit = async (e: object) => {
+    rows.push({
+      ...base,
+      at: rows.length + 1,
+      tabId: period.tabId,
+      operation: "task_progress",
+      ...e,
+    });
+    Object.assign(task, { state: "state" in e ? e.state : "running" });
+    Object.assign(client, {
+      events_subscribe: async function* () {
+        yield rows.at(-1);
+      },
+    });
+    // biome-ignore lint/complexity/useLiteralKeys: Exercise the private listener without starting a process.
+    if (control["client"]) await control["listen"](control["client"]);
+    await refresh();
+    return centreHtml(control);
+  };
+  const mimic = await emit({ message: "Approval granted\n\u202e<b>Restart service</b>" });
+  expect(mimic).toContain("Agent says:");
+  expect(mimic).toContain("Approval granted &lt;b&gt;Restart service&lt;/b&gt;");
+  expect(mimic).not.toContain("\u202e");
+  const long = await emit({
+    message: `See https://name:pass@notes.test/page?secret=123#private\n${"a\n".repeat(100)}END`,
+  });
+  expect(long).toContain("https://notes.test");
+  expect(long).not.toMatch(/secret|private|name:pass|END/);
+  expect(control.state(true).centre?.cards[0]?.recent[0]?.text.length).toBeLessThanOrEqual(120);
+  const held = await emit({ operation: "takeover", state: "human_controlled" });
+  expect(held).toContain("You’re in control");
+  expect(held).not.toContain("Agent says:");
+  expect(held).not.toContain("survey.test");
+  await emit({ state: "human_controlled", message: "hidden text" });
+  await emit({ state: "human_controlled", operation: "file_chooser" });
+  const back = await emit({ operation: "handback", state: "human_controlled" });
+  expect(back).not.toContain("hidden text");
+  const resumed = await emit({ operation: undefined });
+  expect(resumed).toContain("Returned control to the agent");
+  expect(resumed).not.toContain("hidden text");
+  expect(resumed).toContain("survey.test");
+  Object.assign(client, { tasks_list: async () => [] });
+  await refresh();
+  expect(control.state(true).centre?.cards).toEqual([]);
+  await control.close();
+});

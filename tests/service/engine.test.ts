@@ -41,7 +41,7 @@ for (const mode of ["healthy", "restart", "timeout"]) {
     })();
     try {
       const { id: sessionId } = await c.session_create();
-      await c.tab_create({ sessionId });
+      const { id: tabId } = await c.tab_create({ sessionId });
       expect(capture).toHaveBeenCalledTimes(1);
       if (mode === "healthy") {
         await c.session_create();
@@ -53,8 +53,13 @@ for (const mode of ["healthy", "restart", "timeout"]) {
       if (!pid) throw Error("missing launch PID");
       const parent = Bun.spawnSync(["/bin/ps", "-p", String(pid), "-o", "ppid="]);
       expect(Number(parent.stdout.toString())).toBe(process.pid);
+      const held = c
+        .control_status({ tabId, afterGeneration: 0, waitMs: 5000 })
+        .catch((e) => e.code);
+      await c.status();
       process.kill(pid, "SIGKILL");
       await until(async () => gone(pid) && (await c.session_list()).length === 0);
+      await expect(Promise.race([held, Bun.sleep(1000)])).resolves.toBe("tab_not_found");
       expect(capture).toHaveBeenCalledTimes(1);
       const stopped = await c.status();
       const pair = Promise.allSettled([c.session_create(), c.session_create()]);
