@@ -16,7 +16,7 @@ import {
   pending,
   type Status,
 } from "./agent-model";
-import type { AgentAction } from "./contract";
+import { type AgentAction, promptDelay } from "./contract";
 
 const name = "Pool desktop";
 const empty = (): Centre => ({ agents: [], grants: [], approvals: [], cards: [] });
@@ -51,6 +51,7 @@ export class Control {
   private status: Status = "starting";
   private data = empty();
   private seen = false;
+  private approveAfter = 0;
   private closed = false;
   private timer?: NodeJS.Timeout;
   private expiry?: NodeJS.Timeout;
@@ -306,7 +307,11 @@ export class Control {
         case "reject": {
           const request = this.data.approvals.find((item) => item.id === a[1]);
           if (!request || !pending(request, Date.now())) return false;
+          // Cover concurrent windows and the gap before the updated list arrives.
+          if (a[0] === "approve_once" && performance.now() < this.approveAfter) return false;
+          this.approveAfter = performance.now() + promptDelay;
           await c.approval_decide({ approvalId: a[1], decision: a[0] });
+          this.approveAfter = performance.now() + promptDelay;
           break;
         }
         case "grant":

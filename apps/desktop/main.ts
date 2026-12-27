@@ -118,7 +118,8 @@ class Shell {
     done: (ok: boolean) => void;
   } | null = null;
   find = "";
-  approvalTimes = new Map<string, number>();
+  approvalList = "";
+  approveAfter = Infinity;
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
     this.profile = privateMode ? profile(true) : regular;
@@ -194,12 +195,11 @@ class Shell {
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(this.tabs.active.url === "pool://agents/");
-    this.approvalTimes = new Map(
-      agents.centre?.approvals.map((a) => [
-        a.id,
-        this.approvalTimes.get(a.id) ?? performance.now() + promptDelay,
-      ]),
-    );
+    const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
+    if (list !== this.approvalList) {
+      this.approvalList = list;
+      this.approveAfter = list ? performance.now() + promptDelay : Infinity;
+    }
     const data: State = {
       agents,
       ...this.tabs.state,
@@ -734,11 +734,7 @@ ipcMain.handle("agent", (e, ...args) => {
   if (!w || args.length !== 1 || w.tabs.active.url !== "pool://agents/") return false;
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
-  if (
-    a.data[0] === "approve_once" &&
-    performance.now() < (w.approvalTimes.get(a.data[1]) ?? Infinity)
-  )
-    return false;
+  if (a.data[0] === "approve_once" && performance.now() < w.approveAfter) return false;
   return control.act(a.data);
 });
 ipcMain.handle("timeline", (e, ...args) => {

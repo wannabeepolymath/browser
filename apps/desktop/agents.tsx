@@ -29,8 +29,18 @@ function elapsed(card: Card, now: number) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
-function Review({ request, name, act }: { request: Approval; name: string; act: Act }) {
-  const { armed, guard } = useArming();
+function Review({
+  request,
+  name,
+  act,
+  arming,
+}: {
+  request: Approval;
+  name: string;
+  act: Act;
+  arming: ReturnType<typeof useArming>;
+}) {
+  const { armed, guard } = arming;
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
   const [busy, setBusy] = useState(false);
@@ -282,6 +292,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
 
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
+  const arming = useArming(data?.approvals.map((a) => a.id).join(","));
   const [filter, setFilter] = useState("All tasks");
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
@@ -354,7 +365,13 @@ export function Agents({ state }: { state: AgentState }) {
           <>
             {!!data.approvals.length && <h2>Waiting on you</h2>}
             {data.approvals.map((a) => (
-              <Review key={a.id} request={a} name={agentName(data, a.review.agentId)} act={act} />
+              <Review
+                key={a.id}
+                arming={arming}
+                request={a}
+                name={agentName(data, a.review.agentId)}
+                act={act}
+              />
             ))}
             <div className="agent-row mb-3 mt-6">
               <h2 className="mr-auto">Tasks</h2>

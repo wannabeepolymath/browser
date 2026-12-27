@@ -38,30 +38,74 @@ export function Icon({
   );
 }
 
-export function useArming() {
+export function useArming(approvalList?: string) {
   const [armed, arm] = useState(false);
   const readyAt = useRef(Infinity);
   const pressed = useRef<EventTarget | null>(null);
+  const check = useRef<() => void>(() => {});
   useLayoutEffect(() => {
-    const timer = setTimeout(() => {
-      readyAt.current = performance.now();
-      arm(true);
-    }, promptDelay);
-    return () => clearTimeout(timer);
-  }, []);
+    let timer: ReturnType<typeof setTimeout>;
+    function reset() {
+      clearTimeout(timer);
+      pressed.current = null;
+      readyAt.current = Infinity;
+      arm(false);
+      timer = setTimeout(() => {
+        readyAt.current = performance.now();
+        arm(true);
+      }, promptDelay);
+    }
+    reset();
+    if (!approvalList) return () => clearTimeout(timer);
+
+    const targets = Array.from(document.querySelectorAll(".review .primary"));
+    const positions = () =>
+      targets
+        .map((button) => {
+          const { x, y, width, height } = button.getBoundingClientRect();
+          return [x, y, width, height].join(",");
+        })
+        .join("/");
+    let previous = positions();
+    function measure() {
+      const current = positions();
+      if (current !== previous) reset();
+      previous = current;
+    }
+    // Check on input too, in case the browser has laid out a change but hasn't
+    // delivered the resize or scroll notification yet.
+    check.current = measure;
+    const observer = new ResizeObserver(measure);
+    for (const card of document.querySelectorAll(".review, .agents, main")) observer.observe(card);
+    window.addEventListener("scroll", measure, true);
+    window.addEventListener("resize", measure);
+    return () => {
+      clearTimeout(timer);
+      check.current = () => {};
+      observer.disconnect();
+      window.removeEventListener("scroll", measure, true);
+      window.removeEventListener("resize", measure);
+    };
+  }, [approvalList]);
   const guard: HTMLAttributes<HTMLElement> = {
     onPointerDownCapture(e) {
+      check.current();
       pressed.current = armed && e.timeStamp >= readyAt.current ? e.target : null;
     },
     onPointerCancelCapture() {
       pressed.current = null;
     },
     onKeyDownCapture(e) {
+      check.current();
       if ((e.key === "Enter" || e.key === " ") && (e.repeat || e.timeStamp < readyAt.current))
         e.preventDefault();
     },
     onClickCapture(e) {
-      if (!activation(armed, e.detail, pressed.current === e.target)) e.stopPropagation();
+      check.current();
+      if (
+        !activation(armed && e.timeStamp >= readyAt.current, e.detail, pressed.current === e.target)
+      )
+        e.stopPropagation();
       pressed.current = null;
     },
   };
