@@ -167,6 +167,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const take = button("Take over", preview);
     const back = button("Hand back to agent", preview);
     await page.getByLabel("Filter tasks").selectOption("Running");
+    await agent.handoff_request({ ...other, reason: "Please check the booking." });
+    await page.locator(".agent-link").getByText("0 running · 1 waiting on you").waitFor();
     await take.click();
     await back.waitFor();
     await card.locator(".agent-status").getByText("You’re in control").waitFor();

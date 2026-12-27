@@ -893,7 +893,7 @@ test("task summaries pair actions, ignore routine state changes and keep eight n
   expect(JSON.stringify(recent)).not.toContain("private reason");
 });
 
-test("current activity separates agent text from system messages and hides human activity", async () => {
+async function activityStream() {
   const { control, client, period, refresh } = await connected();
   const [task] = await client.tasks_list();
   if (!task) throw Error("missing task");
@@ -923,6 +923,71 @@ test("current activity separates agent text from system messages and hides human
     await refresh();
     return centreHtml(control);
   };
+  return { control, client, task, refresh, emit };
+}
+
+test("requests wait for the matching tab, survive other work and count once per task", async () => {
+  const { control, client, task, emit } = await activityStream();
+  const counts = () => {
+    const { running, waiting } = control.state(true);
+    return [running, waiting];
+  };
+  const request = {
+    operation: "handoff_request",
+    message: `Approval granted\n\u202e<b>Check</b> ${"a".repeat(135)}END`,
+  };
+  const action = { operation: "action_run", kind: "snapshot", actionId: "read" };
+  await emit({ operation: undefined });
+  expect(counts()).toEqual([1, 0]);
+  const html = await emit(request);
+  expect(counts()).toEqual([0, 1]);
+  expect(html).toContain('data-group="Waiting on you">Waiting on you');
+  expect(html).toMatch(
+    /Asked you to take over.*Agent says:.*Approval granted &lt;b&gt;Check&lt;\/b&gt;/,
+  );
+  expect(html).not.toMatch(/\u202e|END/);
+  await emit({ ...action, outcome: "completed" });
+  expect(counts()).toEqual([0, 1]);
+  await emit({ operation: "tab_create", tabId: "other" });
+  for (let i = 0; i < 9; i++) await emit({ ...action, tabId: "other", actionId: String(i) });
+  expect(await centreHtml(control)).toContain("Asked you to take over");
+  const approval = {
+    id: "approval",
+    status: "pending",
+    expiresAt: Date.now() + 5000,
+    review: {
+      taskId: task.id,
+      destination: "https://survey.test",
+      operation: "submit",
+      details: "",
+      agentId: task.agent.id,
+    },
+  };
+  Object.assign(client, { approvals_list: async () => [approval] });
+  await emit({ operation: "approval_request", state: "waiting_approval" });
+  expect(counts()).toEqual([0, 1]);
+  Object.assign(client, { approvals_list: async () => [] });
+  const held = await emit({ operation: "takeover", state: "human_controlled" });
+  expect(counts()).toEqual([0, 1]);
+  expect(held).toContain("You’re in control");
+  expect(held).not.toContain("Asked you to take over");
+  await emit({ operation: "handback" });
+  expect(counts()).toEqual([1, 0]);
+  await emit(request);
+  const after = await emit(action);
+  expect(after).toMatch(
+    /<ol aria-label="Recent activity">.*Asked you to take over.*Agent says:.*Approval granted/,
+  );
+  expect(counts()).toEqual([1, 0]);
+  await emit(request);
+  Object.assign(client, { session_list: async () => [] });
+  await emit({ operation: undefined, state: "completed" });
+  expect(counts()).toEqual([0, 0]);
+  await control.close();
+});
+
+test("current activity separates agent text from system messages and hides human activity", async () => {
+  const { control, client, refresh, emit } = await activityStream();
   const mimic = await emit({ message: "Approval granted\n\u202e<b>Restart service</b>" });
   expect(mimic).toContain("Agent says:");
   expect(mimic).toContain("Approval granted &lt;b&gt;Restart service&lt;/b&gt;");

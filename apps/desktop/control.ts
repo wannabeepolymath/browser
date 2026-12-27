@@ -11,9 +11,9 @@ import {
   type AgentState,
   type Card,
   type Centre,
+  cardGroup,
   type Engine,
   engineUnavailable,
-  group,
   type ListedTask,
   type LiveEvent,
   pending,
@@ -53,10 +53,22 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
   const events = await c.events_list({ taskId: task.id, from: old?.lastAt ?? 0 });
   const lastAt = events.at(-1)?.at ?? old?.lastAt ?? 0;
   const recent = [...(old?.recent ?? [])];
+  let handoffs = live ? (old?.handoffs ?? []) : [];
   const tabs = new Set(old?.tabs);
   let tail = 0;
   for (const e of events.slice(old?.tail ?? 0)) {
-    recordActivity(recent, e);
+    const row = recordActivity(recent, e);
+    if (
+      live &&
+      e.tabId &&
+      (row?.request ||
+        e.operation === "takeover" ||
+        e.operation === "tab_close" ||
+        (e.operation === "action_run" && !e.outcome))
+    ) {
+      handoffs = handoffs.filter((h) => h.request?.tabId !== e.tabId);
+      if (row?.request) handoffs.unshift(row);
+    }
     if (e.operation === "tab_create" && e.tabId) tabs.add(e.tabId);
     if (e.operation === "tab_close" && e.tabId) tabs.delete(e.tabId);
   }
@@ -67,6 +79,7 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
     tabs: live ? [...tabs] : [],
     start: old?.start || events[0]?.at || 0,
     lastAt,
+    handoffs,
     recent,
     tail,
     revision: (old?.revision ?? 0) + events.length - (old?.tail ?? 0),
@@ -197,11 +210,11 @@ export class Control {
   state(detail: boolean): AgentState {
     const { cards, approvals } = this.data;
     const waiting = new Set(approvals.map((a) => a.review.taskId));
-    for (const t of cards) if (group(t.state) === "Waiting on you") waiting.add(t.id);
+    for (const t of cards) if (cardGroup(t) === "Waiting on you") waiting.add(t.id);
     return {
       status: this.status,
       visible: this.seen || this.status === "external",
-      running: cards.filter((t) => group(t.state) === "Running").length,
+      running: cards.filter((t) => cardGroup(t) === "Running").length,
       waiting: waiting.size,
       centre: detail ? this.data : null,
     };
