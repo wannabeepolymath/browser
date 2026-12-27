@@ -14,6 +14,12 @@ import { openStore } from "../../packages/storage";
 import { until } from "../client";
 import { startFixtureServer } from "../fixtures/server";
 
+async function saveIdentity(c: Client, identityId: string, origin: string) {
+  const { session } = await c.identity_open({ identityId, localOrigins: [origin], url: origin });
+  await c.identity_save({ sessionId: session.id });
+  await c.session_close({ sessionId: session.id });
+}
+
 describe("service", () => {
   let dir: string;
   let socketPath: string;
@@ -36,9 +42,9 @@ describe("service", () => {
       ),
     ).toMatchObject({ code });
   }
-  async function page(client: Client, path = "/form", origin = site.url) {
+  async function page(client: Client, path = "/form", origin = site.url, localOrigins = [origin]) {
     const session = await client.session_create({
-      localOrigins: [origin],
+      localOrigins,
       viewport: { width: 800, height: 600 },
     });
     const sessionId = session.id;
@@ -162,7 +168,7 @@ describe("service", () => {
       "invalid_request",
     );
     const identity = await human.identity_create(input);
-    expect(await human.identity_list()).toEqual([identity]);
+    expect(await human.identity_list()).toEqual([]);
     const grant = {
       agentId: a.agentId,
       operation: "identity" as const,
@@ -171,6 +177,9 @@ describe("service", () => {
       reusable: false,
     };
     await refused(a.grant_create(grant), "unauthorized");
+    await refused(human.grant_create(grant), "permission_denied");
+    await saveIdentity(human, identity.id, site.url);
+    expect(await human.identity_list()).toMatchObject([{ id: identity.id }]);
     await refused(human.grant_create({ ...grant, expiresAt: Date.now() - 1 }), "invalid_request");
     const g = await human.grant_create(grant);
     expect(await human.grants_list()).toEqual([g]);
@@ -254,13 +263,13 @@ describe("service", () => {
       allowedSites: [site.url],
       allowedAgents: [a.agentId],
     });
+    await saveIdentity(human, identityId, site.url);
     const access = { agentId: a.agentId, reusable: false, expiresAt: Date.now() + 15000 };
     const identity = await human.grant_create({
       ...access,
       operation: "identity",
       resources: [identityId],
     });
-    const grant = { ...access, operation: "submit" as const, resources: [site.url] };
     const note = async (client: Client, origin = site.url) => {
       const p = await page(client, "/collab", origin);
       await until(async () => String(await p.run({ kind: "text" })).includes("Loaded"));
@@ -271,6 +280,20 @@ describe("service", () => {
     try {
       const p = await note(a);
       await refused(p.save(), "approval_required");
+      const [approval] = await human.approvals_list();
+      const review = approval?.review;
+      expect(review).toMatchObject({
+        agentId: a.agentId,
+        operation: "submit",
+        grantableOrigin: site.url,
+      });
+      if (!review?.grantableOrigin) throw Error("Missing grant origin");
+      const grant = {
+        ...access,
+        agentId: review.agentId,
+        operation: review.operation,
+        resources: [review.grantableOrigin],
+      };
       await a.session_close({ sessionId: p.sessionId });
       await refused(a.grant_create(grant), "unauthorized");
       const allow = await human.grant_create(grant);
@@ -296,6 +319,47 @@ describe("service", () => {
     } finally {
       await human.identity_delete({ identityId });
       await other.close();
+    }
+  });
+
+  test("a different form destination, acting frame or ambiguous target rules out site grants", async () => {
+    const a = await agent();
+    const serve = (html: () => string) =>
+      Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => new Response(html(), { headers: { "Content-Type": "text/html" } }),
+      });
+    const form = (id: string, action: string) =>
+      `<form method="post" action="${action}/save"><button data-testid="${id}">Submit</button></form>`;
+    const top = serve(
+      () => `
+      ${form("external", frame.url.origin)}
+      <iframe src="${frame.url.origin}"></iframe>
+      <div role="button" tabindex="0" data-testid="ambiguous"><button>Submit</button></div>`,
+    );
+    const frame = serve(() => form("framed", top.url.origin));
+    try {
+      const origins = [top.url.origin, frame.url.origin];
+      const p = await page(a, "/", top.url.origin, origins);
+      const ref = await p.observe();
+      const grant = await human.grant_create({
+        agentId: a.agentId,
+        operation: "submit",
+        resources: origins,
+        reusable: true,
+        expiresAt: Date.now() + 15000,
+      });
+      for (const id of ["external", "framed", "ambiguous"]) {
+        const pending = await p.pending(ref(id));
+        const [approval] = await human.approvals_list();
+        expect(approval?.review).toMatchObject({ operation: "submit", grantableOrigin: null });
+        await human.approval_decide({ ...pending, decision: "reject" });
+      }
+      await human.grant_revoke({ grantId: grant.id });
+    } finally {
+      await frame.stop(true);
+      await top.stop(true);
     }
   });
 
@@ -772,6 +836,41 @@ describe("service", () => {
     }
   });
 
+  test("only the latest takeover menu can select a shipping option", async () => {
+    const menu = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          `<select onchange="document.title=this.value">
+        <option>Choose</option><option value="std">Standard</option></select>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    try {
+      const p = await page(await agent(), "/", menu.url.origin);
+      const period = await take({ tabId: p.tabId });
+      const point = { x: 15, y: 15 };
+      async function pick() {
+        const options = await human.human_input({
+          ...period,
+          input: { kind: "options", ...point },
+        });
+        if (!options?.[1]) throw Error("Missing shipping choice");
+        const input = { kind: "select" as const, ...point, index: 1, menuId: options[1].menuId };
+        return () => human.human_input({ ...period, input });
+      }
+      const old = await pick(),
+        current = await pick();
+      await refused(old(), "stale_snapshot");
+      await current();
+      const { generation } = await human.handback(period);
+      expect(await p.run({ kind: "snapshot" }, generation)).toMatchObject({ title: "std" });
+    } finally {
+      await menu.stop(true);
+    }
+  });
+
   test("private human input stays out of agent results and events after handback", async () => {
     const a = await agent(),
       p = await page(a);
@@ -851,6 +950,27 @@ describe("service", () => {
     await stream.return?.();
   });
 
+  test("closing or stopping a provisional sign-in discards the profile and identity", async () => {
+    for (const stop of [false, true]) {
+      const { id } = await human.identity_create({
+        name: "Draft",
+        colour: "blue",
+        allowedSites: [site.url],
+        allowedAgents: [],
+      });
+      const { session } = await human.identity_open({
+        identityId: id,
+        localOrigins: [site.url],
+        url: `${site.url}/auth`,
+      });
+      if (stop) await human.stop_all();
+      else await human.session_close({ sessionId: session.id });
+      expect(existsSync(`${dir}/profiles/${id}`)).toBe(false);
+      expect((await human.identity_list()).some((i) => i.id === id)).toBe(false);
+      await refused(human.identity_open({ identityId: id, url: site.url }), "permission_denied");
+    }
+  });
+
   test("human sign-in saves an exclusive identity, confined to allowed sites and a granted agent", async () => {
     const a = await agent(),
       b = await agent();
@@ -878,8 +998,8 @@ describe("service", () => {
         reusable: false,
         expiresAt: Date.now() + 15000,
       };
-      await human.grant_create(access);
-      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
+      await refused(human.grant_create(access), "permission_denied");
+      await refused(a.session_create({ identity: identityId, localOrigins }), "permission_denied");
       await refused(b.session_create({ identityId, localOrigins }), "permission_denied");
       await refused(a.identity_save({ sessionId: session.id }), "unauthorized");
       await key(period, "Tab");
@@ -897,6 +1017,8 @@ describe("service", () => {
       expect(JSON.stringify(await human.events_list({ taskId: session.id }))).not.toContain(
         "member",
       );
+      await human.grant_create(access);
+      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
       await human.session_close({ sessionId: session.id });
       expect(db.sessions.get(session.id)?.held).toBe(false);
       const stream = human.events_subscribe();
@@ -930,6 +1052,7 @@ describe("service", () => {
         allowedSites: localOrigins,
         allowedAgents: [a.agentId],
       });
+      await saveIdentity(human, identityId, site.url);
       const access = { agentId: a.agentId, reusable: true, expiresAt: Date.now() + 15000 };
       await human.grant_create({ ...access, operation: "identity", resources: [identityId] });
       const { id: sessionId } = await a.session_create({ identityId, localOrigins });
@@ -1027,6 +1150,7 @@ describe("service", () => {
     expect(await cli([...pool, "tasks", "list"])).toContainEqual({
       ...s.task,
       currentOrigin: null,
+      humanSignIn: false,
     });
     expect(await cli([...pool, "call", "approval_decide", "{}"], 1)).toEqual({
       error: { code: "invalid_request" },
@@ -1160,6 +1284,18 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
       allowedSites: localOrigins,
       allowedAgents: [],
     });
+    await saveIdentity(c, identityId, localOrigins[0] as string);
+    const draft = await c.identity_create({
+      name: "Draft",
+      colour: "red",
+      allowedSites: localOrigins,
+      allowedAgents: [],
+    });
+    const signin = await c.identity_open({
+      identityId: draft.id,
+      localOrigins,
+      url: localOrigins[0] as string,
+    });
     await c.grant_create({
       agentId: c.agentId,
       operation: "identity",
@@ -1195,8 +1331,15 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     await until(gone);
     child = start();
     const recovered = await ready();
+    expect(existsSync(`${dir}/profiles/${draft.id}`)).toBe(false);
+    expect((await recovered.identity_list()).map((i) => i.id)).toEqual([identityId]);
     expect(await clicks(recovered)).toEqual(dispatched);
     const tasks = await recovered.tasks_list();
+    expect(tasks.find((t) => t.id === signin.session.id)).toMatchObject({
+      state: "cancelled",
+      humanSignIn: true,
+    });
+    expect(tasks.find((t) => t.id === sessionId)?.humanSignIn).toBe(false);
     expect(tasks.find((t) => t.id === sessionId)?.state).toBe("outcome_unknown");
     expect(tasks.find((t) => t.id === other)?.state).toBe("recovering");
     expect(tasks.find((t) => t.id === paused)?.state).toBe("paused");
