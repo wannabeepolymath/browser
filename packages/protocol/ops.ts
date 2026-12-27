@@ -62,6 +62,7 @@ const review = z.object({
   taskId: id,
   request,
   destination: z.string(),
+  grantableOrigin: z.url({ protocol: /^https?$/ }).nullable(),
   details: z.string(),
   actionLabel: z
     .string()

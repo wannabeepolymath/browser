@@ -36,9 +36,9 @@ describe("service", () => {
       ),
     ).toMatchObject({ code });
   }
-  async function page(client: Client, path = "/form", origin = site.url) {
+  async function page(client: Client, path = "/form", origin = site.url, localOrigins = [origin]) {
     const session = await client.session_create({
-      localOrigins: [origin],
+      localOrigins,
       viewport: { width: 800, height: 600 },
     });
     const sessionId = session.id;
@@ -260,7 +260,6 @@ describe("service", () => {
       operation: "identity",
       resources: [identityId],
     });
-    const grant = { ...access, operation: "submit" as const, resources: [site.url] };
     const note = async (client: Client, origin = site.url) => {
       const p = await page(client, "/collab", origin);
       await until(async () => String(await p.run({ kind: "text" })).includes("Loaded"));
@@ -271,6 +270,20 @@ describe("service", () => {
     try {
       const p = await note(a);
       await refused(p.save(), "approval_required");
+      const [approval] = await human.approvals_list();
+      const review = approval?.review;
+      expect(review).toMatchObject({
+        agentId: a.agentId,
+        operation: "submit",
+        grantableOrigin: site.url,
+      });
+      if (!review?.grantableOrigin) throw Error("Missing grant origin");
+      const grant = {
+        ...access,
+        agentId: review.agentId,
+        operation: review.operation,
+        resources: [review.grantableOrigin],
+      };
       await a.session_close({ sessionId: p.sessionId });
       await refused(a.grant_create(grant), "unauthorized");
       const allow = await human.grant_create(grant);
@@ -296,6 +309,47 @@ describe("service", () => {
     } finally {
       await human.identity_delete({ identityId });
       await other.close();
+    }
+  });
+
+  test("a different form destination, acting frame or ambiguous target rules out site grants", async () => {
+    const a = await agent();
+    const serve = (html: () => string) =>
+      Bun.serve({
+        port: 0,
+        hostname: "127.0.0.1",
+        fetch: () => new Response(html(), { headers: { "Content-Type": "text/html" } }),
+      });
+    const form = (id: string, action: string) =>
+      `<form method="post" action="${action}/save"><button data-testid="${id}">Submit</button></form>`;
+    const top = serve(
+      () => `
+      ${form("external", frame.url.origin)}
+      <iframe src="${frame.url.origin}"></iframe>
+      <div role="button" tabindex="0" data-testid="ambiguous"><button>Submit</button></div>`,
+    );
+    const frame = serve(() => form("framed", top.url.origin));
+    try {
+      const origins = [top.url.origin, frame.url.origin];
+      const p = await page(a, "/", top.url.origin, origins);
+      const ref = await p.observe();
+      const grant = await human.grant_create({
+        agentId: a.agentId,
+        operation: "submit",
+        resources: origins,
+        reusable: true,
+        expiresAt: Date.now() + 15000,
+      });
+      for (const id of ["external", "framed", "ambiguous"]) {
+        const pending = await p.pending(ref(id));
+        const [approval] = await human.approvals_list();
+        expect(approval?.review).toMatchObject({ operation: "submit", grantableOrigin: null });
+        await human.approval_decide({ ...pending, decision: "reject" });
+      }
+      await human.grant_revoke({ grantId: grant.id });
+    } finally {
+      await frame.stop(true);
+      await top.stop(true);
     }
   });
 
