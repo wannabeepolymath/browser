@@ -151,6 +151,7 @@ class Shell {
     chrome.on("will-redirect", (e) => e.preventDefault());
     chrome.on("will-attach-webview", (e) => e.preventDefault());
     const stopPreview = () => void control.preview.stop(this);
+    win.on("blur", () => void control.preview.release(this));
     win.on("hide", stopPreview);
     win.on("minimize", stopPreview);
     win.on("closed", stopPreview);
@@ -743,7 +744,11 @@ ipcMain.handle("agent", (e, ...args) => {
   if (!w || args.length !== 1 || w.tabs.active.url !== "pool://agents/") return false;
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
-  if (a.data[0] === "approve_once" && performance.now() < w.approveAfter) return false;
+  if (
+    (a.data[0] === "approve_once" || a.data[0] === "always_allow") &&
+    performance.now() < w.approveAfter
+  )
+    return false;
   return control.act(a.data);
 });
 ipcMain.handle("remote", (e, ...args) => {
@@ -765,6 +770,8 @@ ipcMain.on("preview", (e, ...args) => {
   if (!id.safeParse(tabId).success) return;
   if (!hidden && (!w.win.isVisible() || w.win.isMinimized()))
     return e.reply("preview", key, "paused");
+  // The old listener needs its pause notice before its key is replaced.
+  void control.preview.stop(w);
   w.previewKey = key;
   control.watch(w, tabId, (update) => {
     if (

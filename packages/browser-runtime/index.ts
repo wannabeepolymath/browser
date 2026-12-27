@@ -23,7 +23,7 @@ import { contain, downloads } from "./containment";
 import { type DestinationPolicy, destinations, intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
 import { reserve } from "./identity";
-import { type FileRequest, type HumanInput, sendInput } from "./input";
+import { clearMenu, type FileRequest, type HumanInput, sendInput } from "./input";
 import { type ClickInfo, capture, Elements, redact, registered } from "./page";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
@@ -33,7 +33,7 @@ export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export type Options = {
   localOrigins?: readonly string[];
-  identity?: { profileDir: string; allowedSites: readonly string[] };
+  identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
   onCancelTooLate?: (signal: AbortSignal) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
@@ -160,7 +160,31 @@ export class Runtime {
     try {
       await Promise.all([...this.#sessions].map((s) => s.close()));
     } finally {
-      await this.browser.close();
+      await this.closeBrowser();
+    }
+  }
+
+  private async closeBrowser() {
+    // Playwright waits for both child cleanup and pipe disconnect. Either event
+    // can be missing even after Chromium exits.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<"timeout">((resolve) => {
+      timer = setTimeout(() => resolve("timeout"), 2000);
+    });
+    try {
+      if ((await Promise.race([this.browser.close(), deadline])) !== "timeout") return;
+      // A stale CDP PID may have been reused. Only signal our own child.
+      const parent = Bun.spawnSync(["/bin/ps", "-p", String(this.pid), "-o", "ppid="], {
+        timeout: 500,
+      });
+      if (Number(parent.stdout.toString()) !== process.pid) return;
+      try {
+        process.kill(this.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 }
@@ -191,6 +215,7 @@ export class AgentSession {
   #listeners = new Set<() => void>();
   #tabs = new Map<string, AgentTab>();
   #diagnosticsDisabled = false;
+  #saved = false;
   #stop = new AbortController();
   #rejected: Review | undefined;
   #approvals = new Approvals();
@@ -348,12 +373,8 @@ export class AgentSession {
       throw new Refusal("denied", "Diagnostics are unavailable after human input in this session");
     return log;
   }
-  #stopDiagnosticsOnInput(kind: HumanInput["kind"]) {
-    if (
-      this.#diagnosticsDisabled ||
-      !["text", "paste", "keyDown", "keyUp", "select"].includes(kind)
-    )
-      return;
+  #stopDiagnosticsOnInput() {
+    if (this.#diagnosticsDisabled) return;
     this.#diagnosticsDisabled = true;
     for (const tab of this.#tabs.values()) tab.diagnostics?.stop();
   }
@@ -375,6 +396,7 @@ export class AgentSession {
     tab.pending.abort();
     tab.pending = new AbortController();
     tab.elements.reset();
+    clearMenu(tab.page);
     if (tab.control.ownership.controller === "human") tab.needsObservation = true;
     tab.chooser = undefined;
     if (owner === "human") this.writable.delete(tab.page);
@@ -436,8 +458,10 @@ export class AgentSession {
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
       signal.throwIfAborted();
-      this.#stopDiagnosticsOnInput(input.kind);
-      return sendInput(tab.page, input);
+      return sendInput(tab.page, input, () => {
+        signal.throwIfAborted();
+        this.#stopDiagnosticsOnInput();
+      });
     });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null) {
@@ -617,6 +641,7 @@ export class AgentSession {
     if (!this.identity) throw new Refusal("denied", "No session identity");
     this.#stop.signal.throwIfAborted();
     await this.identity.save(this.context);
+    this.#saved = true;
   }
 
   #fail() {
@@ -632,7 +657,9 @@ export class AgentSession {
       if (this.#state !== "failed" && this.#state !== "outcome_unknown")
         this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "cancelled");
       const save =
-        this.#state === "cancelled" && this.identity
+        this.#state === "cancelled" &&
+        this.identity &&
+        (!this.options.identity?.provisional || this.#saved)
           ? this.identity.save(this.context)
           : Promise.resolve();
       this.#closing = save

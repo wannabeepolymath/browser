@@ -6,7 +6,7 @@ import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { type Client, connect, defaultSocketPath } from "@pool/sdk";
+import { type Client, connect, defaultSocketPath, PoolError } from "@pool/sdk";
 import {
   type AgentState,
   type Card,
@@ -15,11 +15,22 @@ import {
   type ListedTask,
   pending,
   type Status,
+  siteAccess,
+  siteDuration,
 } from "./agent-model";
-import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
+import {
+  type AgentAction,
+  type Bridge,
+  type PreviewUpdate,
+  promptDelay,
+  type Remote,
+} from "./contract";
 
+const handingBack = Symbol();
 const name = "Pool desktop";
 const empty = (): Centre => ({
+  stale: false,
+  held: {},
   agents: [],
   identities: [],
   signIn: null,
@@ -60,20 +71,38 @@ type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscr
 export class Preview {
   private idle = Promise.resolve();
   current:
-    | { owner: object; tabId: string; generation: number | null; send: Deliver; close: () => void }
+    | {
+        owner: object;
+        tabId: string;
+        generation: number | null;
+        checking?: symbol | undefined;
+        pressed: Map<string, () => Promise<unknown>>;
+        send: Deliver;
+        close: () => void;
+      }
     | undefined;
 
   revoke(tabId: string) {
     const view = this.current;
     if (view?.tabId === tabId && view.generation !== null) {
       view.generation = null;
+      view.pressed.clear();
       view.send("released");
     }
+  }
+
+  async release(owner: object) {
+    const view = this.current;
+    if (!view || view.owner !== owner) return;
+    const pending = Array.from(view.pressed.values(), (up) => up());
+    view.pressed.clear();
+    await Promise.allSettled(pending);
   }
 
   stop(owner?: object) {
     const view = this.current;
     if (view && (!owner || view.owner === owner)) {
+      void this.release(view.owner);
       this.current = undefined;
       view.close();
     }
@@ -92,6 +121,7 @@ export class Preview {
       tabId,
       send,
       generation: null,
+      pressed: new Map(),
       close: () => {
         done.resolve();
         send("paused");
@@ -139,6 +169,7 @@ export class Control {
   private approveAfter = 0;
   private closed = false;
   private timer?: NodeJS.Timeout;
+  private retry?: NodeJS.Timeout | undefined;
   private expiry?: NodeJS.Timeout;
   private dirty = new Set<string>();
   private reading = false;
@@ -170,6 +201,8 @@ export class Control {
     this.monitor?.destroy();
     this.monitor = undefined;
     clearTimeout(this.timer);
+    clearTimeout(this.retry);
+    this.retry = undefined;
     clearTimeout(this.expiry);
     this.data = empty();
     this.signIn = null;
@@ -274,8 +307,12 @@ export class Control {
               requestId: e.requestId,
               multiple: !!e.multiple,
             });
-          if (e.tabId && (e.operation === "handback" || e.operation === "takeover"))
-            this.preview.revoke(e.tabId);
+          if (
+            view &&
+            view.tabId === e.tabId &&
+            (e.operation === "handback" || e.operation === "takeover")
+          )
+            view.checking = Symbol();
         }
         // Agent changes have no task and are only available on the live stream.
         else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
@@ -285,13 +322,26 @@ export class Control {
         }
       }
     } catch {
-      if (this.client === client) await this.lost();
+      if (this.client !== client) return;
+      // The SDK also ends an overflowing event stream on an otherwise live socket.
+      try {
+        await client.status();
+      } catch (error) {
+        if (this.client !== client) return;
+        if (error instanceof PoolError && error.code === "cancelled") return this.lost();
+      }
+      await delay(500);
+      if (this.client === client) {
+        for (const card of this.data.cards) this.dirty.add(card.id);
+        void this.listen(client);
+        this.refresh();
+      }
     }
   }
 
   private refresh() {
     this.again = true;
-    if (!this.reading) void this.read();
+    if (!this.reading && !this.retry) void this.read();
   }
 
   private async read() {
@@ -314,7 +364,7 @@ export class Control {
       const previous = new Map(this.data.cards.map((t) => [t.id, t]));
       const cards: Card[] = [];
       for (const task of tasks) {
-        if (task.agent.id === c.agentId) continue;
+        if (task.humanSignIn) continue;
         const old = previous.get(task.id);
         const live = sessions.some((s) => s.id === task.id);
         cards.push(
@@ -323,21 +373,27 @@ export class Control {
             : await summary(c, task, live, old),
         );
       }
+      const held: Centre["held"] = {};
+      for (const card of cards) {
+        if (!card.live || (card.state !== "human_controlled" && card.state !== "paused")) continue;
+        for (const tab of await c.tab_list({ sessionId: card.id }))
+          if (tab.ownership.controller === "human") held[tab.id] = tab.ownership.generation;
+      }
       const view = this.preview.current;
       if (view && view.generation !== null) {
-        const { tabId, generation } = view;
+        const { tabId, generation, checking } = view;
         const sessionId =
           signIn?.tabId === tabId
             ? signIn.sessionId
             : cards.find((t) => t.tabs.includes(tabId))?.id;
-        const tabs = sessionId ? await c.tab_list({ sessionId }).catch(() => []) : [];
+        const tabs = sessionId ? await c.tab_list({ sessionId }) : [];
         const owner = tabs?.find((t) => t.id === tabId)?.ownership;
-        if (
-          this.preview.current === view &&
-          view.generation === generation &&
-          (owner?.controller !== "human" || owner.generation !== generation)
-        )
-          this.preview.revoke(tabId);
+        if (this.preview.current === view && view.generation === generation) {
+          if (owner?.controller !== "human" || owner.generation !== generation)
+            this.preview.revoke(tabId);
+          else if (view.checking === checking && checking !== handingBack)
+            view.checking = undefined;
+        }
       }
       if (this.client !== c) return;
       if (signIn && signIn === this.signIn && !sessions.some((s) => s.id === signIn.sessionId))
@@ -346,11 +402,13 @@ export class Control {
         (a) => a.name !== name || cards.some((t) => t.agent.id === a.id),
       );
       this.data = {
+        stale: false,
+        held,
         agents: people,
         signIn: this.signIn,
         identities: identities.map((i) => ({
           ...i,
-          held: sessions.some((s) => s.identityId === i.id),
+          taskId: sessions.find((s) => s.identityId === i.id)?.id,
         })),
         changes: this.data.changes,
         cards: cards.reverse(),
@@ -358,10 +416,26 @@ export class Control {
         approvals: approvals
           .filter((a) => pending(a, Date.now()))
           .map(({ review, ...a }) => {
-            const { agentId, taskId, destination, operation, details, actionLabel } = review;
+            const {
+              agentId,
+              taskId,
+              destination,
+              operation,
+              details,
+              actionLabel,
+              grantableOrigin,
+            } = review;
             return {
               ...a,
-              review: { agentId, taskId, destination, operation, details, actionLabel },
+              review: {
+                agentId,
+                taskId,
+                destination,
+                operation,
+                details,
+                actionLabel,
+                grantableOrigin,
+              },
             };
           }),
       };
@@ -376,7 +450,14 @@ export class Control {
         );
       this.changed();
     } catch {
-      if (this.client === c) await this.lost();
+      if (this.client !== c) return;
+      for (const id of dirty) this.dirty.add(id);
+      this.data.stale = true;
+      this.changed();
+      this.retry = setTimeout(() => {
+        this.retry = undefined;
+        this.refresh();
+      }, 500);
     } finally {
       this.reading = false;
       if (this.again) this.refresh();
@@ -395,17 +476,22 @@ export class Control {
       this.preview.current.generation = this.signIn.generation;
   }
 
-  async remote(owner: object, [method, data]: Remote) {
+  async remote(owner: object, [method, data]: Remote): ReturnType<Bridge["remote"]> {
     const c = this.client;
     const view = this.preview.current;
-    if (
-      !c ||
-      this.status !== "connected" ||
-      !view ||
-      view.owner !== owner ||
-      view.tabId !== data.tabId
-    )
-      return false;
+    if (!c || this.status !== "connected") return false;
+    if (method === "handback" && (!view || view.tabId !== data.tabId || view.generation === null)) {
+      if (this.data.held[data.tabId] !== data.generation) return false;
+      try {
+        await c.handback(data);
+        if (this.data.held[data.tabId] === data.generation) delete this.data.held[data.tabId];
+        return true;
+      } catch {
+        this.refresh();
+        return false;
+      }
+    }
+    if (!view || view.owner !== owner || view.tabId !== data.tabId) return false;
     try {
       if (this.signIn?.tabId === data.tabId && (method === "takeover" || method === "handback"))
         return false;
@@ -413,27 +499,69 @@ export class Control {
         const result = await c.takeover(data);
         if (this.preview.current !== view || !result.settled || result.controller !== "human")
           return false;
+        view.checking = undefined;
         view.generation = result.generation;
         return result.generation;
       }
       if (data.generation !== view.generation) return false;
+      if (method === "release") {
+        await this.preview.release(owner);
+        return true;
+      }
+      if (view.checking) return false;
       if (method === "files_answer") {
         await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
         return true;
       }
       if (method === "handback") {
-        view.generation = null;
+        view.checking = handingBack;
+        await this.preview.release(owner);
         await c.handback(data);
+        if (this.data.held[data.tabId] === data.generation) delete this.data.held[data.tabId];
+        view.generation = null;
         return true;
       }
+      // Store only releases, never text or paste. Each one keeps its original generation.
+      const { input, tabId, generation } = data;
+      if (input.kind === "keyDown") {
+        const key = input.key;
+        view.pressed.set(`key:${key}`, () =>
+          c.human_input({ tabId, generation, input: { kind: "keyUp", key } }),
+        );
+      } else if (input.kind === "keyUp") view.pressed.delete(`key:${input.key}`);
+      else if (input.kind === "down")
+        view.pressed.set(`mouse:${input.button}`, () =>
+          c.human_input({ tabId, generation, input: { ...input, kind: "up", x: -1, y: -1 } }),
+        );
+      else if (input.kind === "up") view.pressed.delete(`mouse:${input.button}`);
       return await c.human_input(data);
-    } catch {
+    } catch (error) {
       if (
         this.preview.current === view &&
         "generation" in data &&
         data.generation === view.generation
-      )
-        this.preview.revoke(data.tabId);
+      ) {
+        const stale = error instanceof PoolError && error.code === "stale_snapshot";
+        if (stale && method === "human_input" && data.input.kind === "select") {
+          const { x, y } = data.input;
+          // Refresh choices under the same generation. Only the human may select again.
+          return this.remote(owner, [
+            "human_input",
+            { tabId: data.tabId, generation: data.generation, input: { kind: "options", x, y } },
+          ]);
+        }
+        // An expired chooser or missing option list can be stale without losing control.
+        if (
+          stale &&
+          method !== "files_answer" &&
+          !(method === "human_input" && data.input.kind === "options")
+        )
+          this.preview.revoke(data.tabId);
+        else {
+          view.checking = Symbol();
+          this.refresh();
+        }
+      }
       return false;
     }
   }
@@ -505,6 +633,8 @@ export class Control {
               });
               if (this.client !== c || tab.ownership.controller !== "human") return false;
               this.signIn = {
+                name: a[1],
+                origin,
                 identityId,
                 sessionId: session.id,
                 tabId: tab.id,
@@ -524,11 +654,9 @@ export class Control {
           const sessionId = a[1];
           if (this.signing || this.signIn?.sessionId !== sessionId) return false;
           this.signing = true;
-          const { identityId } = this.signIn;
           try {
             if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
             await c.session_close({ sessionId });
-            if (a[0] === "cancel_sign_in") await c.identity_delete({ identityId });
             this.signIn = null;
           } finally {
             this.signing = false;
@@ -536,6 +664,8 @@ export class Control {
           break;
         }
         case "refresh":
+          clearTimeout(this.retry);
+          this.retry = undefined;
           break;
         case "pause":
           await c.session_pause({ sessionId: a[1] });
@@ -546,20 +676,27 @@ export class Control {
         case "stop":
           await c.stop_task({ taskId: a[1] });
           break;
+        case "always_allow":
         case "approve_once":
         case "reject": {
           const request = this.data.approvals.find((item) => item.id === a[1]);
           if (!request || !pending(request, Date.now())) return false;
           // Cover concurrent windows and the gap before the updated list arrives.
-          if (a[0] === "approve_once" && performance.now() < this.approveAfter) return false;
-          this.approveAfter = performance.now() + promptDelay;
-          await c.approval_decide({ approvalId: a[1], decision: a[0] });
+          if (a[0] !== "reject" && performance.now() < this.approveAfter) return false;
+          if (a[0] === "always_allow") {
+            const grant = siteAccess(request);
+            if (!grant || this.data.stale) return false;
+            this.approveAfter = performance.now() + promptDelay;
+            await c.grant_create({ ...grant, expiresAt: Date.now() + siteDuration });
+          } else {
+            this.approveAfter = performance.now() + promptDelay;
+            await c.approval_decide({ approvalId: a[1], decision: a[0] });
+          }
           this.approveAfter = performance.now() + promptDelay;
           break;
         }
         case "grant":
-          if (a[2] === "identity" && (this.signIn?.identityId === a[3] || this.signing))
-            return false;
+          if (this.signIn?.identityId === a[3] || this.signing) return false;
           await c.grant_create({
             agentId: a[1],
             operation: a[2],

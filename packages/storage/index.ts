@@ -24,6 +24,7 @@ export type Identity = {
   allowedSites: readonly string[];
   allowedAgents: readonly string[];
   lastUsed: number | null;
+  provisional: boolean;
 };
 export type StoredSession = Session & { identityId: string | null; held: boolean };
 export type StoredGrant = Grant & { id: string };
@@ -94,7 +95,7 @@ function store(db: Database) {
 
   const addAgent = write("INSERT INTO agents(id, name) VALUES (?, ?)");
   const connect = write("INSERT INTO connections(id, agentId) VALUES (?, ?)");
-  const addIdentity = write("INSERT INTO identities VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const addIdentity = write("INSERT INTO identities VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const editIdentity = write(`UPDATE identities SET name=?2, colour=?3, allowedSites=?5,
     allowedAgents=?6, lastUsed=?7 WHERE id=?1 AND profileDir=?4`);
   const identityValues = (i: Identity) =>
@@ -107,10 +108,15 @@ function store(db: Database) {
       JSON.stringify(i.allowedAgents),
       i.lastUsed,
     ] as const;
-  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?)");
+  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?, ?)");
   const tasks = read(
     "tasks",
-    ({ id, agentId, state }: TaskRow): Task => ({ id, agent: { id: agentId }, state }),
+    ({ id, agentId, state, humanSignIn }: TaskRow & { humanSignIn: number }) => ({
+      id,
+      agent: { id: agentId },
+      state,
+      humanSignIn: Boolean(humanSignIn),
+    }),
   );
   const updateTask = write("UPDATE tasks SET state=? WHERE id=? AND state=?");
   const deleteTask = db.query<{ id: string }, string>("DELETE FROM tasks WHERE id=? RETURNING id");
@@ -162,6 +168,8 @@ function store(db: Database) {
     SELECT taskId FROM actions WHERE ${unresolved})`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
+  const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
+    WHERE humanSignIn AND state NOT IN ('cancelled','completed','failed','outcome_unknown') RETURNING id`);
   const disconnect = write("UPDATE connections SET closed=1 WHERE NOT closed");
   const unlock = write("UPDATE sessions SET held=0 WHERE held");
 
@@ -190,23 +198,27 @@ function store(db: Database) {
         ({
           allowedSites,
           allowedAgents,
+          provisional,
           ...row
-        }: Omit<Identity, "allowedSites" | "allowedAgents"> & {
+        }: Omit<Identity, "allowedSites" | "allowedAgents" | "provisional"> & {
+          provisional: number;
           allowedSites: string;
           allowedAgents: string;
         }): Identity => ({
           ...row,
+          provisional: Boolean(provisional),
           allowedSites: JSON.parse(allowedSites),
           allowedAgents: JSON.parse(allowedAgents),
         }),
       ),
-      create: (i: Identity) => addIdentity(...identityValues(i)),
+      create: (i: Identity) => addIdentity(...identityValues(i), i.provisional),
+      save: write<[id: string]>("UPDATE identities SET provisional=0 WHERE id=?"),
       update: (i: Identity) => editIdentity(...identityValues(i)),
       delete: write<[id: string]>("DELETE FROM identities WHERE id=?"),
     },
     tasks: {
       ...tasks,
-      create: (t: Task) => addTask(t.id, t.agent.id, t.state),
+      create: (t: Task, humanSignIn = false) => addTask(t.id, t.agent.id, t.state, humanSignIn),
       update(id: string, state: Task["state"]) {
         const task = tasks.get(id);
         if (!task) return false;
@@ -345,6 +357,14 @@ function store(db: Database) {
     },
     recoverAfterRestart: db.transaction(() => {
       unknown();
+      for (const { id: taskId } of abandonSignIns.all()) {
+        const at = Date.now();
+        append(
+          taskId,
+          at,
+          JSON.stringify({ taskId, at, type: "state", state: "cancelled", operation: "restart" }),
+        );
+      }
       recover();
       disconnect();
       unlock();

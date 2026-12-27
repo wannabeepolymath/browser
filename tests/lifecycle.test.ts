@@ -7,21 +7,25 @@ import { startFixtureServer } from "./fixtures/server";
 
 const scheduler = new Scheduler({ tasks: 1, pages: 2 });
 const agent = { id: "owner" };
-let runtime: Runtime, server: Awaited<ReturnType<typeof startFixtureServer>>, s: AgentSession;
+let runtime: Runtime | undefined, server: Awaited<ReturnType<typeof startFixtureServer>>;
+let current: AgentSession | undefined;
 beforeAll(async () => {
   server = await startFixtureServer();
-  runtime = await Runtime.launch(scheduler);
 });
 afterEach(async () => {
-  await s.close();
+  const session = current;
+  current = undefined;
+  await session?.close();
 });
 afterAll(async () => {
-  await runtime.close();
+  await runtime?.close();
   await server.close();
 });
 
 async function pair() {
-  s = await runtime.session(agent, { localOrigins: [server.url] });
+  runtime ??= await Runtime.launch(scheduler);
+  const s = await runtime.session(agent, { localOrigins: [server.url] });
+  current = s;
   const id = await s.open(),
     sibling = await s.open();
   const first = client(s, id, agent),
@@ -35,11 +39,11 @@ async function pair() {
     await popup.getByTestId("open-one").click();
     await until(() => s.state === "paused");
   };
-  return { id, sibling, first, other, page, overflow };
+  return { s, id, sibling, first, other, page, overflow };
 }
 
 test("closing during popup overflow preserves an unresolved submit and releases all resources", async () => {
-  const { page, first, overflow } = await pair();
+  const { s, page, first, overflow } = await pair();
   await page.setContent(
     '<form action="/slow/api/never"><button data-testid="submit">Send</button></form>',
   );
@@ -71,7 +75,7 @@ test("closing during popup overflow preserves an unresolved submit and releases 
 }, 15000);
 
 test("closing the reviewed tab unblocks siblings, closing an unrelated one preserves review", async () => {
-  const { id, sibling, first, other } = await pair();
+  const { s, id, sibling, first, other } = await pair();
   const next = (await first.observe())("next");
   await expect(first.click(next)).rejects.toMatchObject({ code: "approval_required" });
   const review = s.pending;
@@ -93,7 +97,7 @@ test("closing the reviewed tab unblocks siblings, closing an unrelated one prese
 });
 
 test("overflow pauses at capacity and permits an explicit resume only after capacity returns", async () => {
-  const { id, other, overflow } = await pair();
+  const { s, id, other, overflow } = await pair();
   await overflow();
   await expect(other.text()).rejects.toThrow("paused");
   expect(() => s.resume()).toThrow("capacity");
@@ -104,7 +108,7 @@ test("overflow pauses at capacity and permits an explicit resume only after capa
 });
 
 test("repeat takeover keeps an active click in its period and drops input behind the transfer", async () => {
-  const { id, page } = await pair();
+  const { s, id, page } = await pair();
   const { generation } = await s.takeover(id);
   const name = page.getByTestId("name");
   const box = await name.boundingBox();
@@ -137,3 +141,53 @@ test("repeat takeover keeps an active click in its period and drops input behind
   await s.humanInput(id, { kind: "text", text: "Current" }, next.generation);
   expect(await name.inputValue()).toBe("Current");
 });
+
+// The shutdown tests replace browser.close. Release the shared fixture before launching theirs.
+async function standaloneRuntime() {
+  await runtime?.close();
+  runtime = undefined;
+  return Runtime.launch();
+}
+
+test("runtime shutdown waits for a graceful browser close", async () => {
+  const owner = await standaloneRuntime();
+  // biome-ignore lint/complexity/useLiteralKeys: observe Playwright cleanup after disconnection
+  const browser = owner["browser"];
+  const close = browser.close.bind(browser);
+  let finished = false;
+  browser.close = async () => {
+    await close();
+    await Bun.sleep(25);
+    finished = true;
+  };
+  await owner.close();
+  expect(finished).toBe(true);
+  expect(browser.isConnected()).toBe(false);
+});
+
+test("runtime shutdown ends its browser even when Playwright close never settles", async () => {
+  const owner = await standaloneRuntime();
+  // biome-ignore lint/complexity/useLiteralKeys: simulate a stuck Playwright transport
+  const browser = owner["browser"];
+  const close = browser.close.bind(browser);
+  browser.close = () => new Promise(() => {});
+  const gone = () => {
+    try {
+      process.kill(owner.pid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === "ESRCH";
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Shutdown stalled")), 4500);
+    });
+    await Promise.race([owner.close(), deadline]);
+    await expect(until(gone)).resolves.toBeUndefined();
+  } finally {
+    clearTimeout(timer);
+    if (!gone()) await close();
+  }
+}, 15000);

@@ -463,6 +463,30 @@ function human(s: AgentSession, id: string) {
   };
 }
 
+test("takeover refuses a changed choice or a replaced select at the same point", async () => {
+  const { s, id } = await visit("/form");
+  const h = human(s, id);
+  await s.takeover(id);
+  for (const change of ["value", "label", "element", "menu"]) {
+    await h.page.setContent(`<select data-testid="shipping">
+      <option>Choose</option><option value="std">Standard</option></select>`);
+    const at = await point(h.page, "shipping");
+    const options = await h.send({ kind: "options", ...at });
+    if (!options?.[1]) throw Error("Missing shipping choice");
+    const choice = { kind: "select" as const, ...at, index: 1, menuId: options[1].menuId };
+    if (change === "menu") await h.send({ kind: "options", ...at });
+    else
+      await h.page.locator("select").evaluate((el: HTMLSelectElement, change) => {
+        if (change === "element") el.replaceWith(el.cloneNode(true));
+        else el.options[1]?.setAttribute(change, "Express");
+      }, change);
+    await expect(h.send(choice)).rejects.toMatchObject({ code: "stale" });
+    expect(await h.page.locator("select").inputValue()).toBe("Choose");
+  }
+  s.transfer(id, a);
+  expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
+});
+
 test("takeover drains the running action, cancels queued edits and submits human form input", async () => {
   const { s, id, run, ref, fill } = await visit("/form");
   const h = human(s, id);
@@ -490,16 +514,20 @@ test("takeover drains the running action, cancels queued edits and submits human
   await h.click("next");
   await h.page.waitForURL("**/form?step=2");
   const at = await point(h.page, "workshop");
-  expect(await h.send({ kind: "options", ...at })).toContainEqual({
+  const options = await h.send({ kind: "options", ...at });
+  if (!options?.[1]) throw Error("Missing workshop");
+  const { menuId } = options[1];
+  expect(options).toContainEqual({
+    menuId,
     label: "Bird count",
     value: "birds",
     selected: false,
     disabled: false,
   });
-  await expect(h.send({ kind: "select", index: 9, ...at })).rejects.toMatchObject({
+  await expect(h.send({ kind: "select", menuId, index: 9, ...at })).rejects.toMatchObject({
     code: "denied",
   });
-  await h.send({ kind: "select", index: 1, ...at });
+  await h.send({ kind: "select", menuId, index: 1, ...at });
   await h.click("review");
   await h.page.waitForURL("**/form?step=3");
   const response = h.page.waitForResponse("**/form/api/register");
@@ -618,6 +646,29 @@ test("rejecting a review denies that action and prevents approval", async () => 
   expect(() => c.s.approve(review, Date.now() + 5000)).toThrow();
   await expect(submit()).rejects.toMatchObject({ code: "denied" });
   expect(await c.text()).toContain("Contact details");
+});
+
+test("closing a signed-in provisional identity never writes browser state", async () => {
+  const profileDir = await mkdtemp(join(tmpdir(), "pool-draft-"));
+  try {
+    const s = await runtime.session(a, {
+      localOrigins: [server.url],
+      identity: { profileDir, allowedSites: [server.url], provisional: true },
+      classifyClick: () => "browse",
+    });
+    sessions.push(s);
+    const c = client(s, await s.open(), a);
+    await c.goto(`${server.url}/auth`);
+    const ref = await c.observe();
+    await c.fill(ref("username"), "member");
+    await c.fill(ref("password"), "member-test");
+    await c.click(ref("sign-in"));
+    expect(await c.text()).toContain("Signed in as member");
+    await s.close();
+    expect(existsSync(join(profileDir, "state.json"))).toBe(false);
+  } finally {
+    await rm(profileDir, { recursive: true, force: true });
+  }
 });
 
 test("identity state survives restart only for the reserved directory and allowed sites", async () => {
@@ -813,9 +864,10 @@ for (const kind of ["keyDown", "keyUp", "select"] as const) {
         document.querySelectorAll("fieldset")[1]?.removeAttribute("hidden");
       });
       const at = await point(h.page, "workshop");
-      await h.send({ kind: "options", ...at });
+      const options = await h.send({ kind: "options", ...at });
+      if (!options?.[1]) throw Error("Missing workshop");
       expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
-      await h.send({ kind, index: 1, ...at });
+      await h.send({ kind, menuId: options[1].menuId, index: 1, ...at });
     } else {
       await h.click("name");
       await h.send({ kind, key: "a" });

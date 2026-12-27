@@ -1,4 +1,4 @@
-import type { Input, Output, ServiceEvent } from "@pool/protocol";
+import type { Output, ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -7,11 +7,14 @@ import {
   activity,
   type Card,
   type Centre,
+  forwardInput,
   group,
   labels,
   pending,
   point,
   reviewText,
+  siteAccess,
+  siteDuration,
 } from "./agent-model";
 import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
@@ -44,6 +47,8 @@ function Review({
   const { armed, guard } = arming;
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
+  const site = siteAccess(request);
+  const [allowed, allow] = useState(false);
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -97,6 +102,34 @@ function Review({
           Approve once
         </button>
       </div>
+      {site && (
+        <div className="mt-3">
+          {!allowed && (
+            <button
+              type="button"
+              className="secondary site-access"
+              disabled={!armed || busy}
+              {...guard}
+              onClick={async () => {
+                if (busy || !pending(request, Date.now())) return;
+                setBusy(true);
+                allow(await act("always_allow", id));
+                setBusy(false);
+              }}
+            >
+              Always allow{" "}
+              {{ submit: "submissions", send: "sending", delete: "deletions" }[site.operation]} on{" "}
+              <bdi>{review.grantableOrigin}</bdi> for this agent
+            </button>
+          )}
+          <p className="subtle mt-1">
+            {allowed
+              ? "Permission granted."
+              : `Lasts 8 hours, until ${new Date(Date.now() + siteDuration).toLocaleString()}.`}{" "}
+            Choose Approve once to let this action go ahead.
+          </p>
+        </div>
+      )}
     </section>
   );
 }
@@ -134,7 +167,15 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
-function LiveView({ tabId, login }: { tabId: string; login?: number }) {
+function LiveView({
+  tabId,
+  login,
+  held,
+}: {
+  tabId: string;
+  login?: number;
+  held?: React.ReactNode;
+}) {
   const image = useRef<HTMLImageElement>(null);
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
@@ -142,6 +183,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
   const [choices, show] = useState<Choices | null>(null);
   const [file, request] = useState<Chooser | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retry, retrying] = useState(false);
   const [notice, say] = useState("");
   const [focused, focus] = useState(true);
   const [status, setStatus] = useState("Connecting…");
@@ -167,45 +209,71 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       }
     });
   }, [tabId, watching, released]);
-  async function choose({ generation, x, y }: Choices, index: number) {
+  useEffect(() => {
+    if (status !== "Connecting…") return;
+    const timer = setTimeout(() => setStatus("Preview unavailable"), 10000);
+    return () => clearTimeout(timer);
+  }, [status]);
+  async function choose({ generation, x, y, items }: Choices, index: number) {
+    const option = items[index];
+    if (!option || option.disabled) return;
     show(null);
+    say("");
     surface.current?.focus();
-    await window.pool.remote("human_input", {
+    const result = await window.pool.remote("human_input", {
       tabId,
       generation,
-      input: { kind: "select", x, y, index },
+      input: { kind: "select", x, y, index, menuId: option.menuId },
     });
+    if (result === false) retrying(true);
+    if (Array.isArray(result)) {
+      say(
+        result.length
+          ? "The menu changed. Please choose again."
+          : "The menu closed. Open it again.",
+      );
+      if (result.length) show({ generation, x, y, items: result });
+    }
   }
   async function cancel({ generation, requestId }: Chooser) {
     request(null);
     surface.current?.focus();
-    await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null });
+    if (!(await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null })))
+      retrying(true);
   }
   async function transfer() {
     if (busy) return;
     setBusy(true);
+    retrying(false);
     say("");
     if (generation === null) {
       const result = await window.pool.remote("takeover", { tabId });
       if (typeof result === "number") control(result);
       else say("Couldn’t take control. Try again.");
     } else {
-      control(null);
-      if (!(await window.pool.remote("handback", { tabId, generation }))) released();
+      if (await window.pool.remote("handback", { tabId, generation })) control(null);
+      else retrying(true);
     }
     setBusy(false);
   }
   useEffect(() => {
     const target = surface.current;
-    if (!target || generation === null || status !== "Live") return;
+    if (!target || generation === null || status !== "Live" || busy || retry) return;
     target.focus({ preventScroll: true });
     const events = new AbortController();
     const options = { signal: events.signal };
+    const buttons = new Set<number>();
+    const release = () => {
+      buttons.clear();
+      void window.pool.remote("release", { tabId, generation });
+    };
+    target.addEventListener("blur", release, options);
     let active = true;
     window.addEventListener(
       "blur",
       () => {
         active = false;
+        release();
         focus(false);
       },
       options,
@@ -218,7 +286,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       },
       options,
     );
-    function input(input: Input<"human_input">["input"]) {
+    const input = forwardInput(async (input) => {
       if (
         !active ||
         document.activeElement !== target ||
@@ -227,38 +295,39 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       )
         return;
       const hit = input.kind === "options" ? input : null;
-      void window.pool.remote("human_input", { tabId, generation, input }).then((result) => {
-        if (events.signal.aborted) return;
-        if (hit && Array.isArray(result) && result.length)
-          show({ x: hit.x, y: hit.y, generation, items: result });
-        if (result === false) {
-          events.abort();
-          released();
-        }
-      });
-    }
+      const result = await window.pool.remote("human_input", { tabId, generation, input });
+      if (events.signal.aborted) return;
+      if (hit && Array.isArray(result) && result.length)
+        show({ x: hit.x, y: hit.y, generation, items: result });
+      if (result === false) {
+        events.abort();
+        retrying(true);
+      }
+    });
     function pointer(e: MouseEvent) {
       const { width, height } = viewport.current;
       const pos =
         image.current &&
         point(image.current.getBoundingClientRect(), width, height, e.clientX, e.clientY);
-      if (!pos) return;
+      if (e.type === "mouseup" && !buttons.delete(e.button)) return;
+      if (!pos && e.type !== "mouseup") return;
       if (e.type === "mousedown") {
+        buttons.add(e.button);
         show(null);
         target?.focus();
       }
-      if (e instanceof WheelEvent) {
+      if (pos && e instanceof WheelEvent) {
         e.preventDefault();
         return input({ ...pos, kind: "wheel", deltaX: e.deltaX, deltaY: e.deltaY });
       }
       const kind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "move";
       input({
-        ...pos,
+        ...(pos ?? { x: -1, y: -1 }),
         kind,
         button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
         clickCount: Math.min(3, e.detail || 1),
       });
-      if (kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
+      if (pos && kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
     }
     function key(e: KeyboardEvent) {
       e.stopPropagation();
@@ -270,7 +339,7 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       } else input({ kind: e.type === "keydown" ? "keyDown" : "keyUp", key: e.key });
     }
     target.addEventListener("mousedown", pointer, options);
-    target.addEventListener("mouseup", pointer, options);
+    window.addEventListener("mouseup", pointer, options);
     target.addEventListener("mousemove", pointer, options);
     target.addEventListener("wheel", pointer, options);
     target.addEventListener("contextmenu", (e) => e.preventDefault(), options);
@@ -289,14 +358,15 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
       show(null);
       request(null);
     };
-  }, [tabId, generation, status, released]);
+  }, [tabId, generation, status, busy, retry]);
   return (
     <section aria-label="Page preview" className="mt-3">
+      {(status !== "Live" || generation === null) && held}
       <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
         <span role="status">
           {status !== "Live" || generation === null
             ? status
-            : focused
+            : focused && !retry
               ? "You’re in control"
               : "Input paused"}
         </span>
@@ -318,6 +388,14 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
           </button>
         )}
       </div>
+      {retry && generation !== null && (
+        <p role="alert">
+          That didn’t go through. Check the page before you try again.{" "}
+          <button className="link" type="button" onClick={() => retrying(false)}>
+            Resume input
+          </button>
+        </p>
+      )}
       {notice && <p role="status">{notice}</p>}
       {file && file.generation === generation && (
         <div className="agent-row my-2">
@@ -378,7 +456,8 @@ function LiveView({ tabId, login }: { tabId: string; login?: number }) {
           draggable={false}
           hidden={status !== "Live"}
           className="max-w-full max-h-full"
-          onLoad={() => setStatus("Live")}
+          onLoad={() => watching && setStatus("Live")}
+          onError={() => watching && setStatus("Preview unavailable")}
         />
       </button>
     </section>
@@ -403,6 +482,33 @@ function Task({
   const { id, state, live, last } = card;
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
+  const [failed, failure] = useState(false);
+  function held(tabId: string) {
+    const generation = data.held[tabId];
+    if (generation === undefined) return null;
+    return (
+      <div key={tabId} className="agent-row mt-2">
+        <span>
+          You’re in control of{" "}
+          {tabs === 1 && card.currentOrigin ? (
+            <bdi>{card.currentOrigin}</bdi>
+          ) : (
+            `tab ${card.tabs.indexOf(tabId) + 1}`
+          )}
+        </span>
+        <button
+          className="primary"
+          type="button"
+          onClick={async () =>
+            failure(!(await window.pool.remote("handback", { tabId, generation })))
+          }
+        >
+          Hand back to agent
+        </button>
+        {failed && <span role="alert">Couldn’t hand back. Try again.</span>}
+      </div>
+    );
+  }
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
   return (
@@ -455,7 +561,10 @@ function Task({
           ))}
         </div>
       )}
-      {card.tabs.includes(selected) && <LiveView key={selected} tabId={selected} />}
+      {card.tabs.map((tab) => tab !== selected && held(tab))}
+      {card.tabs.includes(selected) && (
+        <LiveView key={selected} tabId={selected} held={held(selected)} />
+      )}
       <div className="agent-row mt-3">
         <button
           type="button"
@@ -490,6 +599,13 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
   const login = data.signIn;
+  // The service only lists saved identities. The desktop owns the open draft.
+  const identities = login
+    ? [
+        { id: login.identityId, name: login.name, allowedSites: [login.origin], taskId: undefined },
+        ...data.identities.filter((i) => i.id !== login.identityId),
+      ]
+    : data.identities;
   async function finish(save: boolean) {
     if (!login || busy) return;
     wait(true);
@@ -547,7 +663,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           </div>
         </form>
       )}
-      {data.identities.map((i) => (
+      {identities.map((i) => (
         <div key={i.id} className="agent-card">
           <strong>
             <bdi>{i.name}</bdi>
@@ -567,6 +683,9 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
                   Continue sign-in
                 </button>
               )}
+              <p className="subtle mt-2">
+                Closing this sign-in, stopping all tasks or quitting before you save discards it.
+              </p>
               <div className="agent-row justify-end mt-3">
                 <button
                   type="button"
@@ -589,18 +708,34 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
               </div>
             </>
           ) : (
-            i.held && <p role="status">In use. Only one session can use this identity at a time.</p>
+            i.taskId && (
+              <div className="agent-row mt-2">
+                <p role="status">
+                  In use by{" "}
+                  <bdi>
+                    {agentName(data, data.cards.find((t) => t.id === i.taskId)?.agent.id ?? "")}
+                  </bdi>{" "}
+                  · Task {i.taskId.slice(0, 8)}. Only one session can use this identity at a time.
+                </p>
+                <button
+                  type="button"
+                  className="secondary warning"
+                  onClick={() => i.taskId && act("stop", i.taskId)}
+                >
+                  Stop
+                </button>
+              </div>
+            )
           )}
         </div>
       ))}
-      {!data.identities.length && !adding && <p className="subtle">No saved identities.</p>}
+      {!identities.length && !adding && <p className="subtle">No saved identities.</p>}
     </section>
   );
 }
 
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
-  const [kind, choose] = useState<"identity" | "upload">("upload");
   const [busy, setBusy] = useState(false);
   return (
     <>
@@ -628,7 +763,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               await act(
                 "grant",
                 String(fields.get("agent")),
-                kind,
+                "identity",
                 String(fields.get("resource")),
                 fields.has("reuse"),
               )
@@ -649,44 +784,18 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             </select>
           </label>
           <label>
-            Allow
-            <select
-              name="operation"
-              className="block w-full mt-1"
-              value={kind}
-              onChange={(e) => choose(e.target.value === "identity" ? "identity" : "upload")}
-            >
-              <option value="upload">Upload a file</option>
-              <option value="identity">Use an identity</option>
+            Identity
+            <select className="block w-full mt-1" required name="resource">
+              <option value="">Choose an identity</option>
+              {data.identities
+                .filter((i) => i.id !== data.signIn?.identityId)
+                .map((i) => (
+                  <option value={i.id} key={i.id}>
+                    {i.name} · {i.allowedSites.join(", ")}
+                  </option>
+                ))}
             </select>
           </label>
-          {kind === "identity" ? (
-            <label>
-              Identity
-              <select className="block w-full mt-1" required name="resource">
-                <option value="">Choose an identity</option>
-                {data.identities
-                  .filter((i) => i.id !== data.signIn?.identityId)
-                  .map((i) => (
-                    <option value={i.id} key={i.id}>
-                      {i.name} · {i.allowedSites.join(", ")}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ) : (
-            <label>
-              File path
-              <input
-                key={kind}
-                className="field block w-full mt-1"
-                required
-                maxLength={256}
-                name="resource"
-                pattern=".*\S.*"
-              />
-            </label>
-          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -721,6 +830,11 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <p className="subtle">
               {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
             </p>
+            {g.operation === "identity" && (
+              <p className="subtle">
+                Revoking prevents future use. An open session keeps running until you stop its task.
+              </p>
+            )}
           </div>
           <button type="button" onClick={() => act("revoke", g.id)}>
             Revoke
@@ -733,7 +847,9 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
 
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
-  const arming = useArming(data?.approvals.map((a) => a.id).join(","));
+  const arming = useArming(
+    data?.approvals.length ? [...data.approvals, ...data.grants].map((a) => a.id).join(",") : "",
+  );
   const [filter, setFilter] = useState("All tasks");
   const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -753,7 +869,13 @@ export function Agents({ state }: { state: AgentState }) {
     if (!ok && !["approve_once", "reject"].includes(args[0])) setError(true);
     return ok;
   }
-  const cards = data?.cards.filter((t) => filter === "All tasks" || group(t.state) === filter);
+  const cards = data?.cards.filter(
+    (t) =>
+      filter === "All tasks" ||
+      group(t.state) === filter ||
+      t.tabs.includes(selected) ||
+      t.tabs.some((tab) => data.held[tab] !== undefined),
+  );
   return (
     <article className="agents">
       <div className="agent-row agent-heading">
@@ -774,6 +896,7 @@ export function Agents({ state }: { state: AgentState }) {
           Pool couldn’t make that change. Check the task and try again.
         </p>
       )}
+      {data?.stale && <p role="status">Agent activity may be out of date. Trying again…</p>}
       {status === "starting" && <p role="status">Connecting to the agent service…</p>}
       {status === "external" && (
         <>

@@ -1,7 +1,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type AgentSession, type HumanInput, Runtime } from "@pool/browser-runtime";
+import { type AgentSession, type ClickInfo, type HumanInput, Runtime } from "@pool/browser-runtime";
 import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
@@ -45,11 +45,19 @@ export function codeOf(error: unknown): ErrorCode {
 export type Principal = { agent: Agent; human: boolean };
 const limits = { tasks: 5, pages: 20, screenshots: 2 };
 const uuid = () => crypto.randomUUID();
+function grantableOrigin(frameUrl: string, info: ClickInfo) {
+  return !info.ambiguous &&
+    new URL(frameUrl).origin === info.site &&
+    new URL(info.destination).origin === info.site
+    ? info.site
+    : null;
+}
 type Live = {
   browser: AgentSession;
   generations: Map<string, number>;
   task: Task;
   review?: StoredApproval;
+  grantableOrigin: string | null;
   pausedBy?: "agent" | "human";
   graceExpired?: boolean;
   inFlight: number;
@@ -79,6 +87,16 @@ export async function createHost(
   const late = new WeakSet<AbortSignal>();
   const opening = new Set<string>();
   let stop = new AbortController();
+
+  function removeIdentity(id: string) {
+    if (/^[0-9a-f-]{36}$/.test(id))
+      rmSync(join(directory, "profiles", id), { recursive: true, force: true });
+    store.identities.delete(id);
+  }
+  function discardDrafts() {
+    for (const i of store.identities.list()) if (i.provisional && !held(i.id)) removeIdentity(i.id);
+  }
+  discardDrafts();
 
   function event(task: Task, fields: Partial<TaskEvent> = {}) {
     const e: TaskEvent = {
@@ -229,7 +247,7 @@ export async function createHost(
     state(s);
   }
   function closeIfExpired(s: Live) {
-    if (s.graceExpired && !humanControlled(s.browser.tabs)) return close(s);
+    if (s.graceExpired && (s.humanOnly || !humanControlled(s.browser.tabs))) return close(s);
   }
   async function close(s: Live, completed = false) {
     if (!live.delete(s.task.id)) return;
@@ -251,6 +269,8 @@ export async function createHost(
       await closing;
     } finally {
       store.sessions.release(s.task.id);
+      if (s.identityId && store.identities.get(s.identityId)?.provisional)
+        removeIdentity(s.identityId);
     }
   }
   function owned(agent: Agent) {
@@ -265,6 +285,7 @@ export async function createHost(
     stop.abort(new Fault("cancelled"));
     stop = new AbortController();
     await Promise.all(store.tasks.list().map(stopTask));
+    discardDrafts();
   }
   async function run(input: ActionRequest, ctx: Context) {
     const { action, tabId, generation } = input;
@@ -309,6 +330,8 @@ export async function createHost(
       )
         throw new Fault("not_owner");
       if (approved && s.review === approved) reviewStatus(s, "consumed");
+      // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
+      // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
       event(s.task, { ...fields, outcome: "completed" });
       return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
@@ -335,7 +358,9 @@ export async function createHost(
           status: "pending",
           expiresAt: Date.now() + approvalMs,
         };
-        store.approvals.create(a);
+        // Keep the runtime's exact review unchanged for approval and rejection.
+        const displayReview = { ...review, grantableOrigin: s.grantableOrigin };
+        store.approvals.create({ ...a, review: displayReview });
         s.review = a;
         event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
       }
@@ -370,7 +395,8 @@ export async function createHost(
       if (
         !identity ||
         (!humanOnly &&
-          ((identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
+          (identity.provisional ||
+            (identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
             !store.grants.lookup(agent.id, "identity", identityId).length))
       )
         throw new Fault("permission_denied");
@@ -378,6 +404,7 @@ export async function createHost(
       opening.add(identityId);
     }
     try {
+      let s: Live;
       const browser = await runtime.session(
         agent,
         {
@@ -390,14 +417,11 @@ export async function createHost(
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple }),
           classifyClick: (url, _id, info) => {
             const op = classifyClick(info);
-            if (
-              op !== "browse" &&
-              !info.ambiguous &&
-              new URL(info.destination).origin === info.site &&
-              new URL(url).origin === info.site &&
-              permissions.use(agent.id, op, info.site)
-            )
-              return "granted";
+            if (op === "browse") return op;
+            const origin = grantableOrigin(url, info);
+            if (origin && permissions.use(agent.id, op, origin)) return "granted";
+            // The runtime enters waiting_approval synchronously before another click can classify.
+            s.grantableOrigin = origin;
             return op;
           },
         },
@@ -408,15 +432,16 @@ export async function createHost(
         signal.throwIfAborted();
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
-        store.tasks.create(task);
+        store.tasks.create(task, humanOnly);
         store.sessions.create({ id: browser.id, task }, identityId);
         if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
         event(task);
         change(task, "queued");
         change(task, "running");
-        const s: Live = {
+        s = {
           task,
           browser,
+          grantableOrigin: null,
           generations: new Map(),
           activity: new Set(),
           inFlight: 0,
@@ -479,7 +504,11 @@ export async function createHost(
         throw error;
       }
     },
-    identity_save: ({ sessionId }) => session(sessionId).browser.saveIdentity(),
+    async identity_save({ sessionId }) {
+      const s = session(sessionId);
+      await s.browser.saveIdentity();
+      if (s.identityId) store.identities.save(s.identityId);
+    },
     session_list: (_, ctx) =>
       (ctx.principal.human
         ? [...live.values()]
@@ -594,6 +623,11 @@ export async function createHost(
     grant_create(input) {
       if (!store.agents.get(input.agentId) || input.expiresAt <= Date.now())
         throw new Fault("invalid_request");
+      if (
+        input.operation === "identity" &&
+        input.resources.some((id) => store.identities.get(id)?.provisional !== false)
+      )
+        throw new Fault("permission_denied");
       const g = { ...input, id: uuid() };
       permissions.create(g);
       return g;
@@ -610,18 +644,16 @@ export async function createHost(
         ...input,
         id,
         lastUsed: null,
+        provisional: true,
         profileDir: join(directory, "profiles", id),
       };
       store.identities.create(identity);
       return identity;
     },
-    identity_list: () => store.identities.list(),
+    identity_list: () => store.identities.list().filter((i) => !i.provisional),
     identity_delete({ identityId }) {
       if (held(identityId)) throw new Fault("busy");
-      const identity = store.identities.get(identityId);
-      if (identity && /^[0-9a-f-]{36}$/.test(identityId))
-        rmSync(join(directory, "profiles", identityId), { recursive: true, force: true });
-      store.identities.delete(identityId);
+      if (store.identities.get(identityId)) removeIdentity(identityId);
     },
   } satisfies Handlers;
   return {
@@ -646,6 +678,7 @@ export async function createHost(
         await Promise.all([...live.values()].map((s) => close(s)));
       } finally {
         await runtime.close();
+        discardDrafts();
       }
     },
   };
