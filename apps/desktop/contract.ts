@@ -84,11 +84,14 @@ export const agentAction = z.union([
     z.string().trim().max(8192).refine(web),
   ]),
   z.tuple([z.enum(["save_sign_in", "cancel_sign_in"]), id]),
-  z.tuple([z.enum(["pause", "resume", "stop", "revoke", "approve_once", "reject"]), id]),
+  z.tuple([
+    z.enum(["pause", "resume", "stop", "revoke", "approve_once", "always_allow", "reject"]),
+    id,
+  ]),
   z.tuple([
     z.literal("grant"),
     id,
-    z.enum(["identity", "upload"]),
+    z.literal("identity"),
     z.string().trim().min(1).max(256),
     z.boolean(),
   ]),

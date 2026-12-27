@@ -15,6 +15,8 @@ import {
   type ListedTask,
   pending,
   type Status,
+  siteAccess,
+  siteDuration,
 } from "./agent-model";
 import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
 
@@ -400,7 +402,7 @@ export class Control {
         signIn: this.signIn,
         identities: identities.map((i) => ({
           ...i,
-          held: sessions.some((s) => s.identityId === i.id),
+          taskId: sessions.find((s) => s.identityId === i.id)?.id,
         })),
         changes: this.data.changes,
         cards: cards.reverse(),
@@ -408,10 +410,26 @@ export class Control {
         approvals: approvals
           .filter((a) => pending(a, Date.now()))
           .map(({ review, ...a }) => {
-            const { agentId, taskId, destination, operation, details, actionLabel } = review;
+            const {
+              agentId,
+              taskId,
+              destination,
+              operation,
+              details,
+              actionLabel,
+              grantableOrigin,
+            } = review;
             return {
               ...a,
-              review: { agentId, taskId, destination, operation, details, actionLabel },
+              review: {
+                agentId,
+                taskId,
+                destination,
+                operation,
+                details,
+                actionLabel,
+                grantableOrigin,
+              },
             };
           }),
       };
@@ -643,20 +661,27 @@ export class Control {
         case "stop":
           await c.stop_task({ taskId: a[1] });
           break;
+        case "always_allow":
         case "approve_once":
         case "reject": {
           const request = this.data.approvals.find((item) => item.id === a[1]);
           if (!request || !pending(request, Date.now())) return false;
           // Cover concurrent windows and the gap before the updated list arrives.
-          if (a[0] === "approve_once" && performance.now() < this.approveAfter) return false;
-          this.approveAfter = performance.now() + promptDelay;
-          await c.approval_decide({ approvalId: a[1], decision: a[0] });
+          if (a[0] !== "reject" && performance.now() < this.approveAfter) return false;
+          if (a[0] === "always_allow") {
+            const grant = siteAccess(request);
+            if (!grant || this.data.stale) return false;
+            this.approveAfter = performance.now() + promptDelay;
+            await c.grant_create({ ...grant, expiresAt: Date.now() + siteDuration });
+          } else {
+            this.approveAfter = performance.now() + promptDelay;
+            await c.approval_decide({ approvalId: a[1], decision: a[0] });
+          }
           this.approveAfter = performance.now() + promptDelay;
           break;
         }
         case "grant":
-          if (a[2] === "identity" && (this.signIn?.identityId === a[3] || this.signing))
-            return false;
+          if (this.signIn?.identityId === a[3] || this.signing) return false;
           await c.grant_create({
             agentId: a[1],
             operation: a[2],

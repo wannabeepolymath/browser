@@ -38,6 +38,13 @@ export function group(state: TaskState) {
 
 type Request = Output<"approvals_list">[number];
 export type Approval = Omit<Request, "review"> & { review: Omit<Request["review"], "request"> };
+export const siteDuration = 8 * 3600000;
+export function siteAccess({ review }: Approval) {
+  const { operation, grantableOrigin, agentId } = review;
+  if (operation === "purchase" || !grantableOrigin) return null;
+  return { agentId, operation, resources: [grantableOrigin], reusable: true };
+}
+
 export function pending(a: Pick<Approval, "expiresAt" | "status">, now: number) {
   return a.status === "pending" && now < a.expiresAt;
 }
@@ -125,7 +132,7 @@ export type Centre = {
   stale: boolean;
   held: Record<string, number>;
   agents: Output<"agents_list">;
-  identities: (Output<"identity_list">[number] & { held: boolean })[];
+  identities: (Output<"identity_list">[number] & { taskId: string | undefined })[];
   signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;
   changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;

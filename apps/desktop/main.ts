@@ -744,7 +744,11 @@ ipcMain.handle("agent", (e, ...args) => {
   if (!w || args.length !== 1 || w.tabs.active.url !== "pool://agents/") return false;
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
-  if (a.data[0] === "approve_once" && performance.now() < w.approveAfter) return false;
+  if (
+    (a.data[0] === "approve_once" || a.data[0] === "always_allow") &&
+    performance.now() < w.approveAfter
+  )
+    return false;
   return control.act(a.data);
 });
 ipcMain.handle("remote", (e, ...args) => {

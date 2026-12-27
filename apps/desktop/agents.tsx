@@ -13,6 +13,8 @@ import {
   pending,
   point,
   reviewText,
+  siteAccess,
+  siteDuration,
 } from "./agent-model";
 import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
@@ -45,6 +47,8 @@ function Review({
   const { armed, guard } = arming;
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
+  const site = siteAccess(request);
+  const [allowed, allow] = useState(false);
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -98,6 +102,34 @@ function Review({
           Approve once
         </button>
       </div>
+      {site && (
+        <div className="mt-3">
+          {!allowed && (
+            <button
+              type="button"
+              className="secondary site-access"
+              disabled={!armed || busy}
+              {...guard}
+              onClick={async () => {
+                if (busy || !pending(request, Date.now())) return;
+                setBusy(true);
+                allow(await act("always_allow", id));
+                setBusy(false);
+              }}
+            >
+              Always allow{" "}
+              {{ submit: "submissions", send: "sending", delete: "deletions" }[site.operation]} on{" "}
+              <bdi>{review.grantableOrigin}</bdi> for this agent
+            </button>
+          )}
+          <p className="subtle mt-1">
+            {allowed
+              ? "Permission granted."
+              : `Lasts 8 hours, until ${new Date(Date.now() + siteDuration).toLocaleString()}.`}{" "}
+            Choose Approve once to let this action go ahead.
+          </p>
+        </div>
+      )}
     </section>
   );
 }
@@ -657,7 +689,24 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
               </div>
             </>
           ) : (
-            i.held && <p role="status">In use. Only one session can use this identity at a time.</p>
+            i.taskId && (
+              <div className="agent-row mt-2">
+                <p role="status">
+                  In use by{" "}
+                  <bdi>
+                    {agentName(data, data.cards.find((t) => t.id === i.taskId)?.agent.id ?? "")}
+                  </bdi>{" "}
+                  · Task {i.taskId.slice(0, 8)}. Only one session can use this identity at a time.
+                </p>
+                <button
+                  type="button"
+                  className="secondary warning"
+                  onClick={() => i.taskId && act("stop", i.taskId)}
+                >
+                  Stop
+                </button>
+              </div>
+            )
           )}
         </div>
       ))}
@@ -668,7 +717,6 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
 
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
-  const [kind, choose] = useState<"identity" | "upload">("upload");
   const [busy, setBusy] = useState(false);
   return (
     <>
@@ -696,7 +744,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               await act(
                 "grant",
                 String(fields.get("agent")),
-                kind,
+                "identity",
                 String(fields.get("resource")),
                 fields.has("reuse"),
               )
@@ -717,44 +765,18 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             </select>
           </label>
           <label>
-            Allow
-            <select
-              name="operation"
-              className="block w-full mt-1"
-              value={kind}
-              onChange={(e) => choose(e.target.value === "identity" ? "identity" : "upload")}
-            >
-              <option value="upload">Upload a file</option>
-              <option value="identity">Use an identity</option>
+            Identity
+            <select className="block w-full mt-1" required name="resource">
+              <option value="">Choose an identity</option>
+              {data.identities
+                .filter((i) => i.id !== data.signIn?.identityId)
+                .map((i) => (
+                  <option value={i.id} key={i.id}>
+                    {i.name} · {i.allowedSites.join(", ")}
+                  </option>
+                ))}
             </select>
           </label>
-          {kind === "identity" ? (
-            <label>
-              Identity
-              <select className="block w-full mt-1" required name="resource">
-                <option value="">Choose an identity</option>
-                {data.identities
-                  .filter((i) => i.id !== data.signIn?.identityId)
-                  .map((i) => (
-                    <option value={i.id} key={i.id}>
-                      {i.name} · {i.allowedSites.join(", ")}
-                    </option>
-                  ))}
-              </select>
-            </label>
-          ) : (
-            <label>
-              File path
-              <input
-                key={kind}
-                className="field block w-full mt-1"
-                required
-                maxLength={256}
-                name="resource"
-                pattern=".*\S.*"
-              />
-            </label>
-          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -789,6 +811,11 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <p className="subtle">
               {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
             </p>
+            {g.operation === "identity" && (
+              <p className="subtle">
+                Revoking prevents future use. An open session keeps running until you stop its task.
+              </p>
+            )}
           </div>
           <button type="button" onClick={() => act("revoke", g.id)}>
             Revoke
@@ -801,7 +828,9 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
 
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
-  const arming = useArming(data?.approvals.map((a) => a.id).join(","));
+  const arming = useArming(
+    data?.approvals.length ? [...data.approvals, ...data.grants].map((a) => a.id).join(",") : "",
+  );
   const [filter, setFilter] = useState("All tasks");
   const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
