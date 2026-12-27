@@ -154,10 +154,15 @@ export async function createHost(
     event(s.task, { operation: `approval_${status}`, approvalId: a.id });
     if (status !== "approved") delete s.review;
   }
-  function transfer(s: Live, tabId: string, human: boolean) {
+  function transfer(
+    s: Live,
+    tabId: string,
+    human: boolean,
+    operation = human ? "takeover" : "handback",
+  ) {
     s.browser.transfer(tabId, human ? "human" : s.task.agent);
     if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
-    event(s.task, { operation: human ? "takeover" : "handback", tabId });
+    event(s.task, { operation, tabId });
     state(s);
     return tab(tabId).t.ownership;
   }
@@ -238,8 +243,10 @@ export async function createHost(
         !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation)
       )
         return;
-      // Runtime cannot interrupt an in-flight Playwright call without closing its page.
-      if (action.kind !== "wait") void s.browser.closeTab(tabId).catch(() => {});
+      if (action.kind === "wait") return;
+      // During takeover invalidate queued work without destroying a sibling page.
+      if (humanControlled(s.browser.tabs)) transfer(s, tabId, false, "cancel");
+      else void s.browser.closeTab(tabId).catch(() => {});
     };
     ctx.signal.addEventListener("abort", abort, { once: true });
     try {
