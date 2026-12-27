@@ -547,8 +547,7 @@ export async function createHost(
         if (browser.state === "failed") throw new Fault("engine_unavailable");
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
-        store.tasks.create(task, humanOnly);
-        store.sessions.create({ id: browser.id, task }, identityId);
+        store.tasks.createWithSession(task, humanOnly, identityId);
         if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
         event(task);
         change(task, "queued");
