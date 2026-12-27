@@ -214,7 +214,7 @@ test("a lost session releases endpoint admission before its pending work returns
   try {
     const lost = await client.session([], () => {});
     await lost.openPage(() => {});
-    const calls = Array.from({ length: 64 }, () => lost.stopDiagnostics().catch(e => e.code));
+    const calls = Array.from({ length: 64 }, () => lost.stopDiagnostics().catch((e) => e.code));
     lose();
     expect(await Promise.all(calls)).toEqual(Array(64).fill("engine_unavailable"));
     await session.stopDiagnostics();

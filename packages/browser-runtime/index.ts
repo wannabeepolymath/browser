@@ -33,7 +33,11 @@ export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export { DestinationChanged };
 export type HostedDriver = {
   readonly available: boolean;
-  session(localOrigins: readonly string[], lost: () => void): Promise<SessionDriver>;
+  session(
+    localOrigins: readonly string[],
+    lost: () => void,
+    signal?: AbortSignal,
+  ): Promise<SessionDriver>;
 };
 type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
@@ -233,7 +237,7 @@ export class Runtime {
           options,
         );
       } else {
-        const driver = await source.session(options.localOrigins ?? [], () => onLost());
+        const driver = await source.session(options.localOrigins ?? [], () => onLost(), stop);
         adapter = {
           connect(_dir, _popup, fail) {
             onLost = fail;

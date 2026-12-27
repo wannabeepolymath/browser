@@ -39,7 +39,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
   const sessions = new Map<string, ReturnType<typeof hostedDriver>>();
   const pages = new Map<string, Page>();
   const streams = new Map<string, { pageId: string; stop: () => Promise<void> }>();
-  const pending = new Set<string>();
+  const pending = new Map<string, string | undefined>();
   const cancelled = new Set<string>();
   let sequence = 0;
   let closed = false;
@@ -95,6 +95,9 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
               if (stream.pageId === pageId) void stop(id).catch(fail);
             if (!sessions.has(sessionId)) return;
             if (event.type === "lost") {
+              for (const [id, owner] of pending) {
+                if (owner === sessionId) pending.delete(id);
+              }
               emit({ v: 1, sequence, sessionId, event: "sessionLost" });
               void end(sessionId).catch(fail);
             } else emit({ ...base, event: "closed" });
@@ -164,7 +167,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
       return;
     }
     if (pending.has(id) || pending.size >= 64) return fail();
-    pending.add(id);
+    pending.set(id, "sessionId" in call ? call.sessionId : undefined);
     const page = "pageId" in call ? pages.get(call.pageId) : undefined;
     // Ownership changes invalidate work immediately, even behind an awaited effect.
     if (

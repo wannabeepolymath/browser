@@ -12,7 +12,8 @@ type Result = Extract<Reply, { result: unknown }>["result"];
 type Pending = {
   finish: (reply: Reply) => void;
   fail: (shutdown: boolean) => void;
-  cancelSession?: string;
+  sessionId: string | undefined;
+  cancellable: boolean;
 };
 
 function invalid(): never {
@@ -27,9 +28,11 @@ class NotDispatched extends Fault {
 export function driverClient(output: Writable) {
   const writer = pipeWriter(fromService, output);
   const pending = new Map<string, Pending>();
+  // The peer still owes one reply for each retired request. Keep only its id.
+  const retired = new Set<string>();
   const sessions = new Map<string, (lost: boolean) => void>();
   const pages = new Map<string, (event: PageEvent, generation?: number) => void>();
-  const streams = new Map<string, { pageId: string; frame: FrameHandler }>();
+  const streams = new Map<string, { sessionId: string; pageId: string; frame: FrameHandler }>();
   let closed = false;
   let sequence = 0;
   function close(shutdown = false) {
@@ -37,12 +40,14 @@ export function driverClient(output: Writable) {
     closed = true;
     for (const p of pending.values()) p.fail(shutdown);
     pending.clear();
+    retired.clear();
     for (const end of sessions.values()) end(!shutdown);
     streams.clear();
   }
   function receive(message: DriverResponse) {
     if (closed) return;
     if ("id" in message) {
+      if (retired.delete(message.id)) return;
       const p = pending.get(message.id);
       if (!p) invalid();
       p.finish(message);
@@ -76,8 +81,8 @@ export function driverClient(output: Writable) {
 
   function cancel(id: string) {
     const entry = pending.get(id);
-    if (!entry?.cancelSession) return;
-    delete entry.cancelSession;
+    if (!entry?.cancellable) return;
+    entry.cancellable = false;
     void writer.send({ v: 1, op: "cancel", id }).catch(() => close());
   }
   function call<T>(
@@ -87,8 +92,22 @@ export function driverClient(output: Writable) {
     signal?: AbortSignal,
   ) {
     const id = crypto.randomUUID();
-    const abort = () => cancel(id);
-    return new Promise<T>((resolve, reject) => {
+    let abort = () => cancel(id);
+    const promise = new Promise<T>((resolve, reject) => {
+      if (request.op === "openSession") {
+        abort = () => {
+          if (!pending.delete(id)) return;
+          retired.add(id);
+          reject(signal?.reason);
+          // openSession installs the session synchronously on the ordered pipe.
+          // Close it even if its acknowledgement never reaches us.
+          const closeId = crypto.randomUUID();
+          retired.add(closeId);
+          void writer
+            .send({ v: 1, op: "closeSession", id: closeId, sessionId: request.sessionId })
+            .catch(() => close());
+        };
+      }
       if (closed) throw new Fault("engine_unavailable");
       if (pending.size >= 64) throw new Fault("busy");
       const effect =
@@ -124,32 +143,41 @@ export function driverClient(output: Writable) {
         .send({ v: 1, id, ...request }, () => {
           signal?.throwIfAborted();
           before?.();
-          const entry: Pending = { finish, fail };
-          if (
-            "sessionId" in request &&
-            (effect ||
-              (request.op === "setControl" && !request.human) ||
-              (request.op === "execute" && request.action.kind === "screenshot"))
-          )
-            entry.cancelSession = request.sessionId;
-          pending.set(id, entry);
-          if (entry.cancelSession) signal?.addEventListener("abort", abort);
+          const sessionId =
+            "sessionId" in request
+              ? request.sessionId
+              : streams.get(request.subscriptionId)?.sessionId;
+          const cancellable =
+            effect ||
+            (request.op === "setControl" && !request.human) ||
+            (request.op === "execute" && request.action.kind === "screenshot");
+          pending.set(id, { finish, fail, sessionId, cancellable });
+          if (cancellable || request.op === "openSession") signal?.addEventListener("abort", abort);
         })
         .catch((error) => {
           if (pending.has(id)) close();
           else reject(error);
         });
-    }).finally(() => signal?.removeEventListener("abort", abort));
+    });
+    return signal ? promise.finally(() => signal.removeEventListener("abort", abort)) : promise;
   }
 
   async function session(
     localOrigins: readonly string[],
     lost: () => void,
+    signal?: AbortSignal,
   ): Promise<SessionDriver> {
     const sessionId = crypto.randomUUID();
     const owned = new Set<string>();
     function end(failed: boolean) {
       if (!sessions.delete(sessionId)) return;
+      if (failed)
+        for (const [id, entry] of pending) {
+          if (entry.sessionId !== sessionId) continue;
+          pending.delete(id);
+          retired.add(id);
+          entry.fail(false);
+        }
       for (const id of owned) pages.get(id)?.({ type: "closed" });
       if (failed) lost();
     }
@@ -159,17 +187,22 @@ export function driverClient(output: Writable) {
         empty(result);
         sessions.set(sessionId, end);
       },
+      undefined,
+      signal,
     );
     if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
     return {
       cancelEffects() {
-        for (const [id, entry] of pending) if (entry.cancelSession === sessionId) cancel(id);
+        for (const [id, entry] of pending) if (entry.sessionId === sessionId) cancel(id);
       },
       stopDiagnostics: () => call({ op: "stopDiagnostics", sessionId }, empty),
       async close() {
         if (!sessions.has(sessionId)) return;
-        await call({ op: "closeSession", sessionId }, empty);
-        end(false);
+        try {
+          await call({ op: "closeSession", sessionId }, empty);
+        } finally {
+          end(false);
+        }
       },
       async openPage(receive) {
         if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
@@ -229,8 +262,14 @@ export function driverClient(output: Writable) {
               scope?.signal,
             ),
           setControl(generation, human, signal) {
-            page.generation = generation;
-            return call({ ...page, op: "setControl", human }, empty, undefined, signal);
+            return call(
+              { ...page, op: "setControl", human, generation },
+              empty,
+              () => {
+                page.generation = generation;
+              },
+              signal,
+            );
           },
           humanInput: (generation, input, signal) =>
             call(
@@ -250,7 +289,7 @@ export function driverClient(output: Writable) {
           close: () => call({ ...page, op: "closePage" }, empty),
           async preview(options, frame) {
             const subscriptionId = crypto.randomUUID();
-            streams.set(subscriptionId, { pageId, frame });
+            streams.set(subscriptionId, { sessionId, pageId, frame });
             try {
               await call({ ...page, op: "preview", subscriptionId, options }, empty);
             } catch (error) {
