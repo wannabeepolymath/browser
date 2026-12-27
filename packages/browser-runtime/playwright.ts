@@ -234,8 +234,11 @@ function playwrightPage(
           scope.defer(() => same.dispose());
           return read();
         };
+        // Playwright can still wait on an outer-frame or returning cover. Abort and
+        // takeover interrupt that wait, but URL and target facts can change after
+        // preflight. A navigation may be the click's own, so don't abort on it.
         const dispatch = () =>
-          facts.area ? node.dispatchEvent("click") : node.click({ timeout: 250 });
+          facts.area ? node.dispatchEvent("click") : node.click({ signal: scope.signal });
         if (expected) {
           return activateReviewed(
             expected,
@@ -243,7 +246,7 @@ function playwrightPage(
               mainFrame: frame === page.mainFrame(),
               hover: async () => {
                 if (!facts.area && (facts.link || facts.submits))
-                  await node.hover({ timeout: 250 });
+                  await node.hover({ signal: scope.signal });
               },
               inspect: recheck,
               check: current,
