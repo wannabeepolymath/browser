@@ -243,10 +243,6 @@ describe("MCP over stdio", () => {
       const { approvalId } = rpcError.parse(pending.structuredContent);
       if (!approvalId) throw new Error("Missing approval id on action fault");
       const approval = { approvalId };
-      expect(await ok(c, "approval_request", approval)).toEqual({
-        ...approval,
-        status: immediate ? "approved" : "pending",
-      });
       if (immediate) expect(decidedId).toBe(approvalId);
       else {
         expect(await ok(c, "approval_request", { sessionId: p.sessionId })).toEqual(approval);

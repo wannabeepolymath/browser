@@ -478,8 +478,6 @@ describe("service", () => {
       review: { actionLabel: "Place order", operation: "purchase" },
     });
     await refused(b.approval_status(first), "permission_denied");
-    await refused(b.approval_request(first), "permission_denied");
-    expect(await a.approval_request(first)).toEqual({ ...first, status: "pending" });
     await refused(a.approval_decide({ ...first, decision: "approve_once" }), "unauthorized");
     expect((await a.approval_status(first)).status).toBe("pending");
     await refused(shop.run({ kind: "text" }), "approval_required");
@@ -488,7 +486,6 @@ describe("service", () => {
     await shop.run({ kind: "fill", ref: ref("expiry"), value: "01/41" });
     const changed = await shop.pending(order);
     await human.approval_decide({ ...changed, decision: "reject" });
-    expect(await a.approval_request(changed)).toEqual({ ...changed, status: "denied" });
     await refused(shop.run({ kind: "click", ref: order }), "permission_denied");
     const generation = (await a.control_status({ tabId: shop.tabId })).generation;
     ref = await shop.observe(generation);

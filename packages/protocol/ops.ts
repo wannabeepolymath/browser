@@ -239,13 +239,7 @@ export const operations = {
     ]),
     "consequential",
   ),
-  approval_request: op(
-    "agent",
-    z
-      .strictObject({ sessionId: id.optional(), approvalId: id.optional() })
-      .refine(({ sessionId, approvalId }) => !!sessionId !== !!approvalId),
-    byApproval.extend({ status: approval.shape.status.optional() }),
-  ),
+  approval_request: op("agent", bySession, byApproval),
   approval_status: op(
     "agent",
     byApproval,
