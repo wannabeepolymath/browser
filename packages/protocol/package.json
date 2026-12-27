@@ -2,5 +2,7 @@
   "name": "@pool/protocol",
   "private": true,
   "exports": "./index.ts",
-  "dependencies": { "zod": "4.6.7" }
+  "dependencies": {
+    "zod": "4.6.7"
+  }
 }

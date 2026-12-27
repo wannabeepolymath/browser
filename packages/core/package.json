@@ -2,5 +2,7 @@
   "name": "@pool/core",
   "private": true,
   "exports": "./index.ts",
-  "dependencies": { "@pool/protocol": "workspace:*" }
+  "dependencies": {
+    "@pool/protocol": "workspace:*"
+  }
 }

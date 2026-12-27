@@ -1,7 +1,9 @@
 {
   "name": "browser",
   "private": true,
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
