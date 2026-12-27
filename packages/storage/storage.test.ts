@@ -208,7 +208,10 @@ for (const recorded of [false, true]) {
     seed(db);
     db.actions.create(action);
     db.actions.dispatch(action.id);
-    if (recorded) db.actions.recordOutcome(action.id, unknown);
+    if (recorded) {
+      expect(db.actions.recordOutcome(action.id, unknown)).toBe(true);
+      expect(db.actions.recordOutcome(action.id, unknown)).toBe(false);
+    }
     expect(() => db.tasks.delete(task.id)).toThrow(/unresolved consequential action/i);
     expect(db.actions.get(action.id)?.outcome).toEqual(recorded ? unknown : null);
     expect(db.actions.recordOutcome(action.id, "completed")).toBe(true);
@@ -228,6 +231,8 @@ test("an unresolved snapshot and a denied purchase still allow recovery and dele
     request: { ...action.request, action: { kind: "snapshot" } },
   });
   db.actions.dispatch("view");
+  expect(db.actions.recordOutcome("view", unknown)).toBe(true);
+  expect(db.actions.recordOutcome("view", "completed")).toBe(false);
   db.actions.create(action);
   db.actions.dispatch(action.id);
   db.actions.recordOutcome(action.id, { code: "denied", message: "Payment declined" });
