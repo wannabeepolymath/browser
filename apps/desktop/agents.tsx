@@ -1,5 +1,6 @@
 import type { Output, ServiceEvent } from "@pool/protocol";
 import {
+  ChevronDown,
   CircleStop,
   Eye,
   MonitorOff,
@@ -22,6 +23,7 @@ import {
   labels,
   pending,
   point,
+  type Recent,
   reviewText,
   siteAccess,
   siteDuration,
@@ -44,7 +46,7 @@ const destination = {
 };
 
 function elapsed(card: Card, now: number) {
-  const end = card.live ? now : card.last?.at;
+  const end = card.live ? now : card.lastAt;
   if (!end || !card.start) return "Time unavailable";
   const seconds = Math.max(0, Math.floor((end - card.start) / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -538,6 +540,47 @@ function LiveView({
   );
 }
 
+function SummaryLine({ row }: { row: Recent }) {
+  return row.agent ? (
+    <span className="subtle flex min-w-0 gap-1">
+      <span className="shrink-0">Agent says:</span>
+      <bdi className="truncate italic">{row.text}</bdi>
+    </span>
+  ) : (
+    <span>{row.text}</span>
+  );
+}
+
+function RecentActivity({ rows }: { rows: Recent[] }) {
+  const [latest, ...previous] = rows;
+  if (!latest) return null;
+  if (!previous.length)
+    return (
+      <p className="mt-3">
+        <SummaryLine row={latest} />
+      </p>
+    );
+  return (
+    <details className="group mt-3">
+      <summary className="flex items-center justify-between gap-3 cursor-pointer">
+        <SummaryLine row={latest} />
+        <span className="flex items-center gap-1 shrink-0 text-[var(--accent)]">
+          Recent activity <ChevronDown size={14} className="group-open:rotate-180" />
+        </span>
+      </summary>
+      <ol aria-label="Recent activity">
+        {previous.map((row, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: static labels can share a timestamp.
+          <li className="agent-row" key={i}>
+            <time className="subtle">{at(row.at)}</time>
+            <SummaryLine row={row} />
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function Task({
   card,
   data,
@@ -553,7 +596,7 @@ function Task({
   selected: string;
   select: (tabId: string) => void;
 }) {
-  const { id, state, live, last } = card;
+  const { id, state, live } = card;
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
   const [failed, failure] = useState(false);
@@ -562,14 +605,7 @@ function Task({
     if (generation === undefined) return null;
     return (
       <div key={tabId} className="agent-row mt-2">
-        <span>
-          You’re in control of{" "}
-          {tabs === 1 && card.currentOrigin ? (
-            <bdi>{card.currentOrigin}</bdi>
-          ) : (
-            `tab ${card.tabs.indexOf(tabId) + 1}`
-          )}
-        </span>
+        <span>You’re in control of tab {card.tabs.indexOf(tabId) + 1}</span>
         <button
           className="primary"
           type="button"
@@ -585,9 +621,8 @@ function Task({
   }
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
-  const latest = last && activity(last);
-  const displayedControl =
-    state === "human_controlled" && card.tabs.some((tab) => data.held[tab] !== undefined);
+  const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
+  const displayedControl = state === "human_controlled" && controlled;
   return (
     <section className="agent-card" data-task={id}>
       <div className="agent-row">
@@ -601,7 +636,7 @@ function Task({
         )}
       </div>
       <p className="subtle mt-1">
-        {live && tabs ? (
+        {live && tabs && !controlled && state !== "human_controlled" ? (
           <>
             <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi> ·{" "}
           </>
@@ -613,12 +648,7 @@ function Task({
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
       </p>
-      {latest &&
-        (last.message || (latest !== labels[state] && last.operation !== "file_chooser")) && (
-          <p className="mt-3">
-            <bdi>{latest}</bdi>
-          </p>
-        )}
+      {!controlled && state !== "human_controlled" && <RecentActivity rows={card.recent} />}
       {state === "outcome_unknown" && (
         <p className="warning">
           Pool could not confirm whether this went through. Check the site before retrying.
