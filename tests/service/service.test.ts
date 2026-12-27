@@ -1041,6 +1041,35 @@ describe("service", () => {
   });
 });
 
+test("shutdown records disconnects even when the browser closes immediately", async () => {
+  const dir = mkdtempSync("/tmp/pool-close-");
+  try {
+    // Isolate an uncaught socket event from the test runner.
+    const script = `
+      import { Runtime } from "./packages/browser-runtime";
+      import { startService } from "./apps/service";
+      import { connect } from "./packages/sdk";
+      Runtime.launch = async () => ({ close: async () => {} });
+      const service = await startService();
+      const client = await connect({ name: "agent" });
+      await service.close();
+      await client.close();
+    `;
+    const child = Bun.spawn([process.execPath, "-e", script], {
+      env: { ...process.env, POOL_SOCKET: `${dir}/pool.sock` },
+    });
+    expect(await child.exited).toBe(0);
+    const db = openStore(`${dir}/pool.sqlite`);
+    try {
+      expect(db.connections.list().map((c) => c.closed)).toEqual([true]);
+    } finally {
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("SIGKILL after dispatch leaves one booking and an unknown outcome on restart", async () => {
   const dir = mkdtempSync("/tmp/pool-restart-");
   const socketPath = `${dir}/pool.sock`;
@@ -1177,6 +1206,12 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(await recovered.service_shutdown()).toBeNull();
     expect(await child.exited).toBe(0);
     expect(existsSync(socketPath)).toBe(false);
+    const db = openStore(`${dir}/pool.sqlite`);
+    try {
+      expect(db.connections.get(recovered.connectionId)?.closed).toBe(true);
+    } finally {
+      db.close();
+    }
   } finally {
     release.resolve();
     if (child.exitCode === null) child.kill("SIGTERM");

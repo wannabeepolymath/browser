@@ -288,9 +288,14 @@ export async function startService({
     const closed = server.listening
       ? new Promise<void>((resolve) => server.close(() => resolve()))
       : undefined;
-    for (const s of sockets) s.destroy();
+    // Bun can finish server.close before individual sockets emit their disconnects.
+    const disconnected: Promise<void>[] = [];
+    for (const socket of sockets) {
+      disconnected.push(new Promise((resolve) => socket.once("close", () => resolve())));
+      socket.destroy();
+    }
     try {
-      await closed;
+      await Promise.all([closed, ...disconnected]);
       await host?.shutdown();
       await Promise.allSettled(work);
     } finally {
