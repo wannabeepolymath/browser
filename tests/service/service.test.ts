@@ -836,6 +836,41 @@ describe("service", () => {
     }
   });
 
+  test("only the latest takeover menu can select a shipping option", async () => {
+    const menu = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: () =>
+        new Response(
+          `<select onchange="document.title=this.value">
+        <option>Choose</option><option value="std">Standard</option></select>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    try {
+      const p = await page(await agent(), "/", menu.url.origin);
+      const period = await take({ tabId: p.tabId });
+      const point = { x: 15, y: 15 };
+      async function pick() {
+        const options = await human.human_input({
+          ...period,
+          input: { kind: "options", ...point },
+        });
+        if (!options?.[1]) throw Error("Missing shipping choice");
+        const input = { kind: "select" as const, ...point, index: 1, menuId: options[1].menuId };
+        return () => human.human_input({ ...period, input });
+      }
+      const old = await pick(),
+        current = await pick();
+      await refused(old(), "stale_snapshot");
+      await current();
+      const { generation } = await human.handback(period);
+      expect(await p.run({ kind: "snapshot" }, generation)).toMatchObject({ title: "std" });
+    } finally {
+      await menu.stop(true);
+    }
+  });
+
   test("private human input stays out of agent results and events after handback", async () => {
     const a = await agent(),
       p = await page(a);

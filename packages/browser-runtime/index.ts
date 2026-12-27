@@ -23,7 +23,7 @@ import { contain, downloads } from "./containment";
 import { type DestinationPolicy, destinations, intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
 import { reserve } from "./identity";
-import { type FileRequest, type HumanInput, sendInput } from "./input";
+import { clearMenu, type FileRequest, type HumanInput, sendInput } from "./input";
 import { type ClickInfo, capture, Elements, redact, registered } from "./page";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
@@ -349,12 +349,8 @@ export class AgentSession {
       throw new Refusal("denied", "Diagnostics are unavailable after human input in this session");
     return log;
   }
-  #stopDiagnosticsOnInput(kind: HumanInput["kind"]) {
-    if (
-      this.#diagnosticsDisabled ||
-      !["text", "paste", "keyDown", "keyUp", "select"].includes(kind)
-    )
-      return;
+  #stopDiagnosticsOnInput() {
+    if (this.#diagnosticsDisabled) return;
     this.#diagnosticsDisabled = true;
     for (const tab of this.#tabs.values()) tab.diagnostics?.stop();
   }
@@ -376,6 +372,7 @@ export class AgentSession {
     tab.pending.abort();
     tab.pending = new AbortController();
     tab.elements.reset();
+    clearMenu(tab.page);
     if (tab.control.ownership.controller === "human") tab.needsObservation = true;
     tab.chooser = undefined;
     if (owner === "human") this.writable.delete(tab.page);
@@ -437,8 +434,10 @@ export class AgentSession {
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
       signal.throwIfAborted();
-      this.#stopDiagnosticsOnInput(input.kind);
-      return sendInput(tab.page, input);
+      return sendInput(tab.page, input, () => {
+        signal.throwIfAborted();
+        this.#stopDiagnosticsOnInput();
+      });
     });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null) {
