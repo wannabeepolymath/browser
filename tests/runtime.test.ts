@@ -826,3 +826,23 @@ test("subresources and redirects are checked on every hop, including a popup's i
     await sink.stop(true);
   }
 });
+
+test("handback keeps private edits in the page and withholds them from agent reads", async () => {
+  const c = await visit("/form");
+  const h = human(c.s, c.id);
+  await h.page.setContent(
+    '<p>Finish the form</p><div contenteditable="true" data-testid="note"></div>',
+  );
+  await c.s.takeover(c.id);
+  await h.click("note");
+  await h.send({ kind: "paste", text: "handwritten note" });
+  const back = client(c.s, c.id, a, c.s.transfer(c.id, a));
+  const observed = await back.run({ kind: "snapshot" });
+  expect(JSON.stringify(observed)).not.toContain("handwritten note");
+  expect(await back.text()).toContain("Finish the form");
+  expect(await back.text()).not.toContain("handwritten note");
+  expect(await h.page.getByTestId("note").innerText()).toBe("handwritten note");
+  await expect(back.run({ kind: "screenshot" })).rejects.toMatchObject({ code: "denied" });
+  await back.goto(`${server.url}/article`);
+  expect(Buffer.isBuffer(await back.run({ kind: "screenshot" }))).toBe(true);
+});

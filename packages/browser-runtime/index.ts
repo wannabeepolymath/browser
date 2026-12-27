@@ -1,8 +1,3 @@
-import { type DestinationPolicy, destinations, intercept } from "./destinations";
-import { diagnostics } from "./diagnostics";
-
-export type { Diagnostics } from "./diagnostics";
-
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,16 +20,16 @@ import {
   type Page,
 } from "playwright-core";
 import { contain, downloads } from "./containment";
+import { type DestinationPolicy, destinations, intercept } from "./destinations";
+import { diagnostics } from "./diagnostics";
 import { reserve } from "./identity";
-import { capture, Elements, registered } from "./page";
-
+import { type FileRequest, type HumanInput, sendInput } from "./input";
+import { capture, Elements, redact, registered } from "./page";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
-export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
-
-import { type FileRequest, type HumanInput, sendInput } from "./input";
-
+export type { Diagnostics } from "./diagnostics";
 export type { FileRequest, HumanInput, SelectOption } from "./input";
+export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export type Options = {
   localOrigins?: readonly string[];
   identity?: { profileDir: string; allowedSites: readonly string[] };
@@ -379,7 +374,13 @@ export class AgentSession {
     }
   }
   humanInput(id: string, input: HumanInput) {
-    return this.#human(id, (tab) => sendInput(tab.page, input));
+    return this.#human(id, async (tab) => {
+      const { signal } = tab.pending;
+      if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
+        await tab.elements.markInput();
+      signal.throwIfAborted();
+      return sendInput(tab.page, input);
+    });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null) {
     return this.#human(id, async (tab) => {
@@ -461,8 +462,10 @@ export class AgentSession {
       try {
         check();
         switch (action.kind) {
-          case "text":
-            return node ? await node.innerText() : await page.innerText("body");
+          case "text": {
+            const text = node ? await node.innerText() : await page.innerText("body");
+            return redact(text, await elements.privateValues());
+          }
           case "scroll":
             if (node) await node.evaluate((el, { x, y }) => el.scrollBy(x, y), action);
             else await page.evaluate(({ x, y }) => window.scrollBy(x, y), action);
@@ -470,6 +473,9 @@ export class AgentSession {
           case "screenshot": {
             const release = await this.#acquire(this.scheduler.screenshots, signal);
             try {
+              check();
+              if ((await elements.privateValues()).length)
+                throw new Refusal("denied", "Private fields are still populated");
               check();
               const image = await capture(page, action, node);
               tab.control.check(agent, generation, "read");

@@ -6,6 +6,8 @@ import { type ElementHandle, type Locator, type Page, selectors } from "playwrig
 // serialized metadata via textContent without putting refs or review data into the page DOM.
 function isolated() {
   const nodes = new Map<string, Element>();
+  // Keep field identities in the isolated document, never a transcript of host input.
+  const edited = new Set<HTMLElement>();
   const metadata = (value: unknown) => {
     const result = document.createElement("span");
     result.textContent = JSON.stringify(value);
@@ -65,6 +67,33 @@ function isolated() {
     };
   }
   function query(root: unknown, key: string): Element | null {
+    if (key === "mark") {
+      let el = document.activeElement;
+      while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+      if (
+        document.hasFocus() &&
+        el instanceof HTMLElement &&
+        (el.isContentEditable ||
+          el instanceof HTMLInputElement ||
+          el instanceof HTMLTextAreaElement)
+      )
+        edited.add(el);
+      return metadata(null);
+    }
+    if (key === "private") {
+      const values = [];
+      for (const el of edited) {
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
+          values.push(el.value);
+        else {
+          // biome-ignore lint/performance/useDomNodeTextContent: rendered line breaks matter
+          values.push(el.innerText);
+          const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          while (walker.nextNode()) values.push(walker.currentNode.textContent);
+        }
+      }
+      return metadata(values.filter(Boolean));
+    }
     if (key.startsWith("select:")) {
       const [x, y] = key.slice(7).split(",").map(Number);
       const el = document.elementFromPoint(x ?? 0, y ?? 0);
@@ -151,6 +180,10 @@ type Aria = {
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
+export function redact(text: string, values: string[]) {
+  for (const value of values) text = text.replaceAll(value, "…");
+  return text;
+}
 export class Elements {
   #refs = new Map<string, Locator>();
   constructor(private page: Page) {
@@ -158,6 +191,23 @@ export class Elements {
   }
   reset() {
     this.#refs = new Map();
+  }
+  #touched = false;
+  async markInput() {
+    this.#touched = true;
+    await Promise.all(this.page.frames().map((f) => f.locator("poolnode=mark").textContent()));
+  }
+  async privateValues(): Promise<string[]> {
+    if (!this.#touched) return [];
+    const lists = await Promise.all(
+      this.page
+        .frames()
+        .map(
+          async (f) =>
+            JSON.parse(String(await f.locator("poolnode=private").textContent())) as string[],
+        ),
+    );
+    return [...new Set(lists.flat())].sort((a, b) => b.length - a.length);
   }
   async snapshot(scope?: string): Promise<Observation> {
     const root = scope ? this.#refs.get(scope) : this.page;
@@ -167,9 +217,10 @@ export class Elements {
     const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Aria[];
     if (!scope)
       tree.push(...JSON.parse(String(await this.page.locator("poolnode=extras").textContent())));
+    const secrets = await this.privateValues();
     const observation: Observation = {
-      url: this.page.url().slice(0, 2048),
-      title: (await this.page.title()).slice(0, 256),
+      url: redact(this.page.url(), secrets).slice(0, 2048),
+      title: redact(await this.page.title(), secrets).slice(0, 256),
       text: "",
       truncated: false,
       elements: [],
@@ -185,10 +236,12 @@ export class Elements {
         const value = ["textbox", "searchbox", "combobox", "spinbutton"].includes(n.role)
           ? ""
           : n.text;
+        const name = redact(n.name ?? "", secrets);
+        const text = redact(value ?? "", secrets);
         const description = [
           " ".repeat(depth) + n.role,
-          n.name,
-          value,
+          name,
+          text,
           n.disabled && "disabled",
           n.checked && "checked",
           n.selected && "selected",
@@ -196,8 +249,8 @@ export class Elements {
         ]
           .filter(Boolean)
           .join(" ");
-        const line = `${description + (ref ? ` [ref=${ref}]` : "")}\n`;
-        const label = (n.name || value || "").slice(0, 100);
+        const line = `${description}${ref ? ` [ref=${ref}]` : ""}\n`;
+        const label = (name || text).slice(0, 100);
         const cost = line.length + (ref ? label.length + 180 : 0);
         if (cost > remaining) {
           observation.truncated = true;
@@ -211,14 +264,17 @@ export class Elements {
             ? page.locator(`poolnode=${n.ref}`)
             : page.getByRef(n.ref);
           refs.set(ref, locator);
-          const el = { ref, label, tag: n.role, testId: null };
+          const el: Observation["elements"][number] = { ref, label, tag: n.role, testId: null };
           observation.elements.push(el);
           info.push(
             locator
               .locator("poolnode=info")
               .textContent({ timeout: 750 })
               .then((data) => {
-                if (data) Object.assign(el, JSON.parse(data));
+                if (data) {
+                  Object.assign(el, JSON.parse(data));
+                  if (el.testId) el.testId = redact(el.testId, secrets);
+                }
               })
               .catch(() => {}),
           );
@@ -236,6 +292,10 @@ export class Elements {
     const locator = this.#refs.get(ref);
     const node = locator && (await locator.elementHandle({ timeout: 750 }).catch(() => null));
     if (!node) throw stale();
+    if (this.#refs.get(ref) !== locator) {
+      await node.dispose().catch(() => {});
+      throw stale();
+    }
     return node as ElementHandle<Element>;
   }
   async paste(node: ElementHandle<Element>, clip: { origin: string; text: string } | undefined) {
@@ -274,7 +334,7 @@ export class Elements {
     return {
       ...rest,
       details: JSON.stringify([
-        summary,
+        redact(summary, await this.privateValues()),
         new Bun.CryptoHasher("sha256").update(payload).digest("hex"),
       ]),
     };
