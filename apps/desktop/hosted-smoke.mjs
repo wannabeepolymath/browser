@@ -27,6 +27,7 @@ try {
     [
       executablePath,
       join(import.meta.dir, "hosted-check.ts"),
+      ...(process.argv.includes("--empty") ? ["--empty"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
       "--no-error-dialogs",
@@ -38,16 +39,19 @@ try {
       stderr: "inherit",
     },
   );
-  console.log("Electron", child.pid);
+  console.log(Date.now(), "Electron", child.pid);
   pids.add(child.pid);
-  const timeout = setTimeout(() => child.kill("SIGKILL"), 60000);
+  const timeout = setTimeout(() => {
+    console.error(Date.now(), "Watchdog fired", child.pid);
+    child.kill("SIGKILL");
+  }, 60000);
   const monitor = setInterval(() => {
     for (const pid of tree(child.pid)) pids.add(pid);
   }, 1000);
   const status = await child.exited;
   clearInterval(monitor);
   clearTimeout(timeout);
-  console.log("Electron exit", status, "tracked PIDs", [...pids]);
+  console.log(Date.now(), "Electron exit", status, "tracked PIDs", [...pids]);
   assert.equal(probe.exitCode, null, "Desktop probe stopped early");
   probe.stdin.end("stop");
   for await (const line of lines) samples.push(JSON.parse(line));

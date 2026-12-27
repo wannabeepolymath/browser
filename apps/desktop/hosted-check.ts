@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
-import { app, BrowserWindow, type WebContents } from "electron";
+import { app, BrowserWindow, type WebContents, webContents } from "electron";
 
 const dir = process.env.POOL_SMOKE_DIR;
 const url = process.env.POOL_FIXTURE;
@@ -15,11 +15,20 @@ function fail(error: unknown) {
   console.error(error);
   app.exit(1);
 }
+function mark(event: string) {
+  console.log(Date.now(), event);
+}
 process.on("uncaughtException", fail);
-app.on("window-all-closed", () => {});
+app.on("window-all-closed", () => mark("window-all-closed"));
+app.on("before-quit", () => mark("before-quit"));
+app.on("will-quit", () => mark("will-quit"));
+app.on("quit", () => mark("quit"));
+process.on("exit", () => mark("process exit"));
 let created = 0;
 app.on("browser-window-created", (_, win) => {
   created++;
+  const id = win.id;
+  win.once("closed", () => mark(`window ${id} closed`));
   assert(!win.isVisible() && !win.isFocused());
   const unexpected = () => fail(Error("Window shown, focused or fullscreen"));
   win.on("show", unexpected);
@@ -44,6 +53,8 @@ async function signIn(wc: WebContents, user: string) {
 }
 
 async function check() {
+  mark("ready");
+  if (process.argv.includes("--empty")) return;
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
   const a = createHostedSession();
@@ -179,6 +190,7 @@ async function check() {
     .filter((p) => p.type === "Tab")
     .map((p) => p.pid);
   assert(renderers.includes(wc.getOSProcessId()));
+  mark("destroy first");
   await first.destroy();
   assert(wc.isDestroyed());
   assert.equal(
@@ -186,20 +198,34 @@ async function check() {
     "Signed in as member",
   );
   const partition = sibling.session;
+  mark("destroy A");
   await a.destroy();
+  mark("cleared A");
   assert.throws(() => a.openPage(), /closed/);
   assert.deepEqual(await partition.cookies.get({}), []);
   assert(sibling.isDestroyed() && !other.isDestroyed());
+  mark("destroy B");
   await b.destroy();
+  mark("cleared B");
   assert(other.isDestroyed() && !human.isDestroyed());
   human.destroy();
   for (let i = 0; i < 60 && app.getAppMetrics().some((p) => p.type === "Tab"); i++) await delay(50);
   assert.equal(BrowserWindow.getAllWindows().length, 0);
   for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
-  console.log("PASS teardown, exited renderers", renderers);
+  console.log(Date.now(), "PASS teardown, exited renderers", renderers);
 }
 app
   .whenReady()
   .then(check)
-  .then(() => app.quit(), fail);
+  .then(() => {
+    console.log(
+      Date.now(),
+      "request quit",
+      BrowserWindow.getAllWindows().length,
+      webContents.getAllWebContents().map((w) => [w.id, w.debugger.isAttached()]),
+      process.getActiveResourcesInfo(),
+      app.getAppMetrics().map((p) => [p.pid, p.type]),
+    );
+    app.quit();
+  }, fail);
