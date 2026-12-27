@@ -1,4 +1,4 @@
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
@@ -20,6 +20,8 @@ import {
 import { openStore } from "@pool/storage";
 import { previews } from "./preview";
 import { codeOf, createHost, Fault, type Principal } from "./tasks";
+
+class AlreadyRunning extends Error {}
 
 type Options = {
   socketPath?: string;
@@ -305,7 +307,15 @@ export async function startService({
     }
   }
   try {
-    lock.run("BEGIN EXCLUSIVE");
+    // Reserve the sole writer slot. EXCLUSIVE also needs every contender's
+    // transient read lock to clear, so simultaneous upgrades can all fail.
+    try {
+      lock.run("BEGIN IMMEDIATE");
+    } catch (error) {
+      if (error instanceof SQLiteError && error.code === "SQLITE_BUSY")
+        throw new AlreadyRunning("Service already running", { cause: error });
+      throw error;
+    }
     if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
       throw new Error("Invalid socket path");
     rmSync(socketPath, { force: true });
@@ -336,8 +346,12 @@ if (import.meta.main) {
     };
     process.once("SIGTERM", stop);
     process.once("SIGINT", stop);
-  } catch {
-    console.error("Pool service startup failed. Check the service lock and directory permissions.");
-    process.exitCode = 1;
+  } catch (error) {
+    if (!(error instanceof AlreadyRunning)) {
+      console.error(
+        "Pool service startup failed. Check the service lock and directory permissions.",
+      );
+      process.exitCode = 1;
+    }
   }
 }
