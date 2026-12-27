@@ -292,7 +292,8 @@ export async function createHost(
       id,
       taskId: s.task.id,
       request,
-      consequential: !!approved || (action.kind === "click" && !!s.identityId),
+      // A grant can authorize a click during runtime classification, after this durable write.
+      consequential: action.kind === "click",
     });
     if (!store.actions.dispatch(id)) throw new Fault("cancelled");
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };
@@ -388,10 +389,9 @@ export async function createHost(
           onFileChooser: ({ tabId, id, multiple }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple }),
           classifyClick: (url, _id, info) => {
-            const op = classifyClick(info, !!identity);
+            const op = classifyClick(info);
             if (
               op !== "browse" &&
-              identity &&
               !info.ambiguous &&
               new URL(info.destination).origin === info.site &&
               new URL(url).origin === info.site &&
