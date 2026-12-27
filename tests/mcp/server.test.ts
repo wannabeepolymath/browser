@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { cli } from "../../apps/cli/setup";
@@ -297,25 +298,39 @@ describe("MCP over stdio", () => {
   });
 });
 
-test("cold start announces the detached service once and strips inherited credentials", async () => {
+async function coldStart(count: number) {
   const dir = mkdtempSync("/tmp/pool-cold-");
   const socketPath = `${dir}/pool.sock`;
-  const clients = await Promise.all([modern(socketPath), modern(socketPath)]);
+  // Hold the shared read lock that another SQLite opener briefly needs during startup.
+  const reader = count > 1 ? new Database(`${dir}/service.lock`) : undefined;
+  reader?.run("BEGIN");
+  reader?.query("SELECT * FROM sqlite_master").all();
+  const clients = await Promise.all(Array.from({ length: count }, () => modern(socketPath)));
   try {
     const first = await Promise.all(clients.map((client) => call(client, "status")));
     const notices = first.filter((r) => JSON.stringify(r.structuredContent).includes("Started"));
     expect(notices).toHaveLength(1);
-    for (const result of first)
-      expect(result.structuredContent).toMatchObject({ result: { healthy: true } });
+    const duplicate = Bun.spawn([process.execPath, "apps/service/index.ts"], {
+      env: env(socketPath),
+      stderr: "pipe",
+      timeout: 5000,
+    });
+    expect(await duplicate.exited).toBe(0);
+    expect(await new Response(duplicate.stderr).text()).toBe("");
+    clients.push(await modern(socketPath));
     for (const client of clients)
       expect((await call(client, "status")).structuredContent).not.toHaveProperty("notice");
     const probe = await connect({ name: "probe", socketPath, controlToken });
     try {
+      const { pid } = await probe.status();
+      for (const result of first)
+        expect(result.structuredContent).toMatchObject({ result: { healthy: true, pid } });
       await expect(probe.agents_list()).rejects.toMatchObject({ code: "unauthorized" });
     } finally {
       await probe.close();
     }
   } finally {
+    reader?.close();
     await Promise.all(clients.map((client) => client.close()));
     if (existsSync(socketPath)) {
       const probe = await connect({ name: "cleanup", socketPath });
@@ -326,4 +341,9 @@ test("cold start announces the detached service once and strips inherited creden
     }
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+test("cold start announces the detached service once and strips inherited credentials", () =>
+  coldStart(1));
+
+test("four simultaneous cold starts share a single service and announcement", () => coldStart(4));

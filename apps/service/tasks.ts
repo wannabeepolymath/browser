@@ -309,6 +309,8 @@ export async function createHost(
       )
         throw new Fault("not_owner");
       if (approved && s.review === approved) reviewStatus(s, "consumed");
+      // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
+      // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
       event(s.task, { ...fields, outcome: "completed" });
       return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
