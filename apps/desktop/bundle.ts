@@ -5,7 +5,7 @@ await mkdir("dist", { recursive: true });
 for (const target of ["node", "browser"] as const) {
   const main = target === "node";
   const result = await Bun.build({
-    entrypoints: main ? ["main.ts", "preload.ts"] : ["chrome.tsx"],
+    entrypoints: main ? ["main.ts", "preload.ts", "page.ts"] : ["chrome.tsx"],
     target,
     outdir: "dist",
     format: main ? "cjs" : "esm",

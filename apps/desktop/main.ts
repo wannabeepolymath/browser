@@ -249,21 +249,36 @@ class Shell {
   }
   attach(t: Tab) {
     const view = new WebContentsView({
-      webPreferences: { ...secure, session: this.profile.session },
+      webPreferences: {
+        ...secure,
+        session: this.profile.session,
+        preload: join(app.getAppPath(), "dist", "page.cjs"),
+      },
     });
     this.views.set(t.id, view);
     const wc = view.webContents;
     const { store } = this.profile;
     wc.audioMuted = t.muted;
-    // Electron supplies the requesting referrer, not a frame, here. A stripped
-    // referrer cannot establish whose permission to use.
+    // Electron gives us neither a gesture flag nor the opening frame. Consume
+    // one trusted main-frame click, matching the exact link if its referrer is absent.
+    let clicked: string | undefined;
+    wc.ipc.on("page-click", (event, href) => {
+      if (event.senderFrame === wc.mainFrame) clicked = typeof href === "string" ? href : undefined;
+    });
     wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
-      if (this.page === wc && !postBody && sameOrigin(wc.getURL(), referrer.url)) {
-        if (web(url))
-          this.ask(["popups"], (ok) => {
-            if (ok) this.open(url, disposition === "background-tab");
-          });
-        else this.outside(url);
+      const link = clicked;
+      clicked = undefined;
+      if (this.page === wc && !postBody) {
+        const known = sameOrigin(wc.getURL(), referrer.url);
+        const background = disposition === "background-tab";
+        if (web(url)) {
+          if (link !== undefined && (known || (!referrer.url && link === url)))
+            this.open(url, background);
+          else if (known)
+            this.ask(["popups"], (ok) => {
+              if (ok) this.open(url, background);
+            });
+        } else if (known) this.outside(url);
       }
       return { action: "deny" };
     });
@@ -281,6 +296,7 @@ class Shell {
       if (!web(e.url)) e.preventDefault();
     });
     wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame) clicked = undefined;
       if (e.isMainFrame && this.pending?.wc === wc) {
         this.cancel();
         this.paint();
