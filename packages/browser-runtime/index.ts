@@ -64,12 +64,13 @@ export class Runtime {
     try {
       stop.throwIfAborted();
       context = await this.browser.newContext({ acceptDownloads: false, serviceWorkers: "block" });
-      await contain(context, options.dialogs ?? "dismiss");
+      const clipboard = await contain(context, options.dialogs ?? "dismiss");
       stop.throwIfAborted();
       const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
       const session = new AgentSession(
         context,
         this.cdp,
+        clipboard,
         { ...agent },
         this.scheduler,
         options,
@@ -129,6 +130,7 @@ export class AgentSession {
   constructor(
     private context: BrowserContext,
     private cdp: CDPSession,
+    private clipboard: Awaited<ReturnType<typeof contain>>,
     private agent: Agent,
     private scheduler: Scheduler,
     private options: Options,
@@ -295,6 +297,13 @@ export class AgentSession {
         }
         if (!node) throw new Refusal("stale", "Missing target");
         switch (action.kind) {
+          case "paste": {
+            const clip = this.clipboard();
+            if (!clip || !(await elements.focused(action.ref)))
+              throw new Refusal("denied", "Paste requires task text and a focused editable target");
+            check();
+            return await page.keyboard.insertText(clip.text);
+          }
           case "fill":
             return await node.fill(action.value);
           case "select":

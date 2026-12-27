@@ -73,6 +73,18 @@ function isolated() {
   }
   function query(_root: unknown, key: string) {
     if (key.startsWith("snapshot:")) return snapshot(key.slice(9));
+    if (key.startsWith("focused:")) {
+      const node = nodes.get(key.slice(8));
+      if (!node || node !== document.activeElement) return null;
+      const editable =
+        node instanceof HTMLTextAreaElement ||
+        (node instanceof HTMLInputElement &&
+          ["text", "search", "url", "tel", "email", "password"].includes(node.type));
+      return (editable && !node.disabled && !node.readOnly) ||
+        (node instanceof HTMLElement && node.isContentEditable)
+        ? node
+        : null;
+    }
     const review = key.startsWith("review:");
     const node = nodes.get(review ? key.slice(7) : key);
     if (!node?.isConnected) return null;
@@ -111,6 +123,9 @@ export class Elements {
     const node = this.#refs.has(ref) && (await this.page.$(`poolnode=${ref}`));
     if (!node) throw new Refusal("stale", "Observe the page again");
     return node;
+  }
+  async focused(ref: string) {
+    return (await this.page.locator(`poolnode=focused:${ref}`).count()) === 1;
   }
   async clickTarget(ref: string) {
     const result = await this.page.$(`poolnode=review:${ref}`);

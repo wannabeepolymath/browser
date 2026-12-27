@@ -14,18 +14,24 @@ export async function contain(context: BrowserContext, dialogs: "accept" | "dism
     page.on("filechooser", (chooser) => void chooser.setFiles([]).catch(() => {}));
   });
 
-  let clipboard = "";
-  await context.exposeFunction("__taskClipboard", (value?: string) => {
-    if (typeof value === "string") clipboard = value;
-    return clipboard;
+  let clipboard: { origin: string; text: string } | undefined;
+  const binding = `__write_${crypto.randomUUID().replaceAll("-", "")}`;
+  await context.exposeBinding(binding, ({ page, frame }, text: unknown) => {
+    if (frame !== page.mainFrame() || typeof text !== "string") return false;
+    clipboard = { origin: new URL(frame.url()).origin, text };
+    return true;
   });
-  await context.addInitScript(() => {
-    const local = Reflect.get(window, "__taskClipboard");
+  await context.addInitScript((key) => {
+    const write = Reflect.get(window, key);
+    Reflect.deleteProperty(window, key);
+    const denied = () => new DOMException("Task clipboard access denied", "NotAllowedError");
     Object.defineProperty(Navigator.prototype, "clipboard", {
       value: Object.freeze({
-        readText: () => local(),
+        readText: async () => {
+          throw denied();
+        },
         writeText: async (value: string) => {
-          await local(String(value));
+          if (window !== top || !(await write(String(value)))) throw denied();
         },
       }),
     });
@@ -50,7 +56,8 @@ export async function contain(context: BrowserContext, dialogs: "accept" | "dism
         },
         true,
       );
-  });
+  }, binding);
+  return () => clipboard;
 }
 
 // Chromium writes directly to the session directory with GUID filenames, ignoring page paths.

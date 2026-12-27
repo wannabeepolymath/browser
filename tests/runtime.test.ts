@@ -134,24 +134,6 @@ test("file selection is cancelled, downloads are private and removed on close", 
   expect(existsSync(c.s.directory)).toBe(false);
 });
 
-test("text clipboard is shared only within a task", async () => {
-  const c = await visit("/media");
-  await c.fill(c.ref("clipboard"), "private");
-  await c.click(c.ref("write"));
-  const read = async (s: AgentSession, agent: typeof a) => {
-    const id = await s.open();
-    const tab = client(s, id, agent);
-    await tab.goto(`${server.url}/media`);
-    await tab.click((await tab.observe())("read"));
-    // biome-ignore lint/complexity/useLiteralKeys: test-only access to verify the DOM independently
-    const page = s["context"].pages().at(-1);
-    await page?.getByTestId("read-status").getByText("Succeeded").waitFor({ timeout: 1000 });
-    return page?.getByTestId("clipboard").inputValue();
-  };
-  expect(await read(c.s, a)).toBe("private");
-  expect(await read((await visit("/media", b)).s, b)).toBe("");
-});
-
 // biome-ignore lint/complexity/useLiteralKeys: independent browser observations in tests
 const contextOf = (s: AgentSession) => s["context"];
 
@@ -250,3 +232,48 @@ test("reviews reflect browser link and form resolution", async () => {
     blank: "/base/popup",
   });
 }, 25000);
+
+test("task clipboard denies page reads and frame writes, accepts explicit agent paste", async () => {
+  const c = await visit("/media");
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw new Error("missing page");
+  await c.fill(c.ref("clipboard"), "sample");
+  await c.click(c.ref("write"));
+  await until(
+    async () => (await c.run({ kind: "text", ref: c.ref("write-status") })) === "Succeeded",
+  );
+  const other = await startFixtureServer();
+  try {
+    await page.evaluate((url) => {
+      const frame = document.createElement("iframe");
+      frame.src = url;
+      document.body.append(frame);
+    }, `${other.url}/media`);
+    const frame = page.frameLocator("iframe");
+    for (const id of ["read", "write"]) {
+      await frame.getByTestId(id).click();
+      await frame.getByTestId(`${id}-status`).getByText("Failed: NotAllowedError").waitFor();
+    }
+    await c.goto(`${other.url}/media`);
+    const ref = await c.observe();
+    await c.click(ref("read"));
+    await until(
+      async () =>
+        (await c.run({ kind: "text", ref: ref("read-status") })) === "Failed: NotAllowedError",
+    );
+    expect(await page.evaluate(() => "__taskClipboard" in window)).toBe(false);
+    const paste = () => c.run({ kind: "paste", ref: ref("clipboard") });
+    await expect(paste()).rejects.toMatchObject({ code: "denied" });
+    await c.fill(ref("clipboard"), "");
+    await paste();
+    expect(await page.getByTestId("clipboard").inputValue()).toBe("sample");
+
+    const d = await visit("/media", b);
+    await d.fill(d.ref("clipboard"), "");
+    await expect(d.run({ kind: "paste", ref: d.ref("clipboard") })).rejects.toMatchObject({
+      code: "denied",
+    });
+  } finally {
+    await other.close();
+  }
+}, 15000);

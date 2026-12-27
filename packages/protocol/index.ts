@@ -80,7 +80,7 @@ export const actionRequest = z.strictObject({
     z.strictObject({ kind: z.enum(["back", "forward", "reload", "snapshot"]) }),
     z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000) }),
     z.strictObject({ kind: z.literal("text"), ref: ref.optional() }),
-    z.strictObject({ kind: z.enum(["click", "hover"]), ref }),
+    z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
     z.strictObject({ kind: z.enum(["fill", "select"]), ref, value: z.string() }),
     z.strictObject({ kind: z.literal("scroll"), ref: ref.optional(), x: z.int(), y: z.int() }),
     z.strictObject({
