@@ -133,7 +133,14 @@ export type Centre = {
   held: Record<string, number>;
   agents: Output<"agents_list">;
   identities: (Output<"identity_list">[number] & { taskId: string | undefined })[];
-  signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;
+  signIn: {
+    name: string;
+    origin: string;
+    sessionId: string;
+    identityId: string;
+    tabId: string;
+    generation: number;
+  } | null;
   changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;
   approvals: Approval[];

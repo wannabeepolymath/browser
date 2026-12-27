@@ -18,7 +18,13 @@ import {
   siteAccess,
   siteDuration,
 } from "./agent-model";
-import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
+import {
+  type AgentAction,
+  type Bridge,
+  type PreviewUpdate,
+  promptDelay,
+  type Remote,
+} from "./contract";
 
 const handingBack = Symbol();
 const name = "Pool desktop";
@@ -358,7 +364,7 @@ export class Control {
       const previous = new Map(this.data.cards.map((t) => [t.id, t]));
       const cards: Card[] = [];
       for (const task of tasks) {
-        if (task.agent.id === c.agentId) continue;
+        if (task.humanSignIn) continue;
         const old = previous.get(task.id);
         const live = sessions.some((s) => s.id === task.id);
         cards.push(
@@ -470,7 +476,7 @@ export class Control {
       this.preview.current.generation = this.signIn.generation;
   }
 
-  async remote(owner: object, [method, data]: Remote) {
+  async remote(owner: object, [method, data]: Remote): ReturnType<Bridge["remote"]> {
     const c = this.client;
     const view = this.preview.current;
     if (!c || this.status !== "connected") return false;
@@ -535,11 +541,20 @@ export class Control {
         "generation" in data &&
         data.generation === view.generation
       ) {
-        // An expired file chooser also reports stale_snapshot, even with unchanged control.
+        const stale = error instanceof PoolError && error.code === "stale_snapshot";
+        if (stale && method === "human_input" && data.input.kind === "select") {
+          const { x, y } = data.input;
+          // Refresh choices under the same generation. Only the human may select again.
+          return this.remote(owner, [
+            "human_input",
+            { tabId: data.tabId, generation: data.generation, input: { kind: "options", x, y } },
+          ]);
+        }
+        // An expired chooser or missing option list can be stale without losing control.
         if (
+          stale &&
           method !== "files_answer" &&
-          error instanceof PoolError &&
-          error.code === "stale_snapshot"
+          !(method === "human_input" && data.input.kind === "options")
         )
           this.preview.revoke(data.tabId);
         else {
@@ -618,6 +633,8 @@ export class Control {
               });
               if (this.client !== c || tab.ownership.controller !== "human") return false;
               this.signIn = {
+                name: a[1],
+                origin,
                 identityId,
                 sessionId: session.id,
                 tabId: tab.id,
@@ -637,11 +654,9 @@ export class Control {
           const sessionId = a[1];
           if (this.signing || this.signIn?.sessionId !== sessionId) return false;
           this.signing = true;
-          const { identityId } = this.signIn;
           try {
             if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
             await c.session_close({ sessionId });
-            if (a[0] === "cancel_sign_in") await c.identity_delete({ identityId });
             this.signIn = null;
           } finally {
             this.signing = false;

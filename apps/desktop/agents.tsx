@@ -214,17 +214,26 @@ function LiveView({
     const timer = setTimeout(() => setStatus("Preview unavailable"), 10000);
     return () => clearTimeout(timer);
   }, [status]);
-  async function choose({ generation, x, y }: Choices, index: number) {
+  async function choose({ generation, x, y, items }: Choices, index: number) {
+    const option = items[index];
+    if (!option || option.disabled) return;
     show(null);
+    say("");
     surface.current?.focus();
-    if (
-      (await window.pool.remote("human_input", {
-        tabId,
-        generation,
-        input: { kind: "select", x, y, index },
-      })) === false
-    )
-      retrying(true);
+    const result = await window.pool.remote("human_input", {
+      tabId,
+      generation,
+      input: { kind: "select", x, y, index, menuId: option.menuId },
+    });
+    if (result === false) retrying(true);
+    if (Array.isArray(result)) {
+      say(
+        result.length
+          ? "The menu changed. Please choose again."
+          : "The menu closed. Open it again.",
+      );
+      if (result.length) show({ generation, x, y, items: result });
+    }
   }
   async function cancel({ generation, requestId }: Chooser) {
     request(null);
@@ -590,6 +599,13 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
   const login = data.signIn;
+  // The service only lists saved identities. The desktop owns the open draft.
+  const identities = login
+    ? [
+        { id: login.identityId, name: login.name, allowedSites: [login.origin], taskId: undefined },
+        ...data.identities.filter((i) => i.id !== login.identityId),
+      ]
+    : data.identities;
   async function finish(save: boolean) {
     if (!login || busy) return;
     wait(true);
@@ -647,7 +663,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           </div>
         </form>
       )}
-      {data.identities.map((i) => (
+      {identities.map((i) => (
         <div key={i.id} className="agent-card">
           <strong>
             <bdi>{i.name}</bdi>
@@ -667,6 +683,9 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
                   Continue sign-in
                 </button>
               )}
+              <p className="subtle mt-2">
+                Closing this sign-in, stopping all tasks or quitting before you save discards it.
+              </p>
               <div className="agent-row justify-end mt-3">
                 <button
                   type="button"
@@ -710,7 +729,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           )}
         </div>
       ))}
-      {!data.identities.length && !adding && <p className="subtle">No saved identities.</p>}
+      {!identities.length && !adding && <p className="subtle">No saved identities.</p>}
     </section>
   );
 }
