@@ -102,6 +102,7 @@ export function driverClient(output: Writable) {
         if (
           effect &&
           !reply.dispatched &&
+          !(request.op === "execute" && ["back", "forward"].includes(request.action.kind)) &&
           !(request.op === "activate" && request.expected && reply.result)
         )
           invalid();
@@ -145,6 +146,7 @@ export function driverClient(output: Writable) {
         sessions.set(sessionId, end);
       },
     );
+    if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
     return {
       cancelEffects() {
         for (const [id, entry] of pending) {
@@ -175,6 +177,7 @@ export function driverClient(output: Writable) {
             if (generation === undefined || generation === page.generation) receive(event);
           });
         });
+        if (!pages.has(pageId)) throw new Fault("engine_unavailable");
         return {
           async execute(generation, action, check, acquireCapture) {
             const release = action.kind === "screenshot" && (await acquireCapture?.());
@@ -244,5 +247,12 @@ export function driverClient(output: Writable) {
       },
     };
   }
-  return { session, receive, close };
+  return {
+    session,
+    receive,
+    close,
+    get available() {
+      return !closed;
+    },
+  };
 }

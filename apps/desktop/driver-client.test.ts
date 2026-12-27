@@ -295,3 +295,23 @@ test("cancellation leaves reads and other sessions alone, capture admission is r
   expect(await read).toBe("yes");
   expect(await input).toBeNull();
 });
+
+test("loss in the same turn as a creation reply closes owned pages and rejects the open", async () => {
+  const { client, session, reply, losses } = await pair();
+  let released = 0;
+  const page = session.openPage((event) => {
+    if (event.type === "closed") released++;
+  });
+  reply();
+  let lost = 0;
+  const creating = client.session([], () => lost++);
+  reply();
+  const unconfirmed = client.session([], () => lost++);
+  client.close();
+  for (const p of [page, creating, unconfirmed])
+    await expect(p).rejects.toMatchObject({ code: "engine_unavailable" });
+  expect(released).toBe(1);
+  expect(losses()).toBe(1);
+  expect(lost).toBe(1);
+  expect(client.available).toBe(false);
+});

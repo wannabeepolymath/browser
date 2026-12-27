@@ -5,10 +5,12 @@ import { fromDesktop, pipeReader } from "./driver-pipe";
 const desktop = driverClient(process.stdout);
 let service: ReturnType<typeof startService> | undefined;
 function start(controlToken: string) {
-  service = startService({
+  const options = {
     controlToken,
+    hosted: desktop,
     ...(process.env.POOL_SMOKE_DIR ? { approvalMs: 5000 } : {}),
-  });
+  };
+  service = startService(options);
   void service.then(
     () => {
       if (!stopping) process.stdout.write("ready\n");
