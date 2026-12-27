@@ -453,7 +453,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Reject").click();
     await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
-    await changes.getByText(/Grant revoked/).nth(1).waitFor();
+    await changes
+      .getByText(/Grant revoked/)
+      .nth(1)
+      .waitFor();
     await page.getByText("No active grants.").waitFor();
     await assert.rejects(save(), { code: "approval_required" });
     await button("Reject").click();
@@ -496,6 +499,15 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const signed = await open();
     await identities.getByText(/Only one session/).waitFor();
     await assert.rejects(open(), { code: "busy" });
+    const remove = button("Delete", identities);
+    const confirm = button("Delete sign-in", identities);
+    await remove.click();
+    await identities.getByText(/Agents will lose access/).waitFor();
+    await button("Cancel", identities).click();
+    await remove.click();
+    await confirm.click();
+    await identities.getByRole("alert").filter({ hasText: /busy/ }).waitFor();
+    await button("Cancel", identities).click();
     const account = await agent.tab_create({ sessionId: signed.id });
     const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
     await visit({ kind: "goto", url: `${site}/auth/account` });
@@ -554,6 +566,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Add sign-in").waitFor();
     assert.equal(await identities.getByText("Unfinished").count(), 0);
     await identities.getByText("Station", { exact: true }).waitFor();
+    await remove.click();
+    await confirm.click();
+    await identities.getByText("No saved identities.").waitFor();
+    console.log("PASS sign-in deletion requires confirmation and respects active sessions");
     assert.equal(
       await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),
       0,

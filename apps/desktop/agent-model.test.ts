@@ -755,3 +755,31 @@ test("a reopened review follows matching live grants, including revocation", asy
   expect(created).toBe(1);
   await control.close();
 });
+
+test("deleting a saved sign-in reports a busy hold and succeeds once released", async () => {
+  const { control, client, refresh } = await connected();
+  const id = crypto.randomUUID();
+  let held = true,
+    saved = true;
+  Object.assign(client, {
+    identity_list: async () =>
+      saved ? [{ id, name: "Station", allowedSites: ["https://station.test"] }] : [],
+    identity_delete: async ({ identityId }: { identityId: string }) => {
+      expect(identityId).toBe(id);
+      if (held) throw new PoolError("busy");
+      saved = false;
+    },
+  });
+  await refresh();
+  expect(await centreHtml(control)).toContain(">Delete<");
+  const remove = (target: string) => control.act(agentAction.parse(["delete_identity", target]));
+  expect(await remove(crypto.randomUUID())).toBeFalse();
+  expect(await remove(id)).toBe("busy");
+  await refresh();
+  expect(control.state(true).centre?.identities).toHaveLength(1);
+  held = false;
+  expect(await remove(id)).toBeTrue();
+  await refresh();
+  expect(control.state(true).centre?.identities).toHaveLength(0);
+  await control.close();
+});
