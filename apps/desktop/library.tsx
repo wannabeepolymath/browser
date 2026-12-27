@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import { engines, home, internal, pages, type Tab } from "./model";
 import { Icon, run, send } from "./ui";
@@ -125,6 +126,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       </div>
     );
   if (!internal(t.url)) return null;
+  if (t.url === "pool://agents/") return <Agents state={s.agents} />;
   if (t.url === home)
     return (
       <div className="center">

@@ -1,14 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { app, type DownloadItem, session, shell, type WebContents } from "electron";
-import {
-  decision,
-  type Right,
-  requested,
-  sameOrigin,
-  sameSite,
-  type Transfer,
-} from "./contract";
+import { decision, type Right, requested, sameOrigin, sameSite, type Transfer } from "./contract";
 import { filePath } from "./download";
 import { defaults, internal, newId, pages, preferences, web } from "./model";
 import { Store } from "./store";
