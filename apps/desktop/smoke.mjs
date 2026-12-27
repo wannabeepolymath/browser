@@ -8,9 +8,11 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import executablePath from "electron";
 import { _electron } from "playwright-core";
+import { exerciseAgents, external, gone, tree } from "./agent-smoke.mjs";
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "pool-hidden-"));
+const socketPath = join(dir, "agents", "pool.sock");
 const folder = mkdtempSync(join(dir, "downloads-"));
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
@@ -72,21 +74,11 @@ async function exit(kill = false) {
   if (!app) return;
   const child = app.process();
   const pids = await app.evaluate(({ app }) => app.getAppMetrics().map((p) => p.pid));
+  pids.push(...tree(child.pid));
   if (kill) assert.ok(child.kill("SIGKILL"));
   else await app.close();
   app = undefined;
-  for (const pid of new Set([child.pid, ...pids])) {
-    for (let i = 0; i < 40; i++) {
-      try {
-        process.kill(pid, 0);
-      } catch {
-        break;
-      }
-      await delay(50);
-    }
-    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
-  }
-  console.log("Exited PIDs", pids);
+  await gone([...new Set(pids)]);
   assert.equal(front(), before);
 }
 const visible = () =>
@@ -127,6 +119,7 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Pool");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  await exerciseAgents(page, app, socketPath, menu);
   await menu("S", "Toggle Sidebar");
   await page.locator('[data-compact="true"]').waitFor();
   await cmd("sidebar");
@@ -616,7 +609,8 @@ try {
   await restored.locator(".tab:nth-child(2)[data-active=true]").waitFor();
   const added = await restored.locator(".tab:last-child").getAttribute("data-tab");
   await exit(true);
-  const recovered = await launch();
+  const recovered = await external(socketPath, launch);
+  await recovered.evaluate(() => window.pool.send("command", "close"));
   await recovered.locator(`[data-tab="${added}"][data-active=true]`).waitFor();
   assert.equal(
     await recovered.getByLabel("Workspace", { exact: true }).inputValue(),
