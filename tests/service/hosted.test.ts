@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { cli } from "../../apps/cli/setup";
@@ -111,6 +112,21 @@ afterEach(async () => {
   await human?.close();
   await service?.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("session creation persists the task and session together or neither", async () => {
+  await start();
+  using db = new Database(`${dir}/pool.sqlite`);
+  const { id } = await c.session_create(hosted);
+  const rows = db.query(
+    "SELECT tasks.id, sessions.taskId FROM tasks LEFT JOIN sessions ON tasks.id=sessions.taskId",
+  );
+  expect(rows.all()).toEqual([{ id, taskId: id }]);
+  db.run(
+    "CREATE TRIGGER reject_session BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT, 'test'); END",
+  );
+  await expect(c.session_create(hosted)).rejects.toMatchObject({ code: "action_failed" });
+  expect(rows.all()).toEqual([{ id, taskId: id }]);
 });
 
 test("standalone service never falls back for a hosted request", async () => {
