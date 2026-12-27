@@ -16,7 +16,7 @@ import {
   pending,
   type Status,
 } from "./agent-model";
-import { type AgentAction, promptDelay } from "./contract";
+import { type AgentAction, type PreviewUpdate, promptDelay } from "./contract";
 
 const name = "Pool desktop";
 const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [], cards: [] });
@@ -26,17 +26,17 @@ const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [
 async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): Promise<Card> {
   const events = await c.events_list({ taskId: task.id, from: old?.last?.at ?? 0 });
   const last = events.at(-1) ?? old?.last ?? null;
-  let tabs = old?.tabs ?? 0;
+  const tabs = new Set(old?.tabs);
   let tail = 0;
   for (const e of events.slice(old?.tail ?? 0)) {
-    if (e.operation === "tab_create") tabs++;
-    if (e.operation === "tab_close") tabs--;
+    if (e.operation === "tab_create" && e.tabId) tabs.add(e.tabId);
+    if (e.operation === "tab_close" && e.tabId) tabs.delete(e.tabId);
   }
   for (let i = events.length - 1; i >= 0 && events[i]?.at === last?.at; i--) tail++;
   return {
     ...task,
     live,
-    tabs: live ? Math.max(0, tabs) : 0,
+    tabs: live ? [...tabs] : [],
     start: old?.start || events[0]?.at || 0,
     last,
     tail,
@@ -44,7 +44,70 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
   };
 }
 
+type Deliver = (update: PreviewUpdate) => void;
+type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscribe">;
+
+// One stream across all windows. Invalidate delivery synchronously, even when
+// the old subscription has not returned its ID yet. Never put frames in Centre.
+export class Preview {
+  private idle = Promise.resolve();
+  private current: { owner: object; tabId: string; close: () => void } | undefined;
+
+  stop(owner?: object) {
+    const view = this.current;
+    if (view && (!owner || view.owner === owner)) {
+      this.current = undefined;
+      view.close();
+    }
+    return this.idle;
+  }
+
+  closedTab(tabId: string) {
+    if (this.current?.tabId === tabId) void this.stop();
+  }
+
+  open(c: Stream, owner: object, tabId: string, send: Deliver) {
+    void this.stop();
+    const done = Promise.withResolvers<void>();
+    const view = {
+      owner,
+      tabId,
+      close: () => {
+        done.resolve();
+        send("paused");
+      },
+    };
+    this.current = view;
+    this.idle = this.idle.then(async () => {
+      if (this.current !== view) return;
+      const start = c.preview_subscribe({ tabId });
+      const off = c.onPreview(async (frame) => {
+        // A static page may produce its only frame before the RPC returns.
+        if (
+          frame.tabId === tabId &&
+          frame.subscriptionId === (await start).subscriptionId &&
+          this.current === view
+        )
+          send(frame);
+      });
+      try {
+        const subscription = await start;
+        await done.promise;
+        await c.preview_unsubscribe(subscription);
+      } catch {
+        if (this.current === view) {
+          this.current = undefined;
+          send("unavailable");
+        }
+      } finally {
+        off();
+      }
+    });
+  }
+}
+
 export class Control {
+  readonly preview = new Preview();
   private client: Client | undefined;
   private monitor: Socket | undefined;
   private child: ChildProcess | undefined;
@@ -79,6 +142,7 @@ export class Control {
   }
 
   private async release() {
+    void this.preview.stop();
     const { client, child } = this;
     this.client = this.child = undefined;
     this.monitor?.destroy();
@@ -170,7 +234,10 @@ export class Control {
     try {
       for await (const e of client.events_subscribe()) {
         if (this.client !== client) return;
-        if (e.type === "state") this.dirty.add(e.taskId);
+        if (e.type === "state") {
+          this.dirty.add(e.taskId);
+          if (e.operation === "tab_close" && e.tabId) this.preview.closedTab(e.tabId);
+        }
         // Agent changes have no task and are only available on the live stream.
         else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
         if (!this.again) {
@@ -249,6 +316,16 @@ export class Control {
       this.reading = false;
       if (this.again) this.refresh();
     }
+  }
+
+  watch(owner: object, tabId: string, send: Deliver) {
+    if (
+      !this.client ||
+      this.status !== "connected" ||
+      !this.data.cards.some((card) => card.tabs.includes(tabId))
+    )
+      return send("unavailable");
+    this.preview.open(this.client, owner, tabId, send);
   }
 
   async timeline(taskId: string) {

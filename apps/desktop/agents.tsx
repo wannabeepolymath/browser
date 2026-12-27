@@ -1,6 +1,6 @@
 import type { ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -126,8 +126,63 @@ function Timeline({ card }: { card: Card }) {
   );
 }
 
-function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; now: number }) {
-  const { id, state, live, last, tabs } = card;
+function LiveView({ tabId }: { tabId: string }) {
+  const image = useRef<HTMLImageElement>(null);
+  const [status, setStatus] = useState("Connecting…");
+  const watching = status === "Connecting…" || status === "Live";
+  useEffect(() => {
+    if (!watching) return;
+    return window.pool.preview(tabId, (frame) => {
+      if (!image.current) return;
+      if (typeof frame === "string") {
+        image.current.removeAttribute("src");
+        setStatus(frame === "paused" ? "Preview paused" : "Preview unavailable");
+      } else {
+        image.current.src = `data:image/jpeg;base64,${frame.base64}`;
+      }
+    });
+  }, [tabId, watching]);
+  return (
+    <section aria-label="Page preview" className="mt-3">
+      <div className="agent-row mb-2">
+        <span role="status">{status}</span>
+        {!watching && (
+          <button type="button" className="secondary" onClick={() => setStatus("Connecting…")}>
+            {status === "Preview paused" ? "Resume preview" : "Try again"}
+          </button>
+        )}
+      </div>
+      <div className="aspect-video rounded-lg overflow-hidden bg-[var(--field)]">
+        <img
+          ref={image}
+          alt="Live view of the agent’s tab"
+          draggable={false}
+          hidden={status !== "Live"}
+          className="size-full object-contain"
+          onLoad={() => setStatus("Live")}
+        />
+      </div>
+    </section>
+  );
+}
+
+function Task({
+  card,
+  data,
+  act,
+  now,
+  selected,
+  select,
+}: {
+  card: Card;
+  data: Centre;
+  act: Act;
+  now: number;
+  selected: string;
+  select: (tabId: string) => void;
+}) {
+  const { id, state, live, last } = card;
+  const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
@@ -166,6 +221,22 @@ function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; no
         </p>
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
+      {!!tabs && (
+        <div className="agent-row mt-3">
+          {card.tabs.map((tabId, i) => (
+            <button
+              key={tabId}
+              type="button"
+              className="secondary"
+              aria-expanded={selected === tabId}
+              onClick={() => select(selected === tabId ? "" : tabId)}
+            >
+              {selected === tabId ? "Close preview" : `Watch tab ${i + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
+      {card.tabs.includes(selected) && <LiveView key={selected} tabId={selected} />}
       <div className="agent-row mt-3">
         <button
           type="button"
@@ -307,6 +378,7 @@ export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const arming = useArming(data?.approvals.map((a) => a.id).join(","));
   const [filter, setFilter] = useState("All tasks");
+  const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState(false);
@@ -412,7 +484,15 @@ export function Agents({ state }: { state: AgentState }) {
               </p>
             )}
             {cards?.map((card) => (
-              <Task key={card.id} card={card} data={data} act={act} now={now} />
+              <Task
+                key={card.id}
+                card={card}
+                data={data}
+                act={act}
+                now={now}
+                selected={selected}
+                select={select}
+              />
             ))}
             <Grants data={data} act={act} />
             {!!data.changes.length && (

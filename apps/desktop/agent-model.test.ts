@@ -1,7 +1,82 @@
 import { expect, test } from "bun:test";
+import type { Client } from "@pool/sdk";
 import { activation, activity, group, labels, pending, reviewText } from "./agent-model";
 import { agentAction, promptDelay } from "./contract";
+import { Preview } from "./control";
 import { resolve } from "./model";
+
+test("preview waits for teardown, ignores stale frames and releases a pending subscription", async () => {
+  const preview = new Preview();
+  const calls: string[] = [];
+  const frames: number[] = [];
+  const first = Promise.withResolvers<{ subscriptionId: string }>();
+  const second = Promise.withResolvers<void>();
+  let emit: Parameters<Client["onPreview"]>[0] = () => {};
+  const client: Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscribe"> = {
+    onPreview(handler) {
+      emit = handler;
+      return () => calls.push("off");
+    },
+    async preview_subscribe({ tabId }) {
+      calls.push(tabId);
+      if (tabId === "one") return first.promise;
+      second.resolve();
+      return { subscriptionId: "new" };
+    },
+    async preview_unsubscribe({ subscriptionId }) {
+      calls.push(`end ${subscriptionId}`);
+      return null;
+    },
+  };
+  const owner = {};
+  const open = (id: string) =>
+    preview.open(client, owner, id, (frame) => {
+      if (typeof frame !== "string") frames.push(frame.timestamp);
+    });
+  const frame = (tabId: string, subscriptionId: string, timestamp: number) =>
+    emit({
+      tabId,
+      subscriptionId,
+      timestamp,
+      base64: "/9j/",
+      viewportWidth: 800,
+      viewportHeight: 600,
+    });
+  open("one");
+  await Promise.resolve();
+  const early = frame("one", "old", 1);
+  open("two");
+  expect(calls).toEqual(["one"]);
+  first.resolve({ subscriptionId: "old" });
+  await early;
+  await second.promise;
+  preview.stop({});
+  await frame("one", "new", 2);
+  await frame("two", "old", 3);
+  await frame("two", "new", 4);
+  await preview.stop(owner);
+  await frame("two", "new", 5);
+  expect(frames).toEqual([4]);
+  expect(calls).toEqual(["one", "end old", "off", "two", "end new", "off"]);
+});
+
+test("preview reports capacity refusal without exposing diagnostic details", async () => {
+  const preview = new Preview();
+  const result = Promise.withResolvers<unknown>();
+  preview.open(
+    {
+      onPreview: () => () => {},
+      preview_subscribe: async () => {
+        throw Error("private diagnostic");
+      },
+      preview_unsubscribe: async () => null,
+    },
+    {},
+    "one",
+    result.resolve,
+  );
+  expect(await result.promise).toBe("unavailable");
+});
 
 test("agent page and task states distinguish interruption, failure and a known outcome", () => {
   expect(resolve("pool://agents", "DuckDuckGo")).toBe("pool://agents/");

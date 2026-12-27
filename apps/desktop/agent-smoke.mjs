@@ -115,7 +115,37 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.getByText(/1 tab/).waitFor();
     const otherTab = await agent.tab_create({ sessionId });
     await card.getByText(/2 tabs/).waitFor();
+    await agent.action_run({
+      tabId: otherTab.id,
+      generation: 0,
+      action: { kind: "goto", url: `${site}/form` },
+    });
+    const preview = card.getByRole("region", { name: "Page preview" });
+    const live = async () => {
+      await preview.getByText("Live", { exact: true }).waitFor();
+      assert.ok(await preview.getByRole("img").evaluate((img) => img.naturalWidth > 0));
+    };
+    await button("Watch tab 1", card).click();
+    await live();
+    assert.ok(
+      await page.evaluate(async (id) => {
+        const rows = await window.pool.timeline(id);
+        return !JSON.stringify(rows).includes("base64");
+      }, sessionId),
+    );
+    // Exercise the real hide handler without ever showing or focusing a window.
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].emit("hide");
+    });
+    await button("Resume preview", card).click();
+    await live();
+    await button("Close preview", card).click();
+    await preview.waitFor({ state: "detached" });
+    await button("Watch tab 2", card).click();
+    await live();
     await agent.tab_close({ tabId: otherTab.id });
+    await preview.waitFor({ state: "detached" });
+    console.log("PASS live preview, pause on hide, resume, deselect and tab close");
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
     await card.getByText("<b>Checking stock</b>").waitFor();
@@ -123,6 +153,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card
       .getByRole("list")
       .getByText(/Navigate · completed/)
+      .nth(1)
       .waitFor();
     await button("Hide activity", card).click();
     console.log(

@@ -82,7 +82,7 @@ export function activity(e: ServiceEvent) {
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
-  tabs: number;
+  tabs: string[];
   start: number;
   last: TaskEvent | null;
   revision: number;

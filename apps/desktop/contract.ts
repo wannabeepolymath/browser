@@ -1,4 +1,4 @@
-import type { ServiceEvent } from "@pool/protocol";
+import type { PreviewFrame, ServiceEvent } from "@pool/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
@@ -109,7 +109,9 @@ export const action = z.union([
 export type Action = z.infer<typeof action>;
 export const query = z.string().max(8192);
 export type Signal = "address" | "palette" | "find" | "workspace";
+export type PreviewUpdate = PreviewFrame | "paused" | "unavailable";
 export interface Bridge {
+  preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
   agent: (...args: AgentAction) => Promise<boolean>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;

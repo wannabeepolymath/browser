@@ -119,6 +119,7 @@ class Shell {
   } | null = null;
   find = "";
   approvalList = "";
+  previewKey = "";
   approveAfter = Infinity;
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
@@ -148,6 +149,12 @@ class Shell {
     chrome.on("will-frame-navigate", (e) => e.preventDefault());
     chrome.on("will-redirect", (e) => e.preventDefault());
     chrome.on("will-attach-webview", (e) => e.preventDefault());
+    const stopPreview = () => void control.preview.stop(this);
+    win.on("hide", stopPreview);
+    win.on("minimize", stopPreview);
+    win.on("closed", stopPreview);
+    chrome.on("render-process-gone", stopPreview);
+    chrome.on("did-start-navigation", stopPreview);
     win.on("resize", () => this.layout());
     win.on("closed", () => {
       windows.delete(this);
@@ -195,6 +202,7 @@ class Shell {
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(this.tabs.active.url === "pool://agents/");
+    if (!agents.centre) void control.preview.stop(this);
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
     if (list !== this.approvalList) {
       this.approvalList = list;
@@ -736,6 +744,29 @@ ipcMain.handle("agent", (e, ...args) => {
   if (!a.success) return false;
   if (a.data[0] === "approve_once" && performance.now() < w.approveAfter) return false;
   return control.act(a.data);
+});
+ipcMain.on("preview", (e, ...args) => {
+  const w = sender(e);
+  if (w?.tabs.active.url !== "pool://agents/" || args.length !== 2) return;
+  const [key, tabId] = args;
+  if (!id.safeParse(key).success) return;
+  if (tabId === null) {
+    if (key === w.previewKey) void control.preview.stop(w);
+    return;
+  }
+  if (!id.safeParse(tabId).success) return;
+  if (!hidden && (!w.win.isVisible() || w.win.isMinimized()))
+    return e.reply("preview", key, "paused");
+  w.previewKey = key;
+  control.watch(w, tabId, (update) => {
+    if (
+      w.previewKey === key &&
+      !w.win.isDestroyed() &&
+      w.tabs.active.url === "pool://agents/" &&
+      sender(e) === w
+    )
+      e.reply("preview", key, update);
+  });
 });
 ipcMain.handle("timeline", (e, ...args) => {
   const w = sender(e);
