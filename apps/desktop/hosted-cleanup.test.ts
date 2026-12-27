@@ -10,7 +10,7 @@ const noop = () => {};
 const partition = {
   clearData,
   on: noop,
-  webRequest: { onBeforeRequest: noop },
+  webRequest: { onBeforeRequest: noop, onHeadersReceived: noop },
   setPermissionCheckHandler: noop,
   setPermissionRequestHandler: noop,
   setDevicePermissionHandler: noop,
