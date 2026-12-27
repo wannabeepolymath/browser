@@ -1,6 +1,6 @@
-import type { ServiceEvent } from "@pool/protocol";
+import type { Input, Output, ServiceEvent } from "@pool/protocol";
 import { CircleStop, Plus, ShieldCheck } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -10,9 +10,10 @@ import {
   group,
   labels,
   pending,
+  point,
   reviewText,
 } from "./agent-model";
-import type { AgentAction } from "./contract";
+import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -126,8 +127,281 @@ function Timeline({ card }: { card: Card }) {
   );
 }
 
-function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; now: number }) {
-  const { id, state, live, last, tabs } = card;
+type Choices = {
+  x: number;
+  y: number;
+  generation: number;
+  items: NonNullable<Output<"human_input">>;
+};
+
+function LiveView({ tabId, login }: { tabId: string; login?: number }) {
+  const image = useRef<HTMLImageElement>(null);
+  const surface = useRef<HTMLButtonElement>(null);
+  const viewport = useRef({ width: 0, height: 0 });
+  const [generation, control] = useState<number | null>(login ?? null);
+  const [choices, show] = useState<Choices | null>(null);
+  const [file, request] = useState<Chooser | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, say] = useState("");
+  const [focused, focus] = useState(true);
+  const [status, setStatus] = useState("Connecting…");
+  const watching = status === "Connecting…" || status === "Live";
+  const released = useCallback(() => {
+    control(null);
+    say("The agent has this tab now.");
+  }, []);
+  useEffect(() => {
+    if (!watching) return;
+    return window.pool.preview(tabId, (frame) => {
+      if (!image.current) return;
+      if (frame === "released") return released();
+      if (typeof frame === "string") {
+        control(null);
+        image.current.removeAttribute("src");
+        setStatus(frame === "paused" ? "Preview paused" : "Preview unavailable");
+      } else if ("requestId" in frame) {
+        request(frame);
+      } else {
+        viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
+        image.current.src = `data:image/jpeg;base64,${frame.base64}`;
+      }
+    });
+  }, [tabId, watching, released]);
+  async function choose({ generation, x, y }: Choices, index: number) {
+    show(null);
+    surface.current?.focus();
+    await window.pool.remote("human_input", {
+      tabId,
+      generation,
+      input: { kind: "select", x, y, index },
+    });
+  }
+  async function cancel({ generation, requestId }: Chooser) {
+    request(null);
+    surface.current?.focus();
+    await window.pool.remote("files_answer", { tabId, generation, requestId, paths: null });
+  }
+  async function transfer() {
+    if (busy) return;
+    setBusy(true);
+    say("");
+    if (generation === null) {
+      const result = await window.pool.remote("takeover", { tabId });
+      if (typeof result === "number") control(result);
+      else say("Couldn’t take control. Try again.");
+    } else {
+      control(null);
+      if (!(await window.pool.remote("handback", { tabId, generation }))) released();
+    }
+    setBusy(false);
+  }
+  useEffect(() => {
+    const target = surface.current;
+    if (!target || generation === null || status !== "Live") return;
+    target.focus({ preventScroll: true });
+    const events = new AbortController();
+    const options = { signal: events.signal };
+    let active = true;
+    window.addEventListener(
+      "blur",
+      () => {
+        active = false;
+        focus(false);
+      },
+      options,
+    );
+    window.addEventListener(
+      "focus",
+      () => {
+        active = true;
+        focus(true);
+      },
+      options,
+    );
+    function input(input: Input<"human_input">["input"]) {
+      if (
+        !active ||
+        document.activeElement !== target ||
+        events.signal.aborted ||
+        generation === null
+      )
+        return;
+      const hit = input.kind === "options" ? input : null;
+      void window.pool.remote("human_input", { tabId, generation, input }).then((result) => {
+        if (events.signal.aborted) return;
+        if (hit && Array.isArray(result) && result.length)
+          show({ x: hit.x, y: hit.y, generation, items: result });
+        if (result === false) {
+          events.abort();
+          released();
+        }
+      });
+    }
+    function pointer(e: MouseEvent) {
+      const { width, height } = viewport.current;
+      const pos =
+        image.current &&
+        point(image.current.getBoundingClientRect(), width, height, e.clientX, e.clientY);
+      if (!pos) return;
+      if (e.type === "mousedown") {
+        show(null);
+        target?.focus();
+      }
+      if (e instanceof WheelEvent) {
+        e.preventDefault();
+        return input({ ...pos, kind: "wheel", deltaX: e.deltaX, deltaY: e.deltaY });
+      }
+      const kind = e.type === "mousedown" ? "down" : e.type === "mouseup" ? "up" : "move";
+      input({
+        ...pos,
+        kind,
+        button: e.button === 2 ? "right" : e.button === 1 ? "middle" : "left",
+        clickCount: Math.min(3, e.detail || 1),
+      });
+      if (kind === "up" && e.button === 0) input({ ...pos, kind: "options" });
+    }
+    function key(e: KeyboardEvent) {
+      e.stopPropagation();
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "v") return;
+      if (e.key === "Tab" && e.shiftKey) return;
+      e.preventDefault();
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey) {
+        if (e.type === "keydown") input({ kind: "text", text: e.key });
+      } else input({ kind: e.type === "keydown" ? "keyDown" : "keyUp", key: e.key });
+    }
+    target.addEventListener("mousedown", pointer, options);
+    target.addEventListener("mouseup", pointer, options);
+    target.addEventListener("mousemove", pointer, options);
+    target.addEventListener("wheel", pointer, options);
+    target.addEventListener("contextmenu", (e) => e.preventDefault(), options);
+    target.addEventListener("keydown", key, options);
+    target.addEventListener("keyup", key, options);
+    target.addEventListener(
+      "paste",
+      (e) => {
+        e.preventDefault();
+        input({ kind: "paste", text: e.clipboardData?.getData("text/plain") ?? "" });
+      },
+      options,
+    );
+    return () => {
+      events.abort();
+      show(null);
+      request(null);
+    };
+  }, [tabId, generation, status, released]);
+  return (
+    <section aria-label="Page preview" className="mt-3">
+      <div className="agent-row mb-2 sticky top-16 bg-[var(--paper)]">
+        <span role="status">
+          {status !== "Live" || generation === null
+            ? status
+            : focused
+              ? "You’re in control"
+              : "Input paused"}
+        </span>
+        {status === "Live" && login === undefined && (
+          <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
+            {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
+          </button>
+        )}
+        {!watching && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              control(login ?? null);
+              setStatus("Connecting…");
+            }}
+          >
+            {status === "Preview paused" ? "Resume preview" : "Try again"}
+          </button>
+        )}
+      </div>
+      {notice && <p role="status">{notice}</p>}
+      {file && file.generation === generation && (
+        <div className="agent-row my-2">
+          The site asked for {file.multiple ? "files" : "a file"}. File selection isn’t available
+          yet.
+          <button type="button" className="secondary" onClick={() => cancel(file)}>
+            Cancel
+          </button>
+        </div>
+      )}
+      {choices && choices.generation === generation && (
+        <fieldset className="agent-card max-h-44 overflow-auto">
+          <legend>Choose an option</legend>
+          {choices.items.map((item, index) => (
+            <button
+              // biome-ignore lint/suspicious/noArrayIndexKey: the service addresses this fixed list by index.
+              key={index}
+              type="button"
+              className="secondary block w-full text-left"
+              disabled={item.disabled}
+              aria-pressed={item.selected}
+              onClick={() => choose(choices, index)}
+            >
+              <bdi>{item.label || "No label"}</bdi>
+              {item.selected && " · Selected"}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="link mt-2"
+            onClick={() => {
+              show(null);
+              surface.current?.focus();
+            }}
+          >
+            Dismiss
+          </button>
+        </fieldset>
+      )}
+      {login === undefined && (
+        <p className="subtle mb-2">
+          While you’re in control, the agent can’t see what you do. When you hand back, it can see
+          the page again, including anything the site shows later. Fields you typed in stay hidden
+          on this page.
+        </p>
+      )}
+      <button
+        ref={surface}
+        type="button"
+        aria-label="Agent page"
+        aria-disabled={generation === null}
+        tabIndex={generation === null ? -1 : 0}
+        className="flex w-full items-center justify-center aspect-video overflow-hidden bg-[var(--field)]"
+      >
+        <img
+          ref={image}
+          alt="Live view of the agent’s tab"
+          draggable={false}
+          hidden={status !== "Live"}
+          className="max-w-full max-h-full"
+          onLoad={() => setStatus("Live")}
+        />
+      </button>
+    </section>
+  );
+}
+
+function Task({
+  card,
+  data,
+  act,
+  now,
+  selected,
+  select,
+}: {
+  card: Card;
+  data: Centre;
+  act: Act;
+  now: number;
+  selected: string;
+  select: (tabId: string) => void;
+}) {
+  const { id, state, live, last } = card;
+  const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
   const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
@@ -166,6 +440,22 @@ function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; no
         </p>
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
+      {!!tabs && (
+        <div className="agent-row mt-3">
+          {card.tabs.map((tabId, i) => (
+            <button
+              key={tabId}
+              type="button"
+              className="secondary"
+              aria-expanded={selected === tabId}
+              onClick={() => select(selected === tabId ? "" : tabId)}
+            >
+              {selected === tabId ? "Close preview" : `Watch tab ${i + 1}`}
+            </button>
+          ))}
+        </div>
+      )}
+      {card.tabs.includes(selected) && <LiveView key={selected} tabId={selected} />}
       <div className="agent-row mt-3">
         <button
           type="button"
@@ -191,6 +481,119 @@ function Task({ card, data, act, now }: { card: Card; data: Centre; act: Act; no
         )}
       </div>
       {open && <Timeline card={card} />}
+    </section>
+  );
+}
+
+function Identities({ data, act }: { data: Centre; act: Act }) {
+  const [adding, add] = useState(false);
+  const [active, watch] = useState(false);
+  const [busy, wait] = useState(false);
+  const login = data.signIn;
+  async function finish(save: boolean) {
+    if (!login || busy) return;
+    wait(true);
+    if (await act(save ? "save_sign_in" : "cancel_sign_in", login.sessionId)) watch(false);
+    wait(false);
+  }
+  return (
+    <section aria-label="Identities">
+      <div className="agent-row mt-8 mb-3">
+        <h2>Identities</h2>
+        {!login && !adding && (
+          <button type="button" className="secondary agent-row ml-auto" onClick={() => add(true)}>
+            <Plus size={14} /> Add sign-in
+          </button>
+        )}
+      </div>
+      {adding && !login && (
+        <form
+          className="agent-card grid gap-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const fields = new FormData(e.currentTarget);
+            wait(true);
+            if (await act("sign_in", String(fields.get("name")), String(fields.get("url")))) {
+              watch(true);
+              add(false);
+            }
+            wait(false);
+          }}
+        >
+          <label>
+            Identity name
+            <input className="field block mt-1 w-full" required maxLength={80} name="name" />
+          </label>
+          <label>
+            Start URL
+            <input
+              className="field block mt-1 w-full"
+              required
+              type="url"
+              name="url"
+              placeholder="https://example.org/login"
+            />
+          </label>
+          <p className="subtle">
+            You’ll sign in yourself. This identity can only visit the site you enter.
+          </p>
+          <div className="agent-row justify-end">
+            <button type="button" className="secondary" disabled={busy} onClick={() => add(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="primary" disabled={busy}>
+              {busy ? "Opening…" : "Open site"}
+            </button>
+          </div>
+        </form>
+      )}
+      {data.identities.map((i) => (
+        <div key={i.id} className="agent-card">
+          <strong>
+            <bdi>{i.name}</bdi>
+          </strong>
+          <p className="subtle">
+            <bdi>{i.allowedSites.join(", ") || "No sites allowed"}</bdi>
+          </p>
+          {login?.identityId === i.id ? (
+            <>
+              <p className="mt-2">
+                Sign in on the page below. Save once the site shows you’re signed in.
+              </p>
+              {active ? (
+                <LiveView tabId={login.tabId} login={login.generation} />
+              ) : (
+                <button type="button" className="secondary" onClick={() => watch(true)}>
+                  Continue sign-in
+                </button>
+              )}
+              <div className="agent-row justify-end mt-3">
+                <button
+                  type="button"
+                  disabled={busy}
+                  className="secondary"
+                  onClick={() => finish(false)}
+                >
+                  Cancel sign-in
+                </button>
+                {active && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    className="primary"
+                    onClick={() => finish(true)}
+                  >
+                    Save sign-in
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            i.held && <p role="status">In use. Only one session can use this identity at a time.</p>
+          )}
+        </div>
+      ))}
+      {!data.identities.length && !adding && <p className="subtle">No saved identities.</p>}
     </section>
   );
 }
@@ -248,6 +651,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           <label>
             Allow
             <select
+              name="operation"
               className="block w-full mt-1"
               value={kind}
               onChange={(e) => choose(e.target.value === "identity" ? "identity" : "upload")}
@@ -256,17 +660,33 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               <option value="identity">Use an identity</option>
             </select>
           </label>
-          <label>
-            {kind === "identity" ? "Identity ID" : "File path"}
-            <input
-              key={kind}
-              className="field block w-full mt-1"
-              required
-              maxLength={256}
-              name="resource"
-              pattern=".*\S.*"
-            />
-          </label>
+          {kind === "identity" ? (
+            <label>
+              Identity
+              <select className="block w-full mt-1" required name="resource">
+                <option value="">Choose an identity</option>
+                {data.identities
+                  .filter((i) => i.id !== data.signIn?.identityId)
+                  .map((i) => (
+                    <option value={i.id} key={i.id}>
+                      {i.name} · {i.allowedSites.join(", ")}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          ) : (
+            <label>
+              File path
+              <input
+                key={kind}
+                className="field block w-full mt-1"
+                required
+                maxLength={256}
+                name="resource"
+                pattern=".*\S.*"
+              />
+            </label>
+          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -289,7 +709,15 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               <bdi>{agentName(data, g.agentId)}</bdi>
             </strong>{" "}
             <small>· {g.agentId.slice(0, 8)}</small> · {grants[g.operation]} ·{" "}
-            <bdi>{g.resources.join(", ")}</bdi>
+            <bdi>
+              {g.resources
+                .map((r) =>
+                  g.operation === "identity"
+                    ? (data.identities.find((i) => i.id === r)?.name ?? r)
+                    : r,
+                )
+                .join(", ")}
+            </bdi>
             <p className="subtle">
               {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
             </p>
@@ -307,6 +735,7 @@ export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const arming = useArming(data?.approvals.map((a) => a.id).join(","));
   const [filter, setFilter] = useState("All tasks");
+  const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState(false);
@@ -412,7 +841,15 @@ export function Agents({ state }: { state: AgentState }) {
               </p>
             )}
             {cards?.map((card) => (
-              <Task key={card.id} card={card} data={data} act={act} now={now} />
+              <Task
+                key={card.id}
+                card={card}
+                data={data}
+                act={act}
+                now={now}
+                selected={selected}
+                select={select}
+              />
             ))}
             <Grants data={data} act={act} />
             {!!data.changes.length && (
@@ -438,6 +875,7 @@ export function Agents({ state }: { state: AgentState }) {
             )}
           </>
         ))}
+      {status === "connected" && data && <Identities data={data} act={act} />}
     </article>
   );
 }

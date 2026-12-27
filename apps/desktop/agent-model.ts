@@ -46,6 +46,18 @@ export function activation(armed: boolean, detail: number, samePress: boolean) {
   return armed && (!detail || samePress);
 }
 
+export function point(
+  box: Pick<DOMRect, "left" | "top" | "width" | "height">,
+  width: number,
+  height: number,
+  clientX: number,
+  clientY: number,
+) {
+  const x = (clientX - box.left) / box.width;
+  const y = (clientY - box.top) / box.height;
+  return x >= 0 && y >= 0 && x < 1 && y < 1 ? { x: x * width, y: y * height } : null;
+}
+
 // The runtime binds the visible page text and a digest of the reviewed target.
 // Older or different detail formats must stay visible verbatim.
 export function reviewText(details: string) {
@@ -82,7 +94,7 @@ export function activity(e: ServiceEvent) {
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
-  tabs: number;
+  tabs: string[];
   start: number;
   last: TaskEvent | null;
   revision: number;
@@ -90,6 +102,8 @@ export type Card = ListedTask & {
 };
 export type Centre = {
   agents: Output<"agents_list">;
+  identities: (Output<"identity_list">[number] & { held: boolean })[];
+  signIn: { sessionId: string; identityId: string; tabId: string; generation: number } | null;
   changes: Exclude<ServiceEvent, TaskEvent>[];
   grants: Output<"grants_list">;
   approvals: Approval[];

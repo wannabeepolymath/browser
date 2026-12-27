@@ -1,4 +1,4 @@
-import type { ServiceEvent } from "@pool/protocol";
+import { type Output, operations, type PreviewFrame, type ServiceEvent } from "@pool/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
@@ -78,6 +78,12 @@ export type State = WindowState & {
 export const id = z.string().uuid();
 export const agentAction = z.union([
   z.tuple([z.enum(["restart", "replace", "refresh"])]),
+  z.tuple([
+    z.literal("sign_in"),
+    z.string().trim().min(1).max(80),
+    z.string().trim().max(8192).refine(web),
+  ]),
+  z.tuple([z.enum(["save_sign_in", "cancel_sign_in"]), id]),
   z.tuple([z.enum(["pause", "resume", "stop", "revoke", "approve_once", "reject"]), id]),
   z.tuple([
     z.literal("grant"),
@@ -109,7 +115,24 @@ export const action = z.union([
 export type Action = z.infer<typeof action>;
 export const query = z.string().max(8192);
 export type Signal = "address" | "palette" | "find" | "workspace";
+export const remote = z.union([
+  z.tuple([z.literal("takeover"), operations.takeover.input]),
+  z.tuple([z.literal("handback"), operations.handback.input]),
+  z.tuple([z.literal("human_input"), operations.human_input.input]),
+  z.tuple([
+    z.literal("files_answer"),
+    operations.files_answer.input.extend({
+      generation: z.int().nonnegative(),
+      paths: z.null(),
+    }),
+  ]),
+]);
+export type Remote = z.infer<typeof remote>;
+export type Chooser = { tabId: string; generation: number; requestId: string; multiple: boolean };
+export type PreviewUpdate = PreviewFrame | Chooser | "paused" | "unavailable" | "released";
 export interface Bridge {
+  remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
+  preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
   agent: (...args: AgentAction) => Promise<boolean>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;

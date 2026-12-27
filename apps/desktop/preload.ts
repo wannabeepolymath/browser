@@ -1,10 +1,23 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { Bridge, Signal, State } from "./contract";
+import type { Bridge, PreviewUpdate, Signal, State } from "./contract";
 
 const bridge: Bridge = {
   send: (...args) => ipcRenderer.send("action", args),
   agent: (...args) => ipcRenderer.invoke("agent", args),
+  remote: (...args) => ipcRenderer.invoke("remote", args),
   timeline: (taskId) => ipcRenderer.invoke("timeline", taskId),
+  preview(tabId, receive) {
+    const key = crypto.randomUUID();
+    const update = (_: unknown, token: string, value: PreviewUpdate) => {
+      if (token === key && (typeof value === "string" || value.tabId === tabId)) receive(value);
+    };
+    ipcRenderer.on("preview", update);
+    ipcRenderer.send("preview", key, tabId);
+    return () => {
+      ipcRenderer.off("preview", update);
+      ipcRenderer.send("preview", key, null);
+    };
+  },
   history: (q) => ipcRenderer.invoke("history", q),
   subscribe: (listener) => {
     const receive = (_: unknown, state: State, signal?: Signal) => listener(state, signal);
