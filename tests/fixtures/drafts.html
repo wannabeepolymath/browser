@@ -1,0 +1,51 @@
+<label>Field note <textarea data-testid="note"></textarea></label>
+<button data-testid="save" disabled>Save draft</button>
+<output data-testid="status"></output>
+<script>
+  const updates = new BroadcastChannel('drafts');
+  const received = [];
+  updates.onmessage = ({data}) => {
+    received.push(data);
+    get('status').textContent = 'Updated in another tab: ' + data;
+  };
+  const editor = new SharedWorker('/drafts/editor.js');
+  const editorId = new Promise((resolve, reject) => {
+    editor.port.onmessage = event => resolve(event.data);
+    editor.onerror = () => reject(Error('Editor unavailable'));
+  });
+  const database = new Promise((resolve, reject) => {
+    const request = indexedDB.open('notebook', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('notes');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  async function draft(value) {
+    const db = await database;
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('notes', value === undefined ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('notes');
+      const request = value === undefined ? store.get('draft') : store.put(value, 'draft');
+      tx.oncomplete = () => resolve(request.result ?? null);
+      tx.onabort = () => reject(tx.error);
+    });
+  }
+  async function saveNote(value) {
+    document.cookie = 'note=' + encodeURIComponent(value) + '; SameSite=Strict';
+    localStorage.setItem('note', value);
+    await draft(value);
+    await (await caches.open('notes')).put('/drafts/copy', new Response(value));
+    updates.postMessage(value);
+    get('status').textContent = 'Saved';
+  }
+  async function readNote() {
+    const copy = await caches.match('/drafts/copy');
+    return [document.cookie, localStorage.getItem('note'), await draft(), copy ? await copy.text() : null];
+  }
+  const ready = Promise.all([editorId, fetch('/drafts/edition').then(r => r.text()), draft()])
+    .then(([editor, edition, note]) => {
+      get('note').value = note ?? '';
+      get('save').disabled = false;
+      return {editor, edition};
+    });
+  get('save').onclick = () => saveNote(get('note').value);
+</script>

@@ -535,6 +535,60 @@ async function checkObservations(page: Awaited<ReturnType<Hosted["openPage"]>>, 
   );
 }
 
+async function checkDrafts(create: () => Hosted) {
+  async function open(host: Hosted) {
+    const wc = (await host.openPage()).webContents;
+    await wc.loadURL(`${url}/drafts`);
+    const run = (script: string) => wc.executeJavaScript(script);
+    const { editor, edition } = await run("ready");
+    assert(editor && edition);
+    return { wc, run, editor, edition };
+  }
+  const empty = ["", null, null, null];
+  const saved = (note: string) => [`note=${note}`, note, note, note];
+  const a = create();
+  const b = create();
+  const north = await open(a);
+  const south = await open(b);
+  assert.notEqual(north.editor, south.editor);
+  assert.notEqual(north.edition, south.edition);
+  await north.run("saveNote('north')");
+  assert.deepEqual(await south.run("readNote()"), empty);
+  await south.run("saveNote('south')");
+  for (const [host, tab, note] of [
+    [a, north, "north"],
+    [b, south, "south"],
+  ] as const) {
+    const sibling = await open(host);
+    assert.equal(sibling.editor, tab.editor);
+    assert.equal(sibling.edition, tab.edition);
+    assert.deepEqual(await sibling.run("readNote()"), saved(note));
+    await sibling.run(`saveNote('${note}-edited')`);
+    await tab.run(`received.length || new Promise((resolve, reject) => {
+      setTimeout(() => reject(Error('No draft update for ${note}')), 5000);
+      updates.addEventListener('message', () => resolve(true), {once: true});
+    })`);
+  }
+  assert.deepEqual(await north.run("received"), ["north-edited"]);
+  assert.deepEqual(await south.run("received"), ["south-edited"]);
+  const partition = north.wc.session;
+  await a.destroy();
+  assert(north.wc.isDestroyed());
+  assert.deepEqual(await partition.cookies.get({}), []);
+  assert.deepEqual(await south.run("readNote()"), saved("south-edited"));
+  const replacement = create();
+  const fresh = await open(replacement);
+  assert.deepEqual(await fresh.run("readNote()"), empty);
+  for (const tab of [north, south]) {
+    assert.notEqual(fresh.editor, tab.editor);
+    assert.notEqual(fresh.edition, tab.edition);
+  }
+  await replacement.destroy();
+  await b.destroy();
+  assert.equal(BrowserWindow.getAllWindows().length, 0);
+  console.log("PASS draft storage, editor, cached edition and updates across tabs and sessions");
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -554,6 +608,13 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  const drafts = () => checkDrafts(() => create({ localOrigins: [url] }));
+  if (process.argv.includes("--drafts")) {
+    await drafts();
+    assert.deepEqual(readdirSync(root), []);
+    assert.deepEqual(readdirSync(fallback), []);
+    return;
+  }
   assert.throws(() => createHostedSession("relative"), /absolute/);
   assert.throws(() => createHostedSession(root), /EEXIST/);
   const a = create({ localOrigins: [url, crossSite, String(process.env.POOL_SOURCE)] });
@@ -745,6 +806,7 @@ async function check() {
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
   assert.equal(a.downloads[4]?.state, "cancelled");
   await checkNetwork(create);
+  await drafts();
   assert.deepEqual(readdirSync(root), []);
   assert.deepEqual(readdirSync(fallback), []);
   console.log("PASS cancelled slow download and removed private directories");

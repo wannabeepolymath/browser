@@ -82,6 +82,17 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
         return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());
       }
 
+      if (read && path === "/drafts/edition") {
+        return new Response(crypto.randomUUID(), {
+          headers: { "Cache-Control": "private, max-age=600" },
+        });
+      }
+      if (read && path === "/drafts/editor.js") {
+        return new Response(
+          "const id = crypto.randomUUID(); onconnect = e => e.ports[0].postMessage(id);",
+          { headers: { "Content-Type": "text/javascript" } },
+        );
+      }
       if (path.startsWith("/auth/")) {
         const cookie = new Bun.CookieMap(req.headers.get("cookie") ?? "");
         const token = cookie.get("fixture") ?? "";
