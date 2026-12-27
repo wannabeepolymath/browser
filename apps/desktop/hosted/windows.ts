@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from "electron";
+import type { FrameHandler, PreviewOptions } from "../../../packages/browser-runtime/preview";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -8,12 +9,16 @@ import { clearClipboard } from "./clipboard.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { attachDebugger } from "./debugger.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { cleanup, downloads } from "./files.ts";
+import { cleanup, downloads, watchFiles } from "./files.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type NetworkOptions, restrictNetwork } from "./network.ts";
 
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { observations } from "./observe.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { preview } from "./preview.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { takeover } from "./takeover.ts";
 
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
@@ -89,8 +94,11 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       pages.add(destroy);
       const elements = observations(wc);
+      const control = takeover(wc, elements);
+      const chooser = watchFiles(wc, control, elements.markInput);
+      const driver = actions(wc, elements, allows);
       try {
-        await attachDebugger(wc, (error) => {
+        await attachDebugger(wc, control.human, (error) => {
           if (closing || wc.isDestroyed()) return;
           failure = error;
           void destroy();
@@ -101,9 +109,16 @@ export function createHostedSession(directory: string, options: NetworkOptions =
       }
       return {
         webContents: wc,
-        snapshot: elements.snapshot,
-        resolve: elements.resolve,
-        ...actions(wc, elements, allows),
+        ...chooser,
+        preview: (options: PreviewOptions, handler: FrameHandler) =>
+          preview(wc, options, control.human, handler),
+        takeover: control.takeover,
+        handback: control.handback,
+        humanInput: control.humanInput,
+        snapshot: control.agent(elements.snapshot, "read"),
+        resolve: control.agent(elements.resolve),
+        act: control.agent(driver.act),
+        clickTarget: control.agent(driver.clickTarget),
         destroy,
         get failure() {
           return failure;

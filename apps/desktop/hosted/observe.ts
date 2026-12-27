@@ -32,8 +32,6 @@ type AX = {
 const stale = () => new Refusal("stale", "Observe the page again");
 
 export function observations(wc: WebContents) {
-  // ponytail: Hosted takeover doesn't exist yet. Supply private values here when it does.
-  const secrets: string[] = [];
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
   let refs = new Map<string, NodeRef>();
@@ -92,9 +90,8 @@ export function observations(wc: WebContents) {
     return JSON.parse(data);
   }
 
-  async function snapshot() {
-    const current = (refs = new Map<string, NodeRef>());
-    const frames: { frame: Frame; nodes: AX[] }[] = [];
+  async function worlds() {
+    const frames: Frame[] = [];
     async function read({ frame, childFrames }: Tree, session?: string) {
       const frameId = frame.id;
       const { executionContextId } = await send(
@@ -106,18 +103,64 @@ export function observations(wc: WebContents) {
         "Runtime.evaluate",
         {
           contextId: executionContextId,
-          expression: `Object.defineProperty(globalThis, "pool", {value:(${dom.isolated})(),configurable:true}); void 0`,
+          // Keep the shared selector's edited field identities alive for this document.
+          expression: `globalThis.pool ??= (${dom.isolated})(); void 0`,
         },
         session,
       );
       if (exceptionDetails) throw stale();
-      const { nodes } = await send("Accessibility.getFullAXTree", { frameId }, session);
-      frames.push({ frame: { session, frameId, executionContextId }, nodes });
+      frames.push({ session, frameId, executionContextId });
       for (const child of childFrames ?? [])
         if (![...sessions.values()].includes(child.frame.id)) await read(child, session);
     }
     for (const session of [undefined, ...sessions.keys()])
       await read((await send("Page.getFrameTree", {}, session)).frameTree, session);
+    return frames;
+  }
+
+  async function query(frame: Frame, key: "mark" | "private") {
+    const { result } = await send(
+      "Runtime.evaluate",
+      {
+        contextId: frame.executionContextId,
+        expression: `pool.query(document,"${key}").textContent`,
+      },
+      frame.session,
+    );
+    if (typeof result.value !== "string") throw stale();
+    return JSON.parse(result.value);
+  }
+
+  async function markInput(file?: { frameId: string; backendNodeId: number }) {
+    const frames = await worlds();
+    if (!file) return void (await Promise.all(frames.map((frame) => query(frame, "mark"))));
+    const frame = frames.find((f) => f.frameId === file.frameId);
+    if (!frame) throw stale();
+    await call(
+      { ...frame, backendNodeId: file.backendNodeId },
+      'function(){return pool.query(this,"mark")?.textContent}',
+      null,
+    );
+  }
+
+  async function privateValues(frames: Frame[]): Promise<string[]> {
+    const lists: string[][] = await Promise.all(frames.map((frame) => query(frame, "private")));
+    return [...new Set(lists.flat())].sort((a, b) => b.length - a.length);
+  }
+
+  async function snapshot() {
+    const current = (refs = new Map<string, NodeRef>());
+    const contexts = await worlds();
+    const frames: { frame: Frame; nodes: AX[] }[] = [];
+    for (const frame of contexts) {
+      const { nodes } = await send(
+        "Accessibility.getFullAXTree",
+        { frameId: frame.frameId },
+        frame.session,
+      );
+      frames.push({ frame, nodes });
+    }
+    const secrets = await privateValues(contexts);
 
     const ids: NodeRef[] = [];
     function* items(): Generator<dom.Aria | string> {
@@ -187,6 +230,7 @@ export function observations(wc: WebContents) {
       );
       const ax: AX | undefined = nodes[0];
       const { payload, summary, ...target } = await facts(node, "review");
+      const secrets = await privateValues(await worlds());
       if (!ax || ax.ignored || ax.backendDOMNodeId !== backendNodeId || refs.get(ref) !== node)
         throw stale();
       const name = ax.name?.value ?? "";
@@ -194,6 +238,7 @@ export function observations(wc: WebContents) {
       return {
         ...node,
         ...target,
+        testId: target.testId === null ? null : dom.redact(target.testId, secrets),
         role: ax.role.value,
         name: dom.redact(name, secrets),
         details: JSON.stringify([
@@ -209,5 +254,15 @@ export function observations(wc: WebContents) {
       throw stale();
     }
   }
-  return { snapshot, resolve, current, call };
+  return {
+    snapshot,
+    markInput,
+    subframes: () => sessions.keys(),
+    resolve,
+    current,
+    call,
+    reset() {
+      refs = new Map();
+    },
+  };
 }

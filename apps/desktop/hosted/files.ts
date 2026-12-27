@@ -2,51 +2,79 @@ import { lstatSync, mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import type { DownloadItem, Session, WebContents } from "electron";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { Refusal } from "../../../packages/core/index.ts";
+import type { takeover } from "./takeover";
 
-type Page = { webContents: WebContents };
-type Request = { id: string; multiple: boolean; backendNodeId: number; session: string };
-const pending = new WeakMap<WebContents, Request>();
+type Request = {
+  id: string;
+  multiple: boolean;
+  generation: number;
+  frameId: string;
+  backendNodeId: number;
+  session: string;
+};
 
-export function watchFiles(wc: WebContents) {
-  const clear = () => pending.delete(wc);
+export function watchFiles(
+  wc: WebContents,
+  control: ReturnType<typeof takeover>,
+  mark: (file: Request) => Promise<void>,
+) {
+  let pending: Request | undefined;
+  const clear = () => {
+    pending = undefined;
+  };
   wc.once("destroyed", clear);
   wc.debugger.once("detach", clear);
   wc.debugger.on("message", (_, method, data, session) => {
     if (method === "Page.frameNavigated" || method === "Page.frameDetached") clear();
     if (method !== "Page.fileChooserOpened") return;
     clear();
-    if (data.backendNodeId)
-      pending.set(wc, {
+    const generation = control.generation();
+    if (data.backendNodeId && generation !== undefined)
+      pending = {
         id: crypto.randomUUID(),
         multiple: data.mode === "selectMultiple",
+        frameId: data.frameId,
         backendNodeId: data.backendNodeId,
         session,
-      });
+        generation,
+      };
   });
-}
-
-export function pendingFiles({ webContents }: Page) {
-  const request = pending.get(webContents);
-  return request && { id: request.id, multiple: request.multiple };
-}
-
-export async function answerFiles({ webContents: wc }: Page, id: string, paths: string[] | null) {
-  const request = pending.get(wc);
-  if (!request || request.id !== id) throw Error("Stale file request");
-  if (
-    paths &&
-    (!paths.length ||
-      (!request.multiple && paths.length > 1) ||
-      paths.some((p) => !isAbsolute(p) || !lstatSync(p).isFile()))
-  )
-    throw Error("Expected individual files");
-  pending.delete(wc);
-  if (!paths) return; // Chromium already delivered a trusted cancellation during interception.
-  await wc.debugger.sendCommand(
-    "DOM.setFileInputFiles",
-    { backendNodeId: request.backendNodeId, files: paths },
-    request.session || undefined,
-  );
+  function current(id: string) {
+    if (!pending || pending.id !== id || pending.generation !== control.generation())
+      throw new Refusal("stale", "Stale file request");
+    return pending;
+  }
+  return {
+    pendingFiles() {
+      if (pending && pending.generation === control.generation())
+        return { id: pending.id, multiple: pending.multiple };
+    },
+    async answerFiles(id: string, generation: number, choose: () => Promise<string[] | null>) {
+      // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
+      await control.asHuman(generation, async () => current(id));
+      const paths = (await choose())?.slice();
+      return control.asHuman(generation, async () => {
+        const request = current(id);
+        if (!paths) return clear();
+        if (
+          !paths.length ||
+          (!request.multiple && paths.length > 1) ||
+          paths.some((p) => !isAbsolute(p) || !lstatSync(p, { throwIfNoEntry: false })?.isFile())
+        )
+          throw new Refusal("invalid_request", "Expected individual files");
+        await mark(request);
+        current(id);
+        await wc.debugger.sendCommand(
+          "DOM.setFileInputFiles",
+          { backendNodeId: request.backendNodeId, files: paths },
+          request.session || undefined,
+        );
+        if (pending === request) clear();
+      });
+    },
+  };
 }
 
 // Share in-flight and completed work, but allow a failed cleanup to be retried.

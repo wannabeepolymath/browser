@@ -59,6 +59,33 @@ function interact(this: HTMLElement, action: HostedAction) {
   return false;
 }
 
+export function keyEvent(key: string) {
+  const text = key.length === 1 ? key : key === "Enter" ? "\r" : "";
+  const codes: Record<string, number> = {
+    Enter: 13,
+    Shift: 16,
+    Control: 17,
+    Alt: 18,
+    Meta: 91,
+    Home: 36,
+    End: 35,
+    PageUp: 33,
+    PageDown: 34,
+    Tab: 9,
+    Backspace: 8,
+    Escape: 27,
+    ArrowLeft: 37,
+    ArrowUp: 38,
+    ArrowRight: 39,
+    ArrowDown: 40,
+    Delete: 46,
+  };
+  const windowsVirtualKeyCode =
+    key.length === 1 ? key.toUpperCase().charCodeAt(0) : Object.hasOwn(codes, key) && codes[key];
+  if (!windowsVirtualKeyCode) throw new Refusal("invalid_request", "Unknown key");
+  return { key, text, windowsVirtualKeyCode };
+}
+
 export function actions(
   wc: WebContents,
   elements: ReturnType<typeof observations>,
@@ -121,24 +148,7 @@ export function actions(
       if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: false }, session);
     }
     if (action.kind === "press") {
-      const key = action.key;
-      const text = key.length === 1 ? key : key === "Enter" ? "\r" : "";
-      const codes: Record<string, number> = {
-        Enter: 13,
-        Tab: 9,
-        Backspace: 8,
-        Escape: 27,
-        ArrowLeft: 37,
-        ArrowUp: 38,
-        ArrowRight: 39,
-        ArrowDown: 40,
-        Delete: 46,
-      };
-      const windowsVirtualKeyCode =
-        key.length === 1
-          ? key.toUpperCase().charCodeAt(0)
-          : Object.hasOwn(codes, key) && codes[key];
-      if (!windowsVirtualKeyCode) throw new Refusal("invalid_request", "Unknown key");
+      const { key, text, windowsVirtualKeyCode } = keyEvent(action.key);
       elements.current(ref);
       await send(
         "Input.dispatchKeyEvent",
