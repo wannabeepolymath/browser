@@ -1,20 +1,28 @@
-import { createInterface } from "node:readline";
 import { startService } from "@pool/service";
+import { fromDesktop, pipeReader } from "./driver-pipe";
 
-// The private pipe carries one line, then stays open until the parent exits.
-const input = createInterface({ input: process.stdin });
-input.once("line", async (controlToken: string) => {
-  if (!controlToken) process.exit(1);
-  const service = startService({
+let service: ReturnType<typeof startService> | undefined;
+function start(controlToken: string) {
+  service = startService({
     controlToken,
     ...(process.env.POOL_SMOKE_DIR ? { approvalMs: 5000 } : {}),
   });
-  async function stop() {
-    await (await service).close();
-    process.exit();
-  }
-  input.once("close", stop);
-  process.once("SIGTERM", stop);
-  await service;
-  console.log("ready");
-});
+  void service.then(
+    () => process.stdout.write("ready\n"),
+    () => process.exit(1),
+  );
+}
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  if (!service) process.exit(1);
+  await (await service).close();
+  process.exit();
+}
+// This pipe is private to the spawned child. No driver calls are active yet.
+process.stdin.on("data", pipeReader(fromDesktop, start, stop, stop));
+process.stdin.once("end", stop);
+process.stdin.once("close", stop);
+process.stdin.once("error", stop);
+process.once("SIGTERM", stop);
