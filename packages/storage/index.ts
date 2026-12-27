@@ -13,6 +13,7 @@ import type {
   Tab,
   Task,
 } from "@pool/protocol";
+import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
 
 export type Identity = {
@@ -107,6 +108,12 @@ function store(db: Database) {
       i.lastUsed,
     ] as const;
   const addTask = write("INSERT INTO tasks VALUES (?, ?, ?)");
+  const tasks = read(
+    "tasks",
+    ({ id, agentId, state }: TaskRow): Task => ({ id, agent: { id: agentId }, state }),
+  );
+  const updateTask = write("UPDATE tasks SET state=? WHERE id=? AND state=?");
+  const deleteTask = db.query<{ id: string }, string>("DELETE FROM tasks WHERE id=? RETURNING id");
   const addSession = write("INSERT INTO sessions VALUES (?, ?, ?, ?)");
   const addTab = write("INSERT INTO tabs VALUES (?, ?, ?, ?, ?)");
   const transfer = write(
@@ -133,9 +140,15 @@ function store(db: Database) {
   );
   const dispatch = write(`UPDATE actions SET dispatchedAt=? WHERE id=? AND dispatchedAt IS NULL
     AND EXISTS (SELECT 1 FROM tasks WHERE id=actions.taskId AND state='running')`);
-  const finish = write(
-    "UPDATE actions SET outcome=? WHERE id=? AND dispatchedAt IS NOT NULL AND outcome IS NULL",
+  const recordedUnknown = "json_extract(outcome, '$.code')='outcome_unknown'";
+  const unresolved = `consequential AND dispatchedAt IS NOT NULL AND (outcome IS NULL OR ${recordedUnknown})`;
+  const blocked = db.query<{ id: string }, string>(
+    `SELECT id FROM actions WHERE taskId=? AND ${unresolved} LIMIT 1`,
   );
+  // Reconciliation can replace uncertainty, never a known result.
+  const finish = write(`UPDATE actions SET outcome=?1 WHERE id=?2 AND dispatchedAt IS NOT NULL
+    AND (outcome IS NULL OR (consequential AND ${recordedUnknown}
+      AND json_extract(?1, '$.code') IS NOT 'outcome_unknown'))`);
   const append = write("INSERT INTO events(taskId, at, event) VALUES (?, ?, ?)");
   const events = db.query<{ event: string }, [string, number, number]>(
     "SELECT event FROM events WHERE taskId=? AND at>=? AND at<? ORDER BY at, id",
@@ -146,7 +159,7 @@ function store(db: Database) {
     "DELETE FROM artifacts WHERE at<? RETURNING path",
   );
   const unknown = write(`UPDATE tasks SET state='outcome_unknown' WHERE id IN (
-    SELECT taskId FROM actions WHERE consequential AND dispatchedAt IS NOT NULL AND outcome IS NULL)`);
+    SELECT taskId FROM actions WHERE ${unresolved})`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
   const disconnect = write("UPDATE connections SET closed=1 WHERE NOT closed");
@@ -192,15 +205,24 @@ function store(db: Database) {
       delete: write<[id: string]>("DELETE FROM identities WHERE id=?"),
     },
     tasks: {
-      ...read(
-        "tasks",
-        ({ id, agentId, state }: TaskRow): Task => ({ id, agent: { id: agentId }, state }),
-      ),
+      ...tasks,
       create: (t: Task) => addTask(t.id, t.agent.id, t.state),
-      update: write<[id: string, state: Task["state"]]>(
-        "UPDATE tasks SET state=?2 WHERE id=?1 AND state!='outcome_unknown'",
-      ),
-      delete: write<[id: string]>("DELETE FROM tasks WHERE id=?"),
+      update(id: string, state: Task["state"]) {
+        const task = tasks.get(id);
+        if (!task) return false;
+        try {
+          return updateTask(transition(task.state, state), id, task.state);
+        } catch (error) {
+          if (error instanceof Refusal) return false;
+          throw error;
+        }
+      },
+      delete: db.transaction((id: string) => {
+        const action = blocked.get(id);
+        if (action)
+          throw new Error(`Cannot delete task with unresolved consequential action ${action.id}`);
+        return deleteTask.get(id) !== null;
+      }).immediate,
     },
     sessions: {
       ...read(
@@ -252,6 +274,7 @@ function store(db: Database) {
         }),
       ),
       create: (t: Tab) => addTab(t.id, t.sessionId, ...owner(t.ownership)),
+      delete: write<[id: string]>("DELETE FROM tabs WHERE id=?"),
       update: (id: string, ownership: Tab["ownership"]) =>
         transfer(...owner(ownership), id, ownership.generation),
     },

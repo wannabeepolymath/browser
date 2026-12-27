@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Permission, Review, TaskState } from "@pool/protocol";
-import { Approvals, Control, Grants, policy, Scheduler, transition } from ".";
+import { Approvals, Control, Grants, policy, Scheduler, Slots, transition } from ".";
 
 const a = { id: "writer" },
   b = { id: "reader" };
@@ -123,6 +123,70 @@ test("only legal transitions, with lost outcomes terminal", () => {
     expect(() => transition(terminal, "running")).toThrow();
     expect(() => transition(terminal, "recovering")).toThrow();
   }
+});
+
+for (const capacity of [-1, 0, 0.5, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+  test(`reject capacity ${capacity} before accepting work`, () => {
+    expect(() => new Slots(capacity)).toThrow(RangeError);
+  });
+}
+
+test("full pools stay independent and a repeated release cannot create capacity", () => {
+  const scheduler = new Scheduler({ tasks: 1, pages: 20, screenshots: 2 });
+  const fill = (slots: Slots, count: number) => {
+    const holders = Array.from({ length: count }, () => slots.tryAcquire());
+    expect(holders.every(Boolean)).toBe(true);
+    expect(slots.tryAcquire()).toBeUndefined();
+    return holders;
+  };
+  const tasks = fill(scheduler.tasks, 1);
+  const pages = fill(scheduler.pages, 20);
+  const shots = fill(scheduler.screenshots, 2);
+  tasks[0]?.();
+  const [replacement] = fill(scheduler.tasks, 1);
+  tasks[0]?.();
+  for (const pool of [scheduler.tasks, scheduler.pages, scheduler.screenshots])
+    expect(pool.tryAcquire()).toBeUndefined();
+  for (const release of [replacement, ...pages, ...shots]) release?.();
+});
+
+test("humans get priority but after three admissions the oldest ordinary waiter goes next", async () => {
+  const slots = new Slots(1);
+  const { signal } = new AbortController();
+  const release = await slots.acquire(signal);
+  const order: string[] = [];
+  const wait = async (name: string, human = false) => {
+    const done = await slots.acquire(signal, human);
+    order.push(name);
+    done();
+  };
+  const pending = [
+    wait("a"),
+    wait("b"),
+    ...Array.from({ length: 7 }, (_, i) => wait(`h${i}`, true)),
+  ];
+  release();
+  await Promise.all(pending);
+  expect(order).toEqual(["h0", "h1", "h2", "a", "h3", "h4", "h5", "b", "h6"]);
+});
+
+test("cancelling the last ordinary waiter leaves the next human eligible", async () => {
+  const slots = new Slots(1);
+  const { signal } = new AbortController();
+  let release = await slots.acquire(signal);
+  const abort = new AbortController();
+  const waiting = slots.acquire(abort.signal);
+  for (let i = 0; i < 3; i++) {
+    const human = slots.acquire(signal, true);
+    release();
+    release = await human;
+  }
+  const next = slots.acquire(signal, true);
+  abort.abort();
+  await expect(waiting).rejects.toThrow();
+  release();
+  expect(slots.tryAcquire()).toBeUndefined();
+  (await next)();
 });
 
 test("each resource caps independently, prioritizes humans, cancels waiters and drains FIFO", async () => {
