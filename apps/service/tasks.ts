@@ -320,7 +320,8 @@ export async function createHost(
       live.set(task.id, s);
       return info(s);
     },
-    session_list: (_, ctx) => (ctx.principal.human ? [...live.values()] : owned(ctx.principal.agent)).map(info),
+    session_list: (_, ctx) =>
+      (ctx.principal.human ? [...live.values()] : owned(ctx.principal.agent)).map(info),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
