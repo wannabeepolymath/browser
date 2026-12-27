@@ -18,10 +18,20 @@ import {
   type ServiceEvent,
 } from "@pool/protocol";
 import { openStore } from "@pool/storage";
+import { devDependencies } from "../../package.json";
 import { previews } from "./preview";
 import { codeOf, createHost, Fault, type Principal } from "./tasks";
 
 class AlreadyRunning extends Error {}
+class UnsupportedRuntime extends Error {}
+
+export function checkServiceRuntime(version: string) {
+  // Older Bun can close a reused SQLite descriptor when collecting Chromium's pipes.
+  if (!Bun.semver.satisfies(version, `>=${devDependencies.bun}`))
+    throw new UnsupportedRuntime(
+      `Pool needs Bun ${devDependencies.bun} or newer, so run \`bun run service\` from the repository root.`,
+    );
+}
 
 type Options = {
   socketPath?: string;
@@ -44,6 +54,7 @@ export async function startService({
   graceMs = 30000,
   approvalMs = 60000,
 }: Options = {}) {
+  checkServiceRuntime(Bun.version);
   const directory = dirname(socketPath);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
@@ -353,7 +364,9 @@ if (import.meta.main) {
   } catch (error) {
     if (!(error instanceof AlreadyRunning)) {
       console.error(
-        "Pool service startup failed. Check the service lock and directory permissions.",
+        error instanceof UnsupportedRuntime
+          ? error.message
+          : "Pool service startup failed. Check the service lock and directory permissions.",
       );
       process.exitCode = 1;
     }
