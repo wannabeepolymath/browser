@@ -472,19 +472,17 @@ strong {
 }
 .agents {
   --agent-header: 68px;
-  --task-header: 52px;
   max-width: 840px;
   overflow-wrap: anywhere;
   padding-top: 24px;
 }
 .agents :focus-visible {
-  scroll-margin-top: calc(var(--agent-header) + var(--task-header) + 8px);
+  scroll-margin-top: calc(var(--agent-header) + 8px);
 }
 .agents summary:focus-visible {
   outline: 2px solid var(--accent);
 }
 .agent-heading,
-.task-heading,
 .preview-bar {
   position: sticky;
   z-index: 1;
@@ -502,16 +500,11 @@ strong {
   margin-block: 0;
 }
 .task-heading {
-  top: var(--agent-header);
-  z-index: 2;
-  height: var(--task-header);
+  min-height: 52px;
 }
 .preview-bar {
   top: var(--agent-header);
   padding-block: 6px;
-}
-.task-list .preview-bar {
-  top: calc(var(--agent-header) + var(--task-header));
 }
 .preview-page {
   aspect-ratio: 16 / 9;
@@ -559,8 +552,10 @@ strong {
   font-weight: 550;
 }
 .preview-bar .agent-status {
-  color: var(--accent);
   font-size: 14px;
+}
+.preview-bar .agent-status[data-live="true"] {
+  color: var(--accent);
 }
 .agent-status[data-group] {
   padding: 2px 7px;

@@ -111,7 +111,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const run = (action) => agent.action_run({ tabId, generation, action });
     await run({ kind: "goto", url: `${site}/shop` });
     await card.getByText(site, { exact: true }).waitFor();
-    await page.getByText("Recent connections and grants").click();
+    await page.getByText("Recent connections and permissions").click();
     const changes = page.getByRole("list", { name: "Agent activity" });
     await changes.getByText(/Agent connected/).waitFor();
     await card.getByText(/1 tab/).waitFor();
@@ -435,7 +435,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok((await always.innerText()).includes(site));
     assert.equal(await action("always_allow", grantRequest.approvalId), false);
     await always.click();
-    await changes.getByText(/Grant created/).waitFor();
+    await changes.getByText(/Permission created/).waitFor();
     const granted = approvals.getByText(/Permission granted/);
     await granted.waitFor();
     await button("Revoke").click();
@@ -457,19 +457,19 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await agent.session_close({ sessionId: purchase.sessionId });
     await button("Revoke").click();
     await changes
-      .getByText(/Grant revoked/)
+      .getByText(/Permission revoked/)
       .nth(1)
       .waitFor();
-    await page.getByText("No active grants.").waitFor();
+    await page.getByText("No active permissions.").waitFor();
     await assert.rejects(save(), { code: "approval_required" });
     await button("Reject").click();
     await agent.session_close({ sessionId: notes.id });
     console.log("PASS reusable site grant, separate approval, purchase exclusion and revocation");
-    const identities = page.getByRole("region", { name: "Identities" });
+    const identities = page.getByRole("region", { name: "Saved sign-ins" });
     await button("Watch tab 1", card).click();
     await live();
     await button("Add sign-in").click();
-    await page.getByLabel("Identity name").fill("Station");
+    await page.getByLabel("Sign-in name").fill("Station");
     await page.getByLabel("Start URL").fill(`${site}/auth`);
     await button("Open site").click();
     await identities.getByText("You’re in control", { exact: true }).waitFor();
@@ -491,12 +491,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await delay(750);
     await button("Save sign-in").click();
     await button("Add sign-in").waitFor();
-    await button("New grant").click();
+    await button("New permission").click();
     await page.locator('select[name="agent"]').selectOption(agent.agentId);
     assert.equal(await page.getByText("Upload a file").count(), 0);
     const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
     await page.getByLabel("Allow more than one use").check();
-    await button("Create grant").click();
+    await button("Create permission").click();
     await button("Revoke").waitFor();
     const open = () => agent.session_create({ ...shop, identityId });
     const signed = await open();
@@ -515,10 +515,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
     await visit({ kind: "goto", url: `${site}/auth/account` });
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
+    await identities.getByText("Task details").click();
     await identities.getByText(new RegExp(signed.id.slice(0, 8))).waitFor();
     await page.getByText(/prevents future use/i).waitFor();
     await button("Revoke").click();
-    await page.getByText("No active grants.").waitFor();
+    await page.getByText("No active permissions.").waitFor();
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
     await button("Stop", identities).click();
     await identities.getByText(/Only one session/).waitFor({ state: "detached" });
@@ -535,7 +536,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.locator(".agent-status").getByText("Stopped").waitFor();
     async function draft() {
       await button("Add sign-in").click();
-      await page.getByLabel("Identity name").fill("Unfinished");
+      await page.getByLabel("Sign-in name").fill("Unfinished");
       await page.getByLabel("Start URL").fill(`${site}/auth`);
       await button("Open site").click();
       await identities.getByText("You’re in control", { exact: true }).waitFor();
@@ -571,7 +572,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await identities.getByText("Station", { exact: true }).waitFor();
     await remove.click();
     await confirm.click();
-    await identities.getByText("No saved identities.").waitFor();
+    await identities.getByText("No saved sign-ins yet.").waitFor();
     console.log("PASS sign-in deletion requires confirmation and respects active sessions");
     assert.equal(
       await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),

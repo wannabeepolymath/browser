@@ -15,6 +15,8 @@ import {
   activity,
   type Card,
   type Centre,
+  engineMessages,
+  engineUnavailable,
   forwardInput,
   group,
   labels,
@@ -400,7 +402,11 @@ function LiveView({
     <section aria-label="Page preview" className="mt-3">
       {(status !== "Live" || generation === null) && held}
       <div className="agent-row preview-bar">
-        <div className="agent-status agent-row" role="status">
+        <div
+          className="agent-status agent-row"
+          role="status"
+          data-live={status === "Live" && (generation === null || (focused && !retry))}
+        >
           {generation === null ? <Eye size={16} /> : <MousePointer2 size={16} />}
           <span>
             {status !== "Live" || generation === null
@@ -677,7 +683,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
     wait(true);
     const result = await window.pool.agent("delete_identity", id).catch(() => false);
     confirm(
-      result === true
+      result === true || engineUnavailable(result)
         ? null
         : {
             id,
@@ -703,9 +709,9 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
     wait(false);
   }
   return (
-    <section aria-label="Identities">
+    <section aria-label="Saved sign-ins">
       <div className="agent-row mt-8 mb-3">
-        <h2>Identities</h2>
+        <h2>Saved sign-ins</h2>
         {!login && !adding && (
           <button type="button" className="secondary agent-row ml-auto" onClick={() => add(true)}>
             <Plus size={14} /> Add sign-in
@@ -727,7 +733,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           }}
         >
           <label>
-            Identity name
+            Sign-in name
             <input className="field block mt-1 w-full" required maxLength={80} name="name" />
           </label>
           <label>
@@ -813,14 +819,18 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           ) : (
             i.taskId && (
               <div className="agent-row mt-2">
-                <p role="status">
-                  In use by{" "}
-                  <bdi>
-                    {agentName(data, data.cards.find((t) => t.id === i.taskId)?.agent.id ?? "")}
-                  </bdi>
-                  . Only one session can use this identity at a time.
-                  <span className="subtle block">Task {i.taskId.slice(0, 8)}</span>
-                </p>
+                <div>
+                  <p role="status">
+                    In use by{" "}
+                    <bdi>
+                      {agentName(data, data.cards.find((t) => t.id === i.taskId)?.agent.id ?? "")}
+                    </bdi>
+                    . Only one session can use this sign-in at a time.
+                  </p>
+                  <details className="subtle">
+                    <summary>Task details</summary>Task ID · <code>{i.taskId}</code>
+                  </details>
+                </div>
                 <button
                   type="button"
                   className="secondary warning"
@@ -873,7 +883,7 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
             ))}
         </div>
       ))}
-      {!identities.length && !adding && <p className="subtle">No saved identities.</p>}
+      {!identities.length && !adding && <p className="subtle">No saved sign-ins yet.</p>}
     </section>
   );
 }
@@ -884,14 +894,14 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
   return (
     <>
       <div className="agent-row mt-8">
-        <h2>Grants</h2>
+        <h2>Permissions</h2>
         {!creating && (
           <button
             type="button"
             className="secondary agent-row ml-auto"
             onClick={() => create(true)}
           >
-            <Plus size={14} /> New grant
+            <Plus size={14} /> New permission
           </button>
         )}
       </div>
@@ -928,9 +938,9 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             </select>
           </label>
           <label>
-            Identity
+            Saved sign-in
             <select className="block w-full mt-1" required name="resource">
-              <option value="">Choose an identity</option>
+              <option value="">Choose a sign-in</option>
               {data.identities
                 .filter((i) => i.id !== data.signIn?.identityId)
                 .map((i) => (
@@ -949,12 +959,12 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
               Cancel
             </button>
             <button type="submit" className="primary" disabled={busy}>
-              Create grant
+              Create permission
             </button>
           </div>
         </form>
       )}
-      {!data.grants.length && !creating && <p>No active grants.</p>}
+      {!data.grants.length && !creating && <p>No active permissions.</p>}
       {data.grants.map((g) => (
         <div className="row" key={g.id}>
           <div>
@@ -973,8 +983,11 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             </bdi>
             <p className="subtle">
               {g.reusable ? "Multiple uses" : "One use"} · Expires{" "}
-              {new Date(g.expiresAt).toLocaleString()} · Agent {g.agentId.slice(0, 8)}
+              {new Date(g.expiresAt).toLocaleString()}
             </p>
+            <details className="subtle">
+              <summary>Agent details</summary>Agent ID · <code>{g.agentId}</code>
+            </details>
             {g.operation === "identity" && (
               <p className="subtle">
                 Revoking prevents future use. Stop the active task to end its access.
@@ -992,6 +1005,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
 
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
+  const engine = status === "connected" ? (data?.engine ?? "running") : "running";
   const arming = useArming(
     data?.approvals.length ? [...data.approvals, ...data.grants].map((a) => a.id).join(",") : "",
   );
@@ -1010,9 +1024,14 @@ export function Agents({ state }: { state: AgentState }) {
   }, [live]);
   async function act(...args: AgentAction) {
     setError(null);
-    const ok = (await window.pool.agent(...args)) === true;
-    if (!ok && !["approve_once", "reject"].includes(args[0])) setError(args[0]);
-    return ok;
+    const result = await window.pool.agent(...args);
+    if (
+      result !== true &&
+      !engineUnavailable(result) &&
+      !["approve_once", "reject"].includes(args[0])
+    )
+      setError(args[0]);
+    return result === true;
   }
   const cards = data?.cards.filter(
     (t) =>
@@ -1036,6 +1055,16 @@ export function Agents({ state }: { state: AgentState }) {
           </button>
         )}
       </div>
+      {engine !== "running" && (
+        <div className="agent-row agent-notice" role={engine === "failed" ? "alert" : "status"}>
+          <span className="flex-1">{engineMessages[engine]}</span>
+          {engine === "failed" && (
+            <button className="primary" type="button" onClick={() => act("restart")}>
+              Restart service
+            </button>
+          )}
+        </div>
+      )}
       {error && !(error === "save_sign_in" && data?.signIn?.saved) && (
         <p role="alert" className="warning">
           Pool couldn’t make that change. Check the task and try again.
@@ -1135,7 +1164,7 @@ export function Agents({ state }: { state: AgentState }) {
             <Grants data={data} act={act} />
             {!!data.changes.length && (
               <details className="agent-card mt-6">
-                <summary>Recent connections and grants</summary>
+                <summary>Recent connections and permissions</summary>
                 <ol aria-label="Agent activity">
                   {data.changes.map((e) => (
                     <li

@@ -141,7 +141,7 @@ test("the activity timeline distinguishes agent changes from task actions", () =
   }
   for (const operation of ["created", "revoked", "expired", "consumed"] as const) {
     const event = { ...change, type: "grant", grantId: "g", operation } as const;
-    expect(activity(event)).toBe(`Grant ${operation === "consumed" ? "used" : operation}`);
+    expect(activity(event)).toBe(`Permission ${operation === "consumed" ? "used" : operation}`);
   }
   expect(
     activity({
@@ -229,7 +229,7 @@ test("review text and binding stay intact, including unexpected, page-controlled
     expect(reviewText(details)).toEqual({ text: details, digest: null });
 });
 
-async function connected() {
+async function connected(engine?: string) {
   const control = new Control("", () => {});
   const tabId = crypto.randomUUID();
   const owner = {};
@@ -253,6 +253,7 @@ async function connected() {
     onPreview: () => () => {},
     preview_subscribe: async () => ({ subscriptionId: "stream" }),
     preview_unsubscribe: list,
+    status: async () => ({ pid: 1, ...(engine && { engine }) }),
     approvals_list: list,
     grants_list: list,
     identity_list: list,
@@ -639,6 +640,54 @@ async function centreHtml(control: Control) {
     Reflect.deleteProperty(globalThis, "window");
   }
 }
+
+test("the agent browser banner follows status and live events without inventing agent activity", async () => {
+  const { control, client } = await connected("stopped");
+  const emit = async (type: string, state: string) => {
+    Object.assign(client, {
+      async *events_subscribe() {
+        yield { type, state, at: 1 };
+      },
+    });
+    // biome-ignore lint/complexity/useLiteralKeys: Exercise the private listener without starting a process.
+    if (control["client"]) await control["listen"](control["client"]);
+    return centreHtml(control);
+  };
+  expect(await centreHtml(control)).toContain("The agent browser stopped.");
+  expect(await emit("future", "failed")).toContain("The agent browser stopped.");
+  expect(await emit("engine", "starting")).toContain("Starting the agent browser…");
+  expect(await emit("engine", "failed")).toContain("Restart service");
+  expect(await emit("engine", "running")).not.toContain("agent browser");
+  expect(control.state(true).centre?.changes).toEqual([]);
+  await control.close();
+});
+
+test("older services look normal, a failed launch during sign-in offers a working restart", async () => {
+  const { control, client, closed, refresh } = await connected();
+  const html = await centreHtml(control);
+  expect(html).not.toContain("agent browser");
+  expect(html).toContain("Survey");
+  expect(await control.act(["restart"])).toBeFalse();
+  let started = false;
+  control.start = async () => {
+    started = true;
+  };
+  Object.assign(client, {
+    identity_create: async () => ({ id: "draft" }),
+    identity_delete: async () => null,
+    identity_open: async () => {
+      throw Object.assign(new PoolError("busy"), { code: "engine_unavailable" });
+    },
+  });
+  await control.act(["sign_in", "Station", "https://station.test/login"]);
+  await refresh();
+  const failed = await centreHtml(control);
+  expect(failed).toContain("The agent browser could not start.");
+  expect(failed).toContain("Restart service");
+  expect(await control.act(["restart"])).toBeTrue();
+  expect(closed() && started).toBeTrue();
+  await control.close();
+});
 
 async function draft() {
   const ctx = await connected();
