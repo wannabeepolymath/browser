@@ -425,7 +425,7 @@ export async function createHost(
     },
     identity_list: () => store.identities.list(),
     identity_delete({ identityId }) {
-      if (!store.identities.delete(identityId)) throw new Fault("invalid_request");
+      store.identities.delete(identityId);
     },
   } satisfies Handlers;
   return {

@@ -72,7 +72,7 @@ const approval = z.object({
 const identityFields = z.strictObject({
   name: id,
   colour: id,
-  allowedSites: z.array(z.httpUrl()),
+  allowedSites: z.array(z.url({ protocol: /^https?$/ })),
   allowedAgents: z.array(id),
 });
 const identity = identityFields.extend({ id, lastUsed: timestamp.nullable() }).strip();
