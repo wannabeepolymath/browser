@@ -83,6 +83,14 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     agent = await connect({ name: "Shop helper", socketPath });
     const { pid } = await agent.status();
     assert.ok(tree(app.process().pid).includes(pid));
+    // Check only this temporary service. Never include the environment in failure output.
+    const launchInfo = (flags) =>
+      execFileSync("ps", [flags, "-p", String(pid), "-o", "command="], { encoding: "utf8" });
+    const environment = launchInfo("eww");
+    assert.ok(environment.includes(`POOL_SOCKET=${socketPath}`));
+    const privateLaunch =
+      !environment.includes("POOL_CONTROL_TOKEN=") &&
+      /^\S*bun .*\/service-child\.ts$/.test(launchInfo("ww").trim());
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const { id: sessionId } = await agent.session_create();
     await page
@@ -177,6 +185,58 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     console.log(
       "PASS real review destination, early and held input, one order, stale decisions and rejection",
     );
+    async function pendingShop() {
+      const { id: sessionId } = await agent.session_create();
+      const { id: tabId } = await agent.tab_create({ sessionId });
+      const run = (action) => agent.action_run({ tabId, generation: 0, action });
+      await run({ kind: "goto", url: `${site}/shop` });
+      const { elements } = await run({ kind: "snapshot" });
+      const click = () =>
+        run({ kind: "click", ref: elements.find((e) => e.testId === "add-pen").ref });
+      await assert.rejects(click(), { code: "approval_required" });
+      const request = await agent.approval_request({ sessionId });
+      return { sessionId, request, click };
+    }
+    const first = await pendingShop();
+    await approvals.locator(".primary:enabled").waitFor();
+    const second = await pendingShop();
+    await approvals.nth(1).waitFor();
+    const added = await approve.first().isDisabled();
+    const stable = () => approvals.locator(".primary:enabled").nth(1).waitFor();
+    await stable();
+    const original = await approve.first().boundingBox();
+    const fingerprint = approvals.first().locator("summary");
+    await fingerprint.click();
+    const moved = await approve.evaluateAll((buttons) => buttons.every((b) => b.disabled));
+    await fingerprint.click();
+    await stable();
+    await button("Reject").first().click();
+    await approvals.nth(1).waitFor({ state: "detached" });
+    const shifted = await approve.boundingBox();
+    assert.ok(Math.abs(original.y - shifted.y) < 1 && Math.abs(original.x - shifted.x) < 1);
+    const removed = await approve.isDisabled();
+    await page.mouse.click(original.x + 12, original.y + 10);
+    const refused = !(await action("approve_once", second.request.approvalId));
+    const pending = (await agent.approval_status(second.request)).status === "pending";
+    assert.deepEqual(
+      { privateLaunch, added, moved, removed, refused, pending },
+      {
+        privateLaunch: true,
+        added: true,
+        moved: true,
+        removed: true,
+        refused: true,
+        pending: true,
+      },
+    );
+    await approve.click();
+    await approvals.waitFor({ state: "detached" });
+    await second.click();
+    assert.equal((await agent.approval_status(second.request)).status, "consumed");
+    assert.equal((await agent.approval_status(first.request)).status, "denied");
+    await agent.session_close({ sessionId: first.sessionId });
+    await agent.session_close({ sessionId: second.sessionId });
+    console.log("PASS private service startup and approval re-arming on list and position changes");
     await button("New grant").click();
     await page.locator('select[name="agent"]').selectOption(agent.agentId);
     await page.getByLabel("File path").fill("/tmp/synthetic.txt");
