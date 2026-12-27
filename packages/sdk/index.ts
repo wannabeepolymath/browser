@@ -4,6 +4,7 @@ import { join } from "node:path";
 import {
   type Capacity,
   type ErrorCode,
+  type ErrorDetails,
   type Input,
   lines,
   maxRequestBytes,
@@ -26,6 +27,7 @@ export class PoolError extends Error {
   readonly code: ErrorCode;
   readonly approvalId: string | undefined;
   readonly capacity: Capacity | undefined;
+  readonly reason?: ErrorDetails["reason"];
   constructor(code: ErrorCode, approvalId?: string, capacity?: Capacity) {
     super(code);
     this.code = code;
@@ -109,8 +111,8 @@ export async function connect(options: Options): Promise<Client> {
           const item = pending.get(msg.id);
           if (!item) return;
           if (msg.error) {
-            const { code, approvalId, capacity } = rpcError.parse(msg.error.data);
-            item.reject(new PoolError(code, approvalId, capacity));
+            const { code, ...details } = rpcError.parse(msg.error.data);
+            item.reject(Object.assign(new PoolError(code), details));
           } else {
             item.resolve(msg.result);
             if (msg.cancelTooLate) onCancelTooLate?.(msg.cancelTooLate);

@@ -30,7 +30,9 @@ export const rpcError = z.object({
   code: errorCode,
   approvalId: id.optional(),
   capacity: capacity.optional(),
+  reason: z.literal("hosted_diagnostics").optional(),
 });
+export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
 const timestamp = z.int().nonnegative();
 const empty = z.strictObject({});
 const ok = z.null();
@@ -51,6 +53,7 @@ const state = z.enum([
   "outcome_unknown",
 ] satisfies TaskState[]);
 const task = z.object({ id, agent, state });
+const sessionEngine = z.enum(["headless", "hosted"]);
 const session = z.object({ id, task, identityId: id.nullable() });
 const ownership = z.object({
   controller: z.union([agent, z.literal("human")]),
@@ -149,6 +152,7 @@ export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id
 const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
 const status = z.object({
   healthy: z.boolean(),
+  hostedAvailable: z.boolean().default(false),
   engine,
   pid: z.int().positive(),
   limits,
@@ -235,6 +239,7 @@ export const operations = {
   session_create: op(
     "agent",
     z.strictObject({
+      engine: sessionEngine.optional(),
       identityId: id.optional(),
       identity: id.optional(),
       ...contextOptions,
@@ -243,7 +248,12 @@ export const operations = {
     session,
   ),
   session_status: op("agent", bySession, session, "readOnly"),
-  session_list: op("agent", empty, session.array(), "readOnly"),
+  session_list: op(
+    "agent",
+    empty,
+    session.extend({ engine: sessionEngine.default("headless") }).array(),
+    "readOnly",
+  ),
   session_pause: op("agent", bySession, session),
   session_resume: op("agent", bySession, session),
   session_close: op("agent", bySession, ok, "consequential"),
