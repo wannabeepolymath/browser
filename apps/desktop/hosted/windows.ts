@@ -31,6 +31,15 @@ export function createHostedSession(directory: string, options: NetworkOptions =
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);
   partition.setDisplayMediaRequestHandler((_, done) => done(null));
+  // Also disable native video controls' PiP entry point in the document policy.
+  partition.webRequest.onHeadersReceived(({ resourceType, responseHeaders }, done) => {
+    if (resourceType !== "mainFrame" || !responseHeaders) return done({});
+    const key =
+      Object.keys(responseHeaders).find((k) => k.toLowerCase() === "permissions-policy") ??
+      "Permissions-Policy";
+    responseHeaders[key] = [...(responseHeaders[key] ?? []), "picture-in-picture=()"];
+    done({ responseHeaders });
+  });
   const files = downloads(partition, directory);
 
   const pages = new Set<() => Promise<void>>();
@@ -65,7 +74,8 @@ export function createHostedSession(directory: string, options: NetworkOptions =
           contextIsolation: true,
           nodeIntegration: false,
           disableDialogs: true,
-          disableBlinkFeatures: "FileSystemAccessLocal",
+          disableBlinkFeatures:
+            "FileSystemAccessLocal,DocumentPictureInPictureAPI,WebBluetooth,NavigatorContentUtils",
           disableHtmlFullscreenWindowResize: true,
         },
       });

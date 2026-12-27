@@ -680,8 +680,18 @@ async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
   const count = created;
   const win = BrowserWindow.fromWebContents(wc);
   assert(win);
-  const probe = (await page.snapshot()).elements.find((e) => e.testId === "probe");
-  assert(probe);
+  const request = async (name: string, expected: string) => {
+    const probe = (await page.snapshot()).elements.find((e) => e.testId === "probe");
+    assert(probe);
+    await wc.executeJavaScript(`prepare('${name}'); window.result = null`);
+    await page.act({ kind: "click", ref: probe.ref });
+    const response = await wc.executeJavaScript("window.result");
+    record(wc, name, { response, bounds: win.getBounds() });
+    assert.equal(response.active, true, name);
+    assert.equal(response.result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("document.pointerLockElement === null"), true);
+  };
   for (const [name, expected] of [
     ["move", "undefined"],
     ["resize", "undefined"],
@@ -693,22 +703,35 @@ async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
     ["serial", "NotFoundError"],
     ["midi", "NotAllowedError"],
     ["display", "NotAllowedError"],
-    ["protocol", "undefined"],
-  ] as const) {
-    await wc.executeJavaScript(`prepare('${name}'); window.result = null`);
-    await page.act({ kind: "click", ref: probe.ref });
-    const response = await wc.executeJavaScript("window.result");
-    record(wc, name, { response, bounds: win.getBounds() });
-    assert.equal(response.active, true, name);
-    assert.equal(response.result, expected, name);
-    assert.equal(created, count);
-    assert.equal(await wc.executeJavaScript("document.pointerLockElement === null"), true);
+  ] as const)
+    await request(name, expected);
+  for (const frame of [
+    wc.mainFrame,
+    await addFrame(wc, `${url}/permissions`),
+    await addFrame(wc, `${crossSite}/permissions`),
+  ]) {
+    const support = await frame.executeJavaScript("capabilities()");
+    record(wc, frame.url, support);
+    assert.deepEqual(support, {
+      initial: true,
+      blank: "undefined",
+      playing: true,
+      print: "undefined",
+      locked: true,
+      pip: "undefined",
+      enabled: false,
+      documentPip: "undefined",
+      bluetooth: "undefined",
+      protocol: "undefined",
+    });
   }
-  // Print and PiP have separate native UI. Bluetooth scanning can need macOS consent
-  // before device selection. Don't risk opening any of those on a live desktop.
-  const support = await wc.executeJavaScript("capabilities()");
-  record(wc, "availability only", support);
-  assert(support.playing);
+  // Only attempt calls after verifying that no native function is reachable.
+  for (const name of ["print", "pip", "bluetooth", "protocol"]) {
+    assert.equal(await wc.executeJavaScript("noNativeUI()"), true);
+    await request(name, "TypeError");
+  }
+  await signIn(wc, "member");
+  assert.equal(created, count);
 }
 
 async function checkSitePolicy(
@@ -849,7 +872,10 @@ async function check() {
     createHostedSession(join(root, crypto.randomUUID()), options);
   const policy = () => {
     const directory = join(root, crypto.randomUUID());
-    return checkPolicy(createHostedSession(directory, { localOrigins: [url] }), directory);
+    return checkPolicy(
+      createHostedSession(directory, { localOrigins: [url, crossSite] }),
+      directory,
+    );
   };
   if (process.argv.includes("--policy")) {
     await policy();
