@@ -65,10 +65,6 @@ function description(name: Unary) {
       return "Run one tab action. Use snapshot for element refs. Poll approval_status when approval is required.";
     case "handoff_request":
       return "Request human control, then poll control_status with the tab id.";
-    case "stop_all":
-      return "Emergency stop. Cancels all tasks across all agents.";
-    case "stop_task":
-      return "Emergency stop. Cancels the specified task, including another agent's task.";
     default:
       return name.replaceAll("_", " ");
   }
@@ -134,11 +130,7 @@ function build(getService: typeof open) {
     const signal = AbortSignal.any([req.signal, deadline.signal]);
     const timeout = setTimeout(() => deadline.abort(), 48000);
     const aborted = new Promise<CallToolResult>((resolve) => {
-      signal.addEventListener(
-        "abort",
-        () => resolve(failure(req.signal.aborted ? "cancelled" : "timeout")),
-        { once: true },
-      );
+      deadline.signal.addEventListener("abort", () => resolve(failure("timeout")), { once: true });
     });
     try {
       return await Promise.race([dispatch(name, args, req, signal), aborted]);
@@ -150,7 +142,12 @@ function build(getService: typeof open) {
 
   for (const name of (Object.keys(operations) as Operation[]).sort()) {
     const op = operations[name];
-    if (op.role === "human" || name === "events_subscribe") continue;
+    if (
+      op.role === "human" ||
+      (op.role === "anyone" && !op.readOnly) ||
+      name === "events_subscribe"
+    )
+      continue;
     const outputSchema = z.object({
       result: name === "action_run" ? actionOutput : op.output,
       notice: z.string().optional(),

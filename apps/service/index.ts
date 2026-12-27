@@ -9,6 +9,7 @@ import {
   type Agent,
   type ErrorCode,
   hello,
+  type Input,
   isOperation,
   lines,
   maxRequestBytes,
@@ -17,6 +18,7 @@ import {
   type ServiceEvent,
 } from "@pool/protocol";
 import { openStore } from "@pool/storage";
+import { previews } from "./preview";
 import { codeOf, createHost, Fault, type Principal } from "./tasks";
 
 type Options = {
@@ -51,6 +53,9 @@ export async function startService({
   const work = new Set<Promise<void>>();
   const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
   const listeners = new Set<(e: ServiceEvent) => void>();
+  function notify(event: ServiceEvent) {
+    for (const send of listeners) send(event);
+  }
   let stopping = false;
   let store: ReturnType<typeof openStore> | undefined;
   let host: Awaited<ReturnType<typeof createHost>> | undefined;
@@ -74,6 +79,14 @@ export async function startService({
         return socket.destroy();
       socket.write(`${line}\n`);
     }
+    const streams = previews((frame) =>
+      write({ jsonrpc: "2.0", method: "preview", params: frame }),
+    );
+    function onClose(e: ServiceEvent) {
+      if (e.type === "state" && e.operation === "tab_close" && e.tabId)
+        track(streams.close(e.tabId));
+    }
+    listeners.add(onClose);
     function cancel(id: Id) {
       requests.get(id)?.abort(new Fault("cancelled"));
       const sub = subscriptions.get(id);
@@ -100,6 +113,13 @@ export async function startService({
       const id = crypto.randomUUID();
       peer = { agent, human, id, token: crypto.randomUUID() };
       db.connections.create({ id, agent });
+      notify({
+        type: "connection",
+        agentId: agent.id,
+        connectionId: id,
+        at: Date.now(),
+        operation: saved ? "reconnected" : "connected",
+      });
       return { agentId: agent.id, connectionId: id, resumeToken: peer.token };
     }
 
@@ -123,6 +143,15 @@ export async function startService({
       const { method, id, params = {} } = msg;
       if (method === "$/cancelRequest" && id === undefined) {
         if (validId(params?.id)) cancel(params.id);
+        return;
+      }
+      if (
+        method === "$/previewAck" &&
+        id === undefined &&
+        peer?.human &&
+        typeof params?.subscriptionId === "string"
+      ) {
+        streams.ack(params.subscriptionId);
         return;
       }
       if (!validId(id) || requests.has(id) || subscriptions.has(id)) {
@@ -165,6 +194,16 @@ export async function startService({
           reply(null);
           return;
         }
+        if (method === "service_shutdown") {
+          reply(null);
+          setImmediate(
+            () =>
+              void close().catch(() => {
+                process.exitCode = 1;
+              }),
+          );
+          return;
+        }
         const controller = new AbortController();
         const { signal } = controller;
         requests.set(id, controller);
@@ -172,22 +211,28 @@ export async function startService({
         const timeout =
           kind === "wait"
             ? 40000
-            : ["goto", "back", "forward", "reload"].includes(kind)
+            : method === "identity_open" || ["goto", "back", "forward", "reload"].includes(kind)
               ? 30000
               : 10000;
-        const cancelled = new Promise<never>((_, reject) => {
-          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
         timer = setTimeout(() => controller.abort(new Fault("timeout")), timeout);
-        // The table validates the input before dispatch. Handlers are checked against its mapped type.
-        const result = Promise.resolve(
-          tasks.handlers[method](parsed.data as never, { principal: peer, signal }),
-        );
-        track(result.then(() => {}));
-        const value = await Promise.race([result, cancelled]);
+        // Only the runtime can distinguish queued cancellation from an action already dispatched.
+        const value =
+          method === "preview_subscribe"
+            ? await streams.add(
+                tasks.browserFor(String(params.tabId)),
+                parsed.data as Input<"preview_subscribe">,
+              )
+            : method === "preview_unsubscribe"
+              ? await streams.remove(String(params.subscriptionId))
+              : await tasks.handlers[method](parsed.data as never, { principal: peer, signal });
         const output = op.output.safeParse(value ?? null);
         if (!output.success) throw new Fault("invalid_request");
-        reply(output.data);
+        write({
+          jsonrpc: "2.0",
+          id,
+          result: output.data,
+          cancelTooLate: tasks.late.has(signal) ? method : undefined,
+        });
       } catch (error) {
         write(failure(id, codeOf(error)));
       } finally {
@@ -208,11 +253,20 @@ export async function startService({
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
       sockets.delete(socket);
+      listeners.delete(onClose);
+      track(streams.close());
       for (const id of subscriptions.keys()) cancel(id);
       for (const id of requests.keys()) cancel(id);
       if (!peer) return;
       const { agent, token, id } = peer;
       db.connections.close(id);
+      notify({
+        type: "connection",
+        agentId: agent.id,
+        connectionId: id,
+        at: Date.now(),
+        operation: "disconnected",
+      });
       if (stopping) return;
       tasks.pause(agent);
       const timer = setTimeout(() => {
@@ -223,8 +277,12 @@ export async function startService({
     });
   }
 
-  async function close() {
-    if (stopping) return;
+  let closing: Promise<void> | undefined;
+  function close() {
+    closing ??= shutdown();
+    return closing;
+  }
+  async function shutdown() {
     stopping = true;
     for (const { timer } of resumes.values()) clearTimeout(timer);
     const closed = server.listening
@@ -248,15 +306,7 @@ export async function startService({
     rmSync(socketPath, { force: true });
     store = openStore(join(directory, "pool.sqlite"));
     store.recoverAfterRestart();
-    host = await createHost(
-      store,
-      directory,
-      approvalMs,
-      (e) => {
-        for (const send of listeners) send(e);
-      },
-      () => sockets.size,
-    );
+    host = await createHost(store, directory, approvalMs, notify, () => sockets.size);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);

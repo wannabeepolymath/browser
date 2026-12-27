@@ -7,6 +7,7 @@ import {
   type ErrorCode,
   maxRequestBytes,
   type Observation,
+  type PreviewFrame,
 } from "../../packages/protocol";
 import { type Client, connect } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
@@ -36,7 +37,10 @@ describe("service", () => {
     ).toMatchObject({ code });
   }
   async function page(client: Client, path = "/form") {
-    const session = await client.session_create();
+    const session = await client.session_create({
+      localOrigins: [site.url],
+      viewport: { width: 800, height: 600 },
+    });
     const sessionId = session.id;
     const { id: tabId } = await client.tab_create({ sessionId });
     const run = (action: Action, generation = 0, signal?: AbortSignal) =>
@@ -192,7 +196,6 @@ describe("service", () => {
       other = await page(b);
     let ref = await shop.observe();
     for (const name of ["add-book", "checkout"]) {
-      await shop.approve(ref(name));
       await shop.run({ kind: "click", ref: ref(name) });
     }
     ref = await shop.observe();
@@ -204,15 +207,20 @@ describe("service", () => {
       await shop.run({ kind: "fill", ref: ref(name), value });
     const order = ref("place-order");
     const first = await shop.pending(order);
-    expect((await human.approvals_list())[0]?.id).toBe(first.approvalId);
+    expect((await human.approvals_list())[0]).toMatchObject({
+      id: first.approvalId,
+      review: { actionLabel: "Place order", operation: "purchase" },
+    });
     await refused(b.approval_status(first), "permission_denied");
     await refused(a.approval_decide({ ...first, decision: "approve_once" }), "unauthorized");
     expect((await a.approval_status(first)).status).toBe("pending");
     await refused(shop.run({ kind: "text" }), "approval_required");
     expect(await other.run({ kind: "text" })).toContain("Contact details");
     await human.approval_decide({ ...first, decision: "approve_once" });
-    const changed = await shop.pending(ref("clear"));
+    await shop.run({ kind: "fill", ref: ref("expiry"), value: "01/41" });
+    const changed = await shop.pending(order);
     await human.approval_decide({ ...changed, decision: "reject" });
+    await refused(shop.run({ kind: "click", ref: order }), "permission_denied");
     const generation = (await a.control_status({ tabId: shop.tabId })).generation;
     ref = await shop.observe(generation);
     const confirmed = await shop.approve(ref("place-order"), generation);
@@ -236,8 +244,8 @@ describe("service", () => {
 
   test("approved clicks expire, expired decisions cannot authorize an action", async () => {
     const a = await agent();
-    const shop = await page(a, "/shop");
-    const ref = (await shop.observe())("add-pen");
+    const shop = await page(a, "/auth");
+    const ref = (await shop.observe())("sign-in");
     const approval = await shop.approve(ref);
     await Bun.sleep(750);
     expect((await a.approval_status(approval)).status).toBe("denied");
@@ -249,7 +257,7 @@ describe("service", () => {
     );
     expect(
       await shop.run({ kind: "text" }, (await a.control_status({ tabId: shop.tabId })).generation),
-    ).toContain("Items 0");
+    ).toContain("Sign in");
   });
 
   test("takeover cancels the queue and handback requires a fresh observation", async () => {
@@ -258,10 +266,10 @@ describe("service", () => {
     const tab = { tabId: p.tabId };
     await a.handoff_request({ ...tab, reason: "Review the workshop" });
     await refused(a.takeover(tab), "unauthorized");
-    const first = refused(p.run({ kind: "wait", ms: 400 }), "cancelled");
+    const first = p.run({ kind: "wait", ms: 400 });
     const queued = refused(p.run({ kind: "text" }), "cancelled");
     await a.status();
-    await human.takeover(tab);
+    expect((await human.takeover(tab)).settled).toBe(true);
     await queued;
     await refused(p.run({ kind: "snapshot" }, 1), "not_owner");
     await refused(a.tab_close(tab), "not_owner");
@@ -347,8 +355,11 @@ describe("service", () => {
     const p = await page(a);
     const sibling = await a.tab_create({ sessionId: p.sessionId });
     const controller = new AbortController();
-    const waiting = refused(p.run({ kind: "wait", ms: 400 }), "cancelled");
-    const queued = refused(p.run({ kind: "text" }, 0, controller.signal), "cancelled");
+    const waiting = p.run({ kind: "wait", ms: 400 });
+    const queued = refused(
+      p.run({ kind: "goto", url: `${site.url}/shop` }, 0, controller.signal),
+      "cancelled",
+    );
     await a.status();
     await human.takeover({ tabId: sibling.id });
     controller.abort();
@@ -409,12 +420,388 @@ describe("service", () => {
     await refused(agent({ resumeToken: resumed.resumeToken }), "unauthorized");
   });
 
+  test("an abort after dispatch reports the real result and leaves human control intact", async () => {
+    const late: string[] = [];
+    const a = await agent({ onCancelTooLate: (op) => late.push(op) });
+    const p = await page(a);
+    const sibling = { tabId: (await a.tab_create({ sessionId: p.sessionId })).id };
+    const controller = new AbortController();
+    const waiting = p.run({ kind: "wait", ms: 300 }, 0, controller.signal);
+    await a.status();
+    await human.takeover(sibling);
+    controller.abort();
+    expect(await waiting).toBeNull();
+    expect(late).toEqual(["action_run"]);
+    expect((await a.control_status(sibling)).controller).toBe("human");
+    await human.handback(sibling);
+    await p.run({ kind: "wait", ms: 5 });
+    expect(late).toHaveLength(1);
+  });
+
+  test("a dispatched approved submit survives a late abort", async () => {
+    const late: string[] = [];
+    const a = await agent({ onCancelTooLate: (op) => late.push(op) });
+    const posted = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (req.method === "POST") {
+          posted.resolve();
+          await release.promise;
+          return new Response("Sent");
+        }
+        return new Response("<form method=post><input type=password><button>Send</button></form>", {
+          headers: { "Content-Type": "text/html" },
+        });
+      },
+    });
+    try {
+      const { origin } = server.url;
+      const { id: sessionId } = await a.session_create({ localOrigins: [origin] });
+      const { id: tabId } = await a.tab_create({ sessionId });
+      const sibling = { tabId: (await a.tab_create({ sessionId })).id };
+      const run = (action: Action, signal?: AbortSignal) =>
+        a.action_run({ tabId, generation: 0, action }, signal);
+      await run({ kind: "goto", url: origin });
+      const snap = (await run({ kind: "snapshot" })) as Observation;
+      const action = {
+        kind: "click" as const,
+        ref: snap.elements.find((e) => e.label === "Send")?.ref ?? "missing",
+      };
+      await refused(run(action), "approval_required");
+      const review = await a.approval_request({ sessionId });
+      await human.approval_decide({ ...review, decision: "approve_once" });
+      const controller = new AbortController();
+      const result = run(action, controller.signal);
+      await posted.promise;
+      await human.takeover(sibling);
+      controller.abort();
+      await a.status();
+      release.resolve();
+      expect(await result).toBeNull();
+      expect(late).toEqual(["action_run"]);
+      expect((await a.approval_status(review)).status).toBe("consumed");
+      expect((await a.control_status(sibling)).controller).toBe("human");
+      await human.handback(sibling);
+      expect(await run({ kind: "text" })).toContain("Sent");
+    } finally {
+      release.resolve();
+      await server.stop(true);
+    }
+  });
+
+  async function key(tabId: string, key: string) {
+    for (const kind of ["keyDown", "keyUp"] as const)
+      await human.human_input({ tabId, input: { kind, key } });
+  }
+
+  test("loopback is explicit, links and GET searches run freely, diagnostics stay private", async () => {
+    const a = await agent(),
+      b = await agent();
+    await refused(a.session_create({ localOrigins: ["https://example.org"] }), "invalid_request");
+    const { id: sessionId } = await a.session_create();
+    const { id: tabId } = await a.tab_create({ sessionId });
+    await refused(
+      a.action_run({ tabId, generation: 0, action: { kind: "goto", url: site.url } }),
+      "permission_denied",
+    );
+    await a.session_close({ sessionId });
+    const p = await page(a, "/article");
+    for (const link of ["home", "link-scroll"])
+      await p.run({ kind: "click", ref: (await p.observe())(link) });
+    await p.run({ kind: "scroll", x: 0, y: 100 });
+    const tab = { tabId: p.tabId };
+    expect((await a.diagnostics(tab)).network.some((e) => e.url.endsWith("/scroll"))).toBe(true);
+    await refused(b.diagnostics(tab), "tab_not_found");
+    await human.takeover(tab);
+    await refused(a.diagnostics(tab), "not_owner");
+    await human.handback(tab);
+    const search = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: (req) =>
+        req.url.endsWith("/no-page")
+          ? new Response(null, { status: 204 })
+          : new Response(
+              "<form method=get><input name=q value=map><button>Search</button></form>",
+              {
+                headers: { "Content-Type": "text/html" },
+              },
+            ),
+    });
+    try {
+      const { origin } = search.url;
+      const { id: sessionId } = await a.session_create({ localOrigins: [origin] });
+      const { id: tabId } = await a.tab_create({ sessionId });
+      const run = (action: Action) => a.action_run({ tabId, generation: 0, action });
+      await run({ kind: "goto", url: origin });
+      await refused(run({ kind: "goto", url: `${origin}/no-page` }), "action_failed");
+      const snapshot = () => run({ kind: "snapshot" }) as Promise<Observation>;
+      await run({
+        kind: "click",
+        ref: (await snapshot()).elements.find((e) => e.label === "Search")?.ref ?? "missing",
+      });
+      expect((await snapshot()).url).toContain("?q=map");
+      expect((await human.tasks_list()).find((t) => t.id === sessionId)?.currentOrigin).toBe(
+        origin,
+      );
+      expect(await human.approvals_list()).toEqual([]);
+    } finally {
+      await search.stop(true);
+    }
+  });
+
+  test("preview acknowledgements bound delivery and only the human can type or answer a chooser", async () => {
+    const a = await agent();
+    const p = await page(a, "/files");
+    const tab = { tabId: p.tabId };
+    const input = { ...tab, input: { kind: "text" as const, text: "Private choice" } };
+    await refused(a.human_input(input), "unauthorized");
+    await refused(human.human_input(input), "permission_denied");
+    await refused(a.preview_subscribe(tab), "unauthorized");
+    const frames: PreviewFrame[] = [];
+    const gate = Promise.withResolvers<void>();
+    const off = human.onPreview((frame) => {
+      frames.push(frame);
+      return gate.promise;
+    });
+    const sub = await human.preview_subscribe(tab);
+    try {
+      await refused(a.preview_unsubscribe(sub), "unauthorized");
+      await refused(human.preview_subscribe(tab), "permission_denied");
+      await until(() => frames.length > 0);
+      expect(frames[0]).toMatchObject({
+        ...tab,
+        ...sub,
+        base64: expect.stringMatching(/^\/9j/),
+        viewportWidth: 800,
+        viewportHeight: 600,
+      });
+      await human.takeover(tab);
+      for (const k of ["Tab", "Tab", "Enter"]) await key(p.tabId, k);
+      const events = () => human.events_list({ taskId: p.sessionId });
+      await until(async () => (await events()).some((e) => e.operation === "file_chooser"));
+      const chooser = (await events()).find((e) => e.operation === "file_chooser");
+      expect(chooser?.multiple).toBe(false);
+      const answer = { ...tab, requestId: chooser?.requestId ?? "missing", paths: null };
+      await refused(a.files_answer(answer), "unauthorized");
+      await human.files_answer(answer);
+      await refused(human.files_answer(answer), "stale_snapshot");
+      expect(frames).toHaveLength(1);
+      gate.resolve();
+      await key(p.tabId, "Tab");
+      await until(() => frames.length > 1);
+      expect(JSON.stringify(await events())).not.toContain("base64");
+    } finally {
+      gate.resolve();
+      off();
+      await human.preview_unsubscribe(sub);
+    }
+  });
+
+  test("private human input stays out of agent results and events after handback", async () => {
+    const a = await agent(),
+      p = await page(a);
+    const tab = { tabId: p.tabId },
+      text = "Private entry";
+    await human.takeover(tab);
+    await key(p.tabId, "Tab");
+    await key(p.tabId, "Tab");
+    await human.human_input({ ...tab, input: { kind: "text", text } });
+    const { generation } = await human.handback(tab);
+    const snapshot = await p.run({ kind: "snapshot" }, generation);
+    await refused(p.run({ kind: "screenshot" }, generation), "permission_denied");
+    expect(
+      JSON.stringify([
+        snapshot,
+        await a.diagnostics(tab),
+        await human.events_list({ taskId: p.sessionId }),
+      ]),
+    ).not.toContain(text);
+  });
+
+  test("human popups are persisted and announced without an agent poll", async () => {
+    const a = await agent(),
+      p = await page(a, "/popup");
+    await human.takeover({ tabId: p.tabId });
+    for (const k of ["Tab", "Tab", "Enter"]) await key(p.tabId, k);
+    const events = () => human.events_list({ taskId: p.sessionId });
+    await until(async () => (await events()).some((e) => e.operation === "tab_create" && e.human));
+    const popup =
+      (await events()).find((e) => e.operation === "tab_create" && e.human)?.tabId ?? "missing";
+    const store = openStore(`${dir}/pool.sqlite`);
+    try {
+      expect(store.tabs.get(popup)?.ownership.controller).toBe("human");
+      await human.tab_close({ tabId: popup });
+      expect(store.tabs.get(popup)).toBeFalsy();
+    } finally {
+      store.close();
+    }
+  });
+
+  test("connection and grant notifications are prompt, redacted and independent of task progress", async () => {
+    const stream = human.events_subscribe();
+    const connected = stream.next();
+    await human.status();
+    const a = await agent();
+    expect((await connected).value).toEqual({
+      type: "connection",
+      agentId: a.agentId,
+      connectionId: a.connectionId,
+      at: expect.any(Number),
+      operation: "connected",
+    });
+    const b = await a.reconnect();
+    clients.push(b);
+    expect((await stream.next()).value).toMatchObject({
+      operation: "disconnected",
+      connectionId: a.connectionId,
+    });
+    expect((await stream.next()).value).toMatchObject({
+      operation: "reconnected",
+      agentId: a.agentId,
+      connectionId: b.connectionId,
+    });
+    const grant = {
+      agentId: b.agentId,
+      operation: "upload" as const,
+      resources: ["private.txt"],
+      reusable: false,
+    };
+    for (const operation of ["revoked", "expired"]) {
+      const { id: grantId } = await human.grant_create({
+        ...grant,
+        expiresAt: Date.now() + (operation === "expired" ? 150 : 5000),
+      });
+      const event = { type: "grant", agentId: b.agentId, grantId, at: expect.any(Number) };
+      expect((await stream.next()).value).toEqual({ ...event, operation: "created" });
+      if (operation === "revoked") await human.grant_revoke({ grantId });
+      expect((await stream.next()).value).toEqual({ ...event, operation });
+    }
+    await stream.return?.();
+  });
+
+  test("human sign-in saves an exclusive identity, confined to allowed sites and a granted agent", async () => {
+    const a = await agent(),
+      b = await agent();
+    const localOrigins = [site.url];
+    const { id: identityId } = await human.identity_create({
+      name: "Member",
+      colour: "blue",
+      allowedSites: localOrigins,
+      allowedAgents: [],
+    });
+    const options = { identityId, localOrigins, url: `${site.url}/auth` };
+    await refused(a.identity_open(options), "unauthorized");
+    const { session, tab } = await human.identity_open(options);
+    const tabId = tab.id;
+    expect(tab.ownership.controller).toBe("human");
+    const db = openStore(`${dir}/pool.sqlite`);
+    try {
+      expect(db.sessions.get(session.id)?.held).toBe(true);
+      await refused(human.identity_delete({ identityId }), "busy");
+      await refused(human.identity_open(options), "busy");
+      const access = {
+        agentId: a.agentId,
+        operation: "identity" as const,
+        resources: [identityId],
+        reusable: false,
+        expiresAt: Date.now() + 15000,
+      };
+      await human.grant_create(access);
+      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
+      await refused(b.session_create({ identityId, localOrigins }), "permission_denied");
+      await refused(a.identity_save({ sessionId: session.id }), "unauthorized");
+      await key(tabId, "Tab");
+      for (const text of ["member", "member-test"]) {
+        await key(tabId, "Tab");
+        await human.human_input({ tabId, input: { kind: "text", text } });
+      }
+      await key(tabId, "Enter");
+      // Wait for the form navigation to deliver the cookie.
+      await until(async () => {
+        await human.identity_save({ sessionId: session.id });
+        const state = await Bun.file(`${dir}/profiles/${identityId}/state.json`).json();
+        return state.cookies.length > 0;
+      });
+      expect(JSON.stringify(await human.events_list({ taskId: session.id }))).not.toContain(
+        "member",
+      );
+      await human.session_close({ sessionId: session.id });
+      expect(db.sessions.get(session.id)?.held).toBe(false);
+      const stream = human.events_subscribe();
+      const consumed = stream.next();
+      await human.status();
+      const { id: sessionId } = await a.session_create({ identity: identityId, localOrigins });
+      expect((await consumed).value).toMatchObject({ type: "grant", operation: "consumed" });
+      await stream.return?.();
+      const { id } = await a.tab_create({ sessionId });
+      const run = (action: Action) => a.action_run({ tabId: id, generation: 0, action });
+      await run({ kind: "goto", url: `${site.url}/auth/account` });
+      expect(await run({ kind: "text" })).toContain("Signed in as member");
+      await refused(run({ kind: "goto", url: "https://example.org/" }), "permission_denied");
+      await a.session_close({ sessionId });
+      await refused(a.session_create({ identityId, localOrigins }), "permission_denied");
+      await human.identity_delete({ identityId });
+      expect(existsSync(`${dir}/profiles/${identityId}`)).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  test("identity writes need approval unless a live grant matches this agent, operation and origin", async () => {
+    const other = await startFixtureServer();
+    try {
+      const a = await agent();
+      const localOrigins = [site.url, other.url];
+      const { id: identityId } = await human.identity_create({
+        name: "Notes",
+        colour: "yellow",
+        allowedSites: localOrigins,
+        allowedAgents: [a.agentId],
+      });
+      const access = { agentId: a.agentId, reusable: true, expiresAt: Date.now() + 15000 };
+      await human.grant_create({ ...access, operation: "identity", resources: [identityId] });
+      const { id: sessionId } = await a.session_create({ identityId, localOrigins });
+      const { id: tabId } = await a.tab_create({ sessionId });
+      const run = (action: Action) => a.action_run({ tabId, generation: 0, action });
+      async function save(origin: string) {
+        await run({ kind: "goto", url: `${origin}/collab` });
+        await until(async () => String(await run({ kind: "text" })).includes("Loaded"));
+        const snap = (await run({ kind: "snapshot" })) as Observation;
+        const ref = (id: string) => snap.elements.find((e) => e.testId === id)?.ref ?? "missing";
+        await run({ kind: "fill", ref: ref("text"), value: "Field observations" });
+        return run({ kind: "click", ref: ref("save") });
+      }
+      await refused(save(site.url), "approval_required");
+      await human.approval_decide({
+        ...(await a.approval_request({ sessionId })),
+        decision: "reject",
+      });
+      const grant = await human.grant_create({
+        ...access,
+        operation: "submit",
+        resources: [site.url],
+      });
+      await save(site.url);
+      await until(async () => String(await run({ kind: "text" })).includes("Saved"));
+      await refused(save(other.url), "approval_required");
+      await human.grant_revoke({ grantId: grant.id });
+      await a.session_close({ sessionId });
+      await human.identity_delete({ identityId });
+    } finally {
+      await other.close();
+    }
+  });
+
   test("cancel one request, enforce capacity, then emergency stop from another connection", async () => {
     const a = await agent(),
       b = await agent();
     const p = await page(a);
     const controller = new AbortController();
-    const waiting = refused(p.run({ kind: "wait", ms: 300 }, 0, controller.signal), "cancelled");
+    const waiting = p.run({ kind: "wait", ms: 300 }, 0, controller.signal);
     await a.status();
     controller.abort();
     await waiting;
@@ -469,7 +856,10 @@ describe("service", () => {
     }
     const pool = [process.execPath, "apps/cli/index.ts", "--json"];
     expect(await cli([...pool, "service", "status"])).toMatchObject({ healthy: true });
-    expect(await cli([...pool, "tasks", "list"])).toContainEqual(s.task);
+    expect(await cli([...pool, "tasks", "list"])).toContainEqual({
+      ...s.task,
+      currentOrigin: null,
+    });
     expect(await cli([...pool, "call", "approval_decide", "{}"], 1)).toEqual({
       error: { code: "invalid_request" },
     });
@@ -564,7 +954,21 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
       .some((line) => line.includes("--user-data-dir=") && line.includes(dir));
   try {
     const c = await ready();
-    const { id: sessionId } = await c.session_create();
+    const localOrigins = [`http://127.0.0.1:${form.port}`];
+    const { id: identityId } = await c.identity_create({
+      name: "Crash",
+      colour: "red",
+      allowedSites: localOrigins,
+      allowedAgents: [],
+    });
+    await c.grant_create({
+      agentId: c.agentId,
+      operation: "identity",
+      resources: [identityId],
+      expiresAt: Date.now() + 10000,
+      reusable: false,
+    });
+    const { id: sessionId } = await c.session_create({ localOrigins, identityId });
     const { id: other } = await c.session_create();
     const { id: paused } = await c.session_create();
     await c.session_pause({ sessionId: paused });
@@ -584,7 +988,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     child.kill("SIGKILL");
     await child.exited;
     release.resolve();
-    expect(await result).toMatchObject({ code: "cancelled" });
+    expect(await result).toMatchObject({ code: "outcome_unknown" });
     await until(gone);
     child = start();
     const recovered = await ready();
@@ -602,7 +1006,13 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect((await recovered.tasks_list()).find((t) => t.id === sessionId)?.state).toBe(
       "outcome_unknown",
     );
-    child.kill("SIGTERM");
+    const opened = await recovered.identity_open({
+      identityId,
+      localOrigins,
+      url: localOrigins[0] as string,
+    });
+    expect(opened.tab.ownership.controller).toBe("human");
+    expect(await recovered.service_shutdown()).toBeNull();
     expect(await child.exited).toBe(0);
     expect(existsSync(socketPath)).toBe(false);
   } finally {
@@ -626,6 +1036,7 @@ test("without a configured control token, public status works and human access s
     try {
       expect((await c.status()).healthy).toBe(true);
       await expect(c.tasks_list()).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(c.service_shutdown()).rejects.toMatchObject({ code: "unauthorized" });
       await c.stop_all();
     } finally {
       await c.close();

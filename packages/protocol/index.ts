@@ -58,7 +58,13 @@ export type Review = {
 };
 export type Approval = { review: Review; expiresAt: number };
 export type ElementInfo = { ref: string; tag: string; label: string; testId: string | null };
-export type Observation = { url: string; title: string; elements: ElementInfo[] };
+export type Observation = {
+  url: string;
+  title: string;
+  text: string;
+  truncated: boolean;
+  elements: ElementInfo[];
+};
 export type Failure = {
   code: "invalid_request" | "denied" | "stale" | "closed" | "approval_required" | "outcome_unknown";
   message: string;
@@ -77,9 +83,9 @@ export const actionRequest = z.strictObject({
   generation: z.int().nonnegative(),
   action: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("goto"), url: z.url({ protocol: /^https?$/ }) }),
-    z.strictObject({ kind: z.enum(["back", "forward", "reload", "snapshot"]) }),
+    z.strictObject({ kind: z.enum(["back", "forward", "reload"]) }),
     z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000) }),
-    z.strictObject({ kind: z.literal("text"), ref: ref.optional() }),
+    z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional() }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
     z.strictObject({ kind: z.enum(["fill", "select"]), ref, value: z.string() }),
     z.strictObject({ kind: z.literal("scroll"), ref: ref.optional(), x: z.int(), y: z.int() }),
