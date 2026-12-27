@@ -365,8 +365,16 @@ export class AgentSession {
     return generation;
   }
   async takeover(id: string) {
-    const generation = this.transfer(id, "human");
     const tab = this.#tab(id);
+    // A mouse press can still be waiting for its move. Drain the current human
+    // operation before changing generation, while keeping agent takeover immediate.
+    if (tab.control.ownership.controller === "human") {
+      tab.pending.abort();
+      tab.pending = new AbortController();
+      const generation = await this.#human(id, undefined, async () => this.transfer(id, "human"));
+      return { generation, settled: true };
+    }
+    const generation = this.transfer(id, "human");
     try {
       const release = await tab.queue.acquire(
         AbortSignal.any([tab.pending.signal, AbortSignal.timeout(2000)]),
@@ -378,24 +386,33 @@ export class AgentSession {
       return { generation, settled: false };
     }
   }
-  async #human<T>(id: string, act: (tab: AgentTab) => Promise<T>) {
+  handback(id: string, generation: number) {
+    return this.#human(id, generation, async () => this.transfer(id, this.agent));
+  }
+  async #human<T>(id: string, generation: number | undefined, act: (tab: AgentTab) => Promise<T>) {
     const tab = this.#tab(id);
-    if (tab.control.ownership.controller !== "human")
-      throw new Refusal("denied", "Take control first");
+    const owner = tab.control.ownership;
+    if (
+      generation !== undefined &&
+      (owner.controller !== "human" || owner.generation !== generation)
+    )
+      throw new Refusal("stale", "Ownership changed");
+    if (owner.controller !== "human") throw new Refusal("denied", "Take control first");
     const signal = tab.pending.signal;
-    const release = await tab.queue.acquire(
-      AbortSignal.any([signal, AbortSignal.timeout(2000)]),
-      true,
-    );
+    let release: (() => void) | undefined;
     try {
+      release = await tab.queue.acquire(AbortSignal.any([signal, AbortSignal.timeout(2000)]), true);
       signal.throwIfAborted();
       return await act(tab);
+    } catch (error) {
+      if (signal.aborted) throw new Refusal("stale", "Ownership changed");
+      throw error;
     } finally {
-      release();
+      release?.();
     }
   }
-  humanInput(id: string, input: HumanInput) {
-    return this.#human(id, async (tab) => {
+  humanInput(id: string, input: HumanInput, generation?: number) {
+    return this.#human(id, generation, async (tab) => {
       const { signal } = tab.pending;
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
@@ -404,7 +421,7 @@ export class AgentSession {
     });
   }
   answerFiles(id: string, requestId: string, paths: string[] | null) {
-    return this.#human(id, async (tab) => {
+    return this.#human(id, undefined, async (tab) => {
       if (tab.chooser?.id !== requestId) throw new Refusal("stale", "File chooser expired");
       const { chooser } = tab.chooser;
       tab.chooser = undefined;

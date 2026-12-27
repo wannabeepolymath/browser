@@ -281,8 +281,11 @@ describe("service", () => {
     await refused(other.human_input(late), "stale_snapshot");
     await refused(human.handback(first), "stale_snapshot");
     expect((await a.control_status(tab)).generation).toBe(second.generation);
-    await other.human_input({ ...second, input: { kind: "text", text: "Current entry" } });
-    await other.handback(second);
+    await Promise.all([
+      other.human_input({ ...second, input: { kind: "text", text: "Current entry" } }),
+      other.handback(second),
+      refused(other.handback(second), "stale_snapshot"),
+    ]);
   });
 
   test("duplicate handback preserves ownership, approval, observation and events", async () => {

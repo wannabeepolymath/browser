@@ -52,6 +52,7 @@ const ownership = z.object({
 const tab = z.object({ id, sessionId: id, ownership });
 const bySession = z.strictObject({ sessionId: id });
 const byTab = z.strictObject({ tabId: id });
+const controlledTab = byTab.extend({ generation: timestamp });
 const byTask = z.strictObject({ taskId: id });
 const byApproval = z.strictObject({ approvalId: id });
 // Resolve lazily since index re-exports this table alongside actionRequest.
@@ -272,7 +273,7 @@ export const operations = {
   preview_unsubscribe: op("human", subscription, ok),
   human_input: op(
     "human",
-    byTab.extend({ input: humanInput }),
+    controlledTab.extend({ input: humanInput }),
     selectOption.array().nullable(),
     "consequential",
   ),
@@ -282,7 +283,7 @@ export const operations = {
     ok,
     "consequential",
   ),
-  handback: op("human", byTab, ownership),
+  handback: op("human", controlledTab, ownership),
   tasks_list: op(
     "human",
     empty,

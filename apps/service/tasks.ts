@@ -204,8 +204,9 @@ export async function createHost(
     return tab(tabId).t.ownership;
   }
   async function takeover({ tabId }: Input<"takeover">) {
-    const { s } = tab(tabId);
+    const { s, t } = tab(tabId);
     const pending = s.browser.takeover(tabId);
+    if (t.ownership.controller === "human") await pending;
     active(s, tabId);
     const owner = transferred(s, tabId, "takeover");
     return { ...owner, ...(await pending) };
@@ -530,9 +531,9 @@ export async function createHost(
       if (t.ownership.controller === "human") throw new Fault("not_owner");
       return s.browser.diagnostics(tabId);
     },
-    async human_input({ tabId, input }) {
+    async human_input({ tabId, input, generation }) {
       const { s } = tab(tabId);
-      const result = await s.browser.humanInput(tabId, input as HumanInput);
+      const result = await s.browser.humanInput(tabId, input as HumanInput, generation);
       if (s.generations.has(tabId)) active(s, tabId);
       return result;
     },
@@ -569,9 +570,10 @@ export async function createHost(
       }
     },
     takeover,
-    async handback({ tabId }) {
+    async handback({ tabId, generation }) {
       const { s } = tab(tabId);
-      const ownership = transfer(s, tabId);
+      await s.browser.handback(tabId, generation);
+      const ownership = transferred(s, tabId, "handback");
       await closeIfExpired(s);
       return ownership;
     },
