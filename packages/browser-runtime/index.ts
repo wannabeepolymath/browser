@@ -20,6 +20,7 @@ import {
   type Page,
 } from "playwright-core";
 import { contain, downloads } from "./containment";
+import { reserve } from "./identity";
 import { capture, Elements, registered } from "./page";
 
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
@@ -30,6 +31,7 @@ import { type FileRequest, type HumanInput, sendInput } from "./input";
 
 export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type Options = {
+  identity?: { profileDir: string; allowedSites: readonly string[] };
   onCancelTooLate?: (signal: AbortSignal) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
@@ -38,6 +40,7 @@ export type Options = {
 };
 
 export class Runtime {
+  #identities = new Set<string>();
   #previews = new Previews();
   #sessions = new Set<AgentSession>();
   #stop = new AbortController();
@@ -71,10 +74,21 @@ export class Runtime {
   async session(agent: Agent, options: Options = {}, signal?: AbortSignal) {
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
     const start = performance.now();
-    const release = await this.scheduler.tasks.acquire(stop);
-    const waited = performance.now() - start;
+    stop.throwIfAborted();
+    const identity =
+      options.identity && (await reserve(options.identity.profileDir, this.#identities));
+    let slot: (() => void) | undefined;
+    let released = false;
+    const release = async () => {
+      if (released) return;
+      released = true;
+      await identity?.release();
+      slot?.();
+    };
     let context: BrowserContext | undefined;
     try {
+      slot = await this.scheduler.tasks.acquire(stop);
+      const waited = performance.now() - start;
       stop.throwIfAborted();
       const viewport = options.viewport;
       if (
@@ -84,9 +98,21 @@ export class Runtime {
         throw new Refusal("invalid_request", "Invalid viewport");
       context = await this.browser.newContext({
         ...(viewport && { viewport }),
+        ...(await identity?.load()),
         acceptDownloads: false,
         serviceWorkers: "block",
       });
+      if (options.identity) {
+        const sites = new Set(options.identity.allowedSites);
+        await context.route("**/*", (route) => {
+          const url = new URL(route.request().url());
+          return route.request().isNavigationRequest() &&
+            !sites.has(url.origin) &&
+            !sites.has(url.hostname)
+            ? route.abort("blockedbyclient")
+            : route.fallback();
+        });
+      }
       const writable = new Set<Page>();
       const clipboard = await contain(context, options.dialogs ?? "dismiss", (page) =>
         writable.has(page),
@@ -101,12 +127,13 @@ export class Runtime {
         { ...agent },
         this.scheduler,
         this.#previews,
+        identity,
         options,
         dir,
         waited,
         () => {
           this.#sessions.delete(session);
-          release();
+          return release();
         },
       );
       if (stop.aborted) {
@@ -116,8 +143,11 @@ export class Runtime {
       this.#sessions.add(session);
       return session;
     } catch (error) {
-      release();
-      await context?.close();
+      try {
+        await context?.close();
+      } finally {
+        await release();
+      }
       throw error;
     }
   }
@@ -167,10 +197,11 @@ export class AgentSession {
     private agent: Agent,
     private scheduler: Scheduler,
     private previews: Previews,
+    private identity: Awaited<ReturnType<typeof reserve>> | undefined,
     private options: Options,
     readonly directory: string,
     private queueMs: number,
-    private release: () => void,
+    private release: () => Promise<void>,
   ) {
     context.on("close", () => this.#fail());
   }
@@ -494,6 +525,12 @@ export class AgentSession {
     }
   }
 
+  async saveIdentity() {
+    if (!this.identity) throw new Refusal("denied", "No session identity");
+    this.#stop.signal.throwIfAborted();
+    await this.identity.save(this.context);
+  }
+
   #fail() {
     if (this.#stop.signal.aborted) return;
     this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "failed");
@@ -506,13 +543,19 @@ export class AgentSession {
       for (const tab of this.#tabs.values()) tab.pending.abort();
       if (this.#state !== "failed" && this.#state !== "outcome_unknown")
         this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "cancelled");
-      this.#closing = this.context.close().finally(async () => {
-        try {
-          await rm(this.directory, { recursive: true, force: true });
-        } finally {
-          this.release();
-        }
-      });
+      const save =
+        this.#state === "cancelled" && this.identity
+          ? this.identity.save(this.context)
+          : Promise.resolve();
+      this.#closing = save
+        .finally(() => this.context.close())
+        .finally(async () => {
+          try {
+            await rm(this.directory, { recursive: true, force: true });
+          } finally {
+            await this.release();
+          }
+        });
     }
     return this.#closing;
   }

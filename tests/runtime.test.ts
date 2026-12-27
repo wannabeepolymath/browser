@@ -1,5 +1,8 @@
 import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, readdirSync } from "node:fs";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
 import { client, until } from "./client";
 import { startFixtureServer } from "./fixtures/server";
@@ -603,4 +606,67 @@ test("rejecting a review denies that action and prevents approval", async () => 
   expect(() => c.s.approve(review, Date.now() + 5000)).toThrow();
   await expect(submit()).rejects.toMatchObject({ code: "denied" });
   expect(await c.text()).toContain("Contact details");
+});
+
+test("identity state survives restart only for the reserved directory and allowed sites", async () => {
+  const profileDir = await mkdtemp(join(tmpdir(), "pool-identity-"));
+  const identity = { profileDir, allowedSites: [server.url] };
+  const open = async () => {
+    const s = await runtime.session(a, { identity, classifyClick: () => "browse" });
+    sessions.push(s);
+    const id = await s.open();
+    return { s, id, ...client(s, id, a) };
+  };
+  const path = join(profileDir, "state.json");
+  try {
+    const c = await open();
+    await expect(
+      runtime.session(b, { identity: { ...identity, profileDir: `${profileDir}/.` } }),
+    ).rejects.toMatchObject({ code: "denied" });
+    await c.goto(`${server.url}/auth`);
+    const ref = await c.observe();
+    await c.fill(ref("username"), "member");
+    await c.fill(ref("password"), "member-test");
+    await c.click(ref("sign-in"));
+    expect(await c.text()).toContain("Signed in as member");
+    const page = human(c.s, c.id).page;
+    await page.evaluate(async () => {
+      localStorage.setItem("count", "19");
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open("survey", 1);
+        req.onupgradeneeded = () => req.result.createObjectStore("notes").put("terns", "birds");
+        req.onsuccess = () => {
+          req.result.close();
+          resolve();
+        };
+        req.onerror = () => reject(req.error);
+      });
+    });
+    expect(existsSync(path)).toBe(false);
+    await c.s.saveIdentity();
+    expect((await stat(profileDir)).mode & 0o777).toBe(0o700);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
+    await page.evaluate(() => localStorage.setItem("count", "20"));
+    await c.s.close();
+    const d = await open();
+    await d.goto(`${server.url}/auth/account`);
+    expect(await d.text()).toContain("Signed in as member");
+    expect(
+      await human(d.s, d.id).page.evaluate(async () => [
+        localStorage.getItem("count"),
+        (await indexedDB.databases())[0]?.name,
+      ]),
+    ).toEqual(["20", "survey"]);
+    await expect(d.goto(server.url.replace("127.0.0.1", "localhost"))).rejects.toThrow();
+    await d.s.close();
+    const e = await visit("/auth/account");
+    expect(await e.text()).toContain("Username");
+    await expect(e.s.saveIdentity()).rejects.toMatchObject({ code: "denied" });
+    await expect(e.run({ kind: "goto", url: `file://${path}` })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  } finally {
+    await Promise.all(sessions.map((s) => s.close()));
+    await rm(profileDir, { recursive: true, force: true });
+  }
 });
