@@ -1,3 +1,7 @@
+import { diagnostics } from "./diagnostics";
+
+export type { Diagnostics } from "./diagnostics";
+
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -166,6 +170,7 @@ class AgentTab {
   readonly id = crypto.randomUUID();
   readonly control: Control;
   readonly elements: Elements;
+  readonly diagnostics: ReturnType<typeof diagnostics>;
   readonly queue = new Slots(1);
   pending = new AbortController();
   needsObservation = false;
@@ -176,6 +181,7 @@ class AgentTab {
   ) {
     this.control = new Control(agent);
     this.elements = new Elements(page);
+    this.diagnostics = diagnostics(page, () => this.control.ownership.controller !== "human");
   }
 }
 
@@ -307,6 +313,9 @@ export class AgentSession {
       release();
       throw error;
     }
+  }
+  diagnostics(id: string) {
+    return this.#tab(id).diagnostics();
   }
   preview(id: string, options: PreviewOptions, onFrame: FrameHandler) {
     const tab = this.#tab(id);

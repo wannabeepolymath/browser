@@ -670,3 +670,43 @@ test("identity state survives restart only for the reserved directory and allowe
     await rm(profileDir, { recursive: true, force: true });
   }
 });
+
+test("diagnostics are bounded copies and omit URL secrets, headers, bodies and human input", async () => {
+  const c = await visit("/slow?token=private#fragment");
+  const h = human(c.s, c.id);
+  const log = () => c.s.diagnostics(c.id);
+  await h.page.evaluate(async () => {
+    await fetch("/slow/api/error?token=private#fragment", { headers: { "X-Test": "private" } });
+    await fetch("/scroll/api/items?page=1", { method: "POST", body: "private" });
+    for (let i = 0; i < 110; i++) console.log("entry", i);
+    console.warn(location.href);
+    setTimeout(() => {
+      throw Error("Probe failure");
+    }, 0);
+  });
+  await until(() => log().errors.includes("Probe failure") && log().network.length >= 3);
+  expect(log().console).toHaveLength(100);
+  expect(log().network).toContainEqual({
+    url: `${server.url}/slow/api/error`,
+    method: "GET",
+    status: 500,
+    durationMs: expect.any(Number),
+    failure: null,
+  });
+  expect(JSON.stringify(log())).not.toMatch(/private|fragment|X-Test/);
+  log().errors.length = 0;
+  expect(log().errors).toContain("Probe failure");
+  await c.goto(`${server.url}/form`);
+  await h.page.evaluate(() =>
+    document.addEventListener("input", (e) => console.log((e.target as HTMLInputElement).value)),
+  );
+  await c.s.takeover(c.id);
+  await h.click("name");
+  await h.send({ kind: "text", text: "human secret" });
+  await h.page.evaluate(async () => {
+    await fetch("/human-secret");
+  });
+  const back = client(c.s, c.id, a, c.s.transfer(c.id, a));
+  expect(JSON.stringify(await back.run({ kind: "snapshot" }))).not.toContain("human secret");
+  expect(JSON.stringify(log())).not.toMatch(/human.secret/);
+});
