@@ -682,6 +682,26 @@ async function check() {
   assert(wc.audioMuted && !human.webContents.audioMuted);
   console.log("PASS mute state during playback: hosted page muted, human-like page unmuted");
   await checkObservations(first, baseline);
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { exercise } = await import("./hosted/action-cases.ts");
+  let info: unknown;
+  await exercise(
+    url,
+    first.snapshot,
+    async (action) => {
+      if (action.kind === "click") info = await first.clickTarget(action.ref);
+      return first.act(action);
+    },
+    (code) => wc.executeJavaScript(code),
+    () => info,
+  );
+  const related = (await first.snapshot()).elements.find((el) => el.testId === "related");
+  assert(related);
+  await wc.executeJavaScript(
+    "get('related').onmouseenter = function(){this.href='#changed'}; void 0",
+  );
+  await assert.rejects(first.act({ kind: "click", ref: related.ref }), { code: "stale" });
+  assert.equal(wc.getURL(), `${url}/article#findings`);
 
   await wc.loadURL(`${url}/popup`);
   assert.equal(await attempt("beforeunload"), "armed");

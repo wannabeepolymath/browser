@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import type { Observation } from "@pool/protocol";
+import type { HostedAction } from "./actions";
+
+export async function exercise(
+  url: string,
+  snapshot: () => Promise<Observation>,
+  run: (action: HostedAction) => Promise<unknown>,
+  read: (code: string) => Promise<unknown>,
+  review: () => unknown,
+) {
+  const act = async (action: HostedAction) => assert.equal(await run(action), undefined);
+  async function ref(id: string) {
+    const target = (await snapshot()).elements.find((el) => el.testId === id);
+    assert(target, id);
+    return target.ref;
+  }
+  const stale = { code: "stale" };
+  await assert.rejects(run({ kind: "goto", url: url.replace("127.0.0.1", "127.0.0.2") }), {
+    code: "denied",
+  });
+  await act({ kind: "goto", url: url + "/form" });
+  const old = await ref("name");
+  const name = await ref("name");
+  await assert.rejects(run({ kind: "fill", ref: old, value: "obsolete" }), stale);
+  await act({ kind: "fill", ref: name, value: "Ada" });
+  await act({ kind: "type", ref: name, text: " Lovelace" });
+  await act({ kind: "press", ref: name, key: "!" });
+  assert.equal(await read("get('name').value"), "Ada Lovelace!");
+  await act({ kind: "press", ref: name, key: "Backspace" });
+  assert.equal(await read("get('name').value"), "Ada Lovelace");
+  await act({ kind: "fill", ref: await ref("email"), value: "ada@example.test" });
+  const next = await ref("next");
+  await read("get('next').replaceWith(get('next').cloneNode(true))");
+  await assert.rejects(run({ kind: "click", ref: next }), stale);
+  await act({ kind: "click", ref: await ref("next") });
+  const common = {
+    site: url,
+    area: false,
+    ambiguous: false,
+    implicitWrite: false,
+    password: false,
+    payment: false,
+  };
+  const { details, ...form } = review() as Record<string, unknown>;
+  assert.deepEqual(form, {
+    ...common,
+    name: "Next",
+    url: url + "/form",
+    testId: "next",
+    destination: url + "/form",
+    submits: true,
+    method: "get",
+    link: false,
+  });
+  assert.match(JSON.parse(String(details))[1], /^[0-9a-f]{64}$/);
+  const select = await ref("workshop");
+  await act({ kind: "select", ref: select, value: "birds" });
+  assert.equal(await read("get('workshop').value"), "birds");
+  await act({ kind: "back" });
+  assert.equal(await read("location.pathname+location.search"), "/form");
+  await assert.rejects(run({ kind: "select", ref: select, value: "plants" }), stale);
+  await act({ kind: "forward" });
+  assert.equal(await read("location.search"), "?step=2");
+  await act({ kind: "goto", url: url + "/article" });
+  await act({ kind: "reload" });
+  await act({ kind: "scroll", x: 0, y: 120 });
+  assert.equal(await read("scrollY"), 120);
+  await read("get('field-note').style.cssText='overflow:auto;width:80px;height:16px'");
+  await act({ kind: "scroll", ref: await ref("field-note"), x: 0, y: 20 });
+  assert.equal(await read("get('field-note').scrollTop"), 20);
+  const link = await ref("findings-link");
+  await act({ kind: "hover", ref: link });
+  assert(await read("get('findings-link').matches(':hover')"));
+  await act({ kind: "click", ref: link });
+  assert.equal(await read("location.hash"), "#findings");
+  const { details: linkDetails, ...target } = review() as Record<string, unknown>;
+  assert.deepEqual(target, {
+    ...common,
+    name: "Findings",
+    url: url + "/article",
+    testId: "findings-link",
+    destination: url + "/article#findings",
+    submits: false,
+    method: "",
+    link: true,
+  });
+  assert.equal(JSON.parse(String(linkDetails))[0], "Findings");
+  await assert.rejects(run({ kind: "click", ref: link }), stale);
+  console.log("PASS actions, link and form facts, stale and current references");
+}
