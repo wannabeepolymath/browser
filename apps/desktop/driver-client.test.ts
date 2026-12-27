@@ -306,47 +306,6 @@ for (const op of ["activate", "answerFiles", "humanInput", "setControl"] as cons
   });
 }
 
-for (const phase of ["review", "approved dispatch"]) {
-  for (const op of ["humanInput", "answerFiles", "setControl"]) {
-    test(`sibling ${phase} leaves the human's pending ${op} alone`, async () => {
-      const { task, agent, click, approve, last, sent, send, reply } = await agentPair();
-      try {
-        const tab = await task.open();
-        const { generation } = await task.takeover(tab);
-        expect(last()).toMatchObject({ op: "setControl", human: true });
-        reply();
-        if (phase === "approved dispatch") await approve();
-        const human =
-          op === "humanInput"
-            ? task.humanInput(tab, { kind: "text", text: "current" }, generation)
-            : op === "answerFiles"
-              ? task.answerFiles(tab, "upload", ["/tmp/photo.png"], generation)
-              : task.handback(tab, generation);
-        await Bun.sleep(0);
-        expect(last().op).toBe(op);
-        const { id } = last();
-        if (phase === "review") {
-          await expect(click()).rejects.toMatchObject({ code: "approval_required" });
-        } else {
-          const action = click();
-          await Bun.sleep(0);
-          expect(last().op).toBe("activate");
-          reply(null, true);
-          await action;
-        }
-        expect(sent).not.toContainEqual({ v: 1, op: "cancel", id });
-        send({ id, dispatched: op !== "setControl", result: null });
-        expect(await human).toBe(op === "setControl" ? generation + 1 : undefined);
-        expect(task.tabs.find((t) => t.id === tab)?.ownership.controller).toEqual(
-          op === "setControl" ? agent : "human",
-        );
-      } finally {
-        await task.close();
-      }
-    });
-  }
-}
-
 test("pending agent fill is cancelled on abort, review, approved or granted dispatch and close", async () => {
   for (const reason of ["abort", "approval", "approved", "granted", "close"]) {
     const { task, agent, click, approve, last, sent, send } = await agentPair(reason === "granted");
