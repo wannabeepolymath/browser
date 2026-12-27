@@ -1,6 +1,8 @@
 import { startService } from "@pool/service";
+import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
+const desktop = driverClient(process.stdout);
 let service: ReturnType<typeof startService> | undefined;
 function start(controlToken: string) {
   service = startService({
@@ -15,17 +17,19 @@ function start(controlToken: string) {
   );
 }
 let stopping = false;
-async function stop() {
+async function stop(shutdown = false) {
   if (stopping) return;
   stopping = true;
+  desktop.close(shutdown);
   if (!service) process.exit(1);
   await (await service).close();
   process.exit();
 }
-// This pipe is private to the spawned child. No driver calls are active yet.
-process.stdin.on("data", pipeReader(fromDesktop, start, stop, stop));
-process.stdin.once("end", stop);
-process.stdin.once("close", stop);
-process.stdin.once("error", stop);
-process.stdout.on("error", stop);
-process.once("SIGTERM", stop);
+// Only the desktop-spawned child owns this private driver connection.
+const disconnected = () => stop();
+process.stdin.on("data", pipeReader(fromDesktop, start, desktop.receive, disconnected));
+process.stdin.once("end", disconnected);
+process.stdin.once("close", disconnected);
+process.stdin.once("error", disconnected);
+process.stdout.on("error", disconnected);
+process.once("SIGTERM", () => stop(true));

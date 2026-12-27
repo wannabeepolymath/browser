@@ -157,7 +157,7 @@ export function pipeWriter<T extends Message>(codec: Codec<T>, output: Writable)
   output.once("close", () => closed.abort());
   return {
     ack: (subscriptionId: string) => pending.delete(subscriptionId),
-    async send(message: T) {
+    async send(message: T, beforeWrite?: () => void) {
       if (!output.writable) throw Error("Driver pipe closed");
       const stream = "frame" in message ? message.frame.subscriptionId : undefined;
       if (stream && (pending.has(stream) || output.writableNeedDrain)) return false;
@@ -174,6 +174,7 @@ export function pipeWriter<T extends Message>(codec: Codec<T>, output: Writable)
         if (stream) return false;
         throw Error("Driver pipe limit");
       }
+      beforeWrite?.();
       if (stream) pending.add(stream);
       buffered += size;
       const writable = output.write(line, () => {
