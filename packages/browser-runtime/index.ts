@@ -20,12 +20,17 @@ import {
 import { contain, downloads } from "./containment";
 import { capture, Elements, registered } from "./page";
 
-type Options = {
+import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
+
+export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
+export type Options = {
+  viewport?: { width: number; height: number };
   dialogs?: "accept" | "dismiss";
   classifyClick?: (url: string, testId: string | null) => "browse" | Consequence;
 };
 
 export class Runtime {
+  #previews = new Previews();
   #sessions = new Set<AgentSession>();
   #stop = new AbortController();
   private constructor(
@@ -63,7 +68,17 @@ export class Runtime {
     let context: BrowserContext | undefined;
     try {
       stop.throwIfAborted();
-      context = await this.browser.newContext({ acceptDownloads: false, serviceWorkers: "block" });
+      const viewport = options.viewport;
+      if (
+        viewport &&
+        ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= 4096)
+      )
+        throw new Refusal("invalid_request", "Invalid viewport");
+      context = await this.browser.newContext({
+        ...(viewport && { viewport }),
+        acceptDownloads: false,
+        serviceWorkers: "block",
+      });
       const clipboard = await contain(context, options.dialogs ?? "dismiss");
       stop.throwIfAborted();
       const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
@@ -73,6 +88,7 @@ export class Runtime {
         clipboard,
         { ...agent },
         this.scheduler,
+        this.#previews,
         options,
         dir,
         waited,
@@ -133,6 +149,7 @@ export class AgentSession {
     private clipboard: Awaited<ReturnType<typeof contain>>,
     private agent: Agent,
     private scheduler: Scheduler,
+    private previews: Previews,
     private options: Options,
     readonly directory: string,
     private queueMs: number,
@@ -212,6 +229,15 @@ export class AgentSession {
       release();
       throw error;
     }
+  }
+  preview(id: string, options: PreviewOptions, onFrame: FrameHandler) {
+    const tab = this.#tab(id);
+    return this.previews.start(
+      tab.page,
+      options,
+      () => tab.control.ownership.controller === "human",
+      onFrame,
+    );
   }
   async closeTab(id: string) {
     await this.#tab(id).page.close();

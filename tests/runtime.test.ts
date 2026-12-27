@@ -370,3 +370,64 @@ test("paste stays on the focused element, reporting the same origin too", async 
   await page.locator("#other").focus();
   await expect(c.run({ kind: "paste", ref })).rejects.toMatchObject({ code: "denied" });
 });
+
+test("preview drops frames while the host is busy without resizing or focusing the page", async () => {
+  await expect(runtime.session(a, { viewport: { width: 0, height: 400 } })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  const s = await runtime.session(a, { viewport: { width: 960, height: 640 } });
+  sessions.push(s);
+  const id = await s.open();
+  await client(s, id, a).goto(`${server.url}/scroll`);
+  const page = contextOf(s).pages()[0];
+  if (!page) throw Error("missing page");
+  const metrics = () =>
+    page.evaluate(() => [innerWidth, innerHeight, document.hasFocus(), document.visibilityState]);
+  const before = await metrics();
+  let count = 0,
+    active = 0,
+    peak = 0;
+  const gate = Promise.withResolvers<void>();
+  const frames: import("../packages/browser-runtime").PreviewFrame[] = [];
+  const options = { width: 400, height: 300, quality: 60 };
+  const stop = await s.preview(id, options, async (frame) => {
+    peak = Math.max(peak, ++active);
+    count++;
+    frames.push(frame);
+    await gate.promise;
+    active--;
+  });
+  await until(() => count > 0);
+  const animate = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 12; i++) {
+        scrollBy(0, 12);
+        await new Promise(requestAnimationFrame);
+      }
+    });
+  await animate();
+  expect(count).toBe(1);
+  expect(frames[0]?.data.subarray(0, 2)).toEqual(Buffer.from([255, 216]));
+  expect(frames[0]).toMatchObject({ viewportWidth: 960, viewportHeight: 640 });
+  expect(await metrics()).toEqual(before);
+  gate.resolve();
+  await animate();
+  await until(() => count > 1);
+  expect(peak).toBe(1);
+  await stop();
+  await stop();
+  const last = count;
+  await animate();
+  expect(count).toBe(last);
+  const high = await s.preview(id, { ...options, priority: 3 }, () => {});
+  const second = await s.open(),
+    third = await s.open();
+  const low = await s.preview(second, { ...options, priority: 1 }, () => {});
+  await expect(s.preview(third, options, () => {})).rejects.toMatchObject({ code: "denied" });
+  await s.preview(third, { ...options, priority: 2 }, () => {});
+  await s.closeTab(third);
+  await expect(s.preview(id, options, () => {})).rejects.toMatchObject({ code: "denied" });
+  await (await s.preview(second, options, () => {}))();
+  await low();
+  await high();
+});
