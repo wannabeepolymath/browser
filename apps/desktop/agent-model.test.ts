@@ -366,3 +366,61 @@ test("slow pointer moves keep only the latest and never delay or overtake a pres
   await Bun.sleep(0);
   expect(calls.slice(2)).toEqual(["4", "down", "up", "text", "keyDown"]);
 });
+
+test("blur, unmount and handback release held presses once, before changing control", async () => {
+  for (const end of ["blur", "unmount", "handback"]) {
+    const { control, client, owner, period } = await connected();
+    const calls: string[] = [];
+    Object.assign(client, {
+      human_input: async ({
+        input,
+        generation,
+      }: {
+        input: { kind: string };
+        generation: number;
+      }) => {
+        calls.push(input.kind + generation);
+        return null;
+      },
+      handback: async () => {
+        calls.push("handback");
+      },
+    });
+    for (const key of ["Control", "Shift"])
+      await control.remote(owner, ["human_input", { ...period, input: { kind: "keyDown", key } }]);
+    await control.remote(owner, [
+      "human_input",
+      { ...period, input: { kind: "keyUp", key: "Control" } },
+    ]);
+    await control.remote(owner, [
+      "human_input",
+      { ...period, input: { kind: "down", button: "left", x: 12, y: 25 } },
+    ]);
+    await control.preview.release({});
+    expect(calls).toHaveLength(4);
+    if (end === "blur") await control.preview.release(owner);
+    if (end === "unmount") await control.preview.stop(owner);
+    if (end === "handback") await control.remote(owner, ["handback", period]);
+    await control.preview.stop();
+    expect(calls.slice(4, 6).sort()).toEqual(["keyUp7", "up7"]);
+    expect(calls.slice(6)).toEqual(end === "handback" ? ["handback"] : []);
+    await control.close();
+  }
+});
+
+test("the held tab can be handed back with its exact generation after preview closes", async () => {
+  const { control, owner, period, refresh } = await connected();
+  await refresh();
+  await control.preview.stop(owner);
+  expect(control.state(true).centre?.held[period.tabId]).toBe(period.generation);
+  expect(
+    await control.remote(owner, [
+      "human_input",
+      { ...period, input: { kind: "text", text: "late" } },
+    ]),
+  ).toBeFalse();
+  expect(await control.remote(owner, ["handback", { ...period, generation: 6 }])).toBeFalse();
+  expect(await control.remote(owner, ["handback", period])).toBeTrue();
+  expect(await control.remote(owner, ["handback", period])).toBeFalse();
+  await control.close();
+});

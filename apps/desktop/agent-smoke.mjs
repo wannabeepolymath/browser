@@ -127,6 +127,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     };
     await button("Watch tab 1", card).click();
     await live();
+    await preview.locator("img").dispatchEvent("error");
+    await preview.getByText("Preview unavailable").waitFor();
+    await button("Try again", preview).click();
+    await live();
     assert.ok(
       await page.evaluate(async (id) => {
         const rows = await window.pool.timeline(id);
@@ -148,16 +152,27 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok(await agent.diagnostics(other));
     const take = button("Take over", preview);
     const back = button("Hand back to agent", preview);
+    await page.getByLabel("Filter tasks").selectOption("Running");
     await take.click();
     await back.waitFor();
+    await card.getByText("Under your control").waitFor();
     const period = { ...other, generation: (await agent.control_status(other)).generation };
     assert.equal(
       await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
       false,
     );
-    await back.click();
-    await take.waitFor();
+    await page.keyboard.down("Shift");
+    await page.keyboard.press("Tab");
+    await page.keyboard.up("Shift");
+    await button("Close preview", card).click();
+    await preview.waitFor({ state: "detached" });
+    await card.getByText(/You’re in control of/).waitFor();
+    await button("Hand back to agent", card).click();
+    await card.locator(".agent-status").getByText("Running").waitFor();
+    await page.getByLabel("Filter tasks").selectOption("All tasks");
     assert.equal(await remote("handback", period), false);
+    await button("Watch tab 2", card).click();
+    await live();
     await take.click();
     await preview.getByText("You’re in control", { exact: true }).waitFor();
     assert.equal(
@@ -368,12 +383,20 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
     const identities = page.getByRole("region", { name: "Identities" });
+    await button("Watch tab 1", card).click();
+    await live();
     await button("Add sign-in").click();
     await page.getByLabel("Identity name").fill("Station");
     await page.getByLabel("Start URL").fill(`${site}/auth`);
     await button("Open site").click();
     await identities.getByText("You’re in control", { exact: true }).waitFor();
     await identities.getByText(site, { exact: true }).waitFor();
+    await preview.getByText("Preview paused").waitFor();
+    await button("Resume preview", preview).click();
+    await live();
+    await button("Resume preview", identities).click();
+    await identities.getByText("You’re in control", { exact: true }).waitFor();
+    await button("Close preview", card).click();
     await button("Agent page", identities).focus();
     await page.keyboard.press("Tab");
     for (const text of ["member", "member-test"]) {
