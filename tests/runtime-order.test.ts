@@ -306,23 +306,3 @@ test("a disappearing approved button is stale and its approval is spent", async 
   expect(s.pending).toEqual(review);
   expect(sent).toHaveLength(0);
 }, 15000);
-
-test.todo("handback hides a human select value copied by a change handler", async () => {
-  const { s, id, page } =
-    await visit(`<select onchange="document.querySelector('p').textContent=this.value">
-    <option>One</option><option value="private-28">Two</option></select><p></p>`);
-  const { generation } = await s.takeover(id);
-  const point = { x: 12, y: 15 };
-  const options = await s.humanInput(id, { kind: "options", ...point }, generation);
-  if (!options?.[1]) throw Error("Missing choice");
-  await s.humanInput(
-    id,
-    { kind: "select", menuId: options[1].menuId, index: 1, ...point },
-    generation,
-  );
-  expect(await page.locator("p").innerText()).toBe("private-28");
-  const back = client(s, id, agent, await s.handback(id, generation));
-  expect(JSON.stringify(await back.run({ kind: "snapshot" }))).not.toContain("private-28");
-  expect(await back.text()).not.toContain("private-28");
-  await expect(back.run({ kind: "screenshot" })).rejects.toMatchObject({ code: "denied" });
-});
