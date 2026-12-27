@@ -116,6 +116,54 @@ try {
   console.log("PASS navigation, view bounds and page isolation", info);
   const local = app.windows().find((p) => p.url() === url);
   assert.ok(local);
+  const tray = page.getByRole("alert");
+  const allow = tray.getByRole("button", { name: "Allow" });
+  const openPopup = () =>
+    local.evaluate(() => {
+      window.open("/two");
+    });
+  const tabCount = (n) =>
+    page.waitForFunction((n) => document.querySelectorAll(".tab").length === n, n);
+  await page.evaluate(() => {
+    const stop = window.pool.subscribe(({ prompt }) => {
+      if (!prompt) return;
+      stop();
+      window.pool.send("answer", prompt.id, "allow");
+    });
+  });
+  await page.keyboard.down("Enter");
+  await openPopup();
+  await tray.waitFor();
+  assert.ok(await allow.isDisabled());
+  assert.ok(await allow.evaluate((b) => b !== document.activeElement));
+  const box = await allow.boundingBox();
+  await page.mouse.click(box.x + 10, box.y + 10);
+  await page.mouse.down();
+  await tray.locator(".primary:enabled").waitFor();
+  await page.mouse.up();
+  await allow.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0].contentView.children.at(-1).getBounds(),
+    ),
+    info[2],
+  );
+  assert.equal(await page.locator(".tab").count(), 1);
+  assert.ok(await tray.isVisible());
+  await allow.click();
+  await tabCount(2);
+  await cmd("close");
+  await tabCount(1);
+  await openPopup();
+  await tabCount(2);
+  await cmd("close");
+  await tabCount(1);
+  await send("revoke", new URL(url).origin, "popups");
+  console.log(
+    "PASS stable bounds, early, held and repeated input ignored, deliberate Allow remembered",
+  );
   await local.evaluate(() => {
     window.open("/two");
   });
@@ -132,6 +180,7 @@ try {
   assert.equal(await page.locator(".tab").count(), 1);
   await send("navigate", "mailto:reader@example.com");
   await page.getByRole("alert").waitFor();
+  assert.ok(await tray.getByRole("button", { name: "Open" }).isDisabled());
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await send("navigate", "pool://chrome/");
   await send("command", "unknown");

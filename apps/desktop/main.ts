@@ -21,6 +21,7 @@ import {
   chromeURL,
   decision,
   type Prompt,
+  promptDelay,
   query,
   type Right,
   type Signal,
@@ -100,7 +101,12 @@ class Shell {
   views = new Map<string, WebContentsView>();
   visible: WebContentsView | undefined;
   bounds = { x: 0, y: 0 };
-  pending: { prompt: Prompt; wc: WebContents; done: (ok: boolean) => void } | null = null;
+  pending: {
+    readyAt: number;
+    prompt: Prompt;
+    wc: WebContents;
+    done: (ok: boolean) => void;
+  } | null = null;
   find = "";
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
@@ -209,7 +215,12 @@ class Shell {
     const origin = web(wc.getURL()) ? new URL(wc.getURL()).origin : "Pool";
     const answer = url ? "ask" : decision(this.profile.store.grants, origin, needs);
     if (answer !== "ask") return done(answer === "allow");
-    this.pending = { prompt: { id: newId(), origin, rights: needs, external: url }, wc, done };
+    this.pending = {
+      readyAt: performance.now() + promptDelay,
+      prompt: { id: newId(), origin, rights: needs, external: url },
+      wc,
+      done,
+    };
     this.paint();
   }
   outside(url: string) {
@@ -642,7 +653,7 @@ class Shell {
         return refresh();
       case "answer": {
         const p = this.pending;
-        if (p && p.prompt.id === a[1] && this.page === p.wc) {
+        if (p && p.prompt.id === a[1] && this.page === p.wc && performance.now() >= p.readyAt) {
           this.pending = null;
           if (a[2] !== "dismiss")
             for (const right of p.prompt.rights) store.grant(p.prompt.origin, right, a[2]);

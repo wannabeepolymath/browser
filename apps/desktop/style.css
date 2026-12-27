@@ -214,6 +214,7 @@ header,
   max-width: 160px;
 }
 header {
+  position: relative;
   height: 49px;
 }
 [data-compact="true"] header {
@@ -290,6 +291,19 @@ header {
 .tray > span {
   max-height: 80px;
   overflow: auto;
+}
+/* The native page view starts immediately below the toolbar. Keep its bounds fixed. */
+header:has(.permission) > :not(.permission) {
+  visibility: hidden;
+}
+.permission {
+  app-region: no-drag;
+  position: absolute;
+  inset: 0;
+  padding-block: 3px;
+}
+.permission > span {
+  max-height: 100%;
 }
 button:focus-visible,
 :where(select):focus-visible,

@@ -26,7 +26,14 @@ import {
 } from "lucide-react";
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { type Command, commands, type Signal, type State } from "./contract.ts";
+import {
+  type Command,
+  commands,
+  type Prompt,
+  promptDelay,
+  type Signal,
+  type State,
+} from "./contract.ts";
 import { Library, useHistory } from "./library.tsx";
 import { colours, home, internal, type Space, web } from "./model.ts";
 import { Icon, run, send } from "./ui.tsx";
@@ -183,6 +190,59 @@ function Create({ close }: { close: () => void }) {
       </button>
       <Icon label="Cancel" icon={X} click={close} />
     </form>
+  );
+}
+function PromptTray({ prompt }: { prompt: Prompt }) {
+  const [armed, arm] = useState(false);
+  const readyAt = useRef(Infinity);
+  const pressed = useRef<EventTarget | null>(null);
+  useLayoutEffect(() => {
+    const timer = setTimeout(() => {
+      readyAt.current = performance.now();
+      arm(true);
+    }, promptDelay);
+    return () => clearTimeout(timer);
+  }, []);
+  return (
+    <div
+      className="tray permission"
+      role="alert"
+      onPointerDownCapture={(e) => {
+        pressed.current = armed && e.timeStamp >= readyAt.current ? e.target : null;
+      }}
+      onKeyDownCapture={(e) => {
+        if ((e.key === "Enter" || e.key === " ") && (e.repeat || e.timeStamp < readyAt.current))
+          e.preventDefault();
+      }}
+      onClickCapture={(e) => {
+        // Native keyboard and accessibility activations have no pointer press.
+        if (!armed || (e.detail && pressed.current !== e.target)) e.stopPropagation();
+        pressed.current = null;
+      }}
+    >
+      <span className="flex-1 break-all">
+        {prompt.external
+          ? `Open ${prompt.external} in another app?`
+          : `Allow ${prompt.origin} to use ${prompt.rights.join(" and ")}? This choice will be saved.`}
+      </span>
+      <button disabled={!armed} type="button" onClick={() => send("answer", prompt.id, "block")}>
+        {prompt.external ? "Cancel" : "Block"}
+      </button>
+      <button
+        disabled={!armed}
+        type="button"
+        className="primary"
+        onClick={() => send("answer", prompt.id, "allow")}
+      >
+        {prompt.external ? "Open" : "Allow"}
+      </button>
+      <Icon
+        disabled={!armed}
+        label="Dismiss"
+        icon={X}
+        click={() => send("answer", prompt.id, "dismiss")}
+      />
+    </div>
   );
 }
 type Suggestion = { key?: string; label: string; detail: string; go: () => void };
@@ -467,6 +527,7 @@ function Browser() {
           </div>
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
+          {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
         </header>
         {limit > 0 && (
           <div className="results">
@@ -522,26 +583,6 @@ function Browser() {
             <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
             <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
             <Icon label="Close find" icon={X} click={dismiss} />
-          </div>
-        )}
-        {prompt && (
-          <div className="tray" role="alert">
-            <span className="flex-1 break-all">
-              {prompt.external
-                ? `Open ${prompt.external} in another app?`
-                : `Allow ${prompt.origin} to use ${prompt.rights.join(" and ")}? This choice will be saved.`}
-            </span>
-            <button type="button" onClick={() => send("answer", prompt.id, "block")}>
-              {prompt.external ? "Cancel" : "Block"}
-            </button>
-            <button
-              type="button"
-              className="primary"
-              onClick={() => send("answer", prompt.id, "allow")}
-            >
-              {prompt.external ? "Open" : "Allow"}
-            </button>
-            <Icon label="Dismiss" icon={X} click={() => send("answer", prompt.id, "dismiss")} />
           </div>
         )}
         <main ref={content}>

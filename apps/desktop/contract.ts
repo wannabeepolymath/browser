@@ -56,6 +56,7 @@ export type Transfer = {
   received: number;
   total: number;
 };
+export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   private: boolean;
