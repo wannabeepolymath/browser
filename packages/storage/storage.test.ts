@@ -1,0 +1,310 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Review, Tab, Task } from "@pool/protocol";
+import { type Identity, openStore, type Store, type StoredGrant } from ".";
+
+const dirs: string[] = [];
+const stores = new Set<Store>();
+function file() {
+  const dir = mkdtempSync(join(tmpdir(), "pool-storage-"));
+  dirs.push(dir);
+  return join(dir, "agents.sqlite");
+}
+function open(path = ":memory:") {
+  const db = openStore(path);
+  stores.add(db);
+  return db;
+}
+function close(db: Store) {
+  db.close();
+  stores.delete(db);
+}
+afterEach(() => {
+  for (const db of stores) close(db);
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+const agent = { id: "writer" };
+const task: Task = { id: "order", agent, state: "running" };
+const identity: Identity = {
+  id: "work",
+  name: "Office",
+  colour: "#335577",
+  profileDir: "/profiles/work",
+  allowedSites: ["https://shop.example"],
+  allowedAgents: [agent.id],
+  lastUsed: null,
+};
+const session = { id: "checkout", task };
+const tab: Tab = {
+  id: "cart",
+  sessionId: session.id,
+  ownership: { controller: agent, observers: [], generation: 0 },
+};
+const review: Review = {
+  taskId: task.id,
+  agentId: agent.id,
+  request: { tabId: tab.id, generation: 0, action: { kind: "click", ref: "buy" } },
+  operation: "purchase",
+  destination: "https://shop.example/cart",
+  details: "Tea, $12",
+};
+const action = { id: "pay", taskId: task.id, request: review.request, consequential: true };
+function seed(db: Store) {
+  db.agents.create(agent);
+  db.tasks.create(task);
+  db.identities.create(identity);
+  db.sessions.create(session, identity.id);
+  db.tabs.create(tab);
+}
+
+test("empty file migrates to WAL, enforces foreign keys and reopens with current ownership", () => {
+  const path = file();
+  writeFileSync(path, "");
+  const db = open(path);
+  expect(() => db.tasks.create(task)).toThrow(/FOREIGN KEY/);
+  seed(db);
+  const ownership = { controller: "human", observers: [agent], generation: 1 } as const;
+  expect(db.tabs.update(tab.id, ownership)).toBe(true);
+  expect(db.tabs.update(tab.id, tab.ownership)).toBe(false);
+  expect(db.identities.update({ ...identity, profileDir: "/profiles/other" })).toBe(false);
+  expect(db.identities.update({ ...identity, lastUsed: 400 })).toBe(true);
+  db.tasks.update(task.id, "human_controlled");
+  db.settings.create("retentionDays", "14");
+  db.settings.update("retentionDays", "30");
+  close(db);
+  {
+    using inspect = new Database(path);
+    expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+  }
+  const next = open(path);
+  expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
+  expect(next.tabs.list()).toEqual([{ ...tab, ownership }]);
+  expect(next.sessions.get(session.id)?.task.state).toBe("human_controlled");
+  expect(next.settings.get("retentionDays")?.value).toBe("30");
+  expect(() => next.tasks.create({ ...task, id: "orphan", agent: { id: "missing" } })).toThrow(
+    /FOREIGN KEY/,
+  );
+});
+
+test("a future database is refused before changing its schema, data or journal mode", () => {
+  const path = file();
+  {
+    using future = new Database(path);
+    future.run(
+      "PRAGMA journal_mode=DELETE; PRAGMA user_version=99; CREATE TABLE future(x); INSERT INTO future VALUES(42)",
+    );
+  }
+  expect(() => open(path)).toThrow(/version 99 is newer/);
+  using check = new Database(path);
+  expect(check.query("PRAGMA user_version").get()).toEqual({ user_version: 99 });
+  expect(check.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
+  expect(check.query("SELECT name FROM sqlite_master").all()).toEqual([{ name: "future" }]);
+  expect(check.query("SELECT * FROM future").get()).toEqual({ x: 42 });
+});
+
+test("restart separates unknown sends from safe recovery and leaves finished work intact", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  db.connections.create({ id: "client", agent });
+  for (const state of [
+    "running",
+    "waiting_auth",
+    "waiting_website",
+    "waiting_approval",
+    "paused",
+    "queued",
+  ] as const)
+    db.tasks.create({ ...task, id: state, state });
+  db.actions.create(action);
+  expect(db.actions.recordOutcome(action.id, "completed")).toBe(false);
+  expect(db.actions.dispatch(action.id, 10)).toBe(true);
+  expect(db.actions.dispatch(action.id, 11)).toBe(false);
+  db.actions.create({ ...action, id: "planned", taskId: "running" });
+  db.actions.create({
+    ...action,
+    id: "read",
+    taskId: "running",
+    consequential: false,
+    request: { ...action.request, action: { kind: "snapshot" } },
+  });
+  db.actions.dispatch("read", 12);
+  db.tasks.create({ ...task, id: "done" });
+  db.actions.create({ ...action, id: "paid", taskId: "done" });
+  db.actions.dispatch("paid", 13);
+  expect(db.actions.recordOutcome("paid", "completed")).toBe(true);
+  expect(db.actions.recordOutcome("paid", { code: "closed", message: "Too late" })).toBe(false);
+  db.tasks.update("done", "completed");
+  close(db);
+
+  const next = open(path);
+  expect(next.connections.get("client")?.closed).toBe(false);
+  expect(next.sessions.get(session.id)?.held).toBe(true);
+  next.recoverAfterRestart();
+  next.recoverAfterRestart();
+  expect(next.connections.get("client")?.closed).toBe(true);
+  expect(next.sessions.get(session.id)?.held).toBe(false);
+  next.sessions.create({ id: "new", task }, identity.id);
+  for (const id of ["running", "waiting_auth", "waiting_website", "waiting_approval"])
+    expect(next.tasks.get(id)?.state).toBe("recovering");
+  for (const id of ["paused", "queued"] as const) expect(next.tasks.get(id)?.state).toBe(id);
+  expect(next.tasks.get(task.id)?.state).toBe("outcome_unknown");
+  expect(next.tasks.update(task.id, "running")).toBe(false);
+  expect(next.actions.dispatch("planned")).toBe(false);
+  expect(next.actions.get(action.id)).toEqual({ ...action, dispatchedAt: 10, outcome: null });
+  expect(next.tasks.get("done")?.state).toBe("completed");
+  expect(next.actions.get("paid")?.outcome).toBe("completed");
+});
+
+test("a failed unlock rolls back recovery of tasks and connections", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  db.connections.create({ id: "client", agent });
+  using inspect = new Database(path);
+  inspect.run(`CREATE TRIGGER fail_unlock BEFORE UPDATE ON sessions
+    BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+  expect(() => db.recoverAfterRestart()).toThrow(/interrupted/);
+  expect(db.tasks.get(task.id)?.state).toBe("running");
+  expect(db.connections.get("client")?.closed).toBe(false);
+  expect(db.sessions.get(session.id)?.held).toBe(true);
+  inspect.run("DROP TRIGGER fail_unlock");
+  db.recoverAfterRestart();
+  expect(db.tasks.get(task.id)?.state).toBe("recovering");
+});
+
+test("error messages survive serialization of Error-based failures", () => {
+  const db = open();
+  seed(db);
+  const error = Object.assign(new Error("Tab transferred"), { code: "stale" as const });
+  const failure = { code: error.code, message: error.message };
+  db.events.append({ type: "error", taskId: task.id, at: 50, error });
+  db.actions.create(action);
+  db.actions.dispatch(action.id);
+  db.actions.recordOutcome(action.id, error);
+  expect(db.events.list(task.id)).toEqual([
+    { type: "error", taskId: task.id, at: 50, error: failure },
+  ]);
+  expect(db.actions.get(action.id)?.outcome).toEqual(failure);
+});
+
+test("profile holds exclude other sessions across connections and can be reused", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  const other = open(path);
+  expect(() =>
+    other.identities.create({ ...identity, id: "alias", profileDir: "/profiles/tmp/../work/" }),
+  ).toThrow(/UNIQUE/);
+  const acquire = () => other.sessions.create({ id: "second", task }, identity.id);
+  expect(acquire).toThrow(/UNIQUE/);
+  expect(other.sessions.get("second")).toBeNull();
+  other.sessions.create({ id: "private", task });
+  expect(() => other.sessions.hold("private")).toThrow(/CHECK/);
+  db.sessions.release(session.id);
+  expect(acquire()).toBe(true);
+  expect(() => db.sessions.hold(session.id)).toThrow(/UNIQUE/);
+  other.sessions.release("second");
+  expect(db.sessions.hold(session.id)).toBe(true);
+});
+
+test("grant lookup matches exact agent, operation, resource and strict expiry", () => {
+  const db = open();
+  db.agents.create(agent);
+  const g: StoredGrant = {
+    id: "receipt",
+    agentId: agent.id,
+    operation: "upload",
+    resources: ["tax.pdf", "receipt.pdf"],
+    reusable: false,
+    expiresAt: 100,
+  };
+  db.grants.create(g);
+  db.grants.create({ ...g, id: "expired", expiresAt: 99 });
+  expect(db.grants.lookup(agent.id, "upload", "receipt.pdf", 99)).toEqual([g]);
+  expect(db.grants.lookup(agent.id, "upload", "receipt.pdf", 100)).toEqual([]);
+  expect(db.grants.lookup(agent.id, "identity", "receipt.pdf", 99)).toEqual([]);
+  expect(db.grants.lookup("other", "upload", "receipt.pdf", 99)).toEqual([]);
+  expect(db.grants.lookup(agent.id, "upload", "receipt", 99)).toEqual([]);
+  expect(db.grants.update({ ...g, operation: "identity" })).toBe(false);
+  expect(db.grants.update({ ...g, reusable: true })).toBe(true);
+  expect(db.grants.get(g.id)?.reusable).toBe(true);
+});
+
+test("pending approvals preserve the exact review and exclude decided or expired rows", () => {
+  const db = open();
+  seed(db);
+  const entry = { id: "confirm", review, expiresAt: 100 };
+  db.approvals.create(entry);
+  expect(db.approvals.pending(99)).toEqual([{ ...entry, status: "pending" }]);
+  expect(db.approvals.pending(100)).toEqual([]);
+  db.approvals.update(entry.id, "approved");
+  expect(db.approvals.pending(99)).toEqual([]);
+  expect(db.approvals.get(entry.id)?.review).toEqual(review);
+});
+
+test("identity deletes its sessions and tabs, task deletes all task rows", () => {
+  const db = open();
+  seed(db);
+  db.sessions.create({ id: "private", task });
+  db.tabs.create({ ...tab, id: "other", sessionId: "private" });
+  db.approvals.create({ id: "confirm", review, expiresAt: 100 });
+  db.actions.create(action);
+  db.events.append({ type: "approval", taskId: task.id, at: 50, review });
+  db.artifacts.create({ id: "capture", taskId: task.id, at: 50, path: "/captures/cart.png" });
+  const grant = {
+    id: "profile",
+    agentId: agent.id,
+    operation: "identity" as const,
+    resources: [identity.id],
+    reusable: true,
+    expiresAt: 100,
+  };
+  db.grants.create(grant);
+  db.grants.create({ ...grant, id: "multiple", resources: [identity.id, "personal"] });
+  db.identities.delete(identity.id);
+  expect(db.grants.get(grant.id)).toBeNull();
+  expect(db.grants.get("multiple")?.resources).toEqual(["personal"]);
+  expect(db.sessions.get(session.id)).toBeNull();
+  expect(db.tabs.get(tab.id)).toBeNull();
+  expect(db.tabs.get("other")?.ownership).toEqual(tab.ownership);
+  expect(db.tasks.get(task.id)).toEqual(task);
+  db.tasks.delete(task.id);
+  expect(db.sessions.list()).toEqual([]);
+  expect(db.tabs.list()).toEqual([]);
+  expect(db.approvals.list()).toEqual([]);
+  expect(db.actions.list()).toEqual([]);
+  expect(db.events.list(task.id)).toEqual([]);
+  expect(db.artifacts.list()).toEqual([]);
+  expect(db.agents.get(agent.id)?.id).toBe(agent.id);
+});
+
+test("retention deletes only older events and paths, and events filter by task and time", () => {
+  const db = open();
+  seed(db);
+  db.tasks.create({ ...task, id: "other" });
+  for (const at of [95, 89, 90]) {
+    db.events.append({ type: "state", taskId: task.id, state: "running", at });
+    db.artifacts.create({ id: String(at), taskId: task.id, at, path: `/captures/${at}.png` });
+  }
+  db.events.append({ type: "state", taskId: "other", state: "running", at: 92 });
+  expect(() =>
+    db.artifacts.create({ id: "alias", taskId: task.id, at: 95, path: "/captures/89.png" }),
+  ).toThrow(/UNIQUE/);
+  expect(db.events.list(task.id, 90, 95).map((e) => e.at)).toEqual([90]);
+  expect(() => db.prune(-1, 100)).toThrow(RangeError);
+  expect(db.prune(10, 100)).toEqual(["/captures/89.png"]);
+  expect(db.prune(10, 100)).toEqual([]);
+  expect(db.events.list(task.id).map((e) => e.at)).toEqual([90, 95]);
+  expect(
+    db.artifacts
+      .list()
+      .map((a) => a.at)
+      .sort(),
+  ).toEqual([90, 95]);
+});
