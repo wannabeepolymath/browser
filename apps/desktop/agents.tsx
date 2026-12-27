@@ -16,6 +16,7 @@ import {
   activity,
   type Card,
   type Centre,
+  cardGroup,
   engineMessages,
   engineUnavailable,
   forwardInput,
@@ -541,18 +542,20 @@ function LiveView({
 }
 
 function SummaryLine({ row }: { row: Recent }) {
-  return row.agent ? (
+  return row.agent || row.request?.reason ? (
     <span className="subtle flex min-w-0 gap-1">
+      {row.request && <span className="shrink-0 text-[var(--ink)]">{row.text} ·</span>}
       <span className="shrink-0">Agent says:</span>
-      <bdi className="truncate italic">{row.text}</bdi>
+      <bdi className="truncate italic">{row.request?.reason ?? row.text}</bdi>
     </span>
   ) : (
     <span>{row.text}</span>
   );
 }
 
-function RecentActivity({ rows }: { rows: Recent[] }) {
-  const [latest, ...previous] = rows;
+function RecentActivity({ card }: { card: Card }) {
+  const latest = card.handoffs[0] ?? card.recent[0];
+  const previous = card.recent.filter((r) => r !== latest).slice(0, 7);
   if (!latest) return null;
   if (!previous.length)
     return (
@@ -630,8 +633,8 @@ function Task({
           <bdi>{agentName(data, card.agent.id)}</bdi>
         </strong>
         {!displayedControl && (
-          <span className="agent-status" data-group={group(state)}>
-            {labels[state]}
+          <span className="agent-status" data-group={cardGroup(card)}>
+            {card.handoffs.length ? "Waiting on you" : labels[state]}
           </span>
         )}
       </div>
@@ -648,7 +651,7 @@ function Task({
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
       </p>
-      {!controlled && state !== "human_controlled" && <RecentActivity rows={card.recent} />}
+      {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "outcome_unknown" && (
         <p className="warning">
           Pool could not confirm whether this went through. Check the site before retrying.
@@ -1066,7 +1069,7 @@ export function Agents({ state }: { state: AgentState }) {
   const cards = data?.cards.filter(
     (t) =>
       filter === "All tasks" ||
-      group(t.state) === filter ||
+      cardGroup(t) === filter ||
       t.tabs.includes(selected) ||
       t.tabs.some((tab) => data.held[tab] !== undefined),
   );

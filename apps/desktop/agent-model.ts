@@ -174,7 +174,13 @@ const operations = new Map([
   ["handback", "Returned control to the agent"],
 ]);
 
-export type Recent = { at: number; text: string; agent: boolean; actionId?: string | undefined };
+export type Recent = {
+  at: number;
+  text: string;
+  agent: boolean;
+  actionId?: string | undefined;
+  request?: { tabId: string; reason: string };
+};
 
 export function recordActivity(recent: Recent[], e: TaskEvent) {
   const { operation, actionId, outcome } = e;
@@ -183,12 +189,15 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   if (!transfer && (e.state === "human_controlled" || e.state === "paused")) return;
   const agent = operation === "task_progress";
   let text = operations.get(operation);
-  if (agent) {
-    text = e.message
-      ?.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+  const tabId = operation === "handoff_request" ? e.tabId : undefined;
+  let reason = "";
+  if (agent || tabId) {
+    reason = (e.message ?? "")
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
       .replace(/https?:\/\/\S+/gi, (url) => URL.parse(url)?.origin ?? "[link]")
       .trim();
-    if (text && text.length > 120) text = `${text.slice(0, 119)}…`;
+    if (reason.length > 120) reason = `${reason.slice(0, 119)}…`;
+    if (agent) text = reason;
   }
   if (operation === "action_run" && e.kind) {
     const verbs = actions.get(e.kind);
@@ -207,8 +216,11 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
           : `${verbs[0]} · failed`;
   }
   if (!text) return;
-  recent.unshift({ at: e.at, text, agent, actionId });
+  const row: Recent = { at: e.at, text, agent, actionId };
+  if (tabId) row.request = { tabId, reason };
+  recent.unshift(row);
   if (recent.length > 8) recent.pop();
+  return row;
 }
 
 export type ListedTask = Output<"tasks_list">[number];
@@ -218,9 +230,12 @@ export type Card = ListedTask & {
   start: number;
   lastAt: number;
   recent: Recent[];
+  handoffs: Recent[];
   revision: number;
   tail: number;
 };
+export const cardGroup = (card: Card) =>
+  card.handoffs.length ? "Waiting on you" : group(card.state);
 export type Centre = {
   stale: boolean;
   held: Record<string, number>;
