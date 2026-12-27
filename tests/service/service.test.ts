@@ -364,6 +364,53 @@ describe("service", () => {
     }
   });
 
+  test("a site grant cannot override a rejected submit, even after one explicit approval", async () => {
+    const site = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `
+        <button data-testid="first" onclick="document.title+='A'">Submit invoice</button>
+        <button data-testid="other" onclick="document.title+='B'">Submit receipt</button>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    const a = await agent();
+    try {
+      const p = await page(a, "/", site.url.origin);
+      const ref = await p.observe();
+      const first = ref("first");
+      const pending = await p.pending(first);
+      const grant = await human.grant_create({
+        agentId: a.agentId,
+        resources: [site.url.origin],
+        operation: "submit",
+        reusable: true,
+        expiresAt: Date.now() + 30000,
+      });
+      try {
+        await human.approval_decide({ ...pending, decision: "reject" });
+        const retry = await p.pending(first);
+        expect(retry.approvalId).not.toBe(pending.approvalId);
+        await human.approval_decide({ ...retry, decision: "reject" });
+        await p.run({ kind: "click", ref: ref("other") });
+        const approved = await p.approve(first);
+        await p.run({ kind: "click", ref: first });
+        expect((await a.approval_status(approved)).status).toBe("consumed");
+        const snap = (await p.run({ kind: "snapshot" })) as Observation;
+        expect(snap.title).toBe("BA");
+        const fresh = snap.elements.find((e) => e.testId === "first")?.ref ?? "missing";
+        const next = await p.pending(fresh);
+        expect(next.approvalId).not.toBe(approved.approvalId);
+      } finally {
+        await human.grant_revoke({ grantId: grant.id });
+      }
+    } finally {
+      await site.stop(true);
+    }
+  });
+
   test("review binds the exact purchase once and waiting never blocks another task", async () => {
     const a = await agent(),
       b = await agent();
