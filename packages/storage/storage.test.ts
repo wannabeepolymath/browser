@@ -37,6 +37,7 @@ const identity: Identity = {
   allowedSites: ["https://shop.example"],
   allowedAgents: [agent.id],
   lastUsed: null,
+  provisional: false,
 };
 const session = { id: "checkout", task };
 const tab: Tab = {
@@ -80,7 +81,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
@@ -90,6 +91,22 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   expect(() => next.tasks.create({ ...task, id: "orphan", agent: { id: "missing" } })).toThrow(
     /FOREIGN KEY/,
   );
+});
+
+test("legacy profiles stay saved and old tasks keep their original classification", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  close(db);
+  {
+    using old = new Database(path);
+    old.run(
+      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; PRAGMA user_version=1",
+    );
+  }
+  const next = open(path);
+  expect(next.identities.get(identity.id)).toEqual(identity);
+  expect(next.tasks.get(task.id)).toEqual({ ...task, humanSignIn: false });
 });
 
 test("a future database is refused before changing its schema, data or journal mode", () => {
@@ -106,6 +123,18 @@ test("a future database is refused before changing its schema, data or journal m
   expect(check.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "delete" });
   expect(check.query("SELECT name FROM sqlite_master").all()).toEqual([{ name: "future" }]);
   expect(check.query("SELECT * FROM future").get()).toEqual({ x: 42 });
+});
+
+test("restart cancels interrupted sign-ins without reclassifying ordinary human takeovers", () => {
+  const db = open();
+  db.agents.create(agent, "Pool desktop");
+  const human = { ...task, state: "human_controlled" as const };
+  db.tasks.create(human);
+  db.tasks.create({ ...human, id: "signin" }, true);
+  db.recoverAfterRestart();
+  expect(db.tasks.get("signin")).toMatchObject({ state: "cancelled", humanSignIn: true });
+  expect(db.events.list("signin")).toMatchObject([{ state: "cancelled" }]);
+  expect(db.tasks.get(task.id)).toMatchObject({ state: "human_controlled", humanSignIn: false });
 });
 
 test("restart separates unknown sends from safe recovery and leaves finished work intact", () => {
@@ -365,7 +394,7 @@ test("identity deletes its sessions and tabs, task deletes all task rows", () =>
   expect(db.sessions.get(session.id)).toBeNull();
   expect(db.tabs.get(tab.id)).toBeNull();
   expect(db.tabs.get("other")?.ownership).toEqual(tab.ownership);
-  expect(db.tasks.get(task.id)).toEqual(task);
+  expect(db.tasks.get(task.id)).toEqual({ ...task, humanSignIn: false });
   db.tasks.delete(task.id);
   expect(db.sessions.list()).toEqual([]);
   expect(db.tabs.list()).toEqual([]);

@@ -88,6 +88,16 @@ export async function createHost(
   const opening = new Set<string>();
   let stop = new AbortController();
 
+  function removeIdentity(id: string) {
+    if (/^[0-9a-f-]{36}$/.test(id))
+      rmSync(join(directory, "profiles", id), { recursive: true, force: true });
+    store.identities.delete(id);
+  }
+  function discardDrafts() {
+    for (const i of store.identities.list()) if (i.provisional && !held(i.id)) removeIdentity(i.id);
+  }
+  discardDrafts();
+
   function event(task: Task, fields: Partial<TaskEvent> = {}) {
     const e: TaskEvent = {
       type: "state",
@@ -237,7 +247,7 @@ export async function createHost(
     state(s);
   }
   function closeIfExpired(s: Live) {
-    if (s.graceExpired && !humanControlled(s.browser.tabs)) return close(s);
+    if (s.graceExpired && (s.humanOnly || !humanControlled(s.browser.tabs))) return close(s);
   }
   async function close(s: Live, completed = false) {
     if (!live.delete(s.task.id)) return;
@@ -259,6 +269,8 @@ export async function createHost(
       await closing;
     } finally {
       store.sessions.release(s.task.id);
+      if (s.identityId && store.identities.get(s.identityId)?.provisional)
+        removeIdentity(s.identityId);
     }
   }
   function owned(agent: Agent) {
@@ -273,6 +285,7 @@ export async function createHost(
     stop.abort(new Fault("cancelled"));
     stop = new AbortController();
     await Promise.all(store.tasks.list().map(stopTask));
+    discardDrafts();
   }
   async function run(input: ActionRequest, ctx: Context) {
     const { action, tabId, generation } = input;
@@ -380,7 +393,8 @@ export async function createHost(
       if (
         !identity ||
         (!humanOnly &&
-          ((identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
+          (identity.provisional ||
+            (identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
             !store.grants.lookup(agent.id, "identity", identityId).length))
       )
         throw new Fault("permission_denied");
@@ -416,7 +430,7 @@ export async function createHost(
         signal.throwIfAborted();
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
-        store.tasks.create(task);
+        store.tasks.create(task, humanOnly);
         store.sessions.create({ id: browser.id, task }, identityId);
         if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
         event(task);
@@ -488,7 +502,11 @@ export async function createHost(
         throw error;
       }
     },
-    identity_save: ({ sessionId }) => session(sessionId).browser.saveIdentity(),
+    async identity_save({ sessionId }) {
+      const s = session(sessionId);
+      await s.browser.saveIdentity();
+      if (s.identityId) store.identities.save(s.identityId);
+    },
     session_list: (_, ctx) =>
       (ctx.principal.human
         ? [...live.values()]
@@ -603,6 +621,11 @@ export async function createHost(
     grant_create(input) {
       if (!store.agents.get(input.agentId) || input.expiresAt <= Date.now())
         throw new Fault("invalid_request");
+      if (
+        input.operation === "identity" &&
+        input.resources.some((id) => store.identities.get(id)?.provisional !== false)
+      )
+        throw new Fault("permission_denied");
       const g = { ...input, id: uuid() };
       permissions.create(g);
       return g;
@@ -619,18 +642,16 @@ export async function createHost(
         ...input,
         id,
         lastUsed: null,
+        provisional: true,
         profileDir: join(directory, "profiles", id),
       };
       store.identities.create(identity);
       return identity;
     },
-    identity_list: () => store.identities.list(),
+    identity_list: () => store.identities.list().filter((i) => !i.provisional),
     identity_delete({ identityId }) {
       if (held(identityId)) throw new Fault("busy");
-      const identity = store.identities.get(identityId);
-      if (identity && /^[0-9a-f-]{36}$/.test(identityId))
-        rmSync(join(directory, "profiles", identityId), { recursive: true, force: true });
-      store.identities.delete(identityId);
+      if (store.identities.get(identityId)) removeIdentity(identityId);
     },
   } satisfies Handlers;
   return {
@@ -655,6 +676,7 @@ export async function createHost(
         await Promise.all([...live.values()].map((s) => close(s)));
       } finally {
         await runtime.close();
+        discardDrafts();
       }
     },
   };

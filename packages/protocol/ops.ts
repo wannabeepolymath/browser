@@ -173,9 +173,10 @@ const humanInput = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.enum(["keyUp", "keyDown"]), key: id }),
   z.strictObject({ kind: z.enum(["text", "paste"]), text: z.string() }),
   z.strictObject({ kind: z.literal("options"), ...point }),
-  z.strictObject({ kind: z.literal("select"), ...point, index: z.int().nonnegative() }),
+  z.strictObject({ kind: z.literal("select"), ...point, index: z.int().nonnegative(), menuId: id }),
 ]);
 const selectOption = z.object({
+  menuId: id,
   label: z.string(),
   value: z.string(),
   selected: z.boolean(),
@@ -288,7 +289,7 @@ export const operations = {
   tasks_list: op(
     "human",
     empty,
-    task.extend({ currentOrigin: z.string().nullable() }).array(),
+    task.extend({ currentOrigin: z.string().nullable(), humanSignIn: z.boolean() }).array(),
     "readOnly",
   ),
   events_list: op(
