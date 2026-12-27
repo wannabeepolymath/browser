@@ -141,6 +141,8 @@ export function pipeReader<T extends Message>(
 }
 
 export function pipeWriter<T extends Message>(codec: Codec<T>, output: Writable) {
+  // Bun child pipes can report writableLength=0 with writes still pending.
+  let buffered = 0;
   const pending = new Set<string>();
   const closed = new AbortController();
   output.once("close", () => closed.abort());
@@ -159,12 +161,16 @@ export function pipeWriter<T extends Message>(codec: Codec<T>, output: Writable)
         "op" in message &&
         ["ack", "cancel", "stopPreview", "closePage", "closeSession"].includes(message.op);
       const budget = codec.limit + (control ? maxRequestBytes : 0);
-      if (size > codec.limit || output.writableLength + size > budget) {
+      if (size > codec.limit || buffered + size > budget) {
         if (stream) return false;
         throw Error("Driver pipe limit");
       }
       if (stream) pending.add(stream);
-      if (!output.write(line)) await once(output, "drain", { signal: closed.signal });
+      buffered += size;
+      const writable = output.write(line, () => {
+        buffered -= size;
+      });
+      if (!writable) await once(output, "drain", { signal: closed.signal });
       return true;
     },
   };

@@ -1,4 +1,10 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { text } from "node:stream/consumers";
 import { maxRequestBytes, maxResponseBytes } from "@pool/protocol";
@@ -111,3 +117,44 @@ test("bounded writes resume on drain without losing cancellation", async () => {
   expect(messages).toEqual([call, cancel]);
   stream.destroy();
 });
+
+test("a paused child cannot exceed the ordinary write budget", async () => {
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>process.stdin.resume(),250)"]);
+  const exit = once(child, "exit");
+  console.log("paused child", child.pid);
+  const writer = pipeWriter(fromService, child.stdin);
+  const large = { ...call, expected: { ...call.expected, details: "x".repeat(700000) } };
+  const result = await Promise.allSettled([writer.send(large), writer.send(large)]);
+  child.stdin.end();
+  await exit;
+  expect(result[0]).toEqual({ status: "fulfilled", value: true });
+  expect(result[1]?.status).toBe("rejected");
+});
+
+test("service releases its socket and lock on loss of the parent before or after ready", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-pipe-"));
+  const socket = join(dir, "s");
+  try {
+    for (const early of [true, false]) {
+      const child = spawn(process.execPath, [join(import.meta.dir, "service-child.ts")], {
+        env: { ...process.env, POOL_SOCKET: socket, TMPDIR: dir },
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+      console.log("service child", child.pid, dir);
+      const exit = once(child, "exit");
+      child.stdin.write("test-token\n");
+      if (early) child.stdout.destroy();
+      const ready = early ? undefined : await once(child.stdout, "data");
+      child.stdin.end();
+      const [status] = await exit;
+      if (ready) expect(String(ready[0])).toBe("ready\n");
+      expect(status).toBe(0);
+      expect(existsSync(socket)).toBe(false);
+      const db = new Database(join(dir, "service.lock"), { create: false });
+      db.run("BEGIN IMMEDIATE");
+      db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
