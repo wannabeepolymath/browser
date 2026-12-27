@@ -18,7 +18,7 @@ import {
   type Page,
 } from "playwright-core";
 import { contain, downloads } from "./containment";
-import { capture, clickTarget, Elements } from "./page";
+import { capture, Elements, registered } from "./page";
 
 type Options = {
   dialogs?: "accept" | "dismiss";
@@ -36,6 +36,7 @@ export class Runtime {
   ) {}
 
   static async launch(scheduler = new Scheduler()) {
+    await registered;
     const browser = await chromium.launch({
       headless: true,
       chromiumSandbox: true,
@@ -302,7 +303,7 @@ export class AgentSession {
           case "hover":
             return await node.hover();
           case "click": {
-            const { url, testId, destination, details } = await clickTarget(node);
+            const { url, testId, destination, details } = await elements.clickTarget(action.ref);
             check();
             const operation = this.options.classifyClick?.(url, testId) ?? "submit";
             if (operation === "browse") return await node.click();

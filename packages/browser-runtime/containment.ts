@@ -3,6 +3,12 @@ import type { BrowserContext, CDPSession, Page } from "playwright-core";
 export async function contain(context: BrowserContext, dialogs: "accept" | "dismiss") {
   context.setDefaultTimeout(5000);
   await context.grantPermissions([]);
+  // Browser-side interception covers routable navigations across the entire context.
+  // The headless shell itself has no desktop external-protocol dispatcher.
+  await context.route(
+    (url) => !["http:", "https:", "about:", "data:", "blob:"].includes(url.protocol),
+    (route) => route.abort("blockedbyclient"),
+  );
   context.on("dialog", (dialog) => void dialog[dialogs]().catch(() => {}));
   context.on("page", (page) => {
     page.on("filechooser", (chooser) => void chooser.setFiles([]).catch(() => {}));

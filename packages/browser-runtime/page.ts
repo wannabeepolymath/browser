@@ -1,70 +1,44 @@
 import { Refusal } from "@pool/core";
 import type { Action, Observation } from "@pool/protocol";
-import type { ElementHandle, JSHandle, Page } from "playwright-core";
+import { type ElementHandle, type Page, selectors } from "playwright-core";
 
-// Keep DOM identity in the renderer. A replacement node never inherits the previous node's ref.
-export class Elements {
-  #nodes: JSHandle<Map<string, Element>> | undefined;
-  constructor(private page: Page) {
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) this.reset();
-    });
-  }
-
-  reset() {
-    void this.#nodes?.dispose().catch(() => {});
-    this.#nodes = undefined;
-  }
-
-  async snapshot(): Promise<Observation> {
-    this.#nodes ??= await this.page.evaluateHandle(() => new Map<string, Element>());
-    return this.#nodes.evaluate(
-      (nodes, prefix) => {
-        const old = new Map(Array.from(nodes, ([ref, node]) => [node, ref]));
-        nodes.clear();
-        const matches = document.querySelectorAll(
-          "a,button,input,textarea,select,summary,canvas,[contenteditable],[role],[data-testid],h1,h2,h3",
-        );
-        const elements: Observation["elements"] = [];
-        for (const node of matches) {
-          if (!node.getClientRects().length) continue;
-          const ref: string = old.get(node) ?? `${prefix}-${elements.length}`;
-          nodes.set(ref, node);
-          const label =
-            node.getAttribute("aria-label") ??
-            (node as HTMLInputElement).labels?.[0]?.textContent ??
-            node.textContent ??
-            "";
-          elements.push({
-            ref,
-            tag: node.localName,
-            label: label.trim().slice(0, 100),
-            testId: node.getAttribute("data-testid"),
-          });
-          if (elements.length === 250) break;
-        }
-        return { url: location.href, title: document.title, elements };
-      },
-      crypto.randomUUID().slice(0, 8),
+// A content-script selector runs in Playwright's isolated world. Detached spans transport
+// serialized metadata via textContent without putting refs or review data into the page DOM.
+function isolated() {
+  const nodes = new Map<string, Element>();
+  const metadata = (value: unknown) => {
+    const result = document.createElement("span");
+    result.textContent = JSON.stringify(value);
+    return result;
+  };
+  function snapshot(prefix: string) {
+    const old = new Map(Array.from(nodes, ([ref, node]) => [node, ref]));
+    nodes.clear();
+    const matches = document.querySelectorAll(
+      "a,button,input,textarea,select,summary,canvas,[contenteditable],[role],[data-testid],h1,h2,h3",
     );
-  }
-
-  async get(ref: string) {
-    const h = await this.#nodes?.evaluateHandle((nodes, key) => {
-      const node = nodes.get(key);
-      return node?.isConnected ? node : null;
-    }, ref);
-    const node = h?.asElement();
-    if (!node) {
-      await h?.dispose();
-      throw new Refusal("stale", "Observe the page again");
+    const elements: Observation["elements"] = [];
+    for (const node of matches) {
+      if (!node.getClientRects().length) continue;
+      const ref: string = old.get(node) ?? `${prefix}-${elements.length}`;
+      nodes.set(ref, node);
+      const label =
+        node.getAttribute("aria-label") ??
+        (node as HTMLInputElement).labels?.[0]?.textContent ??
+        node.textContent ??
+        "";
+      elements.push({
+        ref,
+        tag: node.localName,
+        label: label.trim().slice(0, 100),
+        testId: node.getAttribute("data-testid"),
+      });
+      if (elements.length === 250) break;
     }
-    return node as ElementHandle<Element>;
-  }
-}
 
-export async function clickTarget(element: ElementHandle<Element>) {
-  const target = await element.evaluate((node) => {
+    return metadata({ url: location.href, title: document.title, elements });
+  }
+  function target(node: Element) {
     const link = node.closest("a");
     const form = node.closest("form");
     const destination =
@@ -81,18 +55,74 @@ export async function clickTarget(element: ElementHandle<Element>) {
       summary: document.body.innerText,
       payload: JSON.stringify([location.href, node.outerHTML, fields]),
     };
-  });
-  if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
-  const { payload, summary, ...rest } = target;
+  }
+  function query(_root: unknown, key: string) {
+    if (key.startsWith("snapshot:")) return snapshot(key.slice(9));
+    const review = key.startsWith("review:");
+    const node = nodes.get(review ? key.slice(7) : key);
+    if (!node?.isConnected) return null;
+    return review ? metadata(target(node)) : node;
+  }
   return {
-    ...rest,
-    details: JSON.stringify([
-      summary,
-      new Bun.CryptoHasher("sha256").update(payload).digest("hex"),
-    ]),
+    query,
+    queryAll(root: unknown, key: string) {
+      const result = query(root, key);
+      return result ? [result] : [];
+    },
   };
 }
 
+export const registered = selectors.register("poolnode", isolated, { contentScript: true });
+
+export class Elements {
+  #refs = new Set<string>();
+  constructor(private page: Page) {
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) this.reset();
+    });
+  }
+  reset() {
+    this.#refs.clear();
+  }
+  async snapshot(): Promise<Observation> {
+    const result = await this.page
+      .locator(`poolnode=snapshot:${crypto.randomUUID()}`)
+      .textContent();
+    const observation: Observation = JSON.parse(String(result));
+    this.#refs = new Set(observation.elements.map((e) => e.ref));
+    return observation;
+  }
+  async get(ref: string) {
+    const node = this.#refs.has(ref) && (await this.page.$(`poolnode=${ref}`));
+    if (!node) throw new Refusal("stale", "Observe the page again");
+    return node;
+  }
+  async clickTarget(ref: string) {
+    const result = await this.page.$(`poolnode=review:${ref}`);
+    if (!result) throw new Refusal("stale", "Observe the page again");
+    let target: {
+      destination: string;
+      url: string;
+      testId: string | null;
+      summary: string;
+      payload: string;
+    };
+    try {
+      target = JSON.parse(String(await result.textContent()));
+    } finally {
+      await result.dispose();
+    }
+    if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
+    const { payload, summary, ...rest } = target;
+    return {
+      ...rest,
+      details: JSON.stringify([
+        summary,
+        new Bun.CryptoHasher("sha256").update(payload).digest("hex"),
+      ]),
+    };
+  }
+}
 export async function capture(
   page: Page,
   action: Extract<Action, { kind: "screenshot" }>,

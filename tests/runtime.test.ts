@@ -151,3 +151,44 @@ test("text clipboard is shared only within a task", async () => {
   expect(await read(c.s, a)).toBe("private");
   expect(await read((await visit("/media", b)).s, b)).toBe("");
 });
+
+// biome-ignore lint/complexity/useLiteralKeys: independent browser observations in tests
+const contextOf = (s: AgentSession) => s["context"];
+
+test("snapshot and review read DOM state in an isolated world", async () => {
+  const c = await visit("/article", a, true);
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw new Error("missing page");
+  // Instrument main-world DOM reads, preserving the original values.
+  await page.evaluate(() => {
+    const calls = new Set<string>();
+    Reflect.set(window, "reads", calls);
+    for (const [prototype, key] of [
+      [Element.prototype, "closest"],
+      [Element.prototype, "getAttribute"],
+      [Element.prototype, "outerHTML"],
+      [HTMLElement.prototype, "innerText"],
+      [Map.prototype, "get"],
+      [window, "URL"],
+    ] as const) {
+      const desc = Object.getOwnPropertyDescriptor(prototype, key);
+      if (!desc) throw new Error(key);
+      const field = desc.get ? "get" : "value";
+      desc[field] = new Proxy(desc[field], {
+        apply(fn, self, args) {
+          calls.add(key);
+          return Reflect.apply(fn, self, args);
+        },
+        construct(fn, args) {
+          calls.add(key);
+          return Reflect.construct(fn, args);
+        },
+      });
+      Object.defineProperty(prototype, key, desc);
+    }
+  });
+  const ref = (await c.observe())("findings-link");
+  await expect(c.click(ref)).rejects.toMatchObject({ code: "approval_required" });
+  expect(c.s.pending?.destination).toBe(`${server.url}/article#findings`);
+  expect(await page.evaluate(() => Array.from(Reflect.get(window, "reads")))).toEqual([]);
+});
