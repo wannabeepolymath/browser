@@ -109,7 +109,7 @@ export class Control {
     // A competing service holds the exclusive store lock. Only the child that
     // successfully bound this socket signals readiness on our private pipe.
     const child = spawn("bun", [join(this.root, "service-child.ts")], {
-      env: { ...process.env, POOL_SOCKET: socketPath, POOL_CONTROL_TOKEN: controlToken },
+      env: { ...process.env, POOL_SOCKET: socketPath },
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.child = child;
@@ -119,6 +119,8 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
+      child.stdin.once("error", () => finish(false));
+      child.stdin.write(`${controlToken}\n`);
       child.once("error", () => finish(false));
       child.once("exit", () => finish(false));
       child.stdout.once("data", (data) => finish(data.toString().trim() === "ready"));
