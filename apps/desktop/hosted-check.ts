@@ -872,9 +872,14 @@ async function checkPolicy(host: Hosted, directory: string) {
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
-  // The unbundled Electron test needs explicit extensions for @pool/core's two relative imports.
+  // Unbundled Electron needs explicit extensions for relative TypeScript imports.
   const hooks = registerHooks({
     resolve(specifier, context, next) {
+      if (
+        context.parentURL?.endsWith("/browser-runtime/driver.ts") &&
+        specifier === "./destinations"
+      )
+        return next("./destinations.ts", context);
       if (context.parentURL?.includes("/packages/core/")) {
         if (specifier === "./scheduler") return next("./scheduler.ts", context);
         if (specifier === ".") return next("./index.ts", context);

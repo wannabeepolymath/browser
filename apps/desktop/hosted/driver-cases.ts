@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { BrowserWindow, nativeImage } from "electron";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { DestinationChanged } from "../../../packages/browser-runtime/destinations.ts";
 import type { PageEvent } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDriver } from "./driver.ts";
@@ -10,7 +12,9 @@ export async function checkDriver(
   url: string,
   until: (check: () => boolean) => Promise<void>,
 ) {
-  const session = hostedDriver(join(root, crypto.randomUUID()), { localOrigins: [url] });
+  const source = process.env.POOL_SOURCE;
+  assert(source);
+  const session = hostedDriver(join(root, crypto.randomUUID()), { localOrigins: [url, source] });
   const events: PageEvent[] = [];
   const page = await session.openPage((event) => events.push(event));
   const wc = BrowserWindow.getAllWindows()[0]?.webContents;
@@ -27,9 +31,49 @@ export async function checkDriver(
     return node.ref;
   }
   const go = (path: string) => run({ kind: "goto", url: url + path });
+  async function review(path: string, handler = "", form = false) {
+    await run({ kind: "goto", url: `${source}/` });
+    const to = `/review/${path}`;
+    const body = form
+      ? `<form action="${to}" method="post"><input name="quantity" value="1"><button data-testid="buy" ${handler}>Buy</button></form>`
+      : `<a data-testid="buy" href="${to}" ${handler}>Buy</a>`;
+    await wc?.executeJavaScript(`document.body.innerHTML=${JSON.stringify(body)}`);
+    const target = await ref("buy");
+    const facts = await page.inspectClick(generation, target);
+    assert.equal(facts.destination, source + to);
+    assert.equal(facts.method, form ? "post" : "");
+    assert(!("area" in facts || "backendNodeId" in facts));
+    await assert.rejects(page.activate(generation + 1, target, facts), stale);
+    return page.activate(generation, target, facts);
+  }
   try {
+    const result = await review("hover", `onmouseenter="this.href='/review/changed'"`);
+    assert.equal(result?.changed.destination, `${source}/review/changed`);
+    assert.equal(await review("link"), null);
+    assert.equal(await review("form", "", true), null);
+    for (const event of ["mousedown", "click"])
+      await assert.rejects(
+        review(event, `on${event}="this.href='/review/changed'"`),
+        DestinationChanged,
+      );
+    await assert.rejects(
+      review("method", `onclick="this.form.method='get'"`, true),
+      DestinationChanged,
+    );
+    await assert.rejects(
+      review("origin", `onclick="this.href='${process.env.POOL_SINK}/review/origin'"`),
+      DestinationChanged,
+    );
+    assert.equal(await review("redirect"), null);
+    assert.equal(wc.getURL(), `${source}/review/final`);
+    await review("blocked");
+    console.log("PASS hosted reviewed clicks and redirects");
     await go("/article");
     assert.deepEqual(events.at(-1), { type: "navigation", origin: url });
+    const link = await ref("findings-link");
+    const original = await page.inspectClick(0, link);
+    assert.equal(await page.activate(0, link, original), null);
+    assert.equal(new URL(wc.getURL()).hash, "#findings");
     const contents = await ref("contents");
     assert.match(String(await run({ kind: "text", ref: contents })), /Findings/);
     const scope = await run({ kind: "snapshot", ref: contents });
@@ -68,6 +112,7 @@ export async function checkDriver(
       `new Promise(done=>{const f=document.createElement("iframe");f.src="/form";f.onload=()=>done();document.body.append(f)})`,
     );
     const child = await ref("name");
+    await assert.rejects(page.inspectClick(generation, child), denied);
     await assert.rejects(run({ kind: "paste", ref: child }), denied);
     await assert.rejects(run({ kind: "fill", ref: child, value: "test" }), denied);
     await go("/form");
@@ -75,6 +120,8 @@ export async function checkDriver(
     await wc.executeJavaScript('get("step-2").hidden=false');
     await run({ kind: "select", ref: await ref("workshop"), value: "birds" });
     await page.setControl(1, true);
+    await assert.rejects(page.inspectClick(0, link), stale);
+    await assert.rejects(page.activate(0, link, original), stale);
     await assert.rejects(run({ kind: "snapshot" }), stale);
     await assert.rejects(page.setControl(0, false), stale);
     await assert.rejects(page.humanInput(0, { kind: "text", text: "old" }), stale);

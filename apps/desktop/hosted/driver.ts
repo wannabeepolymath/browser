@@ -5,10 +5,14 @@ import type {
   SessionDriver,
 } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { activateReviewed } from "../../../packages/browser-runtime/driver.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { paste } from "./clipboard.ts";
 import type { NetworkOptions } from "./network";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { expectNavigation } from "./network.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { createHostedSession } from "./windows.ts";
 
@@ -132,11 +136,33 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
     preview: page.preview,
     diagnostics: async () => undefined,
     close: page.destroy,
-    async inspectClick() {
-      throw new Refusal("denied", "Activation unavailable");
+    async inspectClick(generation, ref) {
+      check(generation);
+      return control.agent(async () => {
+        elements.main(ref);
+        const { area, ...facts } = await page.driver.clickTarget(ref);
+        check(generation);
+        return facts;
+      })();
     },
-    async activate() {
-      throw new Refusal("denied", "Activation unavailable");
+    async activate(generation, ref, expected) {
+      check(generation);
+      return control.agent(async () => {
+        elements.main(ref);
+        const target = await page.driver.clickTarget(ref);
+        check(generation);
+        const input = page.driver.pointer(ref, target.area);
+        return activateReviewed(expected, {
+          ...input,
+          mainFrame: true,
+          async inspect() {
+            const { area, ...facts } = await input.inspect();
+            return facts;
+          },
+          check: () => check(generation),
+          expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
+        });
+      })();
     },
   };
 }
