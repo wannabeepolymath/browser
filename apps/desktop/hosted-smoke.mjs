@@ -43,6 +43,18 @@ function networkFixtures() {
     ...local,
     fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname.startsWith("/pip/")) {
+        const headers = new Headers({ "Content-Type": "text/html" });
+        const policy = pathname.slice(5);
+        if (policy === "legacy") headers.set("Feature-Policy", "picture-in-picture *");
+        if (policy === "valid")
+          headers.set("Permissions-Policy", "picture-in-picture=*, camera=()");
+        if (policy === "bad") {
+          headers.set("Permissions-Policy", 'camera=("unfinished');
+          headers.set("Feature-Policy", "picture-in-picture *");
+        }
+        return new Response("<video controls muted></video>", { headers });
+      }
       if (pathname === "/slow-file") {
         server.timeout(req, 0);
         return new Response(

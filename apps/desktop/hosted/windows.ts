@@ -37,6 +37,17 @@ export function createHostedSession(directory: string, options: NetworkOptions =
     const key =
       Object.keys(responseHeaders).find((k) => k.toLowerCase() === "permissions-policy") ??
       "Permissions-Policy";
+    // A malformed structured dictionary discards the entire modern header.
+    // Chromium 156 parses Feature-Policy independently, first declaration wins.
+    if (responseHeaders[key]) {
+      const legacy =
+        Object.keys(responseHeaders).find((k) => k.toLowerCase() === "feature-policy") ??
+        "Feature-Policy";
+      const deny = "picture-in-picture 'none'";
+      const policy = [deny, ...(responseHeaders[legacy] ?? [])].join(", ");
+      // PermissionsPolicyParser ignores declarations exceeding 64 KiB.
+      responseHeaders[legacy] = [policy.length > 65536 ? deny : policy];
+    }
     responseHeaders[key] = [...(responseHeaders[key] ?? []), "picture-in-picture=()"];
     done({ responseHeaders });
   });
