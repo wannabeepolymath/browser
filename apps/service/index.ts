@@ -5,6 +5,7 @@ import { createServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import {
+  type ActionRequest,
   type Agent,
   type ErrorCode,
   hello,
@@ -26,6 +27,9 @@ type Options = {
 };
 type Peer = Principal & { id: string; token: string };
 type Id = number | string;
+function validId(id: unknown): id is Id {
+  return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 256);
+}
 function failure(id: Id | null, code: ErrorCode, number = -32000) {
   return { jsonrpc: "2.0", id, error: { code: number, message: code, data: { code } } };
 }
@@ -100,7 +104,12 @@ export async function startService({
     }
 
     async function handle(line: string) {
-      let msg;
+      let msg: {
+        jsonrpc?: unknown;
+        method?: unknown;
+        id?: unknown;
+        params?: Record<string, unknown>;
+      };
       try {
         msg = JSON.parse(line);
       } catch {
@@ -112,12 +121,11 @@ export async function startService({
         return;
       }
       const { method, id, params = {} } = msg;
-      if (method === "$/cancelRequest" && id === undefined) return cancel(params?.id);
-      if (
-        (!Number.isSafeInteger(id) && !(typeof id === "string" && id.length <= 256)) ||
-        requests.has(id) ||
-        subscriptions.has(id)
-      ) {
+      if (method === "$/cancelRequest" && id === undefined) {
+        if (validId(params?.id)) cancel(params.id);
+        return;
+      }
+      if (!validId(id) || requests.has(id) || subscriptions.has(id)) {
         write(failure(null, "invalid_request", -32600));
         return;
       }
@@ -160,7 +168,7 @@ export async function startService({
         const controller = new AbortController();
         const { signal } = controller;
         requests.set(id, controller);
-        const kind = method === "action_run" ? params.action.kind : "";
+        const kind = method === "action_run" ? (parsed.data as ActionRequest).action.kind : "";
         const timeout =
           kind === "wait"
             ? 40000

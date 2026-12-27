@@ -1,7 +1,9 @@
 {
   "name": "@pool/cli",
   "private": true,
-  "bin": { "pool": "./index.ts" },
+  "bin": {
+    "pool": "./index.ts"
+  },
   "dependencies": {
     "@pool/protocol": "workspace:*",
     "@pool/sdk": "workspace:*",

@@ -92,7 +92,7 @@ export async function createHost(
   }
 
   function sync(s: Live, tabs = s.browser.tabs) {
-    const current = new Map(tabs.map((t) => [t.id, t.ownership.generation]));
+    const current = new Map<string, number>(tabs.map((t) => [t.id, t.ownership.generation]));
     for (const tabId of s.generations.keys()) {
       if (!current.has(tabId) && store.tabs.delete(tabId))
         event(s.task, { operation: "tab_close", tabId });
