@@ -44,8 +44,9 @@ type Id = number | string;
 function validId(id: unknown): id is Id {
   return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 256);
 }
-function failure(id: Id | null, code: ErrorCode, number = -32000, approvalId?: string) {
-  return { jsonrpc: "2.0", id, error: { code: number, message: code, data: { code, approvalId } } };
+function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault) {
+  const data = { code, approvalId: fault?.approvalId, capacity: fault?.capacity };
+  return { jsonrpc: "2.0", id, error: { code: number, message: code, data } };
 }
 
 export async function startService({
@@ -247,9 +248,7 @@ export async function startService({
           cancelTooLate: tasks.late.has(signal) ? method : undefined,
         });
       } catch (error) {
-        write(
-          failure(id, codeOf(error), -32000, error instanceof Fault ? error.approvalId : undefined),
-        );
+        write(failure(id, codeOf(error), -32000, error instanceof Fault ? error : undefined));
       } finally {
         clearTimeout(timer);
         requests.delete(id);

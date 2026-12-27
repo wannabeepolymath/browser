@@ -12,6 +12,7 @@ import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
   Agent,
+  Capacity,
   ErrorCode,
   Input,
   Operation,
@@ -30,6 +31,7 @@ export class Fault extends Error {
   constructor(
     readonly code: ErrorCode,
     readonly approvalId?: string,
+    readonly capacity?: Capacity,
   ) {
     super(code);
   }
@@ -464,7 +466,12 @@ export async function createHost(
   // Runtime takes the slot synchronously before its first await. Reject overload without queuing.
   function admit(slots: Scheduler["tasks"]) {
     const release = slots.tryAcquire();
-    if (!release) throw new Fault("busy");
+    if (!release)
+      throw new Fault(
+        "busy",
+        undefined,
+        slots === scheduler.tasks ? { resource: "sessions", limit: limits.tasks } : undefined,
+      );
     release();
   }
 

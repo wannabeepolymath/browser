@@ -1239,7 +1239,10 @@ describe("service", () => {
         "member",
       );
       await human.grant_create(access);
-      await refused(a.session_create({ identity: identityId, localOrigins }), "busy");
+      await expect(a.session_create({ identity: identityId, localOrigins })).rejects.toMatchObject({
+        code: "busy",
+        capacity: undefined,
+      });
       await human.session_close({ sessionId: session.id });
       expect(db.sessions.get(session.id)?.held).toBe(false);
       const stream = human.events_subscribe();
@@ -1313,6 +1316,19 @@ describe("service", () => {
     }
   });
 
+  test("a full connection does not report a session limit", async () => {
+    const c = await agent({ controlToken });
+    const abort = new AbortController();
+    const active = Array.from({ length: 64 }, () => c.events_subscribe({}, abort.signal).next());
+    try {
+      await expect(c.session_create()).rejects.toMatchObject({ code: "busy", capacity: undefined });
+    } finally {
+      abort.abort();
+      await Promise.all(active);
+    }
+    await c.session_create();
+  });
+
   test("cancel one request, enforce capacity, then emergency stop from another connection", async () => {
     const a = await agent(),
       b = await agent();
@@ -1324,7 +1340,11 @@ describe("service", () => {
     await waiting;
     const { limits } = await b.status();
     for (let i = 1; i < limits.tasks; i++) await b.session_create();
-    await refused(a.session_create(), "busy");
+    await expect(a.session_create()).rejects.toMatchObject({
+      code: "busy",
+      message: "busy",
+      capacity: { resource: "sessions", limit: limits.tasks },
+    });
     await a.stop_task({ taskId: p.sessionId });
     await b.session_create();
     expect((await b.status()).counts.sessions).toBe(limits.tasks);

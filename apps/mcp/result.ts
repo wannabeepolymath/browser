@@ -1,5 +1,5 @@
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
-import type { ErrorCode, Observation, Output } from "@pool/protocol";
+import type { Capacity, ErrorCode, Observation, Output } from "@pool/protocol";
 import sharp from "sharp";
 import { z } from "zod";
 
@@ -32,7 +32,11 @@ export function reply(data: Record<string, unknown>, image?: ImageContent): Call
   return { structuredContent: data, content: image ? [image, text] : [text] };
 }
 
-export function failure(code: ErrorCode, extra = {}): CallToolResult {
+export function failure(code: ErrorCode, extra = {}, capacity?: Capacity): CallToolResult {
+  if (code === "busy" && capacity?.resource === "sessions") {
+    const message = `All ${capacity.limit} agent sessions are in use. Retry the same call shortly with the same arguments. Do not change any options.`;
+    return { ...reply({ code, message, capacity, ...extra }), isError: true };
+  }
   return { ...reply({ code, message: advice[code], ...extra }), isError: true };
 }
 

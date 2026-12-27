@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { cli } from "../../apps/cli/setup";
 import { Client, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
+import { Slots } from "../../packages/core";
 import {
   type Action,
   type Observation,
@@ -215,6 +216,31 @@ describe("MCP over stdio", () => {
     } finally {
       await other.close();
     }
+  });
+
+  test("only session admission gives the session limit and unchanged retry advice", async () => {
+    const { limits } = await human.status();
+    const { id: sessionId } = await ok(c, "session_create");
+    const slots = spyOn(Slots.prototype, "tryAcquire").mockReturnValueOnce(undefined);
+    try {
+      expect((await call(c, "tab_create", { sessionId })).structuredContent).toEqual({
+        code: "busy",
+        message: "Check service status and available capacity before retrying.",
+      });
+    } finally {
+      slots.mockRestore();
+    }
+    await ok(c, "tab_create", { sessionId });
+    for (let i = 1; i < limits.tasks; i++) await human.session_create();
+    const busy = await call(c, "session_create", { localOrigins: [site.url] });
+    expect(busy.structuredContent).toEqual({
+      code: "busy",
+      capacity: { resource: "sessions", limit: limits.tasks },
+      message: expect.stringMatching(/All 5 agent sessions.*same arguments.*Do not change/),
+    });
+    expect(busy.isError).toBe(true);
+    const legacy = rpcError.pick({ code: true, approvalId: true });
+    expect(legacy.parse(busy.structuredContent)).toEqual({ code: "busy" });
   });
 
   test.each(["reject", "expire"])(

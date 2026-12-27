@@ -114,9 +114,9 @@ function build(getService: typeof open) {
           "Stop. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
       return reply({ result, ...extra });
     } catch (error) {
-      const code = error instanceof PoolError ? error.code : "busy";
-      if (error instanceof PoolError && error.approvalId) extra.approvalId = error.approvalId;
-      return failure(code, extra);
+      if (!(error instanceof PoolError)) return failure("busy", extra);
+      if (error.approvalId) extra.approvalId = error.approvalId;
+      return failure(error.code, extra, error.capacity);
     }
   }
 
