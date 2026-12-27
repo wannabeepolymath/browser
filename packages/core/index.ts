@@ -138,7 +138,8 @@ const next: Record<TaskState, TaskState[]> = {
   waiting_approval: resume,
   waiting_auth: resume,
   human_controlled: ["running", "paused", "cancelled", "failed"],
-  paused: ["queued", "running", "cancelled", "failed"],
+  // Popup overflow can pause a sibling while a submission is still in flight.
+  paused: ["queued", "running", "cancelled", "failed", "outcome_unknown"],
   recovering: resume,
   completed: [],
   failed: [],

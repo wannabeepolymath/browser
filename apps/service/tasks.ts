@@ -1,5 +1,7 @@
+import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { type AgentSession, Runtime } from "@pool/browser-runtime";
+import { isDeepStrictEqual } from "node:util";
+import { type AgentSession, type HumanInput, Runtime } from "@pool/browser-runtime";
 import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
@@ -9,9 +11,13 @@ import type {
   Operation,
   ServiceEvent,
   Task,
+  TaskEvent,
   TaskState,
 } from "@pool/protocol";
 import type { Store, StoredApproval } from "@pool/storage";
+
+import { grants } from "./grants";
+import { classifyClick } from "./policy";
 
 export class Fault extends Error {
   constructor(readonly code: ErrorCode) {
@@ -33,7 +39,7 @@ export function codeOf(error: unknown): ErrorCode {
     }
   }
   if (error instanceof Error && error.name === "TimeoutError") return "timeout";
-  return "cancelled";
+  return error instanceof Error && error.name === "AbortError" ? "cancelled" : "action_failed";
 }
 
 export type Principal = { agent: Agent; human: boolean };
@@ -47,10 +53,16 @@ type Live = {
   pausedBy?: "agent" | "human";
   graceExpired?: boolean;
   inFlight: number;
+  identityId: string | null;
+  humanOnly: boolean;
+  activity: Set<string>;
 };
 type Context = { principal: Principal; signal: AbortSignal };
 type Handlers = {
-  [K in Exclude<Operation, "events_subscribe">]: (input: Input<K>, ctx: Context) => unknown;
+  [K in Exclude<
+    Operation,
+    "events_subscribe" | "service_shutdown" | "preview_subscribe" | "preview_unsubscribe"
+  >]: (input: Input<K>, ctx: Context) => unknown;
 };
 
 export async function createHost(
@@ -63,10 +75,13 @@ export async function createHost(
   const scheduler = new Scheduler(limits);
   const runtime = await Runtime.launch(scheduler);
   const live = new Map<string, Live>();
+  const permissions = grants(store, notify);
+  const late = new WeakSet<AbortSignal>();
+  const opening = new Set<string>();
   let stop = new AbortController();
 
-  function event(task: Task, fields: Partial<ServiceEvent> = {}) {
-    const e: ServiceEvent = {
+  function event(task: Task, fields: Partial<TaskEvent> = {}) {
+    const e: TaskEvent = {
       type: "state",
       taskId: task.id,
       at: Date.now(),
@@ -92,19 +107,31 @@ export async function createHost(
     if (a.status === "pending" || a.status === "approved") store.approvals.update(a.id, "denied");
   }
 
+  function active(s: Live, id: string) {
+    s.activity.delete(id);
+    s.activity.add(id);
+  }
   function sync(s: Live, tabs = s.browser.tabs) {
     const current = new Map<string, number>(tabs.map((t) => [t.id, t.ownership.generation]));
     for (const tabId of s.generations.keys()) {
-      if (!current.has(tabId) && store.tabs.delete(tabId))
-        event(s.task, { operation: "tab_close", tabId });
+      if (!current.has(tabId)) {
+        s.activity.delete(tabId);
+        if (store.tabs.delete(tabId)) event(s.task, { operation: "tab_close", tabId });
+      }
     }
     for (const t of tabs) {
       const old = s.generations.get(t.id);
       if (old === undefined) {
         store.tabs.create(t);
-        event(s.task, { operation: "tab_create", tabId: t.id });
+        active(s, t.id);
+        event(s.task, {
+          operation: "tab_create",
+          tabId: t.id,
+          human: t.ownership.controller === "human",
+        });
       } else if (old !== t.ownership.generation) store.tabs.update(t.id, t.ownership);
     }
+    if (s.review && !current.has(s.review.review.request.tabId)) reviewStatus(s, "denied");
     s.generations = current;
     return tabs;
   }
@@ -120,19 +147,31 @@ export async function createHost(
     const current = s.browser.state;
     const next = s.pausedBy ? "paused" : humanControlled(tabs) ? "human_controlled" : current;
     if (s.task.state === next) return;
-    if (next === "waiting_approval" || s.task.state === "paused") change(s.task, "running");
+    if (
+      next === "waiting_approval" ||
+      s.task.state === "paused" ||
+      (s.task.state === "human_controlled" && next === "outcome_unknown")
+    )
+      change(s.task, "running");
     change(s.task, next);
   }
   function session(id: string, ctx?: Context) {
     const s = live.get(id);
-    if (!s || (ctx && s.task.agent.id !== ctx.principal.agent.id))
+    if (
+      !s ||
+      (ctx && (s.task.agent.id !== ctx.principal.agent.id || (s.humanOnly && !ctx.principal.human)))
+    )
       throw new Fault("session_not_found");
     return s;
   }
   function tab(id: string, ctx?: Context) {
     for (const s of live.values()) {
-      if (ctx && s.task.agent.id !== ctx.principal.agent.id) continue;
-      const t = sync(s).find((t) => t.id === id);
+      if (
+        ctx &&
+        (s.task.agent.id !== ctx.principal.agent.id || (s.humanOnly && !ctx.principal.human))
+      )
+        continue;
+      const t = s.browser.tabs.find((t) => t.id === id);
       if (t) return { s, t };
     }
     throw new Fault("tab_not_found");
@@ -144,7 +183,7 @@ export async function createHost(
   }
   function info(s: Live) {
     state(s);
-    return { id: s.task.id, task: s.task, identityId: null };
+    return { id: s.task.id, task: s.task, identityId: s.identityId };
   }
   function reviewStatus(s: Live, status: StoredApproval["status"]) {
     const a = s.review;
@@ -154,32 +193,37 @@ export async function createHost(
     event(s.task, { operation: `approval_${status}`, approvalId: a.id });
     if (status !== "approved") delete s.review;
   }
-  function transfer(
-    s: Live,
-    tabId: string,
-    human: boolean,
-    operation = human ? "takeover" : "handback",
-  ) {
-    s.browser.transfer(tabId, human ? "human" : s.task.agent);
+  function transfer(s: Live, tabId: string) {
+    s.browser.transfer(tabId, s.task.agent);
+    return transferred(s, tabId, "handback");
+  }
+  function transferred(s: Live, tabId: string, operation: string) {
     if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
     event(s.task, { operation, tabId });
     state(s);
     return tab(tabId).t.ownership;
   }
+  async function takeover({ tabId }: Input<"takeover">) {
+    const { s } = tab(tabId);
+    const pending = s.browser.takeover(tabId);
+    active(s, tabId);
+    const owner = transferred(s, tabId, "takeover");
+    return { ...owner, ...(await pending) };
+  }
+  function reject(s: Live, a: StoredApproval) {
+    if (a.status === "pending") s.browser.reject(a.review);
+    reviewStatus(s, "denied");
+    state(s);
+  }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) {
-      // Revoke the pending generation. Runtime requires a new observation after transfer.
-      if (a.status === "pending") transfer(s, a.review.request.tabId, false);
-      else reviewStatus(s, "denied");
-    }
+    if (a && a.expiresAt <= Date.now()) reject(s, a);
   }
   function pause(s: Live, human = false) {
     // Neither an agent pause nor a disconnect can replace a human pause.
     s.pausedBy = human ? "human" : (s.pausedBy ?? "agent");
     if (s.inFlight) {
-      for (const t of s.browser.tabs)
-        if (t.ownership.controller !== "human") transfer(s, t.id, false);
+      for (const t of s.browser.tabs) if (t.ownership.controller !== "human") transfer(s, t.id);
     }
     state(s);
   }
@@ -192,6 +236,8 @@ export async function createHost(
     const closing = s.browser.close();
     sync(s, []);
     const result = s.browser.state;
+    if (result === "outcome_unknown" && s.task.state === "human_controlled")
+      change(s.task, "running");
     change(
       s.task,
       result === "outcome_unknown" || result === "failed"
@@ -200,8 +246,11 @@ export async function createHost(
           ? "completed"
           : "cancelled",
     );
-    store.sessions.release(s.task.id);
-    await closing;
+    try {
+      await closing;
+    } finally {
+      store.sessions.release(s.task.id);
+    }
   }
   function owned(agent: Agent) {
     return [...live.values()].filter((s) => s.task.agent.id === agent.id);
@@ -223,7 +272,13 @@ export async function createHost(
     if (generation !== t.ownership.generation) throw new Fault("stale_snapshot");
     expire(s);
     running(s);
-    const approved = action.kind === "click" && s.review?.status === "approved";
+    active(s, tabId);
+    const approved =
+      action.kind === "click" &&
+      s.review?.status === "approved" &&
+      isDeepStrictEqual(s.review.review.request, input)
+        ? s.review
+        : undefined;
     const id = uuid();
     // Keep typed values and navigation query strings out of persisted action history.
     const request =
@@ -232,37 +287,38 @@ export async function createHost(
         : action.kind === "goto"
           ? { ...input, action: { ...action, url: new URL(action.url).origin } }
           : input;
-    store.actions.create({ id, taskId: s.task.id, request, consequential: approved });
+    store.actions.create({
+      id,
+      taskId: s.task.id,
+      request,
+      consequential: !!approved || (action.kind === "click" && !!s.identityId),
+    });
     if (!store.actions.dispatch(id)) throw new Fault("cancelled");
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };
     event(s.task, fields);
     s.inFlight++;
-    const abort = () => {
-      if (
-        !live.has(s.task.id) ||
-        !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation)
-      )
-        return;
-      if (action.kind === "wait") return;
-      // During takeover invalidate queued work without destroying a sibling page.
-      if (humanControlled(s.browser.tabs)) transfer(s, tabId, false, "cancel");
-      else void s.browser.closeTab(tabId).catch(() => {});
-    };
-    ctx.signal.addEventListener("abort", abort, { once: true });
     try {
-      const result = await s.browser.run(s.task.agent, input);
-      if (ctx.signal.aborted) throw ctx.signal.reason;
+      const result = await s.browser.run(s.task.agent, input, ctx.signal);
+      if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
       if (
-        !live.has(s.task.id) ||
-        !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation)
+        result !== undefined &&
+        (!live.has(s.task.id) ||
+          !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
       )
-        throw new Fault("cancelled");
-      if (approved) reviewStatus(s, "consumed");
+        throw new Fault("not_owner");
+      if (approved && s.review === approved) reviewStatus(s, "consumed");
       store.actions.recordOutcome(id, "completed");
       event(s.task, { ...fields, outcome: "completed" });
       return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
     } catch (error) {
-      const code = s.browser.state === "outcome_unknown" ? "outcome_unknown" : codeOf(error);
+      const code =
+        s.browser.state === "outcome_unknown"
+          ? "outcome_unknown"
+          : error instanceof Refusal &&
+              error.code === "closed" &&
+              ctx.signal.reason instanceof Fault
+            ? ctx.signal.reason.code
+            : codeOf(error);
       store.actions.recordOutcome(id, {
         code: error instanceof Refusal ? error.code : "closed",
         message: code,
@@ -285,7 +341,6 @@ export async function createHost(
       throw new Fault(code);
     } finally {
       s.inFlight--;
-      ctx.signal.removeEventListener("abort", abort);
       state(s);
     }
   }
@@ -297,6 +352,88 @@ export async function createHost(
     release();
   }
 
+  function held(id: string) {
+    return opening.has(id) || store.sessions.list().some((s) => s.held && s.identityId === id);
+  }
+  async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
+    const { dialogs, viewport, localOrigins } = input;
+    if (input.identity && input.identityId && input.identity !== input.identityId)
+      throw new Fault("invalid_request");
+    const identityId = input.identity ?? input.identityId ?? null;
+    const identity = identityId ? store.identities.get(identityId) : null;
+    const agent = ctx.principal.agent;
+    const signal = AbortSignal.any([ctx.signal, stop.signal]);
+    admit(scheduler.tasks);
+    if (identityId) {
+      if (
+        !identity ||
+        (!humanOnly &&
+          ((identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
+            !store.grants.lookup(agent.id, "identity", identityId).length))
+      )
+        throw new Fault("permission_denied");
+      if (held(identityId)) throw new Fault("busy");
+      opening.add(identityId);
+    }
+    try {
+      const browser = await runtime.session(
+        agent,
+        {
+          dialogs: dialogs ?? "dismiss",
+          localOrigins: localOrigins ?? [],
+          ...(viewport && { viewport }),
+          ...(identity && { identity }),
+          onCancelTooLate: (signal) => late.add(signal),
+          onFileChooser: ({ tabId, id, multiple }) =>
+            event(task, { operation: "file_chooser", tabId, requestId: id, multiple }),
+          classifyClick: (url, _id, info) => {
+            const op = classifyClick(info, !!identity);
+            if (
+              op !== "browse" &&
+              identity &&
+              !info.ambiguous &&
+              new URL(info.destination).origin === info.site &&
+              new URL(url).origin === info.site &&
+              permissions.use(agent.id, op, info.site)
+            )
+              return "granted";
+            return op;
+          },
+        },
+        signal,
+      );
+      const task: Task = { id: browser.id, agent, state: "created" };
+      try {
+        signal.throwIfAborted();
+        if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
+          throw new Fault("permission_denied");
+        store.tasks.create(task);
+        store.sessions.create({ id: browser.id, task }, identityId);
+        if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
+        event(task);
+        change(task, "queued");
+        change(task, "running");
+        const s: Live = {
+          task,
+          browser,
+          generations: new Map(),
+          activity: new Set(),
+          inFlight: 0,
+          identityId,
+          humanOnly,
+        };
+        live.set(task.id, s);
+        browser.onTabsChanged(() => state(s));
+        return s;
+      } catch (error) {
+        await browser.close();
+        store.sessions.release(task.id);
+        throw error;
+      }
+    } finally {
+      if (identityId) opening.delete(identityId);
+    }
+  }
   const handlers = {
     status: () => ({
       healthy: true,
@@ -309,37 +446,44 @@ export async function createHost(
       },
     }),
     agents_list: () => store.agents.list(),
-    tasks_list: () => store.tasks.list(),
+    tasks_list: () =>
+      store.tasks.list().map((task) => {
+        const s = live.get(task.id);
+        const id = s && [...s.activity].at(-1);
+        return { ...task, currentOrigin: s && id ? s.browser.origin(id) : null };
+      }),
     events_list: ({ taskId, from, until }) => store.events.list(taskId, from, until),
     async stop_task({ taskId }) {
       const task = store.tasks.get(taskId);
       if (task) await stopTask(task);
     },
     stop_all: stopAll,
-    async session_create({ dialogs, identityId, viewport }, ctx) {
-      if (identityId) throw new Fault("permission_denied");
-      if (viewport) throw new Fault("invalid_request");
-      const signal = AbortSignal.any([ctx.signal, stop.signal]);
-      const agent = ctx.principal.agent;
-      admit(scheduler.tasks);
-      const browser = await runtime.session(agent, { dialogs: dialogs ?? "dismiss" }, signal);
-      if (signal.aborted) {
-        await browser.close();
-        throw signal.reason;
-      }
-      // Runtime reviews use session.id as taskId. Keep a 1:1 mapping across storage and RPC.
-      const task: Task = { id: browser.id, agent, state: "created" };
-      store.tasks.create(task);
-      store.sessions.create({ id: browser.id, task });
-      event(task);
-      change(task, "queued");
-      change(task, "running");
-      const s: Live = { task, browser, generations: new Map(), inFlight: 0 };
-      live.set(task.id, s);
-      return info(s);
+    async session_create(input, ctx) {
+      return info(await create(input, ctx));
     },
+    async identity_open({ url, ...input }, ctx) {
+      const s = await create(input, ctx, true);
+      try {
+        admit(scheduler.pages);
+        const tabId = await s.browser.open(ctx.signal);
+        await s.browser.run(
+          s.task.agent,
+          { tabId, generation: 0, action: { kind: "goto", url } },
+          ctx.signal,
+        );
+        await takeover({ tabId });
+        return { session: info(s), tab: tab(tabId).t };
+      } catch (error) {
+        await close(s);
+        throw error;
+      }
+    },
+    identity_save: ({ sessionId }) => session(sessionId).browser.saveIdentity(),
     session_list: (_, ctx) =>
-      (ctx.principal.human ? [...live.values()] : owned(ctx.principal.agent)).map(info),
+      (ctx.principal.human
+        ? [...live.values()]
+        : owned(ctx.principal.agent).filter((s) => !s.humanOnly)
+      ).map(info),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
@@ -349,6 +493,7 @@ export async function createHost(
     session_resume({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
       if (s.pausedBy === "human" && !ctx.principal.human) throw new Fault("permission_denied");
+      if (s.browser.state === "paused") s.browser.resume();
       delete s.pausedBy;
       expire(s);
       return info(s);
@@ -362,25 +507,37 @@ export async function createHost(
       const s = session(sessionId, ctx);
       running(s);
       admit(scheduler.pages);
-      const id = await s.browser.open();
-      if (ctx.signal.aborted || s.pausedBy) {
+      const id = await s.browser.open(ctx.signal);
+      if (s.pausedBy) {
         await s.browser.closeTab(id);
         throw new Fault("cancelled");
       }
       return tab(id, ctx).t;
     },
-    tab_list: ({ sessionId }, ctx) => sync(session(sessionId, ctx)),
+    tab_list: ({ sessionId }, ctx) =>
+      session(sessionId, ctx.principal.human ? undefined : ctx).browser.tabs,
     async tab_close({ tabId }, ctx) {
       const { s } = tab(tabId, ctx.principal.human ? undefined : ctx);
       checkClose(s, ctx);
-      if (!ctx.principal.human) running(s);
-      if (s.browser.pending?.request.tabId === tabId) transfer(s, tabId, true);
-      else if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
+      if (!ctx.principal.human && (s.pausedBy || s.browser.state !== "paused")) running(s);
       await s.browser.closeTab(tabId);
       state(s);
       await closeIfExpired(s);
     },
     action_run: run,
+    diagnostics({ tabId }, ctx) {
+      const { s, t } = tab(tabId, ctx);
+      if (t.ownership.controller === "human") throw new Fault("not_owner");
+      return s.browser.diagnostics(tabId);
+    },
+    async human_input({ tabId, input }) {
+      const { s } = tab(tabId);
+      const result = await s.browser.humanInput(tabId, input as HumanInput);
+      if (s.generations.has(tabId)) active(s, tabId);
+      return result;
+    },
+    files_answer: ({ tabId, requestId, paths }) =>
+      tab(tabId).s.browser.answerFiles(tabId, requestId, paths),
     approval_request({ sessionId }, ctx) {
       const s = session(sessionId, ctx);
       expire(s);
@@ -404,17 +561,17 @@ export async function createHost(
       expire(s);
       const a = s.review;
       if (a?.status !== "pending") throw new Fault("permission_denied");
-      if (decision === "reject") transfer(s, a.review.request.tabId, false);
+      if (decision === "reject") reject(s, a);
       else {
         s.browser.approve(a.review, a.expiresAt);
         reviewStatus(s, "approved");
         state(s);
       }
     },
-    takeover: ({ tabId }) => transfer(tab(tabId).s, tabId, true),
+    takeover,
     async handback({ tabId }) {
       const { s } = tab(tabId);
-      const ownership = transfer(s, tabId, false);
+      const ownership = transfer(s, tabId);
       await closeIfExpired(s);
       return ownership;
     },
@@ -436,13 +593,13 @@ export async function createHost(
       if (!store.agents.get(input.agentId) || input.expiresAt <= Date.now())
         throw new Fault("invalid_request");
       const g = { ...input, id: uuid() };
-      store.grants.create(g);
+      permissions.create(g);
       return g;
     },
     grant_revoke({ grantId }) {
       const g = store.grants.get(grantId);
       if (!g) throw new Fault("invalid_request");
-      store.grants.update({ ...g, expiresAt: 0 });
+      permissions.revoke(g);
     },
     grants_list: () => store.grants.list().filter((g) => g.expiresAt > Date.now()),
     identity_create(input) {
@@ -458,11 +615,17 @@ export async function createHost(
     },
     identity_list: () => store.identities.list(),
     identity_delete({ identityId }) {
+      if (held(identityId)) throw new Fault("busy");
+      const identity = store.identities.get(identityId);
+      if (identity && /^[0-9a-f-]{36}$/.test(identityId))
+        rmSync(join(directory, "profiles", identityId), { recursive: true, force: true });
       store.identities.delete(identityId);
     },
   } satisfies Handlers;
   return {
     handlers,
+    late,
+    browserFor: (id: string) => tab(id).s.browser,
     pause(agent: Agent) {
       for (const s of owned(agent)) pause(s);
     },
@@ -475,6 +638,7 @@ export async function createHost(
       );
     },
     async shutdown() {
+      permissions.close();
       stop.abort();
       try {
         await Promise.all([...live.values()].map((s) => close(s)));
