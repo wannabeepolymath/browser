@@ -68,6 +68,35 @@ export async function checkDriver(
     assert.equal(wc.getURL(), `${source}/review/final`);
     await review("blocked");
     console.log("PASS hosted reviewed clicks and redirects");
+    for (const change of ["main", "removed", "other", "read", "child"]) {
+      await go("/article");
+      await wc.executeJavaScript(`new Promise(done => {
+        document.body.innerHTML = '<button data-testid="keep">Keep</button><button data-testid="other">Other</button>';
+        document.body.onclick = () => document.title = "Clicked";
+        const f = document.createElement("iframe");
+        f.onload = () => done(true);
+        f.src = "/form";
+        document.body.append(f);
+      })`);
+      const view = await run({ kind: "snapshot" });
+      assert(view && typeof view === "object" && "elements" in view);
+      const keep = view.elements.find((e) => e.testId === "keep");
+      const other = view.elements.find((e) => e.testId === "other");
+      assert(keep && other);
+      await page.inspectClick(0, keep.ref);
+      await wc.executeJavaScript(`new Promise(done => {
+        const w = ${change === "main" ? "window" : "frames[0]"};
+        w.addEventListener("hashchange", () => done(true), {once:true});
+        w.location.hash = "changed";
+      })`);
+      if (change === "removed") await wc.executeJavaScript("get('keep').remove()");
+      if (change === "other") await assert.rejects(page.activate(0, other.ref), stale);
+      if (change === "read") await page.diagnostics();
+      if (change === "child") assert.equal(await page.activate(0, keep.ref), null);
+      await assert.rejects(page.activate(0, keep.ref), stale);
+      assert.equal(wc.getTitle() === "Clicked", change === "child", change);
+    }
+    console.log("PASS hosted click survives only unrelated iframe navigation for one action");
     await go("/article");
     assert.deepEqual(events.at(-1), { type: "navigation", origin: url });
     const link = await ref("findings-link");

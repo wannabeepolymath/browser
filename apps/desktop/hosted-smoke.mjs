@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import executablePath from "electron";
@@ -47,6 +47,16 @@ function networkFixtures() {
     ...local,
     fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname === "/pipe")
+        return new Response(
+          `<!doctype html><link rel="icon" href="data:,">
+          <button data-testid="purchase">Buy</button>
+          <a data-testid="cross" href="${fixture.url}/article">Article</a>
+          <a data-testid="link" href="/review/after">Next</a>
+          <img width="100" height="100" alt="Map" usemap="#m" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'/%3E">
+          <map name="m"><area data-testid="area" shape="rect" coords="0,0,100,100" href="/review/area" alt="Area"></map>`,
+          { headers: { "Content-Type": "text/html" } },
+        );
       if (pathname.startsWith("/review/")) {
         reviewed.push(`${req.method} ${pathname}`);
         if (pathname === "/review/redirect") return Response.redirect("/review/final", 307);
@@ -157,12 +167,22 @@ const closed = once(probe, "close");
 const samples = [];
 const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
+const pipe = process.argv.includes("--pipe");
+const children = join(dir, "pids");
 console.log("Bun, Swift, profile", process.pid, probe.pid, dir);
 try {
   assert(
     await Promise.race([once(lines, "line"), closed.then(() => false)]),
     "Desktop probe failed",
   );
+  if (pipe) {
+    const { baseline } = await import("./pipe-child.ts");
+    while (loadavg()[0] > 40) await Bun.sleep(2500);
+    const { pid, results } = await baseline(fixture.url, source.url.origin);
+    await gone([pid]);
+    process.env.POOL_BASELINE = results;
+    while (loadavg()[0] > 40) await Bun.sleep(2500);
+  }
   const child = Bun.spawn(
     [
       executablePath,
@@ -170,6 +190,7 @@ try {
       ...(process.argv.includes("--empty") ? ["--empty"] : []),
       ...(process.argv.includes("--policy") ? ["--policy"] : []),
       ...(process.argv.includes("--driver") ? ["--driver"] : []),
+      ...(pipe ? ["--pipe"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
@@ -198,13 +219,15 @@ try {
   lines.on("line", (line) => {
     const sample = JSON.parse(line);
     samples.push(sample);
-    if (child.exitCode === null) {
+    if (!pipe && !process.argv.includes("--driver") && child.exitCode === null) {
       child.stdin.write(`${sample.clipboard}\n`);
       child.stdin.flush();
     }
   });
   pids.add(child.pid);
+  let timedOut = false;
   const timeout = setTimeout(() => {
+    timedOut = true;
     console.error(Date.now(), "Watchdog fired", child.pid);
     child.kill("SIGKILL");
   }, 60000);
@@ -235,7 +258,17 @@ try {
       "GET /review/blocked",
     ]);
   }
-  assert.equal(status, 0);
+  if (pipe) {
+    assert(!timedOut, "Desktop watchdog fired");
+    assert.equal(child.signalCode, "SIGKILL");
+    const ids = readFileSync(children, "utf8").trim().split("\n").map(Number);
+    assert.equal(ids.length, 4);
+    await gone(ids);
+    for (const [i, mode] of ["normal", "unsolicited", "eof", "killed"].entries())
+      assert.equal(Number(readFileSync(join(dir, `${mode}.passed`), "utf8")), ids[i]);
+    assert.deepEqual(reviewed, ["GET /review/area", "GET /review/after"]);
+    console.log("PASS driver pipe, classification, request counts and desktop death");
+  } else assert.equal(status, 0);
   assert.equal(downloadCount(), before);
   if (hint) {
     console.log("Preconnect TCP connections", connections);
@@ -253,7 +286,7 @@ try {
     ])
       expected.push(`GET /policy/${name}`);
     assert.deepEqual(hits.sort(), expected.sort());
-  } else if (process.argv.includes("--drafts") || process.argv.includes("--driver"))
+  } else if (pipe || process.argv.includes("--drafts") || process.argv.includes("--driver"))
     assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
 } finally {
@@ -261,6 +294,9 @@ try {
   if (hint) hint.stop(true);
   probe.stdin.end();
   await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);
+  if (pipe && existsSync(children)) {
+    for (const id of readFileSync(children, "utf8").trim().split("\n")) pids.add(Number(id));
+  }
   await gone([...pids]);
   rmSync(dir, { recursive: true, force: true });
 }

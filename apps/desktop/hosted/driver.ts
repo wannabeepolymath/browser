@@ -24,7 +24,10 @@ type Effect = (dispatch?: boolean) => void;
 function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
   const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
-  wc.once("destroyed", () => receive({ type: page.failure ? "lost" : "closed" }));
+  wc.once("destroyed", () => {
+    elements.discard();
+    receive({ type: page.failure ? "lost" : "closed" });
+  });
   wc.on("did-navigate", (_, url) =>
     receive({ type: "navigation", origin: /^https?:/.test(url) ? new URL(url).origin : "null" }),
   );
@@ -43,7 +46,10 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
   });
   function check(generation: number) {
     if (wc.isDestroyed()) throw new Refusal("closed", "Page closed");
-    if (generation !== control.owner().generation) throw new Refusal("stale", "Ownership changed");
+    if (generation !== control.owner().generation) {
+      elements.discard();
+      throw new Refusal("stale", "Ownership changed");
+    }
   }
   const screenshot = async (action: Extract<Action, { kind: "screenshot" }>) => {
     if ((await elements.secrets()).length)
@@ -91,6 +97,7 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
   };
   return {
     async execute(generation, action) {
+      elements.discard();
       check(generation);
       if (action.kind === "snapshot") return page.snapshot(action.ref);
       return control.agent(async () => {
@@ -124,6 +131,7 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
       })();
     },
     async setControl(generation, human) {
+      elements.discard();
       const old = control.owner().generation;
       if (generation === old && human === control.human()) return check(generation);
       check(generation - 1);
@@ -133,28 +141,38 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
       check(generation);
     },
     async humanInput(generation, input) {
+      elements.discard();
       check(generation);
       return (await page.humanInput(input, generation, effect)) ?? undefined;
     },
     async answerFiles(generation, id, paths) {
+      elements.discard();
       check(generation);
       await page.answerFiles(id, generation, async () => paths, effect);
     },
-    preview: page.preview,
-    diagnostics: async () => undefined,
+    preview(options, frame) {
+      elements.discard();
+      return page.preview(options, frame);
+    },
+    async diagnostics() {
+      elements.discard();
+      return undefined;
+    },
     close: page.destroy,
     async inspectClick(generation, ref) {
+      elements.discard();
       check(generation);
       return control.agent(async () => {
         elements.main(ref);
         const { area, ...facts } = await page.driver.clickTarget(ref);
         check(generation);
+        elements.retain(ref, generation, facts.url);
         return facts;
       })();
     },
     async activate(generation, ref, expected, beforeDispatch) {
       check(generation);
-      return control.agent(async () => {
+      const activate = async () => {
         elements.main(ref);
         const target = await page.driver.clickTarget(ref);
         check(generation);
@@ -180,6 +198,14 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
           check: () => check(generation),
           expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
         });
+      };
+      return control.agent(async () => {
+        const expire = elements.consume(ref, generation);
+        try {
+          return await activate();
+        } finally {
+          expire?.();
+        }
       })();
     },
   };

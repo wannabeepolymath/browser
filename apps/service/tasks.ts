@@ -57,7 +57,7 @@ export function codeOf(error: unknown): ErrorCode {
 export type Principal = { agent: Agent; human: boolean };
 const limits = { tasks: 5, pages: 20, screenshots: 2 };
 const uuid = () => crypto.randomUUID();
-function grantableOrigin(frameUrl: string, info: ClickInfo) {
+export function grantableOrigin(frameUrl: string, info: ClickInfo) {
   return !info.ambiguous &&
     new URL(frameUrl).origin === info.site &&
     new URL(info.destination).origin === info.site

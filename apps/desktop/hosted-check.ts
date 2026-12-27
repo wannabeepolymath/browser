@@ -889,6 +889,13 @@ async function check() {
   });
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
+  if (process.argv.includes("--pipe")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { checkPipe } = await import("./hosted/pipe-cases.ts");
+    hooks.deregister();
+    assert(dir);
+    return checkPipe(root, dir);
+  }
   if (process.argv.includes("--driver")) {
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { checkDriver } = await import("./hosted/driver-cases.ts");
