@@ -1,6 +1,6 @@
 import { Refusal } from "@pool/core";
 import type { Action, Observation } from "@pool/protocol";
-import { type ElementHandle, type Page, selectors } from "playwright-core";
+import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -11,36 +11,9 @@ function isolated() {
     result.textContent = JSON.stringify(value);
     return result;
   };
-  function snapshot(prefix: string) {
-    const old = new Map(Array.from(nodes, ([ref, node]) => [node, ref]));
-    nodes.clear();
-    const matches = document.querySelectorAll(
-      "a,area[href],button,input,textarea,select,summary,canvas,[contenteditable],[role],[data-testid],h1,h2,h3",
-    );
-    const elements: Observation["elements"] = [];
-    for (const node of matches) {
-      if (!(node instanceof HTMLAreaElement) && !node.getClientRects().length) continue;
-      const ref: string = old.get(node) ?? `${prefix}-${elements.length}`;
-      nodes.set(ref, node);
-      const label =
-        node.getAttribute("aria-label") ??
-        (node as HTMLInputElement).labels?.[0]?.textContent ??
-        node.textContent ??
-        "";
-      elements.push({
-        ref,
-        tag: node.localName,
-        label: label.trim().slice(0, 100),
-        testId: node.getAttribute("data-testid"),
-      });
-      if (elements.length === 250) break;
-    }
-
-    return metadata({ url: location.href, title: document.title, elements });
-  }
   function target(node: Element) {
     const control = node.closest("button,input,a[href],area[href]");
-    let destination = location.href;
+    let destination = location.href === "about:srcdoc" ? document.baseURI : location.href;
     let method = "",
       target = "";
     if (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) {
@@ -71,24 +44,48 @@ function isolated() {
       payload: JSON.stringify([location.href, node.outerHTML, method, target, fields]),
     };
   }
-  function query(_root: unknown, key: string) {
-    if (key.startsWith("snapshot:")) return snapshot(key.slice(9));
-    if (key.startsWith("focused:")) {
-      const node = nodes.get(key.slice(8));
-      if (!node || node !== document.activeElement) return null;
+  function query(root: unknown, key: string): Element | null {
+    if (key === "extras") {
+      // AI snapshots omit image-map links, zero-size status outputs and some labels.
+      nodes.clear();
+      const extra = [];
+      for (const el of document.querySelectorAll(
+        "area[href],output:empty,label[data-testid],a[*|href]:not([href])",
+      )) {
+        if (!(el instanceof HTMLAreaElement) && !el.getClientRects().length) continue;
+        const ref = `x${nodes.size}`;
+        nodes.set(ref, el);
+        extra.push({
+          ref,
+          role: el.localName,
+          name: (el.getAttribute("aria-label") ?? el.textContent ?? "").slice(0, 100),
+        });
+        if (nodes.size === 100) break;
+      }
+      return metadata(extra);
+    }
+    if (key.startsWith("x")) {
+      const el = nodes.get(key);
+      return el?.isConnected ? el : null;
+    }
+    if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key === "info")
+      return metadata({
+        tag: root.localName,
+        testId: root.getAttribute("data-testid")?.slice(0, 100) ?? null,
+      });
+    if (key === "focused") {
+      if (root !== document.activeElement) return null;
       const editable =
-        node instanceof HTMLTextAreaElement ||
-        (node instanceof HTMLInputElement &&
-          ["text", "search", "url", "tel", "email", "password"].includes(node.type));
-      return (editable && !node.disabled && !node.readOnly) ||
-        (node instanceof HTMLElement && node.isContentEditable)
-        ? node
+        root instanceof HTMLTextAreaElement ||
+        (root instanceof HTMLInputElement &&
+          ["text", "search", "url", "tel", "email", "password"].includes(root.type));
+      return (editable && !root.disabled && !root.readOnly) ||
+        (root instanceof HTMLElement && root.isContentEditable)
+        ? root
         : null;
     }
-    const review = key.startsWith("review:");
-    const node = nodes.get(review ? key.slice(7) : key);
-    if (!node?.isConnected) return null;
-    return review ? metadata(target(node)) : node;
+    return metadata(target(root));
   }
   return {
     query,
@@ -101,34 +98,114 @@ function isolated() {
 
 export const registered = selectors.register("poolnode", isolated, { contentScript: true });
 
+type Aria = {
+  role: string;
+  ref?: string;
+  name?: string;
+  text?: string;
+  children?: (Aria | string)[];
+  checked?: boolean;
+  disabled?: boolean;
+  selected?: boolean;
+  expanded?: boolean;
+};
+
+const stale = () => new Refusal("stale", "Observe the page again");
+
 export class Elements {
-  #refs = new Set<string>();
+  #refs = new Map<string, Locator>();
   constructor(private page: Page) {
-    page.on("framenavigated", (frame) => {
-      if (frame === page.mainFrame()) this.reset();
-    });
+    page.on("framenavigated", () => this.reset());
   }
   reset() {
-    this.#refs.clear();
+    this.#refs = new Map();
   }
-  async snapshot(): Promise<Observation> {
-    const result = await this.page
-      .locator(`poolnode=snapshot:${crypto.randomUUID()}`)
-      .textContent();
-    const observation: Observation = JSON.parse(String(result));
-    this.#refs = new Set(observation.elements.map((e) => e.ref));
+  async snapshot(scope?: string): Promise<Observation> {
+    const root = scope ? this.#refs.get(scope) : this.page;
+    if (!root || (scope && !(await this.#refs.get(scope)?.count()))) throw stale();
+    this.reset();
+    const refs = this.#refs;
+    const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Aria[];
+    if (!scope)
+      tree.push(...JSON.parse(String(await this.page.locator("poolnode=extras").textContent())));
+    const observation: Observation = {
+      url: this.page.url().slice(0, 2048),
+      title: (await this.page.title()).slice(0, 256),
+      text: "",
+      truncated: false,
+      elements: [],
+    };
+    // Playwright may reuse eN across tabs, documents and snapshots. Only issue scoped keys.
+    const prefix = crypto.randomUUID().slice(0, 12);
+    const info: Promise<void>[] = [];
+    let remaining = 16000 - JSON.stringify(observation).length;
+    function visit(nodes: (Aria | string)[], page: Page, depth = 0) {
+      for (const item of nodes) {
+        const n = typeof item === "string" ? { role: "text", text: item } : item;
+        const ref = n.ref && `${prefix}-${n.ref}`;
+        const value = ["textbox", "searchbox", "combobox", "spinbutton"].includes(n.role)
+          ? ""
+          : n.text;
+        const description = [
+          " ".repeat(depth) + n.role,
+          n.name,
+          value,
+          n.disabled && "disabled",
+          n.checked && "checked",
+          n.selected && "selected",
+          n.expanded && "expanded",
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const line = `${description + (ref ? ` [ref=${ref}]` : "")}\n`;
+        const label = (n.name || value || "").slice(0, 100);
+        const cost = line.length + (ref ? label.length + 180 : 0);
+        if (cost > remaining) {
+          observation.truncated = true;
+          observation.text += description.slice(0, remaining);
+          return;
+        }
+        remaining -= cost;
+        observation.text += line;
+        if (ref && n.ref) {
+          const locator = n.ref.startsWith("x")
+            ? page.locator(`poolnode=${n.ref}`)
+            : page.getByRef(n.ref);
+          refs.set(ref, locator);
+          const el = { ref, label, tag: n.role, testId: null };
+          observation.elements.push(el);
+          info.push(
+            locator
+              .locator("poolnode=info")
+              .textContent({ timeout: 750 })
+              .then((data) => {
+                if (data) Object.assign(el, JSON.parse(data));
+              })
+              .catch(() => {}),
+          );
+        }
+        if (n.children) visit(n.children, page, depth + 1);
+        if (observation.truncated) return;
+      }
+    }
+    visit(tree, this.page);
+    await Promise.all(info);
+    if (refs !== this.#refs) throw stale();
     return observation;
   }
   async get(ref: string) {
-    const node = this.#refs.has(ref) && (await this.page.$(`poolnode=${ref}`));
-    if (!node) throw new Refusal("stale", "Observe the page again");
-    return node;
+    const locator = this.#refs.get(ref);
+    const node = locator && (await locator.elementHandle({ timeout: 750 }).catch(() => null));
+    if (!node) throw stale();
+    return node as ElementHandle<Element>;
   }
-  async focused(ref: string) {
-    return (await this.page.locator(`poolnode=focused:${ref}`).count()) === 1;
+  async focused(node: ElementHandle<Element>) {
+    const focused = await node.$("poolnode=focused");
+    await focused?.dispose();
+    return !!focused;
   }
-  async clickTarget(ref: string) {
-    const result = await this.page.$(`poolnode=review:${ref}`);
+  async clickTarget(node: ElementHandle<Element>) {
+    const result = await node.$("poolnode=review");
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: {
       area: boolean;

@@ -270,7 +270,7 @@ export class AgentSession {
           await page.waitForTimeout(action.ms);
           return;
         case "snapshot": {
-          const snapshot = await elements.snapshot();
+          const snapshot = await elements.snapshot(action.ref);
           tab.control.observed(agent, generation);
           return snapshot;
         }
@@ -299,7 +299,7 @@ export class AgentSession {
         switch (action.kind) {
           case "paste": {
             const clip = this.clipboard();
-            if (!clip || !(await elements.focused(action.ref)))
+            if (!clip || !(await elements.focused(node)))
               throw new Refusal("denied", "Paste requires task text and a focused editable target");
             check();
             return await page.keyboard.insertText(clip.text);
@@ -312,9 +312,7 @@ export class AgentSession {
           case "hover":
             return await node.hover();
           case "click": {
-            const { area, url, testId, destination, details } = await elements.clickTarget(
-              action.ref,
-            );
+            const { area, url, testId, destination, details } = await elements.clickTarget(node);
             check();
             const operation = this.options.classifyClick?.(url, testId) ?? "submit";
             // Image-map areas have no layout box of their own.

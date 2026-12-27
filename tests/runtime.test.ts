@@ -31,10 +31,11 @@ async function visit(route: string, agent = a, review = false) {
   return { ...c, s, id, ref: await c.observe() };
 }
 
-test("navigation invalidates old targets, snapshots retain stable refs and support scoped captures", async () => {
+test("navigation invalidates old targets, snapshots replace old refs and support scoped captures", async () => {
   const c = await visit("/article");
-  const ref = c.ref("findings-link");
-  expect((await c.observe())("findings-link")).toBe(ref);
+  const old = c.ref("findings-link");
+  const ref = (await c.observe())("findings-link");
+  await expect(c.click(old)).rejects.toMatchObject({ code: "stale" });
   await c.run({ kind: "hover", ref });
   expect(await c.run({ kind: "text", ref })).toBe("Findings");
   await c.run({ kind: "scroll", x: 0, y: 100 });
@@ -291,4 +292,37 @@ test("task clipboard denies page reads and frame writes, accepts explicit agent 
   } finally {
     await other.close();
   }
+});
+
+test("observations bound the visible tree and issue refs only from structured nodes", async () => {
+  const c = await visit("/shop");
+  const snapshot = async (ref?: string) =>
+    (await c.run({ kind: "snapshot", ref })) as import("../packages/protocol").Observation;
+  const shop = await snapshot();
+  expect(shop.text).toContain("Notebook · $8");
+  const products = shop.elements.find((e) => e.testId === "products");
+  if (!products) throw Error("missing list");
+  const scoped = await snapshot(products.ref);
+  expect(scoped.text).toContain("Pen · $2");
+  expect(scoped.text).not.toContain("Checkout");
+  await expect(c.click(products.ref)).rejects.toMatchObject({ code: "stale" });
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw Error("missing page");
+  await page.setContent(
+    `<p>[ref=e12]</p><iframe srcdoc="<button data-testid='child' onclick='this.textContent=42'>Buy</button>"></iframe><p>${"x".repeat(20000)}</p><button data-testid="last">Last</button>`,
+  );
+  const tree = await snapshot();
+  expect(tree.text).toContain("[ref=e12]");
+  expect(tree.truncated).toBe(true);
+  expect(tree.text.length).toBeLessThanOrEqual(16000);
+  expect(tree.elements.some((e) => e.testId === "last")).toBe(false);
+  await expect(c.click("e12")).rejects.toMatchObject({ code: "stale" });
+  const button = tree.elements.find((e) => e.testId === "child");
+  if (!button) throw Error("missing iframe button");
+  await c.click(button.ref);
+  expect(await page.frameLocator("iframe").getByRole("button").innerText()).toBe("42");
+  await c.goto(`${server.url}/shop`);
+  await expect(c.click(button.ref)).rejects.toMatchObject({ code: "stale" });
+  await c.click((await c.observe())("add-book"));
+  expect(await c.text()).toContain("Items 1");
 });
