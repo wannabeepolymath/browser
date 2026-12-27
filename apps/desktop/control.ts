@@ -2,10 +2,11 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { ServiceEvent, Task } from "@pool/protocol";
+import type { Task } from "@pool/protocol";
 import { type Client, connect, defaultSocketPath } from "@pool/sdk";
 import {
   type AgentState,
@@ -20,25 +21,33 @@ import type { AgentAction } from "./contract";
 const name = "Pool desktop";
 const empty = (): Centre => ({ agents: [], grants: [], approvals: [], cards: [] });
 
-function summary(task: Task, events: ServiceEvent[], live: boolean): Card {
-  const tabs = new Set<string>();
-  for (const e of events) {
-    if (e.operation === "tab_create" && e.tabId) tabs.add(e.tabId);
-    if (e.operation === "tab_close" && e.tabId) tabs.delete(e.tabId);
+// "from" is inclusive. Skip only the records already counted in the last
+// millisecond, since several state changes can have the same timestamp.
+async function summary(c: Client, task: Task, live: boolean, old?: Card): Promise<Card> {
+  const events = await c.events_list({ taskId: task.id, from: old?.last?.at ?? 0 });
+  const last = events.at(-1) ?? old?.last ?? null;
+  let tabs = old?.tabs ?? 0;
+  let tail = 0;
+  for (const e of events.slice(old?.tail ?? 0)) {
+    if (e.operation === "tab_create") tabs++;
+    if (e.operation === "tab_close") tabs--;
   }
+  for (let i = events.length - 1; i >= 0 && events[i]?.at === last?.at; i--) tail++;
   return {
     ...task,
     live,
-    tabs: live ? tabs.size : 0,
-    start: events[0]?.at ?? 0,
-    last: events.at(-1) ?? null,
-    revision: events.length,
+    tabs: live ? Math.max(0, tabs) : 0,
+    start: old?.start || events[0]?.at || 0,
+    last,
+    tail,
+    revision: (old?.revision ?? 0) + events.length - (old?.tail ?? 0),
   };
 }
 
 export class Control {
-  private client?: Client | undefined;
-  private child?: ChildProcess | undefined;
+  private client: Client | undefined;
+  private monitor: Socket | undefined;
+  private child: ChildProcess | undefined;
   private status: Status = "starting";
   private data = empty();
   private seen = false;
@@ -71,6 +80,8 @@ export class Control {
   private async release() {
     const { client, child } = this;
     this.client = this.child = undefined;
+    this.monitor?.destroy();
+    this.monitor = undefined;
     clearTimeout(this.timer);
     clearTimeout(this.expiry);
     this.data = empty();
@@ -125,7 +136,16 @@ export class Control {
       this.client = client;
       const { pid } = await client.status();
       if (!ready) {
+        // Uncontrolled clients cannot subscribe. A passive socket observes
+        // shutdown without polling or registering another agent.
+        this.monitor = createConnection(socketPath);
+        this.monitor
+          .on("error", () => {})
+          .once("close", () => {
+            if (this.client === client && this.status === "external") void this.lost();
+          });
         this.status = "external";
+        this.seen = true;
         this.changed();
         return;
       }
@@ -158,7 +178,7 @@ export class Control {
     }
   }
 
-  refresh() {
+  private refresh() {
     this.again = true;
     if (!this.reading) void this.read();
   }
@@ -186,7 +206,7 @@ export class Control {
         cards.push(
           old && old.live === live && old.state === task.state && !dirty.has(task.id)
             ? old
-            : summary(task, await c.events_list({ taskId: task.id }), live),
+            : await summary(c, task, live, old),
         );
       }
       if (this.client !== c) return;
@@ -197,7 +217,12 @@ export class Control {
         agents: people,
         cards: cards.reverse(),
         grants,
-        approvals: approvals.filter((a) => pending(a, Date.now())),
+        approvals: approvals
+          .filter((a) => pending(a, Date.now()))
+          .map(({ review, ...a }) => {
+            const { agentId, taskId, destination, operation, details } = review;
+            return { ...a, review: { agentId, taskId, destination, operation, details } };
+          }),
       };
       this.seen ||= !!people.length || !!cards.length;
       this.status = "connected";

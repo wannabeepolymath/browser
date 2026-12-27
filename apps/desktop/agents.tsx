@@ -10,6 +10,7 @@ import {
   group,
   labels,
   pending,
+  reviewText,
 } from "./agent-model";
 import type { AgentAction } from "./contract";
 import { run, useArming } from "./ui";
@@ -31,6 +32,7 @@ function elapsed(card: Card, now: number) {
 function Review({ request, name, act }: { request: Approval; name: string; act: Act }) {
   const { armed, guard } = useArming();
   const { review, expiresAt, id } = request;
+  const { text, digest } = reviewText(review.details);
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -42,7 +44,7 @@ function Review({ request, name, act }: { request: Approval; name: string; act: 
       <div className="agent-row">
         <ShieldCheck className="review-icon" size={17} />
         <strong>
-          <bdi>{name}</bdi> wants your approval
+          <bdi>{name}</bdi> wants your approval <small>· {review.agentId.slice(0, 8)}</small>
         </strong>
         <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
       </div>
@@ -50,9 +52,16 @@ function Review({ request, name, act }: { request: Approval; name: string; act: 
         {operation[review.operation]} to <bdi>{URL.parse(review.destination)?.origin}</bdi>
       </p>
       <bdi className="block font-mono mt-1">{review.destination}</bdi>
+      <p className="subtle mt-3">Page text</p>
       <div className="review-detail" dir="auto">
-        {review.details}
+        {text}
       </div>
+      {digest && (
+        <details className="subtle mb-2">
+          <summary>Review fingerprint</summary>
+          <code>{digest}</code>
+        </details>
+      )}
       <div className="agent-row justify-end">
         <button
           type="button"
@@ -256,7 +265,8 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <strong>
               <bdi>{agentName(data, g.agentId)}</bdi>
             </strong>{" "}
-            · {grants[g.operation]} · <bdi>{g.resources.join(", ")}</bdi>
+            <small>· {g.agentId.slice(0, 8)}</small> · {grants[g.operation]} ·{" "}
+            <bdi>{g.resources.join(", ")}</bdi>
             <p className="subtle">
               {g.reusable ? "Reusable" : "Once"} · Expires {new Date(g.expiresAt).toLocaleString()}
             </p>
@@ -274,12 +284,16 @@ export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const [filter, setFilter] = useState("All tasks");
   const [now, setNow] = useState(Date.now);
+  const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState(false);
   useEffect(() => {
     void window.pool.agent("refresh");
+  }, []);
+  useEffect(() => {
+    if (!live) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [live]);
   async function act(...args: AgentAction) {
     setError(false);
     const ok = await window.pool.agent(...args);

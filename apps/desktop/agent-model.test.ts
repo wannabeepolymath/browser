@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { activation, activity, group, labels, pending } from "./agent-model";
+import { activation, activity, group, labels, pending, reviewText } from "./agent-model";
 import { agentAction, promptDelay } from "./contract";
 import { resolve } from "./model";
 
@@ -67,4 +67,16 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["hello", {}],
   ])
     expect(agentAction.safeParse(bad).success).toBeFalse();
+});
+
+test("review text and binding stay intact, including unexpected, page-controlled content", () => {
+  const text = "<img src=x>\nOrder detail";
+  const digest = "c".repeat(64);
+  expect(reviewText(JSON.stringify([text, digest]))).toEqual({ text, digest });
+  for (const details of [
+    text,
+    JSON.stringify([text, "other"]),
+    JSON.stringify([text, digest, "additional"]),
+  ])
+    expect(reviewText(details)).toEqual({ text: details, digest: null });
 });

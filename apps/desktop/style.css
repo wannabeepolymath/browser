@@ -471,6 +471,12 @@ strong {
   overflow-wrap: anywhere;
   padding-top: 24px;
 }
+.agents :focus-visible {
+  scroll-margin-top: 80px;
+}
+.agents summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
 .agent-heading {
   position: sticky;
   top: 0;
@@ -525,7 +531,7 @@ strong {
   background: var(--field);
 }
 .review-detail {
-  margin-block: 12px;
+  margin-block: 4px 12px;
   white-space: pre-wrap;
   max-height: 13em;
   overflow: auto;

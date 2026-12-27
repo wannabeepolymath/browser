@@ -789,6 +789,7 @@ void app.whenReady().then(() => {
     (c) => {
       const w = focused();
       if (w) w.run(c);
+      else if (c === "stopAgents") void control.stopAll().catch(() => {});
       else if (["window", "new", "private"].includes(c)) new Shell(c === "private");
     },
     (i) => focused()?.select(i),
