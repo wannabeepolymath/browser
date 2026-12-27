@@ -307,7 +307,12 @@ try {
   await clickTab("a[href='/two']", `${url}two`);
   await clickTab("#submit", `${other}form?`);
   await clickTab("#handler", `${other}handler`);
+  await local.evaluate(() => document.querySelector("#handler").click());
+  await tray.getByLabel("Dismiss").click();
+  await tray.waitFor({ state: "detached" });
   await local.locator("#post").click();
+  assert.equal(await tray.count(), 0);
+  assert.equal(await page.locator(".tab").count(), 1);
   await local.locator("#timer").click();
   await tray.waitFor();
   assert.equal(await page.locator(".tab").count(), 1);
@@ -551,6 +556,7 @@ try {
   await menu("K", "Command Palette…");
   await page.waitForFunction(() => document.querySelector(".results"));
   console.log("PASS history, settings, horizontal strip and command palette");
+  const existing = new Set(app.windows());
   await cmd("private");
   for (
     let i = 0;
@@ -561,15 +567,17 @@ try {
   const privateChrome = app.windows().find((p) => p.url() === "pool://chrome/" && p !== page);
   assert.ok(privateChrome);
   await privateChrome.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
-  const profiles = await app.evaluate(({ BrowserWindow, webContents }) => [
-    BrowserWindow.getAllWindows().length,
-    webContents
-      .getAllWebContents()
-      .filter((w) => w.getURL() === "pool://new/")
-      .map((w) => w.session.isPersistent()),
-  ]);
-  assert.equal(profiles[0], 2);
-  assert.ok(profiles[1].includes(false));
+  const newTab = () => app.windows().find((p) => !existing.has(p) && p.url() === "pool://new/");
+  for (let i = 0; i < 100 && !newTab(); i++) await delay(50);
+  assert.ok(newTab());
+  assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 2);
+  assert.ok(
+    await app.evaluate(({ webContents }) =>
+      webContents
+        .getAllWebContents()
+        .some((w) => w.getURL() === "pool://new/" && !w.session.isPersistent()),
+    ),
+  );
   assert.equal(await visible(), false);
   console.log("PASS private session and multiple hidden windows");
   const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
