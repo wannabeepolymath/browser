@@ -16,6 +16,13 @@ export type ClickFacts = ClickInfo & {
 };
 type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
 type Activation = { changed: ClickFacts } | null;
+// Local to one action. Handles never cross a driver pipe.
+type ClickScope = {
+  signal: AbortSignal;
+  check: () => void;
+  defer: (dispose: () => Promise<void>) => void;
+  dispatch?: (before?: () => void) => Promise<null>;
+};
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
@@ -29,18 +36,42 @@ export type PageEvent =
   | { type: "closed" | "lost" };
 
 export interface PageDriver {
-  execute(generation: number, action: DriverAction): Promise<Result>;
-  inspectClick(generation: number, ref: string): Promise<ClickFacts>;
-  activate(generation: number, ref: string, expected: Expected): Promise<Activation>;
-  setControl(generation: number, human: boolean): Promise<void>;
-  humanInput(generation: number, input: HumanInput): Promise<SelectOption[] | undefined>;
-  answerFiles(generation: number, id: string, paths: string[] | null): Promise<void>;
+  execute(
+    generation: number,
+    action: DriverAction,
+    check?: () => void,
+    acquireCapture?: () => Promise<() => void>,
+    signal?: AbortSignal,
+  ): Promise<Result>;
+  inspectClick(generation: number, ref: string, scope?: ClickScope): Promise<ClickFacts>;
+  activate(
+    generation: number,
+    ref: string,
+    expected?: Expected,
+    beforeDispatch?: () => void,
+    scope?: ClickScope,
+  ): Promise<Activation>;
+  setControl(generation: number, human: boolean, signal?: AbortSignal): Promise<void>;
+  releaseInputs?(): Promise<void>;
+  humanInput(
+    generation: number,
+    input: HumanInput,
+    signal?: AbortSignal,
+  ): Promise<SelectOption[] | undefined>;
+  answerFiles(
+    generation: number,
+    id: string,
+    paths: string[] | null,
+    signal?: AbortSignal,
+  ): Promise<void>;
   preview(options: PreviewOptions, onFrame: FrameHandler): Promise<() => Promise<void>>;
   diagnostics(): Promise<Diagnostics | undefined>;
   close(): Promise<void>;
 }
 
 export interface SessionDriver {
+  // Remote adapters cannot re-run the service's synchronous check at the effect.
+  cancelEffects?(): void;
   openPage(receive: (event: PageEvent) => void): Promise<PageDriver>;
   stopDiagnostics(): Promise<void>;
   saveIdentity?(): Promise<void>;
@@ -64,7 +95,11 @@ type Target = {
   dispatch(): Promise<void>;
 };
 
-export async function activateReviewed(expected: Expected, target: Target): Promise<Activation> {
+export async function activateReviewed(
+  expected: Expected,
+  target: Target,
+  beforeDispatch?: () => void,
+): Promise<Activation> {
   await target.hover();
   const current = await target.inspect();
   target.check();
@@ -75,6 +110,7 @@ export async function activateReviewed(expected: Expected, target: Target): Prom
     current.method !== method
   )
     return { changed: current };
+  beforeDispatch?.();
   const navigation =
     target.mainFrame && (current.link || current.submits)
       ? target.expectNavigation(destination, method)

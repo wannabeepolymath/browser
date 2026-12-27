@@ -19,7 +19,7 @@ type Request = {
 export function watchFiles(
   wc: WebContents,
   control: ReturnType<typeof takeover>,
-  mark: (file: Request) => Promise<void>,
+  mark: (file: Request, check?: () => void) => Promise<void>,
 ) {
   let pending: Request | undefined;
   const clear = () => {
@@ -76,21 +76,26 @@ export function watchFiles(
       id: string,
       generation: number,
       choose: (hints: Pick<FileRequest, "multiple" | "extensions">) => Promise<string[] | null>,
+      before?: (dispatch?: boolean) => void,
     ) {
       // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
       const hints = await this.fileHints(id, generation);
       const paths = (await choose(hints))?.slice();
       return control.asHuman(generation, async () => {
         const request = current(id);
-        if (!paths) return clear();
+        if (!paths) {
+          before?.();
+          return clear();
+        }
         if (
           !paths.length ||
           (!request.multiple && paths.length > 1) ||
           paths.some((p) => !isAbsolute(p) || !lstatSync(p, { throwIfNoEntry: false })?.isFile())
         )
           throw new Refusal("invalid_request", "Expected individual files");
-        await mark(request);
+        await mark(request, () => before?.(false));
         current(id);
+        before?.();
         await wc.debugger.sendCommand(
           "DOM.setFileInputFiles",
           { backendNodeId: request.backendNodeId, files: paths },

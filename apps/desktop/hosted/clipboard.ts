@@ -78,6 +78,7 @@ function insert(this: Element, text: string) {
 export async function paste(
   { webContents: wc }: { webContents: WebContents },
   backendNodeId: number,
+  before?: () => void,
 ) {
   const clip = clips.get(wc.session);
   const denied = Error("Paste requires task text and a focused editable target");
@@ -92,6 +93,7 @@ export async function paste(
   try {
     // Hidden documents have no OS focus. Emulate it only inside this renderer.
     await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    before?.();
     const { result } = await send("Runtime.callFunctionOn", {
       objectId: object.objectId,
       functionDeclaration: String(insert),
