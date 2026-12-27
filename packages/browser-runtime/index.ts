@@ -38,7 +38,11 @@ export type Options = {
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
   dialogs?: "accept" | "dismiss";
-  classifyClick?: (url: string, testId: string | null, info: ClickInfo) => "browse" | Consequence;
+  classifyClick?: (
+    url: string,
+    testId: string | null,
+    info: ClickInfo,
+  ) => "browse" | "granted" | Consequence;
 };
 
 export class Runtime {
@@ -327,6 +331,10 @@ export class AgentSession {
       throw error;
     }
   }
+  origin(id: string) {
+    const url = new URL(this.#tab(id).page.url());
+    return /^https?:$/.test(url.protocol) ? url.origin : null;
+  }
   diagnostics(id: string) {
     return this.#tab(id).diagnostics();
   }
@@ -518,10 +526,6 @@ export class AgentSession {
             if (!(await this.allows(new URL(destination), true)))
               throw new Refusal("denied", "Destination blocked");
             check();
-            const operation = this.options.classifyClick?.(url, testId, info) ?? "submit";
-            // Image-map areas have no layout box of their own.
-            const activate = () => (area ? node.dispatchEvent("click") : node.click());
-            if (operation === "browse") return await activate();
             if (
               this.#rejected?.agentId === agent.id &&
               isDeepStrictEqual(this.#rejected.request, parsed.data)
@@ -529,18 +533,26 @@ export class AgentSession {
               this.#rejected = undefined;
               throw new Refusal("denied", "Action rejected");
             }
+            const operation = this.options.classifyClick?.(url, testId, info) ?? "submit";
+            // Image-map areas have no layout box of their own.
+            const activate = () => (area ? node.dispatchEvent("click") : node.click());
+            if (operation === "browse") return await activate();
             try {
-              this.#approvals.require(
-                {
+              if (operation === "granted") {
+                // A grant must not leave a previous one-shot approval reusable.
+                this.#approvals = new Approvals();
+              } else {
+                const review = {
                   taskId: this.id,
                   agentId: agent.id,
                   request: parsed.data,
                   operation,
                   destination,
                   details,
-                },
-                Date.now(),
-              );
+                  actionLabel: info.name.slice(0, 160),
+                };
+                this.#approvals.require(review, Date.now());
+              }
             } catch (error) {
               this.#state = transition(this.#state, "waiting_approval");
               throw error;

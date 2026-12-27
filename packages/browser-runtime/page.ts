@@ -330,7 +330,7 @@ export class Elements {
   }
   async get(ref: string) {
     const locator = this.#refs.get(ref);
-    const node = locator && (await locator.elementHandle({ timeout: 750 }).catch(() => null));
+    const node = locator && (await locator.elementHandle().catch(() => null));
     if (!node) throw stale();
     if (this.#refs.get(ref) !== locator) {
       await node.dispose().catch(() => {});
@@ -382,12 +382,13 @@ export class Elements {
     }
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
     const { payload, summary, ...rest } = target;
+    const secrets = await this.privateValues();
     return {
       ...rest,
-      name,
+      name: redact(name, secrets),
       site: new URL(this.page.url()).origin,
       details: JSON.stringify([
-        redact([name, summary].filter(Boolean).join("\n"), await this.privateValues()),
+        redact([name, summary].filter(Boolean).join("\n"), secrets),
         new Bun.CryptoHasher("sha256").update(JSON.stringify([payload, name])).digest("hex"),
       ]),
     };
