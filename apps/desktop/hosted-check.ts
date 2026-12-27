@@ -675,6 +675,106 @@ async function checkPermissions(wc: WebContents) {
   }
 }
 
+async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
+  const { webContents: wc } = page;
+  const count = created;
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const probe = (await page.snapshot()).elements.find((e) => e.testId === "probe");
+  assert(probe);
+  for (const [name, expected] of [
+    ["move", "undefined"],
+    ["resize", "undefined"],
+    ["focus", "undefined"],
+    ["pointer", "WrongDocumentError"],
+    ["notification", "error"],
+    ["usb", "NotFoundError"],
+    ["hid", "devices 0"],
+    ["serial", "NotFoundError"],
+    ["midi", "NotAllowedError"],
+    ["display", "NotAllowedError"],
+    ["protocol", "undefined"],
+  ] as const) {
+    await wc.executeJavaScript(`prepare('${name}'); window.result = null`);
+    await page.act({ kind: "click", ref: probe.ref });
+    const response = await wc.executeJavaScript("window.result");
+    record(wc, name, { response, bounds: win.getBounds() });
+    assert.equal(response.active, true, name);
+    assert.equal(response.result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("document.pointerLockElement === null"), true);
+  }
+  // Print and PiP have separate native UI. Bluetooth scanning can need macOS consent
+  // before device selection. Don't risk opening any of those on a live desktop.
+  const support = await wc.executeJavaScript("capabilities()");
+  record(wc, "availability only", support);
+  assert(support.playing);
+}
+
+async function checkSitePolicy(
+  create: (options: import("./hosted/network").NetworkOptions) => Hosted,
+) {
+  const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint } = process.env;
+  assert(source && sink && hint);
+  // Allow loopback for all fixtures so only allowedSites distinguishes the two sites.
+  const host = create({ localOrigins: [source, sink, hint], allowedSites: [source] });
+  try {
+    const wc = (await host.openPage()).webContents;
+    const blocked = new Set<string>();
+    wc.session.webRequest.onErrorOccurred(({ url, error }) => {
+      if (error === "net::ERR_BLOCKED_BY_CLIENT") blocked.add(url);
+    });
+    wc.session.on("preconnect", (_, target) => console.log("preconnect hint", target));
+    await wc.loadURL(source);
+    const base = `${sink}/policy/`;
+    const workers = await wc.executeJavaScript(`(async () => {
+      const base = ${JSON.stringify(base)};
+      const add = (tag, attrs) => {
+        const node = Object.assign(document.createElement(tag), attrs);
+        document.body.append(node);
+        return node;
+      };
+      add("iframe", {src:base+"iframe"});
+      add("iframe", {name:"result"});
+      add("form", {action:base+"form", method:"post", target:"result"}).submit();
+      add("img", {src:base+"image"});
+      add("script", {src:base+"script"});
+      add("link", {rel:"stylesheet", href:base+"stylesheet"});
+      new FontFace("Probe", "url(" + base + "font)").load().catch(()=>{});
+      fetch(base+"fetch").catch(()=>{});
+      const xhr = new XMLHttpRequest();
+      xhr.open("GET", base+"xhr"); xhr.send();
+      navigator.sendBeacon(base+"beacon","test");
+      const events = new EventSource(base+"events");
+      events.onerror = () => events.close();
+      const socket = new WebSocket(base.replace("http:", "ws:")+"socket");
+      socket.onopen = () => socket.close();
+      add("link", {rel:"prefetch", href:base+"prefetch"});
+      add("link", {rel:"preconnect", href:${JSON.stringify(hint)}});
+      add("link", {rel:"dns-prefetch", href:base+"dns"});
+      const result = [];
+      for (const request of [
+        () => navigator.serviceWorker.register(base+"service"),
+        () => new SharedWorker(base+"shared")
+      ]) {
+        try { await request(); result.push("started"); }
+        catch(error) { result.push(error.name); }
+      }
+      return result;
+    })()`);
+    record(wc, "service and shared worker registration", workers);
+    assert.deepEqual(workers, ["SecurityError", "SecurityError"]);
+    await until(() => blocked.has(`${base}iframe`) && blocked.has(`${base}form`));
+    // Give speculative hints a chance to run before replacing the document.
+    await delay(1000);
+    for (const target of [`${base}navigation`, `${source}/first/policy/redirect`])
+      await assert.rejects(wc.loadURL(target), /BLOCKED_BY_CLIENT/);
+    console.log("blocked documents", [...blocked]);
+  } finally {
+    await host.destroy();
+  }
+}
+
 async function checkExports(host: Hosted, wc: WebContents, directory: string) {
   await wc.loadURL(`${url}/exports`);
   for (const name of ["showOpenFilePicker", "showSaveFilePicker"]) {
@@ -717,9 +817,11 @@ async function checkExports(host: Hosted, wc: WebContents, directory: string) {
 
 async function checkPolicy(host: Hosted, directory: string) {
   try {
-    const { webContents: wc } = await host.openPage();
+    const page = await host.openPage();
+    const wc = page.webContents;
     await checkQuiet(wc);
     await checkPermissions(wc);
+    await checkRequests(page);
     await checkExports(host, wc, directory);
   } finally {
     await host.destroy();
@@ -751,6 +853,7 @@ async function check() {
   };
   if (process.argv.includes("--policy")) {
     await policy();
+    await checkSitePolicy(create);
     assert.deepEqual(readdirSync(root), []);
     assert.deepEqual(readdirSync(fallback), []);
     return;
