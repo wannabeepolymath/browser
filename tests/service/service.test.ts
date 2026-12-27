@@ -383,9 +383,13 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
   const bookUrl = `${site.url}/booking/api/bookings`;
   const slot = "09:00";
   const hold = (await (
-    await fetch(`${site.url}/booking/api/hold`, { method: "POST", body: JSON.stringify({ slot }) })
+    await fetch(`${site.url}/booking/api/hold?drop=1`, {
+      method: "POST",
+      body: JSON.stringify({ slot }),
+    })
   ).json()) as { id: string };
   let submits = 0;
+  const release = Promise.withResolvers<void>();
   const form = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -395,10 +399,14 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
           headers: { "Content-Type": "text/html" },
         });
       submits++;
-      await fetch(`${bookUrl}?drop=1`, {
+      const submission = await fetch(`${bookUrl}?drop=1`, {
         method: "POST",
         body: JSON.stringify({ slot, holdId: hold.id }),
-      }).catch(() => {});
+      });
+      // fetch resolves on headers. Keep the browser navigation pending through SIGKILL,
+      // even if the fixture has already dropped the response body.
+      await submission.body?.cancel();
+      await release.promise;
       return new Response("Done");
     },
   });
@@ -444,6 +452,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(gone()).toBe(false);
     child.kill("SIGKILL");
     await child.exited;
+    release.resolve();
     expect(await result).toMatchObject({ code: "cancelled" });
     await until(gone);
     child = start();
@@ -453,6 +462,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(tasks.find((t) => t.id === other)?.state).toBe("recovering");
     expect(await recovered.session_list()).toEqual([]);
     expect(submits).toBe(1);
+    expect(site.bookingAttempts).toBe(1);
     expect((await bookings()).length).toBe(1);
     await recovered.stop_all();
     expect((await recovered.tasks_list()).find((t) => t.id === sessionId)?.state).toBe(
@@ -462,6 +472,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(await child.exited).toBe(0);
     expect(existsSync(socketPath)).toBe(false);
   } finally {
+    release.resolve();
     if (child.exitCode === null) child.kill("SIGTERM");
     await child.exited;
     await Promise.all(clients.map((c) => c.close()));
