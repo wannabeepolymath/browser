@@ -325,7 +325,7 @@ export async function startService({
     rmSync(socketPath, { force: true });
     store = openStore(join(directory, "pool.sqlite"));
     store.recoverAfterRestart();
-    host = await createHost(store, directory, approvalMs, notify, () => sockets.size);
+    host = await createHost(store, directory, approvalMs, notify, () => sockets.size, track);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);

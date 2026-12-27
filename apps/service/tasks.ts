@@ -79,6 +79,7 @@ export async function createHost(
   approvalMs: number,
   notify: (e: ServiceEvent) => void,
   connections: () => number,
+  track: (work: Promise<void>) => void,
 ) {
   const scheduler = new Scheduler(limits);
   const runtime = await Runtime.launch(scheduler);
@@ -449,7 +450,10 @@ export async function createHost(
           humanOnly,
         };
         live.set(task.id, s);
-        browser.onTabsChanged(() => state(s));
+        browser.onTabsChanged(() => {
+          if (browser.state === "failed" || browser.state === "outcome_unknown") track(close(s));
+          else state(s);
+        });
         return s;
       } catch (error) {
         await browser.close();

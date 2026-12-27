@@ -621,6 +621,8 @@ export class AgentSession {
             this.#dispatching = true;
             try {
               await activate();
+              // Playwright can resolve a click when browser loss ends its navigation wait.
+              this.#stop.signal.throwIfAborted();
             } catch {
               this.#fail();
               throw new Refusal("outcome_unknown", "Click result lost");
@@ -648,6 +650,8 @@ export class AgentSession {
     if (this.#stop.signal.aborted) return;
     this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "failed");
     void this.close();
+    // Context loss can follow the last page close, or happen with no tabs at all.
+    this.#notify();
   }
 
   close() {
