@@ -8,7 +8,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { type Input, type Operation, type Output, operations } from "@pool/protocol";
-import { type Client, connect, PoolError } from "@pool/sdk";
+import { connect, PoolError } from "@pool/sdk";
 import { z } from "zod";
 import { actionOutput, actionResult, failure, reply } from "./result";
 
@@ -49,14 +49,6 @@ async function open(info?: Implementation) {
   }
 }
 
-async function pending(client: Client, tabId: string, signal: AbortSignal) {
-  for (const { id: sessionId, task } of await client.session_list({}, signal)) {
-    if (task.state !== "waiting_approval") continue;
-    const tabs = await client.tab_list({ sessionId }, signal);
-    if (tabs.some((tab) => tab.id === tabId)) return client.approval_request({ sessionId }, signal);
-  }
-}
-
 type Unary = Exclude<Operation, "events_subscribe">;
 
 function description(name: Unary) {
@@ -87,7 +79,6 @@ function build(getService: typeof open) {
     signal: AbortSignal,
   ): Promise<CallToolResult> {
     const extra: { notice?: string; approvalId?: string } = {};
-    let client: Client | undefined;
     try {
       const info =
         (req.envelope as Record<string, Implementation> | undefined)?.[CLIENT_INFO_META_KEY] ??
@@ -99,18 +90,15 @@ function build(getService: typeof open) {
           "Started the local browser service. Human approvals require the desktop app to own the service.";
         service.started = false;
       }
-      client = service.client;
       // registerTool validates with the same operation's input schema before dispatch.
-      const result = await client[name](args as never, signal);
+      const result = await service.client[name](args as never, signal);
       if (name === "action_run") return await actionResult(result as Output<"action_run">, extra);
       if (name === "handoff_request" && "tabId" in args)
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
       return reply({ result, ...extra });
     } catch (error) {
       const code = error instanceof PoolError ? error.code : "busy";
-      if (code === "approval_required" && "tabId" in args && client) {
-        Object.assign(extra, await pending(client, args.tabId, signal).catch(() => undefined));
-      }
+      if (error instanceof PoolError && error.approvalId) extra.approvalId = error.approvalId;
       return failure(code, extra);
     }
   }

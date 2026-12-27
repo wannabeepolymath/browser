@@ -26,7 +26,10 @@ import { grants } from "./grants";
 import { classifyClick } from "./policy";
 
 export class Fault extends Error {
-  constructor(readonly code: ErrorCode) {
+  constructor(
+    readonly code: ErrorCode,
+    readonly approvalId?: string,
+  ) {
     super(code);
   }
 }
@@ -203,7 +206,7 @@ export async function createHost(
   }
   function running(s: Live) {
     state(s);
-    if (s.task.state === "waiting_approval") throw new Fault("approval_required");
+    if (s.task.state === "waiting_approval") throw new Fault("approval_required", s.review?.id);
     if (s.task.state !== "running") throw new Fault("session_paused");
   }
   function info(s: Live) {
@@ -372,6 +375,7 @@ export async function createHost(
         store.approvals.create({ ...a, review: displayReview });
         s.review = a;
         event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
+        throw new Fault(code, a.id);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       throw new Fault(code);
@@ -478,6 +482,13 @@ export async function createHost(
     } finally {
       if (identityId) opening.delete(identityId);
     }
+  }
+  function approvalStatus({ approvalId }: Input<"approval_status">, ctx: Context) {
+    const a = store.approvals.get(approvalId);
+    if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
+    const s = live.get(a.review.taskId);
+    if (s) expire(s);
+    return store.approvals.get(approvalId);
   }
   const handlers = {
     status: () => ({
@@ -587,19 +598,15 @@ export async function createHost(
     },
     files_answer: ({ tabId, requestId, paths, generation }) =>
       tab(tabId).s.browser.answerFiles(tabId, requestId, paths, generation),
-    approval_request({ sessionId }, ctx) {
+    approval_request({ sessionId, approvalId }, ctx) {
+      if (approvalId) return { approvalId, status: approvalStatus({ approvalId }, ctx)?.status };
+      if (!sessionId) throw new Fault("invalid_request");
       const s = session(sessionId, ctx);
       expire(s);
       if (s.review?.status !== "pending") throw new Fault("invalid_request");
       return { approvalId: s.review.id };
     },
-    approval_status({ approvalId }, ctx) {
-      const a = store.approvals.get(approvalId);
-      if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
-      const s = live.get(a.review.taskId);
-      if (s) expire(s);
-      return store.approvals.get(approvalId);
-    },
+    approval_status: approvalStatus,
     approvals_list() {
       for (const s of live.values()) expire(s);
       return store.approvals.pending();

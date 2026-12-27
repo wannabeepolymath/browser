@@ -23,6 +23,7 @@ export const maxRequestBytes = 1024 * 1024;
 export const maxResponseBytes = 16 * maxRequestBytes;
 
 const id = z.string().min(1).max(256);
+export const rpcError = z.object({ code: errorCode, approvalId: id.optional() });
 const timestamp = z.int().nonnegative();
 const empty = z.strictObject({});
 const ok = z.null();
@@ -238,7 +239,13 @@ export const operations = {
     ]),
     "consequential",
   ),
-  approval_request: op("agent", bySession, byApproval),
+  approval_request: op(
+    "agent",
+    z
+      .strictObject({ sessionId: id.optional(), approvalId: id.optional() })
+      .refine(({ sessionId, approvalId }) => !!sessionId !== !!approvalId),
+    byApproval.extend({ status: approval.shape.status.optional() }),
+  ),
   approval_status: op(
     "agent",
     byApproval,

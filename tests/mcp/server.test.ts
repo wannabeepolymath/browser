@@ -10,6 +10,7 @@ import {
   type Operation,
   type Output,
   operations,
+  rpcError,
 } from "../../packages/protocol";
 import { type Client as Agent, connect } from "../../packages/sdk";
 import { until } from "../client";
@@ -219,24 +220,45 @@ describe("MCP over stdio", () => {
   test("shop task, single-use approval, screenshot and stale refs", async () => {
     const p = await page(c, "/shop");
     let ref = await p.snapshot();
-    async function click(id: string) {
+    async function click(id: string, immediate = false) {
       const action = { kind: "click" as const, ref: ref(id) };
-      const pending = await p.raw(action);
+      async function decide() {
+        for await (const event of human.events_subscribe({ taskId: p.task.id })) {
+          if (event.type !== "state" || event.operation !== "approval_request") continue;
+          const { approvalId } = event;
+          if (!approvalId) throw new Error("Missing approval id");
+          await human.approval_decide({ approvalId, decision: "approve_once" });
+          return approvalId;
+        }
+      }
+      const decision = immediate ? decide() : undefined;
+      if (immediate) await human.status(); // Ensure the subscription is live before the click.
+      const response = p.raw(action);
+      const decidedId = await decision;
+      const pending = await response;
       expect(pending).toMatchObject({
         isError: true,
         structuredContent: { code: "approval_required" },
       });
-      const approval = await ok(c, "approval_request", { sessionId: p.sessionId });
-      expect(approval.approvalId).toBeString();
-      expect(pending.structuredContent).toMatchObject(approval);
-      expect((await ok(c, "approval_status", approval)).status).toBe("pending");
-      await human.approval_decide({ ...approval, decision: "approve_once" });
+      const { approvalId } = rpcError.parse(pending.structuredContent);
+      if (!approvalId) throw new Error("Missing approval id on action fault");
+      const approval = { approvalId };
+      expect(await ok(c, "approval_request", approval)).toEqual({
+        ...approval,
+        status: immediate ? "approved" : "pending",
+      });
+      if (immediate) expect(decidedId).toBe(approvalId);
+      else {
+        expect(await ok(c, "approval_request", { sessionId: p.sessionId })).toEqual(approval);
+        expect((await ok(c, "approval_status", approval)).status).toBe("pending");
+        await human.approval_decide({ ...approval, decision: "approve_once" });
+      }
       expect((await ok(c, "approval_status", approval)).status).toBe("approved");
       await p.run(action);
       expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
     }
     await p.run({ kind: "click", ref: ref("add-book") });
-    await click("checkout");
+    await click("checkout", true);
     ref = await p.snapshot();
     for (const [id, value] of Object.entries({
       card: "4242424242424242",

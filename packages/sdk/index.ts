@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
   type ErrorCode,
-  errorCode,
   type Input,
   lines,
   maxRequestBytes,
@@ -13,6 +12,7 @@ import {
   operations,
   type PreviewFrame,
   previewFrame,
+  rpcError,
   type ServiceEvent,
   welcome,
 } from "@pool/protocol";
@@ -23,9 +23,11 @@ export function defaultSocketPath() {
 
 export class PoolError extends Error {
   readonly code: ErrorCode;
-  constructor(code: ErrorCode) {
+  readonly approvalId: string | undefined;
+  constructor(code: ErrorCode, approvalId?: string) {
     super(code);
     this.code = code;
+    this.approvalId = approvalId;
   }
 }
 
@@ -103,8 +105,10 @@ export async function connect(options: Options): Promise<Client> {
           }
           const item = pending.get(msg.id);
           if (!item) return;
-          if (msg.error) item.reject(new PoolError(errorCode.parse(msg.error.data.code)));
-          else {
+          if (msg.error) {
+            const { code, approvalId } = rpcError.parse(msg.error.data);
+            item.reject(new PoolError(code, approvalId));
+          } else {
             item.resolve(msg.result);
             if (msg.cancelTooLate) onCancelTooLate?.(msg.cancelTooLate);
           }
