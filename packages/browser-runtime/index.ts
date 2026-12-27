@@ -169,7 +169,7 @@ class AgentTab {
   readonly id = crypto.randomUUID();
   readonly control: Control;
   readonly elements: Elements;
-  readonly diagnostics: ReturnType<typeof diagnostics>;
+  readonly diagnostics?: ReturnType<typeof diagnostics>;
   readonly queue = new Slots(1);
   pending = new AbortController();
   needsObservation = false;
@@ -177,10 +177,12 @@ class AgentTab {
   constructor(
     readonly page: Page,
     agent: Agent,
+    collectDiagnostics: boolean,
   ) {
     this.control = new Control(agent);
     this.elements = new Elements(page);
-    this.diagnostics = diagnostics(page, () => this.control.ownership.controller !== "human");
+    if (collectDiagnostics)
+      this.diagnostics = diagnostics(page, () => this.control.ownership.controller !== "human");
   }
 }
 
@@ -188,6 +190,7 @@ export class AgentSession {
   readonly id = crypto.randomUUID();
   #listeners = new Set<() => void>();
   #tabs = new Map<string, AgentTab>();
+  #diagnosticsDisabled = false;
   #stop = new AbortController();
   #rejected: Review | undefined;
   #approvals = new Approvals();
@@ -261,7 +264,11 @@ export class AgentSession {
     }
   }
   #track(page: Page, release: () => void, owner: Ownership["controller"]) {
-    const tab = new AgentTab(page, owner === "human" ? this.agent : owner);
+    const tab = new AgentTab(
+      page,
+      owner === "human" ? this.agent : owner,
+      !this.#diagnosticsDisabled,
+    );
     if (owner === "human") tab.control.transfer("human");
     else this.writable.add(page);
     page.on("filechooser", (chooser) => {
@@ -336,7 +343,19 @@ export class AgentSession {
     return /^https?:$/.test(url.protocol) ? url.origin : null;
   }
   diagnostics(id: string) {
-    return this.#tab(id).diagnostics();
+    const log = this.#tab(id).diagnostics?.read();
+    if (!log)
+      throw new Refusal("denied", "Diagnostics are unavailable after human input in this session");
+    return log;
+  }
+  #stopDiagnosticsOnInput(kind: HumanInput["kind"]) {
+    if (
+      this.#diagnosticsDisabled ||
+      !["text", "paste", "keyDown", "keyUp", "select"].includes(kind)
+    )
+      return;
+    this.#diagnosticsDisabled = true;
+    for (const tab of this.#tabs.values()) tab.diagnostics?.stop();
   }
   preview(id: string, options: PreviewOptions, onFrame: FrameHandler) {
     const tab = this.#tab(id);
@@ -417,6 +436,7 @@ export class AgentSession {
       if (input.kind === "keyDown" || input.kind === "text" || input.kind === "paste")
         await tab.elements.markInput();
       signal.throwIfAborted();
+      this.#stopDiagnosticsOnInput(input.kind);
       return sendInput(tab.page, input);
     });
   }

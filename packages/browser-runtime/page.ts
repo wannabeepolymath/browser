@@ -159,7 +159,7 @@ function isolated() {
         extra.push({
           ref,
           role: el.localName,
-          name: (el.getAttribute("aria-label") ?? el.textContent ?? "").slice(0, 100),
+          name: el.getAttribute("aria-label") ?? el.textContent ?? "",
         });
         if (nodes.size === 100) break;
       }
@@ -173,7 +173,7 @@ function isolated() {
     if (key === "info")
       return metadata({
         tag: root.localName,
-        testId: root.getAttribute("data-testid")?.slice(0, 100) ?? null,
+        testId: root.getAttribute("data-testid"),
       });
     if (key.startsWith("paste:")) {
       if (!document.hasFocus() || root !== document.activeElement) return null;
@@ -220,6 +220,10 @@ type Aria = {
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
+// ponytail: Exact matches in the current document only. Later documents, transformed or
+// encoded copies and 1–2 character values aren't reliably protected (masking tiny strings
+// mangles unrelated text and can reveal them by position). For stronger privacy, withhold
+// observations until the human releases the session.
 export function redact(text: string, values: string[]) {
   for (const value of values) text = text.replaceAll(value, "…");
   return text;
@@ -280,7 +284,7 @@ export class Elements {
         const text = redact(value ?? "", secrets);
         const description = [
           " ".repeat(depth) + n.role,
-          name,
+          n.ref?.startsWith("x") ? name.slice(0, 100) : name,
           text,
           n.disabled && "disabled",
           n.checked && "checked",
@@ -313,7 +317,7 @@ export class Elements {
               .then((data) => {
                 if (data) {
                   Object.assign(el, JSON.parse(data));
-                  if (el.testId) el.testId = redact(el.testId, secrets);
+                  if (el.testId) el.testId = redact(el.testId, secrets).slice(0, 100);
                 }
               })
               .catch(() => {}),

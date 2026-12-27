@@ -671,11 +671,20 @@ describe("service", () => {
       await p.run({ kind: "click", ref: (await p.observe())(link) });
     await p.run({ kind: "scroll", x: 0, y: 100 });
     const tab = { tabId: p.tabId };
-    expect((await a.diagnostics(tab)).network.some((e) => e.url.endsWith("/scroll"))).toBe(true);
+    const hasScroll = async () =>
+      (await a.diagnostics(tab)).network.some((e) => e.url.endsWith("/scroll"));
+    expect(await hasScroll()).toBe(true);
     await refused(b.diagnostics(tab), "tab_not_found");
     const period = await take(tab);
     await refused(a.diagnostics(tab), "not_owner");
+    await human.human_input({ ...period, input: { kind: "move", x: 40, y: 60 } });
     await human.handback(period);
+    expect(await hasScroll()).toBe(true);
+    await refused(
+      human.human_input({ ...period, input: { kind: "text", text: "Late entry" } }),
+      "stale_snapshot",
+    );
+    expect(await hasScroll()).toBe(true);
     const search = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -775,12 +784,9 @@ describe("service", () => {
     const { generation } = await human.handback(period);
     const snapshot = await p.run({ kind: "snapshot" }, generation);
     await refused(p.run({ kind: "screenshot" }, generation), "permission_denied");
+    await refused(a.diagnostics(tab), "permission_denied");
     expect(
-      JSON.stringify([
-        snapshot,
-        await a.diagnostics(tab),
-        await human.events_list({ taskId: p.sessionId }),
-      ]),
+      JSON.stringify([snapshot, await human.events_list({ taskId: p.sessionId })]),
     ).not.toContain(text);
   });
 
