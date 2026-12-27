@@ -17,6 +17,20 @@ export async function attachDebugger(
   async function intercept(session?: string) {
     await send("Page.enable", {}, session);
     await send("Accessibility.enable", {}, session);
+    // print and video PiP have no Blink runtime switch. Remove their native
+    // functions before page scripts run, including on paused out-of-process frames.
+    await send(
+      "Page.addScriptToEvaluateOnNewDocument",
+      {
+        runImmediately: true,
+        source: `(() => {
+        const off = { value: undefined, writable: false, configurable: false };
+        Object.defineProperty(window, "print", off);
+        Object.defineProperty(HTMLVideoElement.prototype, "requestPictureInPicture", off);
+      })()`,
+      },
+      session,
+    );
     await installClipboard(session);
     await send("Page.setInterceptFileChooserDialog", { enabled: true, cancel: true }, session);
     await send(
