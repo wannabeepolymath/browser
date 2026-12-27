@@ -557,3 +557,26 @@ test("cancel closes a provisional sign-in, save commits before close and stop dr
     await control.close();
   }
 });
+
+test("a refused handback with a closed preview keeps the retry visible through a busy refresh", async () => {
+  const { control, owner, period, client, refresh } = await connected();
+  await refresh();
+  await control.preview.stop(owner);
+  const good = client.tasks_list;
+  const back = () => control.remote(owner, ["handback", period]);
+  client.handback = busy;
+  client.tasks_list = busy;
+  expect(await back()).toBeFalse();
+  await Bun.sleep(0);
+  try {
+    expect(control.state(true).centre?.stale).toBeTrue();
+    expect(control.state(true).centre?.held[period.tabId]).toBe(period.generation);
+    client.tasks_list = good;
+    await refresh();
+    client.handback = async () => null;
+    expect(await back()).toBeTrue();
+    expect(await back()).toBeFalse();
+  } finally {
+    await control.close();
+  }
+});
