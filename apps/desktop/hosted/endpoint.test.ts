@@ -28,7 +28,7 @@ async function pipe(create: Parameters<typeof driverEndpoint>[2]) {
   );
   requests.write("ready\n");
   replies.write("token\n");
-  return { session: await client.session([], fail), endpoint };
+  return { session: await client.session([], fail), client, endpoint };
 }
 
 test("parallel pages serialize locally and cancellation and control overtake queued input", async () => {
@@ -193,3 +193,35 @@ for (const reason of ["abort", "takeover", "close"] as const) {
     });
   }
 }
+
+test("a lost session releases endpoint admission before its pending work returns", async () => {
+  const held = Promise.withResolvers<void>();
+  let lose = fail;
+  let count = 0;
+  const { session, client, endpoint } = await pipe(() => {
+    const delayed = ++count === 2;
+    return {
+      async openPage(receive) {
+        lose = () => receive({ type: "lost" });
+        return {} as PageDriver;
+      },
+      async close() {},
+      async stopDiagnostics() {
+        if (delayed) await held.promise;
+      },
+    };
+  });
+  try {
+    const lost = await client.session([], () => {});
+    await lost.openPage(() => {});
+    const calls = Array.from({ length: 64 }, () => lost.stopDiagnostics().catch(e => e.code));
+    lose();
+    expect(await Promise.all(calls)).toEqual(Array(64).fill("engine_unavailable"));
+    await session.stopDiagnostics();
+    expect(client.available).toBe(true);
+  } finally {
+    held.resolve();
+    client.close(true);
+    await endpoint.close();
+  }
+});
