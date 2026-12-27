@@ -1,0 +1,153 @@
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { existsSync, readdirSync } from "node:fs";
+import { type AgentSession, Runtime } from "../packages/browser-runtime";
+import { client, until } from "./client";
+import { startFixtureServer } from "./fixtures/server";
+
+const a = { id: "a" },
+  b = { id: "b" };
+let runtime: Runtime, server: Awaited<ReturnType<typeof startFixtureServer>>;
+const sessions: AgentSession[] = [];
+beforeAll(async () => {
+  server = await startFixtureServer();
+  runtime = await Runtime.launch();
+});
+afterEach(async () => {
+  await Promise.all(sessions.splice(0).map((s) => s.close()));
+});
+afterAll(async () => {
+  await runtime?.close();
+  await server.close();
+});
+
+async function visit(route: string, agent = a, review = false) {
+  const s = await runtime.session(agent, review ? {} : { classifyClick: () => "browse" });
+  sessions.push(s);
+  const id = await s.open();
+  const c = client(s, id, agent);
+  await c.goto(server.url + route);
+  return { ...c, s, id, ref: await c.observe() };
+}
+
+test("navigation invalidates old targets, snapshots retain stable refs and support scoped captures", async () => {
+  const c = await visit("/article");
+  const ref = c.ref("findings-link");
+  expect((await c.observe())("findings-link")).toBe(ref);
+  await c.run({ kind: "hover", ref });
+  expect(await c.run({ kind: "text", ref })).toBe("Findings");
+  await c.run({ kind: "scroll", x: 0, y: 100 });
+  for (const opts of [{ ref }, { fullPage: true }, {}]) {
+    const image = (await c.run({ kind: "screenshot", width: 320, ...opts })) as Buffer;
+    expect(image.toString("ascii", 1, 4)).toBe("PNG");
+    expect(image.readUInt32BE(16)).toBeLessThanOrEqual(320);
+  }
+  await c.goto(`${server.url}/form`);
+  await expect(c.click(ref)).rejects.toThrow("Observe");
+  await c.run({ kind: "back" });
+  expect(await c.text()).toContain("terns");
+  await c.run({ kind: "forward" });
+  await c.run({ kind: "reload" });
+  expect(await c.text()).toContain("Contact details");
+  await expect(
+    c.s.run(a, { tabId: c.id, generation: 0, action: { kind: "goto", url: "file:///etc/hosts" } }),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+  await expect(client(c.s, "unknown", a).text()).rejects.toThrow("No such tab");
+});
+
+test("cross-agent requests need explicit read access or handoff", async () => {
+  const c = await visit("/form");
+  await expect(client(c.s, c.id, b).text()).rejects.toThrow("not assigned");
+  const gen = c.s.transfer(c.id, a, [b]);
+  const reader = client(c.s, c.id, b, gen);
+  expect(await reader.text()).toContain("Contact details");
+  await expect(reader.fill((await reader.observe())("name"), "Bo")).rejects.toThrow();
+  const owner = client(c.s, c.id, b, c.s.transfer(c.id, b));
+  await expect(owner.goto(server.url)).rejects.toThrow("Observe");
+  await owner.fill((await owner.observe())("name"), "Bo");
+});
+
+test("review pauses only the submitting task, binds form state, and permits the approved click", async () => {
+  const c = await visit("/form", a, true);
+  const d = await visit("/article", b);
+  const next = () => c.click(c.ref("next"));
+  await c.fill(c.ref("name"), "Ada");
+  await c.fill(c.ref("email"), "ada@example.org");
+  await expect(next()).rejects.toMatchObject({ code: "approval_required" });
+  await expect(c.text()).rejects.toThrow("waiting_approval");
+  expect(await d.text()).toContain("terns");
+  const approve = () => {
+    const review = c.s.pending;
+    if (!review) throw new Error("Expected review");
+    c.s.approve(review, Date.now() + 5000);
+  };
+  approve();
+  await c.fill(c.ref("name"), "Bo");
+  await expect(next()).rejects.toThrow("Review");
+  approve();
+  await next();
+  await c.run({ kind: "select", ref: (await c.observe())("workshop"), value: "birds" });
+  expect(await c.text()).toContain("Bird count");
+});
+
+test("session cookies stay isolated across tasks and persist across tabs", async () => {
+  const c = await visit("/auth");
+  await c.fill(c.ref("username"), "member");
+  await c.fill(c.ref("password"), "member-test");
+  await c.click(c.ref("sign-in"));
+  const sibling = client(c.s, await c.s.open(), a);
+  await sibling.goto(`${server.url}/auth/account`);
+  expect(await sibling.text()).toContain("Signed in as member");
+  const d = await visit("/auth/account", b);
+  expect(await d.text()).toContain("Username");
+});
+
+test("dialogs, device permissions, external links and popups stay contained", async () => {
+  const c = await visit("/popup");
+  for (const id of ["mail", "custom"])
+    await expect(c.click(c.ref(id))).rejects.toThrow("External protocol");
+  for (const id of ["confirm", "notifications", "location", "camera", "microphone"]) {
+    await c.click(c.ref(id));
+    await until(async () =>
+      /false|denied|Error/i.test(String(await c.run({ kind: "text", ref: c.ref(`${id}-result`) }))),
+    );
+  }
+  await c.click(c.ref("open-one"));
+  await until(() => c.s.tabs.length === 2);
+  const popup = c.s.tabs[1];
+  if (!popup) throw new Error("No popup");
+  expect(popup.ownership.controller).toEqual(a);
+  await until(async () => String(await client(c.s, popup.id, a).text()).includes("terns"));
+  await c.s.closeTab(popup.id);
+  expect(c.s.tabs).toHaveLength(1);
+}, 15000);
+
+test("file selection is cancelled, downloads are private and removed on close", async () => {
+  const c = await visit("/files");
+  await c.click(c.ref("single"));
+  await c.click(c.ref("send-single"));
+  expect(await c.run({ kind: "text", ref: c.ref("single-result") })).toBe("");
+  await c.click(c.ref("attachment"));
+  const files = () => readdirSync(c.s.directory).filter((f) => !f.endsWith(".crdownload"));
+  await until(() => files().length === 1);
+  expect(files()[0]).toMatch(/^[0-9a-f-]{36}$/);
+  await c.s.close();
+  expect(existsSync(c.s.directory)).toBe(false);
+});
+
+test("text clipboard is shared only within a task", async () => {
+  const c = await visit("/media");
+  await c.fill(c.ref("clipboard"), "private");
+  await c.click(c.ref("write"));
+  const read = async (s: AgentSession, agent: typeof a) => {
+    const id = await s.open();
+    const tab = client(s, id, agent);
+    await tab.goto(`${server.url}/media`);
+    await tab.click((await tab.observe())("read"));
+    // biome-ignore lint/complexity/useLiteralKeys: test-only access to verify the DOM independently
+    const page = s["context"].pages().at(-1);
+    await page?.getByTestId("read-status").getByText("Succeeded").waitFor({ timeout: 1000 });
+    return page?.getByTestId("clipboard").inputValue();
+  };
+  expect(await read(c.s, a)).toBe("private");
+  expect(await read((await visit("/media", b)).s, b)).toBe("");
+});

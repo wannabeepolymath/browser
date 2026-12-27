@@ -149,4 +149,4 @@ export function transition(from: TaskState, to: TaskState) {
   if (!next[from].includes(to)) throw new Refusal("denied", `Illegal transition ${from} -> ${to}`);
   return to;
 }
-export { Scheduler } from "./scheduler";
+export { Scheduler, Slots } from "./scheduler";

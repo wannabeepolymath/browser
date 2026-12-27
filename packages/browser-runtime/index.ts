@@ -1,0 +1,366 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@pool/core";
+import {
+  type Agent,
+  actionRequest,
+  type Consequence,
+  type Ownership,
+  type Review,
+  type TaskState,
+} from "@pool/protocol";
+import {
+  type Browser,
+  type BrowserContext,
+  type CDPSession,
+  chromium,
+  type Page,
+} from "playwright-core";
+import { contain, downloads } from "./containment";
+import { capture, clickTarget, Elements } from "./page";
+
+type Options = {
+  dialogs?: "accept" | "dismiss";
+  classifyClick?: (url: string, testId: string | null) => "browse" | Consequence;
+};
+
+export class Runtime {
+  #sessions = new Set<AgentSession>();
+  #stop = new AbortController();
+  private constructor(
+    private browser: Browser,
+    private cdp: CDPSession,
+    private scheduler: Scheduler,
+    readonly pid: number,
+  ) {}
+
+  static async launch(scheduler = new Scheduler()) {
+    const browser = await chromium.launch({
+      headless: true,
+      chromiumSandbox: true,
+      args: ["--mute-audio"],
+    });
+    try {
+      const cdp = await browser.newBrowserCDPSession();
+      const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
+
+      const pid = processInfo.find((p) => p.type === "browser")?.id;
+      if (!pid) throw new Error("Missing Chromium process");
+      return new Runtime(browser, cdp, scheduler, pid);
+    } catch (error) {
+      await browser.close();
+      throw error;
+    }
+  }
+
+  async session(agent: Agent, options: Options = {}, signal?: AbortSignal) {
+    const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
+    const start = performance.now();
+    const release = await this.scheduler.tasks.acquire(stop);
+    const waited = performance.now() - start;
+    let context: BrowserContext | undefined;
+    try {
+      stop.throwIfAborted();
+      context = await this.browser.newContext({ acceptDownloads: false, serviceWorkers: "block" });
+      await contain(context, options.dialogs ?? "dismiss");
+      stop.throwIfAborted();
+      const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
+      const session = new AgentSession(
+        context,
+        this.cdp,
+        { ...agent },
+        this.scheduler,
+        options,
+        dir,
+        waited,
+        () => {
+          this.#sessions.delete(session);
+          release();
+        },
+      );
+      if (stop.aborted) {
+        await session.close();
+        stop.throwIfAborted();
+      }
+      this.#sessions.add(session);
+      return session;
+    } catch (error) {
+      release();
+      await context?.close();
+      throw error;
+    }
+  }
+
+  async close() {
+    this.#stop.abort();
+    try {
+      await Promise.all([...this.#sessions].map((s) => s.close()));
+    } finally {
+      await this.browser.close();
+    }
+  }
+}
+
+class AgentTab {
+  readonly id = crypto.randomUUID();
+  readonly control: Control;
+  readonly elements: Elements;
+  readonly queue = new Slots(1);
+  pending = new AbortController();
+  constructor(
+    readonly page: Page,
+    agent: Agent,
+  ) {
+    this.control = new Control(agent);
+    this.elements = new Elements(page);
+  }
+}
+
+export class AgentSession {
+  readonly id = crypto.randomUUID();
+  #tabs = new Map<string, AgentTab>();
+  #stop = new AbortController();
+  #approvals = new Approvals();
+  #state: TaskState = transition(transition("created", "queued"), "running");
+  #closing?: Promise<void>;
+  #dispatching = false;
+  constructor(
+    private context: BrowserContext,
+    private cdp: CDPSession,
+    private agent: Agent,
+    private scheduler: Scheduler,
+    private options: Options,
+    readonly directory: string,
+    private queueMs: number,
+    private release: () => void,
+  ) {
+    context.on("close", () => this.#fail());
+  }
+
+  get queueWaitMs() {
+    return this.queueMs;
+  }
+  async #acquire(slots: Slots, signal: AbortSignal) {
+    const start = performance.now();
+    const release = await slots.acquire(signal);
+    this.queueMs += performance.now() - start;
+    return release;
+  }
+  get state() {
+    return this.#state;
+  }
+  get pending() {
+    return this.#approvals.pending;
+  }
+  get tabs() {
+    return [...this.#tabs.values()].map((t) => ({
+      id: t.id,
+      sessionId: this.id,
+      ownership: t.control.ownership,
+    }));
+  }
+
+  #running() {
+    if (this.#state !== "running" || this.#dispatching) throw new Refusal("closed", this.#state);
+  }
+  #tab(id: string) {
+    const tab = this.#tabs.get(id);
+    if (!tab) throw new Refusal("closed", "No such tab");
+    return tab;
+  }
+
+  #track(page: Page, release: () => void, agent: Agent) {
+    const tab = new AgentTab(page, agent);
+    this.#tabs.set(tab.id, tab);
+    page.once("close", () => {
+      tab.pending.abort();
+      this.#tabs.delete(tab.id);
+      release();
+    });
+    page.once("crash", () => this.#fail());
+    page.on("popup", (popup) => {
+      const owner = tab.control.ownership.controller;
+      const slot =
+        owner !== "human" && this.#state === "running"
+          ? this.scheduler.pages.tryAcquire()
+          : undefined;
+      if (slot && owner !== "human") this.#track(popup, slot, owner);
+      else {
+        void popup.close().catch(() => {});
+        if (this.#state === "running") this.#state = transition(this.#state, "paused");
+      }
+    });
+    return tab.id;
+  }
+
+  async open() {
+    this.#running();
+    const release = await this.#acquire(this.scheduler.pages, this.#stop.signal);
+    let page: Page | undefined;
+    try {
+      this.#running();
+      page = await this.context.newPage();
+      await downloads(this.cdp, page, this.directory);
+      this.#running();
+      return this.#track(page, release, this.agent);
+    } catch (error) {
+      await page?.close().catch(() => {});
+      release();
+      throw error;
+    }
+  }
+  async closeTab(id: string) {
+    await this.#tab(id).page.close();
+  }
+
+  transfer(id: string, owner: Ownership["controller"], observers: Agent[] = []) {
+    const tab = this.#tab(id);
+    tab.pending.abort();
+    tab.pending = new AbortController();
+    tab.elements.reset();
+    const generation = tab.control.transfer(owner, observers);
+    if (this.#state === "waiting_approval" && this.pending?.request.tabId === id) {
+      this.#approvals = new Approvals();
+      this.#state = transition(this.#state, "running");
+    }
+    return generation;
+  }
+  approve(review: Review, expiresAt: number) {
+    if (this.#state !== "waiting_approval") throw new Refusal("denied", "No pending review");
+    this.#approvals.approve(review, expiresAt);
+    this.#state = transition(this.#state, "running");
+  }
+
+  // Only run() accepts agent requests. Lifecycle, transfer and approval are trusted host methods.
+  async run(agent: Agent, input: unknown) {
+    const parsed = actionRequest.safeParse(input);
+    if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
+    const { tabId, generation, action } = parsed.data;
+    const tab = this.#tab(tabId);
+    const { page, elements } = tab;
+    const mode = ["snapshot", "text", "screenshot"].includes(action.kind) ? "read" : "browse";
+    const check = () => {
+      this.#running();
+      tab.control.check(agent, generation, mode);
+      if (policy(mode, true) !== "allow") throw new Refusal("denied", mode);
+    };
+    check();
+    const { signal } = tab.pending;
+    const done = await this.#acquire(tab.queue, signal);
+    try {
+      check();
+      switch (action.kind) {
+        case "goto":
+          await page.goto(action.url);
+          return;
+        case "back":
+          await page.goBack();
+          return;
+        case "forward":
+          await page.goForward();
+          return;
+        case "reload":
+          await page.reload();
+          return;
+        case "wait":
+          await page.waitForTimeout(action.ms);
+          return;
+        case "snapshot": {
+          const snapshot = await elements.snapshot();
+          tab.control.observed(agent, generation);
+          return snapshot;
+        }
+      }
+      const node = action.ref ? await elements.get(action.ref) : undefined;
+      try {
+        check();
+        switch (action.kind) {
+          case "text":
+            return node ? await node.innerText() : await page.innerText("body");
+          case "scroll":
+            if (node) await node.evaluate((el, { x, y }) => el.scrollBy(x, y), action);
+            else await page.evaluate(({ x, y }) => window.scrollBy(x, y), action);
+            return;
+          case "screenshot": {
+            const release = await this.#acquire(this.scheduler.screenshots, signal);
+            try {
+              check();
+              return await capture(page, action, node);
+            } finally {
+              release();
+            }
+          }
+        }
+        if (!node) throw new Refusal("stale", "Missing target");
+        switch (action.kind) {
+          case "fill":
+            return await node.fill(action.value);
+          case "select":
+            await node.selectOption(action.value);
+            return;
+          case "hover":
+            return await node.hover();
+          case "click": {
+            const { url, testId, destination, details } = await clickTarget(node);
+            check();
+            const operation = this.options.classifyClick?.(url, testId) ?? "submit";
+            if (operation === "browse") return await node.click();
+            try {
+              this.#approvals.require(
+                {
+                  taskId: this.id,
+                  agentId: agent.id,
+                  request: parsed.data,
+                  operation,
+                  destination,
+                  details,
+                },
+                Date.now(),
+              );
+            } catch (error) {
+              this.#state = transition(this.#state, "waiting_approval");
+              throw error;
+            }
+            this.#dispatching = true;
+            try {
+              await node.click();
+            } catch {
+              this.#fail();
+              throw new Refusal("outcome_unknown", "Click result lost");
+            } finally {
+              this.#dispatching = false;
+            }
+          }
+        }
+      } finally {
+        await node?.dispose().catch(() => {});
+      }
+    } finally {
+      done();
+    }
+  }
+
+  #fail() {
+    if (this.#stop.signal.aborted) return;
+    this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "failed");
+    void this.close();
+  }
+
+  close() {
+    if (!this.#closing) {
+      this.#stop.abort();
+      for (const tab of this.#tabs.values()) tab.pending.abort();
+      if (this.#state !== "failed" && this.#state !== "outcome_unknown")
+        this.#state = transition(this.#state, this.#dispatching ? "outcome_unknown" : "cancelled");
+      this.#closing = this.context.close().finally(async () => {
+        try {
+          await rm(this.directory, { recursive: true, force: true });
+        } finally {
+          this.release();
+        }
+      });
+    }
+    return this.#closing;
+  }
+}
