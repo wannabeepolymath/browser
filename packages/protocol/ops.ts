@@ -265,7 +265,15 @@ export const operations = {
     "readOnly",
   ),
   handoff_request: op("agent", byTab.extend({ reason: id }), ok),
-  control_status: op("agent", byTab, ownership, "readOnly"),
+  control_status: op(
+    "agent",
+    byTab.extend({
+      afterGeneration: timestamp.optional(),
+      waitMs: z.int().min(0).max(5000).optional(),
+    }),
+    ownership,
+    "readOnly",
+  ),
   task_progress: op("agent", byTask.extend({ message: id }), ok),
   task_complete: op("agent", byTask, ok, "consequential"),
 

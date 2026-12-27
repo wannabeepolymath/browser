@@ -548,6 +548,68 @@ describe("service", () => {
     return { ...tab, generation };
   }
 
+  test("control wait wakes for takeover and handback and preserves the plain response", async () => {
+    const a = await agent(),
+      b = await agent();
+    const { tabId, sessionId } = await page(a);
+    const tab = { tabId };
+    const initial = await a.control_status(tab);
+    expect(JSON.stringify(initial)).toBe(
+      JSON.stringify({ controller: { id: a.agentId }, observers: [], generation: 0 }),
+    );
+    const wait = { tabId, afterGeneration: initial.generation, waitMs: 5000 };
+    const foreign = performance.now();
+    await refused(b.control_status(wait), "tab_not_found");
+    expect(performance.now() - foreign).toBeLessThan(1500);
+    await refused(a.control_status({ ...wait, waitMs: 5001 }), "invalid_request");
+    await refused(a.control_status({ ...wait, waitMs: -1 }), "invalid_request");
+    await refused(a.control_status({ ...wait, waitMs: 1.5 }), "invalid_request");
+    await refused(a.control_status({ ...wait, afterGeneration: -1 }), "invalid_request");
+    const start = performance.now();
+    expect(await a.control_status({ ...wait, waitMs: 80 })).toEqual(initial);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(70);
+    await a.handoff_request({ ...tab, reason: "Sign in" });
+    const changed = a.control_status(wait);
+    const sibling = await a.tab_create({ sessionId });
+    await a.tab_close({ tabId: sibling.id });
+    const period = await take(tab);
+    const taken = await changed;
+    expect(taken).toEqual(await a.control_status(tab));
+    expect(taken.controller).toBe("human");
+    expect(await a.control_status(wait)).toEqual(taken);
+    const returned = a.control_status({ tabId, waitMs: 5000 });
+    await a.status();
+    const back = await human.handback(period);
+    expect(await returned).toEqual(back);
+    expect(performance.now() - start).toBeLessThan(2500);
+    const closed = refused(
+      a.control_status({ ...wait, afterGeneration: back.generation }),
+      "tab_not_found",
+    );
+    await a.status();
+    await a.session_close({ sessionId });
+    await closed;
+    expect(performance.now() - start).toBeLessThan(3500);
+  });
+
+  test("control wait cancels without closing the tab and releases on disconnect", async () => {
+    const a = await agent();
+    const { tabId } = await page(a);
+    const wait = { tabId, afterGeneration: 0, waitMs: 5000 };
+    const controller = new AbortController();
+    const start = performance.now();
+    const aborted = refused(a.control_status(wait, controller.signal), "cancelled");
+    await a.status();
+    controller.abort();
+    await aborted;
+    expect((await a.control_status({ tabId })).generation).toBe(0);
+    const interrupted = refused(a.control_status(wait), "cancelled");
+    await a.status();
+    await a.close();
+    await interrupted;
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
   test("late human input and handback cannot cross control periods", async () => {
     const a = await agent(),
       other = await agent({ controlToken });

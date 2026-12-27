@@ -65,6 +65,7 @@ function grantableOrigin(frameUrl: string, info: ClickInfo) {
 type Live = {
   browser: AgentSession;
   generations: Map<string, number>;
+  controlWaits: Set<() => void>;
   task: Task;
   review?: StoredApproval;
   grantableOrigin: string | null;
@@ -209,6 +210,7 @@ export async function createHost(
     }
     if (s.review && !current.has(s.review.review.request.tabId)) reviewStatus(s, "denied");
     s.generations = current;
+    for (const check of s.controlWaits) check();
     return tabs;
   }
   function humanControlled(tabs: AgentSession["tabs"]) {
@@ -251,6 +253,32 @@ export async function createHost(
       if (t) return { s, t };
     }
     throw new Fault("tab_not_found");
+  }
+  async function controlStatus(
+    { tabId, afterGeneration, waitMs }: Input<"control_status">,
+    ctx: Context,
+  ) {
+    const { s, t } = tab(tabId, ctx);
+    const last = afterGeneration ?? t.ownership.generation;
+    if (!waitMs || t.ownership.generation > last) return t.ownership;
+    const { signal } = ctx;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(finish, waitMs);
+      function check() {
+        const generation = s.generations.get(tabId);
+        if (generation === undefined || generation > last) finish();
+      }
+      function finish() {
+        clearTimeout(timer);
+        s.controlWaits.delete(check);
+        signal.removeEventListener("abort", finish);
+        resolve();
+      }
+      s.controlWaits.add(check);
+      signal.addEventListener("abort", finish);
+    });
+    signal.throwIfAborted();
+    return tab(tabId, ctx).t.ownership;
   }
   function running(s: Live) {
     state(s);
@@ -513,6 +541,7 @@ export async function createHost(
           browser,
           grantableOrigin: null,
           generations: new Map(),
+          controlWaits: new Set(),
           activity: new Set(),
           inFlight: 0,
           identityId,
@@ -680,7 +709,7 @@ export async function createHost(
       await closeIfExpired(s);
       return ownership;
     },
-    control_status: ({ tabId }, ctx) => tab(tabId, ctx).t.ownership,
+    control_status: controlStatus,
     handoff_request({ tabId, reason }, ctx) {
       event(tab(tabId, ctx).s.task, { operation: "handoff_request", tabId, message: reason });
     },
