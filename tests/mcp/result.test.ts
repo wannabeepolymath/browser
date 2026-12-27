@@ -11,7 +11,13 @@ test("text and snapshots retain usable data and flag truncation", async () => {
     truncated: true,
   });
   const el = { ref: "r1", label: "Example", tag: "p", testId: null };
-  const page = { url: "https://example.com", title: "Example", elements: [el] };
+  const page = {
+    url: "https://example.com",
+    title: "Example",
+    text: "Example",
+    truncated: false,
+    elements: [el],
+  };
   expect((await actionResult(page)).structuredContent).toEqual({ result: page, truncated: false });
   const big = await actionResult({ ...page, elements: [el, { ...el, label: text }] });
   expect(big.structuredContent).toEqual({ result: page, truncated: true });

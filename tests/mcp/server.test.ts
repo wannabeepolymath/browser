@@ -17,7 +17,7 @@ import { startFixtureServer } from "../fixtures/server";
 const info = { name: "same", version: "1.0" };
 const controlToken = crypto.randomUUID();
 const expected = Object.entries(operations)
-  .filter(([, op]) => op.role !== "human")
+  .filter(([name, op]) => op.role !== "human" && !["stop_task", "stop_all"].includes(name))
   .map(([name]) => name)
   .sort();
 function env(socketPath: string) {
@@ -108,7 +108,8 @@ describe("MCP over stdio", () => {
     ).toBe(true);
     expect(await ok(c, "session_list")).toEqual([]);
     expect((await human.agents_list()).some((a) => a.name === info.name)).toBe(true);
-    await expect(call(c, "approval_decide")).rejects.toThrow();
+    for (const name of ["approval_decide", "stop_all", "stop_task", "human_input"])
+      await expect(call(c, name)).rejects.toThrow();
   });
 
   test("legacy initialize, list, call, protocol-only stdout and EOF with disconnect grace", async () => {
@@ -160,7 +161,9 @@ describe("MCP over stdio", () => {
   });
 
   async function page(client: Client, path: string) {
-    const { id: sessionId, task } = await ok(client, "session_create");
+    const { id: sessionId, task } = await ok(client, "session_create", {
+      localOrigins: [site.url],
+    });
     const {
       id: tabId,
       ownership: { generation },
@@ -231,8 +234,8 @@ describe("MCP over stdio", () => {
       await p.run(action);
       expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
     }
-    await click("add-book");
-    await click("checkout");
+    await p.run({ kind: "click", ref: ref("add-book") });
+    await p.run({ kind: "click", ref: ref("checkout") });
     ref = await p.snapshot();
     for (const [id, value] of Object.entries({
       card: "4242424242424242",
@@ -242,6 +245,7 @@ describe("MCP over stdio", () => {
       await p.run({ kind: "fill", ref: ref(id), value });
     await click("place-order");
     await until(async () => String(await p.run({ kind: "text" })).includes("Order confirmed"));
+    expect((await ok(c, "diagnostics", { tabId: p.tabId })).network.length).toBeGreaterThan(0);
     const shot = await p.raw({ kind: "screenshot" });
     expect(shot.content[0]).toMatchObject({
       type: "image",
@@ -263,7 +267,7 @@ describe("MCP over stdio", () => {
     });
   });
 
-  test("progress token and cancellation reach a stalled navigation and release the tab", async () => {
+  test("progress token and cancellation reach a stalled navigation without closing the tab", async () => {
     const p = await page(c, "/slow");
     const abort = new AbortController();
     const progress: number[] = [];
@@ -287,7 +291,8 @@ describe("MCP over stdio", () => {
     );
     await expect(request).rejects.toThrow();
     expect(progress).toEqual([1]);
-    await until(async () => (await ok(c, "tab_list", { sessionId: p.sessionId })).length === 0);
+    expect(await ok(c, "tab_list", { sessionId: p.sessionId })).toHaveLength(1);
+    await ok(c, "tab_close", { tabId: p.tabId });
     expect((await ok(c, "status")).healthy).toBe(true);
   });
 });

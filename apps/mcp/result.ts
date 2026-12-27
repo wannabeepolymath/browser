@@ -4,6 +4,7 @@ import sharp from "sharp";
 import { z } from "zod";
 
 const advice: Record<ErrorCode, string> = {
+  action_failed: "Check the page and diagnostics before retrying.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
   element_not_found: "Take a new snapshot and choose a visible element.",
   approval_required: "Poll approval_status, then retry the identical action once if approved.",
@@ -35,9 +36,12 @@ const limit = 16000;
 export const actionOutput = z.union([
   z.null(),
   z.string().max(limit),
+  z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
   z.object({
     url: z.string(),
     title: z.string(),
+    text: z.string(),
+    truncated: z.boolean(),
     elements: z.array(
       z.object({
         ref: z.string(),
@@ -55,6 +59,8 @@ function snapshot(value: Observation) {
     url: value.url.slice(0, 1024),
     title: value.title.slice(0, 512),
     elements: [],
+    text: value.text.slice(0, 6000),
+    truncated: value.truncated || value.text.length > 6000,
   };
   let remaining = limit - JSON.stringify(result).length;
   for (const el of value.elements) {
@@ -65,6 +71,7 @@ function snapshot(value: Observation) {
   return {
     result,
     truncated:
+      result.truncated ||
       result.url !== value.url ||
       result.title !== value.title ||
       result.elements.length !== value.elements.length,
@@ -75,6 +82,7 @@ export async function actionResult(value: Output<"action_run">, extra = {}) {
   if (value === null) return reply({ result: null, ...extra });
   if (typeof value === "string")
     return reply({ result: value.slice(0, limit), truncated: value.length > limit, ...extra });
+  if ("sourceOrigin" in value) return reply({ result: value, ...extra });
   if (!("base64" in value)) return reply({ ...snapshot(value), ...extra });
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();
