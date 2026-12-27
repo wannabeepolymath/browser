@@ -32,6 +32,11 @@ const sites = [
   ],
   ["/auth", "Sign in to a private station account.", "login username password sign-in login-error"],
   [
+    "/quiet",
+    "Check focus, dialogs and muted playback.",
+    "station reading tone",
+  ],
+  [
     "/popup",
     "Try windows, dialogs and permission requests.",
     "open-one open-many blank alert confirm prompt beforeunload leave fullscreen mail custom notifications camera microphone location",

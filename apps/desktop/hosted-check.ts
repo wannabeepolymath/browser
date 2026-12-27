@@ -589,6 +589,52 @@ async function checkDrafts(create: () => Hosted) {
   console.log("PASS draft storage, editor, cached edition and updates across tabs and sessions");
 }
 
+function record(wc: WebContents, name: string, result: unknown) {
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const state = { visible: win.isVisible(), focused: win.isFocused(), muted: wc.audioMuted };
+  console.log(Date.now(), name, result, state);
+  assert.deepEqual(state, { visible: false, focused: false, muted: true }, name);
+}
+
+async function checkQuiet(wc: WebContents) {
+  const count = created;
+  await wc.loadURL(`${url}/quiet`);
+  for (const [name, expected] of [
+    ["autofocus", /^(true|false)$/],
+    ["focus", /^true$/],
+    ["open", /^true$/],
+    ["sized", /^true$/],
+    ["alert", /^undefined$/],
+    ["confirm", /^false$/],
+    ["prompt", /^Error$/],
+    ["notifications", /^denied$/],
+    ["fullscreen", /^(pending|TypeError|NotAllowedError)$/],
+    ["webAudio", /^running$/],
+    ["audio", /^true$/],
+  ] as const) {
+    const result = await wc.executeJavaScript(`checkQuiet('${name}')`, true);
+    record(wc, name, result);
+    assert.match(result, expected, name);
+    assert.equal(created, count);
+    assert.equal(await wc.executeJavaScript("!!document.fullscreenElement"), false);
+  }
+  await navigate(wc, "checks.leave()");
+  const warning = await wc.executeJavaScript("sessionStorage.getItem('exit-warning')");
+  record(wc, "beforeunload", { warning, url: wc.getURL() });
+  assert.equal(warning, "requested");
+  assert.equal(wc.getURL(), `${url}/article`);
+}
+
+async function checkPolicy(host: Hosted) {
+  try {
+    const { webContents: wc } = await host.openPage();
+    await checkQuiet(wc);
+  } finally {
+    await host.destroy();
+  }
+}
+
 async function check() {
   mark("ready");
   if (process.argv.includes("--empty")) return;
@@ -608,6 +654,13 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  const policy = () => checkPolicy(create({ localOrigins: [url] }));
+  if (process.argv.includes("--policy")) {
+    await policy();
+    assert.deepEqual(readdirSync(root), []);
+    assert.deepEqual(readdirSync(fallback), []);
+    return;
+  }
   const drafts = () => checkDrafts(() => create({ localOrigins: [url] }));
   if (process.argv.includes("--drafts")) {
     await drafts();
@@ -805,6 +858,7 @@ async function check() {
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
   assert.equal(a.downloads[4]?.state, "cancelled");
+  await policy();
   await checkNetwork(create);
   await drafts();
   assert.deepEqual(readdirSync(root), []);
