@@ -13,8 +13,9 @@ export function takeover(
   {
     reset,
     markInput,
+    menu,
     subframes,
-  }: Pick<ReturnType<typeof observations>, "reset" | "markInput" | "subframes">,
+  }: Pick<ReturnType<typeof observations>, "reset" | "markInput" | "subframes" | "menu">,
 ) {
   const driver = { id: "hosted" };
   const control = new Control(driver);
@@ -136,8 +137,9 @@ export function takeover(
         settled = generation;
         return { generation, settled: true };
       }),
-    humanInput: (event: Input, generation: number) =>
+    humanInput: (event: HumanInput, generation: number) =>
       asHuman(generation, async () => {
+        if (event.kind === "options" || event.kind === "select") return menu(event, generation);
         if (event.kind === "keyDown" || "text" in event) {
           await focusFrames(true); // Includes frames added since takeover.
           await markInput();

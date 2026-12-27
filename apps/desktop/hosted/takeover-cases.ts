@@ -118,4 +118,46 @@ export async function checkTakeover(
     "PASS private edits masked before truncation, clipboard contained, fresh document released",
   );
   console.log("PASS ownership, trusted input and release before agent actions");
+  await checkMenu(page);
+}
+
+async function checkMenu(page: Page) {
+  const run = (code: string) => page.webContents.executeJavaScript(code);
+  const { generation } = await page.takeover();
+  const at =
+    await run(`document.body.insertAdjacentHTML("afterbegin",'<select id="shipping"><option>Choose</option><option value="std">Standard</option><option disabled>Express</option></select>');
+    const box=shipping.getBoundingClientRect();({x:box.x+8,y:box.y+8})`);
+  const options = async () => {
+    const choices = await page.humanInput({ kind: "options", ...at }, generation);
+    const menuId = choices?.[1]?.menuId;
+    assert(menuId);
+    assert.deepEqual(choices[1], {
+      label: "Standard",
+      value: "std",
+      disabled: false,
+      selected: false,
+      menuId,
+    });
+    return { kind: "select" as const, ...at, index: 1, menuId };
+  };
+  const first = await options();
+  const current = await options();
+  await assert.rejects(page.humanInput(first, generation), { code: "stale" });
+  await assert.rejects(page.humanInput({ ...current, menuId: undefined }, generation), {
+    code: "invalid_request",
+  });
+  await assert.rejects(page.humanInput({ ...current, index: 2 }, generation), { code: "denied" });
+  await run("shipping.replaceWith(shipping.cloneNode(true))");
+  await assert.rejects(page.humanInput(current, generation), { code: "stale" });
+  const changed = await options();
+  await run("shipping.options[1].label='Overnight'");
+  await assert.rejects(page.humanInput(changed, generation), { code: "stale" });
+  assert.equal(await run("shipping.value"), "Choose");
+  await run("shipping.options[1].removeAttribute('label')");
+  const valid = await options();
+  await page.humanInput(valid, generation);
+  assert.equal(await run("shipping.value"), "std");
+  await assert.rejects(page.humanInput(valid, generation), { code: "stale" });
+  await page.handback(generation);
+  console.log("PASS human dropdown, exact element, option and menu identity");
 }

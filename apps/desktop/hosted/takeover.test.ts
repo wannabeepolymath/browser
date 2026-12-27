@@ -19,6 +19,9 @@ test("stale input, delayed handback and a failed release never admit an agent", 
   } as unknown as WebContents;
   const page = takeover(wc, {
     reset() {},
+    async menu() {
+      return [];
+    },
     subframes: () => new Map<string, string>().keys(),
     async markInput() {},
   });
@@ -54,6 +57,9 @@ test("only current human input marks private fields, before dispatch", async () 
   } as unknown as WebContents;
   const page = takeover(wc, {
     reset() {},
+    async menu() {
+      return [];
+    },
     subframes: () => new Map<string, string>().keys(),
     async markInput() {
       calls.push("mark");
