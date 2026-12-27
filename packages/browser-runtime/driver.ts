@@ -31,7 +31,12 @@ export type PageEvent =
 export interface PageDriver {
   execute(generation: number, action: DriverAction): Promise<Result>;
   inspectClick(generation: number, ref: string): Promise<ClickFacts>;
-  activate(generation: number, ref: string, expected: Expected): Promise<Activation>;
+  activate(
+    generation: number,
+    ref: string,
+    expected?: Expected,
+    beforeDispatch?: () => void,
+  ): Promise<Activation>;
   setControl(generation: number, human: boolean): Promise<void>;
   humanInput(generation: number, input: HumanInput): Promise<SelectOption[] | undefined>;
   answerFiles(generation: number, id: string, paths: string[] | null): Promise<void>;
@@ -64,7 +69,11 @@ type Target = {
   dispatch(): Promise<void>;
 };
 
-export async function activateReviewed(expected: Expected, target: Target): Promise<Activation> {
+export async function activateReviewed(
+  expected: Expected,
+  target: Target,
+  beforeDispatch?: () => void,
+): Promise<Activation> {
   await target.hover();
   const current = await target.inspect();
   target.check();
@@ -75,6 +84,7 @@ export async function activateReviewed(expected: Expected, target: Target): Prom
     current.method !== method
   )
     return { changed: current };
+  beforeDispatch?.();
   const navigation =
     target.mainFrame && (current.link || current.submits)
       ? target.expectNavigation(destination, method)

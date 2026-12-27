@@ -591,7 +591,7 @@ test("takeover refuses a changed choice or a replaced select at the same point",
     expect(await h.page.locator("select").inputValue()).toBe("Choose");
   }
   s.transfer(id, a);
-  expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
+  expect((await s.diagnostics(id)).network.length).toBeGreaterThan(0);
 });
 
 for (const mode of ["handback", "transfer", "released"] as const) {
@@ -775,7 +775,7 @@ test("only the host can answer a current human file chooser", async () => {
     code: "stale",
   });
   await s.answerFiles(id, next.id, null, generation);
-  expect(s.diagnostics(id)).toBeDefined();
+  expect(await s.diagnostics(id)).toBeDefined();
   expect(await h.page.getByTestId("single").inputValue()).toBe("");
   const file = `${s.directory}/approved.txt`;
   await Bun.write(file, "approved");
@@ -796,10 +796,10 @@ test("only the host can answer a current human file chooser", async () => {
     [join(s.directory, "missing")],
   ])
     await expect(answer(invalid)).rejects.toMatchObject({ code: "invalid_request" });
-  expect(s.diagnostics(id)).toBeDefined();
+  expect(await s.diagnostics(id)).toBeDefined();
   await answer([file]);
   await expect(answer([file])).rejects.toMatchObject({ code: "stale" });
-  expect(() => s.diagnostics(id)).toThrow();
+  await expect(s.diagnostics(id)).rejects.toThrow();
   await h.click("send-single");
   await until(async () =>
     (await h.page.getByTestId("single-result").innerText()).includes("approved.txt"),
@@ -961,18 +961,20 @@ test("diagnostics are bounded copies and omit URL secrets, headers and bodies", 
       throw Error("Probe failure");
     }, 0);
   });
-  await until(() => log().errors.includes("Probe failure") && log().network.length >= 3);
-  expect(log().console).toHaveLength(100);
-  expect(log().network).toContainEqual({
+  await until(
+    async () => (await log()).errors.includes("Probe failure") && (await log()).network.length >= 3,
+  );
+  expect((await log()).console).toHaveLength(100);
+  expect((await log()).network).toContainEqual({
     url: `${server.url}/slow/api/error`,
     method: "GET",
     status: 500,
     durationMs: expect.any(Number),
     failure: null,
   });
-  expect(JSON.stringify(log())).not.toMatch(/private|fragment|X-Test/);
-  log().errors.length = 0;
-  expect(log().errors).toContain("Probe failure");
+  expect(JSON.stringify(await log())).not.toMatch(/private|fragment|X-Test/);
+  (await log()).errors.length = 0;
+  expect((await log()).errors).toContain("Probe failure");
 });
 
 async function checkLiveDiagnostics(s: AgentSession, id: string) {
@@ -984,14 +986,17 @@ async function checkLiveDiagnostics(s: AgentSession, id: string) {
     }, 0);
     await (await fetch("/shop/api/orders")).json();
   });
-  await until(() => {
-    const log = s.diagnostics(id);
+  await until(async () => {
+    const log = await s.diagnostics(id);
     return (
       log.errors.includes("Workshop unavailable") &&
       log.network.some((r) => r.url.endsWith("/shop/api/orders"))
     );
   });
-  expect(s.diagnostics(id).console).toContainEqual({ type: "log", text: "checking workshop" });
+  expect((await s.diagnostics(id)).console).toContainEqual({
+    type: "log",
+    text: "checking workshop",
+  });
 }
 
 test("pointer-only takeover leaves diagnostics available after handback", async () => {
@@ -1004,11 +1009,13 @@ test("pointer-only takeover leaves diagnostics available after handback", async 
   await h.page.getByTestId("error-result").filter({ hasText: "500" }).waitFor();
   s.transfer(id, a);
   await checkLiveDiagnostics(s, id);
-  expect(s.diagnostics(id).network.some((r) => r.url.endsWith("/slow/api/error"))).toBe(false);
+  expect((await s.diagnostics(id)).network.some((r) => r.url.endsWith("/slow/api/error"))).toBe(
+    false,
+  );
 });
 
-function expectDiagnosticsDenied(s: AgentSession, id: string) {
-  expect(() => s.diagnostics(id)).toThrow(expect.objectContaining({ code: "denied" }));
+async function expectDiagnosticsDenied(s: AgentSession, id: string) {
+  await expect(s.diagnostics(id)).rejects.toThrow(expect.objectContaining({ code: "denied" }));
 }
 
 test("diagnostics withhold buffered entries and delayed console, errors and paths after input", async () => {
@@ -1036,9 +1043,9 @@ test("diagnostics withhold buffered entries and delayed console, errors and path
     h.page.waitForEvent("requestfinished", (r) => r.url().endsWith("/echo/orchid427")),
     h.page.evaluate(() => window.dispatchEvent(new Event("release"))),
   ]);
-  expectDiagnosticsDenied(s, id);
+  await expectDiagnosticsDenied(s, id);
   await s.closeTab(id);
-  expectDiagnosticsDenied(s, await s.open());
+  await expectDiagnosticsDenied(s, await s.open());
 });
 
 test("diagnostics stop on sibling tabs before a human paste reaches storage listeners", async () => {
@@ -1059,9 +1066,9 @@ test("diagnostics stop on sibling tabs before a human paste reaches storage list
   const logged = other.waitForEvent("console", (m) => m.text() === "orchid427");
   await h.send({ kind: "paste", text: "orchid427" });
   await logged;
-  expectDiagnosticsDenied(s, sibling);
+  await expectDiagnosticsDenied(s, sibling);
   s.transfer(id, a);
-  expectDiagnosticsDenied(s, sibling);
+  await expectDiagnosticsDenied(s, sibling);
 });
 
 for (const kind of ["keyDown", "keyUp", "select"] as const) {
@@ -1076,14 +1083,14 @@ for (const kind of ["keyDown", "keyUp", "select"] as const) {
       const at = await point(h.page, "workshop");
       const options = await h.send({ kind: "options", ...at });
       if (!options?.[1]) throw Error("Missing workshop");
-      expect(s.diagnostics(id).network.length).toBeGreaterThan(0);
+      expect((await s.diagnostics(id)).network.length).toBeGreaterThan(0);
       await h.send({ kind, menuId: options[1].menuId, index: 1, ...at });
     } else {
       await h.click("name");
       await h.send({ kind, key: "a" });
     }
     s.transfer(id, a);
-    expectDiagnosticsDenied(s, id);
+    await expectDiagnosticsDenied(s, id);
   });
 }
 
@@ -1152,7 +1159,7 @@ test("handback masks copies before truncation and releases the next registration
   expect(await back.text()).toContain("OrchidWinter");
   expect(JSON.stringify(await back.run({ kind: "snapshot" }))).toContain("OrchidWinter");
   expect(Buffer.isBuffer(await back.run({ kind: "screenshot" }))).toBe(true);
-  expectDiagnosticsDenied(s, id);
+  await expectDiagnosticsDenied(s, id);
 });
 
 test("normal sessions refuse private destinations and unsafe schemes, development permits only named origins", async () => {
@@ -1248,7 +1255,9 @@ test("subresources and redirects are checked on every hop, including a popup's i
     await until(() => c.s.tabs.length === 2);
     await expect(c.goto(`${base}/first`)).rejects.toThrow();
     expect(reached).toBe(0);
-    expect(c.s.diagnostics(c.id).network.some((r) => r.failure?.includes("BLOCKED"))).toBe(true);
+    expect((await c.s.diagnostics(c.id)).network.some((r) => r.failure?.includes("BLOCKED"))).toBe(
+      true,
+    );
   } finally {
     await hop.stop(true);
     await sink.stop(true);

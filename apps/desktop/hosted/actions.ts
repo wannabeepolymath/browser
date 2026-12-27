@@ -220,8 +220,10 @@ export function actions(
           throw new Refusal("stale", "Target moved");
         return clickTarget(ref);
       },
-      async dispatch() {
+      async dispatch(beforeDispatch?: () => void) {
+        if (!area && !point) point = await position();
         elements.current(ref);
+        beforeDispatch?.();
         // Chromium can queue form submission until after the next animation frame.
         // Keep the request guard installed until that navigation finishes.
         let pending = false;

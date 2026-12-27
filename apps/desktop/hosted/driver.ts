@@ -145,13 +145,20 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
         return facts;
       })();
     },
-    async activate(generation, ref, expected) {
+    async activate(generation, ref, expected, beforeDispatch) {
       check(generation);
       return control.agent(async () => {
         elements.main(ref);
         const target = await page.driver.clickTarget(ref);
         check(generation);
         const input = page.driver.pointer(ref, target.area);
+        if (!expected) {
+          await input.dispatch(() => {
+            check(generation);
+            beforeDispatch?.();
+          });
+          return null;
+        }
         return activateReviewed(expected, {
           ...input,
           mainFrame: true,
@@ -161,7 +168,7 @@ function adapt(page: Page, receive: (event: PageEvent) => void): PageDriver {
           },
           check: () => check(generation),
           expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
-        });
+        }, beforeDispatch);
       })();
     },
   };
