@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
-import { web } from "./model";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { web } from "./model.ts";
 
 export class Store {
   db: DatabaseSync;
