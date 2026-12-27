@@ -17,7 +17,11 @@ test("stale input, delayed handback and a failed release never admit an agent", 
       },
     },
   } as unknown as WebContents;
-  const page = takeover(wc, () => {});
+  const page = takeover(wc, {
+    reset() {},
+    subframes: () => new Map<string, string>().keys(),
+    async markInput() {},
+  });
   const observe = page.agent(async () => events.push("snapshot"), "read");
   const { generation: old } = await page.takeover();
   const { generation } = await page.takeover();
@@ -37,4 +41,29 @@ test("stale input, delayed handback and a failed release never admit an agent", 
   await expect(late).rejects.toMatchObject({ code: "stale" });
   await observe();
   expect(events).toEqual(["keyDown", "keyUp", "keyUp", "snapshot"]);
+});
+
+test("only current human input marks private fields, before dispatch", async () => {
+  const calls: string[] = [];
+  const wc = {
+    debugger: {
+      async sendCommand(command: string) {
+        calls.push(command);
+      },
+    },
+  } as unknown as WebContents;
+  const page = takeover(wc, {
+    reset() {},
+    subframes: () => new Map<string, string>().keys(),
+    async markInput() {
+      calls.push("mark");
+    },
+  });
+  const { generation } = await page.takeover();
+  calls.length = 0;
+  await expect(
+    page.humanInput({ kind: "paste", text: "old" }, generation - 1),
+  ).rejects.toMatchObject({ code: "stale" });
+  await page.humanInput({ kind: "paste", text: "new" }, generation);
+  expect(calls).toEqual(["mark", "Input.insertText"]);
 });

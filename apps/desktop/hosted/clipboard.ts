@@ -8,13 +8,13 @@ export function clearClipboard(session: Session) {
   clips.delete(session);
 }
 
-export async function watchClipboard(wc: WebContents) {
+export async function watchClipboard(wc: WebContents, human: () => boolean) {
   const client = wc.debugger;
   const send = client.sendCommand.bind(client);
   const key = `__write_${crypto.randomUUID().replaceAll("-", "")}`;
   const { frameTree } = await send("Page.getFrameTree");
   let main: { id: number; origin: string } | undefined;
-  // Only hosted (agent-controlled) pages get this binding. Authenticate the frame
+  // Authenticate the owner and frame
   // in the browser process even though the shared init script rejects frame writes.
   client.on("message", (_, method, data, session) => {
     if (session) return;
@@ -29,6 +29,7 @@ export async function watchClipboard(wc: WebContents) {
       main = undefined;
     if (
       method === "Runtime.bindingCalled" &&
+      !human() &&
       data.name === key &&
       main &&
       main.id === data.executionContextId

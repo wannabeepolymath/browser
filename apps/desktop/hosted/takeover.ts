@@ -4,10 +4,18 @@ import type { HumanInput } from "../../../packages/browser-runtime/input";
 import { Control, Refusal, Slots } from "../../../packages/core/index.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { keyEvent } from "./actions.ts";
+import type { observations } from "./observe";
 
 type Input = Exclude<HumanInput, { kind: "options" | "select" }>;
 const flags = { left: 1, right: 2, middle: 4 };
-export function takeover(wc: WebContents, reset: () => void) {
+export function takeover(
+  wc: WebContents,
+  {
+    reset,
+    markInput,
+    subframes,
+  }: Pick<ReturnType<typeof observations>, "reset" | "markInput" | "subframes">,
+) {
   const driver = { id: "hosted" };
   const control = new Control(driver);
   const queue = new Slots(1);
@@ -16,6 +24,19 @@ export function takeover(wc: WebContents, reset: () => void) {
   const buttons = new Set<keyof typeof flags>();
   let point = { x: 0, y: 0 };
   const human = () => control.ownership.controller === "human";
+  let settled: number | undefined;
+  const emulated = new Set<string>();
+  // A cross-site editor has its own renderer. Main-frame focus emulation doesn't
+  // reach it, so the isolated selector would miss the field during "mark".
+  async function focusFrames(enabled: boolean) {
+    for (const session of subframes()) {
+      if (emulated.has(session) === enabled) continue;
+      await send("Emulation.setFocusEmulationEnabled", { enabled }, session);
+      if (enabled) emulated.add(session);
+      else emulated.delete(session);
+    }
+    if (!enabled) emulated.clear();
+  }
   async function exclusive<T>(act: () => Promise<T>, priority = true) {
     const release = await queue.acquire(AbortSignal.timeout(2000), priority);
     try {
@@ -41,7 +62,7 @@ export function takeover(wc: WebContents, reset: () => void) {
   }
   function asHuman<T>(generation: number, run: () => Promise<T>) {
     return exclusive(async () => {
-      if (!human() || generation !== control.ownership.generation)
+      if (settled === undefined || generation !== settled)
         throw new Refusal("stale", "Ownership changed");
       return run();
     });
@@ -102,18 +123,34 @@ export function takeover(wc: WebContents, reset: () => void) {
   return {
     human,
     agent,
+    asHuman,
+    generation: () => settled,
     takeover: () =>
       exclusive(async () => {
-        if (!human()) await send("Emulation.setFocusEmulationEnabled", { enabled: true });
         reset();
-        return { generation: control.transfer("human"), settled: true };
+        // Do not attribute pending renderer events to the incoming controller.
+        settled = undefined;
+        const generation = control.transfer("human");
+        await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+        await focusFrames(true);
+        settled = generation;
+        return { generation, settled: true };
       }),
-    humanInput: (event: Input, generation: number) => asHuman(generation, () => input(event)),
+    humanInput: (event: Input, generation: number) =>
+      asHuman(generation, async () => {
+        if (event.kind === "keyDown" || "text" in event) {
+          await focusFrames(true); // Includes frames added since takeover.
+          await markInput();
+        }
+        return input(event);
+      }),
     handback: (generation: number) =>
       asHuman(generation, async () => {
         for (const key of keys) await input({ kind: "keyUp", key });
         for (const button of buttons) await input({ kind: "up", button, ...point });
+        await focusFrames(false);
         await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+        settled = undefined;
         reset();
         return control.transfer(driver);
       }),

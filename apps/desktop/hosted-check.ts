@@ -180,8 +180,6 @@ async function addFrame(wc: WebContents, src: string) {
 }
 
 async function checkFiles(host: Hosted) {
-  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-  const { pendingFiles, answerFiles } = await import("./hosted/files.ts");
   assert(dir);
   const path = join(dir, "approved.txt");
   writeFileSync(path, "approved");
@@ -189,16 +187,22 @@ async function checkFiles(host: Hosted) {
   const wc = page.webContents;
   const run = (code: string) => wc.executeJavaScript(code, true);
   await wc.loadURL(`${url}/files`);
+  await run("single.click()");
+  assert.equal(page.pendingFiles(), undefined);
+  const { generation } = await page.takeover();
+  assert.equal(page.pendingFiles(), undefined);
+  const answer = (id: string, paths: string[] | null) =>
+    page.answerFiles(id, generation, async () => paths);
   const pickers = ["showOpenFilePicker", "showDirectoryPicker", "showSaveFilePicker"];
   for (const name of pickers) {
     assert.equal(await run(`typeof window.${name}`), "undefined");
     assert.equal(await run(`try { window.${name}() } catch(e) { e.name }`), "TypeError");
   }
   async function choose(gesture: () => Promise<unknown>) {
-    const previous = pendingFiles(page)?.id;
+    const previous = page.pendingFiles()?.id;
     await gesture();
-    await until(() => pendingFiles(page)?.id !== previous && !!pendingFiles(page));
-    const request = pendingFiles(page);
+    await until(() => page.pendingFiles()?.id !== previous && !!page.pendingFiles());
+    const request = page.pendingFiles();
     assert(request);
     return request;
   }
@@ -215,18 +219,25 @@ async function checkFiles(host: Hosted) {
       });
   });
   assert(!first.multiple && (await run("trusted")));
-  await assert.rejects(answerFiles(page, "unknown", null), /Stale/);
-  await answerFiles(page, first.id, null);
+  await assert.rejects(answer("unknown", null), /Stale/);
+  await answer(first.id, null);
   assert.deepEqual(await run("[single.files.length, window.cancelled]"), [0, true]);
   const old = await choose(() => run("setTimeout(()=>multiple.click(),50)"));
   assert(old.multiple);
   const current = await choose(() => run("single.click()"));
-  await assert.rejects(answerFiles(page, old.id, [path]), /Stale/);
-  await assert.rejects(answerFiles(page, current.id, [dir]), /individual/);
-  await assert.rejects(answerFiles(page, current.id, ["relative.txt"]), /individual/);
-  await assert.rejects(answerFiles(page, current.id, [path, path]), /individual/);
-  await answerFiles(page, current.id, [path]);
-  await assert.rejects(answerFiles(page, current.id, null), /Stale/);
+  await assert.rejects(answer(old.id, [path]), /Stale/);
+  await assert.rejects(answer(current.id, [dir]), /individual/);
+  await assert.rejects(answer(current.id, ["relative.txt"]), /individual/);
+  await assert.rejects(answer(current.id, [path, path]), /individual/);
+  await assert.rejects(
+    page.answerFiles(current.id, generation - 1, async () => {
+      throw Error("unexpected chooser");
+    }),
+    { code: "stale" },
+  );
+  assert.equal(page.pendingFiles()?.id, current.id);
+  await answer(current.id, [path]);
+  await assert.rejects(answer(current.id, null), /Stale/);
   assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
   const result = await run(`get('send-single').click(); new Promise(resolve=>{
     const out=get("single-result");
@@ -242,11 +253,11 @@ async function checkFiles(host: Hosted) {
       "multiple.oncancel=e=>window.cancelled=e.isTrusted; multiple.click()",
     );
     assert(cancel.multiple);
-    await answerFiles(page, cancel.id, null);
+    await answer(cancel.id, null);
     assert.equal(await child.executeJavaScript("window.cancelled"), true);
     const nested = await click("single.click()");
     assert(!nested.multiple);
-    await answerFiles(page, nested.id, [path]);
+    await answer(nested.id, [path]);
     assert.deepEqual(
       await child.executeJavaScript("[single.files[0].name,multiple.files.length]"),
       ["approved.txt", 0],
@@ -254,9 +265,24 @@ async function checkFiles(host: Hosted) {
   }
   assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
   const last = await choose(() => run("multiple.webkitdirectory=true; multiple.click()"));
-  await assert.rejects(answerFiles(page, last.id, [dir]), /individual/);
+  await assert.rejects(answer(last.id, [dir]), /individual/);
+  const gate = Promise.withResolvers<string[]>();
+  const opened = Promise.withResolvers<void>();
+  const late = page.answerFiles(last.id, generation, async () => {
+    opened.resolve();
+    return gate.promise;
+  });
+  await opened.promise;
+  await page.handback(generation);
+  gate.resolve([path]);
+  await assert.rejects(late, { code: "stale" });
+  assert.equal(page.pendingFiles(), undefined);
+  const masked = await page.snapshot();
+  assert.doesNotMatch(JSON.stringify(masked), /approved\.txt/);
+  assert.match(masked.text, /Upload file/);
+  assert.equal(await run("single.files[0].name"), "approved.txt");
   await page.destroy();
-  await assert.rejects(answerFiles(page, last.id, [path]), /Stale/);
+  await assert.rejects(answer(last.id, [path]), { code: "stale" });
   assert(!page.failure);
   const lost = await host.openPage();
   lost.webContents.debugger.detach();
@@ -586,7 +612,29 @@ async function check() {
   console.log("PASS hidden animation, timer and capture");
   // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
   const { checkTakeover } = await import("./hosted/takeover-cases.ts");
-  await checkTakeover(first, until);
+  await checkTakeover(first, until, unchanged);
+  const editor = await addFrame(wc, `${crossSite}/form`);
+  const { generation } = await first.takeover();
+  await editor.executeJavaScript(
+    `const note=document.createElement("div");note.contentEditable="true";document.body.append(note);note.focus();window.blurs=0;note.onblur=()=>blurs++;void 0`,
+  );
+  await first.humanInput({ kind: "text", text: "Private field" }, generation);
+  await first.humanInput({ kind: "text", text: " note" }, generation);
+  assert.equal(await editor.executeJavaScript("blurs"), 0);
+  assert.equal(await editor.executeJavaScript("note.innerText"), "Private field note");
+  await run("get('error').textContent='Public copy: Private field note'");
+  await first.handback(generation);
+  console.log(
+    "Renderer document focus after handback",
+    await run("document.hasFocus()"),
+    await editor.executeJavaScript("document.hasFocus()"),
+  );
+  assert(!wc.isFocused() && !win.isFocused());
+  assert(!win.isVisible());
+  const edited = await first.snapshot();
+  assert.match(edited.text, /Public copy: …/);
+  assert.doesNotMatch(JSON.stringify(edited), /Private field note/);
+  console.log("PASS cross-site contenteditable masking and hidden handback");
 
   const sibling = (await a.openPage()).webContents;
   const other = (await b.openPage()).webContents;

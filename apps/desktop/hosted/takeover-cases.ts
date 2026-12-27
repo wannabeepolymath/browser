@@ -7,6 +7,7 @@ type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"
 export async function checkTakeover(
   page: Page,
   until: (predicate: () => boolean) => Promise<void>,
+  unchanged: (name: string, check: () => Promise<void>) => Promise<void>,
 ) {
   const wc = page.webContents;
   const run = (code: string) => wc.executeJavaScript(code);
@@ -49,6 +50,7 @@ export async function checkTakeover(
    onwheel=e=>wheels.push(e.deltaY);
    const r=get('name').getBoundingClientRect(); ({x:r.x+8,y:r.y+8})`);
   const { generation } = await page.takeover();
+  assert(!wc.isFocused());
   const input = (action: Parameters<Page["humanInput"]>[0]) => page.humanInput(action, generation);
   await assert.rejects(page.snapshot(), { code: "denied" });
   await assert.rejects(page.act({ kind: "fill", ref: old.ref, value: "wrong" }), {
@@ -64,6 +66,16 @@ export async function checkTakeover(
   await input({ kind: "keyDown", key: "a" });
   await input({ kind: "keyUp", key: "a" });
   assert.equal(await run("get('name').value"), "humana");
+  await input({ kind: "paste", text: "OrchidWinter" });
+  await run(`const value=get('name').value;
+    document.title="Registration "+value;
+    get('next').textContent="l".repeat(94)+value+"0123456789";
+    get('next').dataset.testid="i".repeat(94)+value+"0123456789";
+    get('error').textContent='Public '+value; void 0`);
+  assert(await run("Object.isFrozen(navigator.clipboard)"));
+  await unchanged("human page write", async () => {
+    await run("navigator.clipboard.writeText('human-only')");
+  });
   await input({ kind: "wheel", ...point, deltaX: 0, deltaY: 80 });
   assert.equal(
     await run(
@@ -79,12 +91,31 @@ export async function checkTakeover(
   await page.handback(generation);
   await assert.rejects(input({ kind: "text", text: "late" }), { code: "stale" });
   await assert.rejects(page.act({ kind: "scroll", x: 0, y: 10 }), { code: "stale" });
-  const email = (await page.snapshot()).elements.find((el) => el.testId === "email");
+  const masked = await page.snapshot();
+  assert.doesNotMatch(JSON.stringify(masked), /humana|Orchid/);
+  assert.match(masked.text, /Public …/);
+  const button = masked.elements.find((el) => el.testId === "i".repeat(94) + "…01234");
+  assert.equal(button?.label, "l".repeat(94) + "…01234");
+  assert(button);
+  assert.doesNotMatch(JSON.stringify(await page.clickTarget(button.ref)), /humana|Orchid/);
+  assert.equal(await run("get('name').value"), "humanaOrchidWinter");
+  const email = masked.elements.find((el) => el.testId === "email");
   assert(email);
   await assert.rejects(page.act({ kind: "hover", ref: old.ref }), { code: "stale" });
   await page.act({ kind: "hover", ref: email.ref });
   assert.deepEqual(await run("moved"), [false, false, 0]);
   assert.deepEqual(await run("releases"), [0, "a", "Shift", "Control", 0]);
   assert(!wc.isFocused());
+  const { backendNodeId } = await page.resolve(email.ref);
+  await run("get('email').focus()");
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { paste } = await import("./clipboard.ts");
+  await assert.rejects(paste(page, backendNodeId), /Paste requires/);
+  await wc.loadURL(wc.getURL());
+  await run("get('error').textContent='humanaOrchidWinter'");
+  assert.match((await page.snapshot()).text, /humanaOrchidWinter/);
+  console.log(
+    "PASS private edits masked before truncation, clipboard contained, fresh document released",
+  );
   console.log("PASS ownership, trusted input and release before agent actions");
 }

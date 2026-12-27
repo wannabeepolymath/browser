@@ -1,18 +1,19 @@
 import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { watchClipboard } from "./clipboard.ts";
-// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { watchFiles } from "./files.ts";
 
-export async function attachDebugger(wc: WebContents, fail: (error: Error) => void) {
+export async function attachDebugger(
+  wc: WebContents,
+  human: () => boolean,
+  fail: (error: Error) => void,
+) {
   const client = wc.debugger;
   client.attach();
-  watchFiles(wc);
   client.once("detach", (_, reason) => fail(Error(`Debugger detached: ${reason}`)));
   wc.once("render-process-gone", (_, { reason }) => fail(Error(`Renderer gone: ${reason}`)));
   const send = client.sendCommand.bind(client);
   await wc.loadURL("about:blank");
-  const installClipboard = await watchClipboard(wc);
+  const installClipboard = await watchClipboard(wc, human);
   async function intercept(session?: string) {
     await send("Page.enable", {}, session);
     await send("Accessibility.enable", {}, session);
