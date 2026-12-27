@@ -16,27 +16,35 @@ import {
   pending,
   type Status,
 } from "./agent-model";
-import { type AgentAction, promptDelay } from "./contract";
+import { type AgentAction, type PreviewUpdate, promptDelay, type Remote } from "./contract";
 
 const name = "Pool desktop";
-const empty = (): Centre => ({ agents: [], changes: [], grants: [], approvals: [], cards: [] });
+const empty = (): Centre => ({
+  agents: [],
+  identities: [],
+  signIn: null,
+  changes: [],
+  grants: [],
+  approvals: [],
+  cards: [],
+});
 
 // "from" is inclusive. Skip only the records already counted in the last
 // millisecond, since several state changes can have the same timestamp.
 async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): Promise<Card> {
   const events = await c.events_list({ taskId: task.id, from: old?.last?.at ?? 0 });
   const last = events.at(-1) ?? old?.last ?? null;
-  let tabs = old?.tabs ?? 0;
+  const tabs = new Set(old?.tabs);
   let tail = 0;
   for (const e of events.slice(old?.tail ?? 0)) {
-    if (e.operation === "tab_create") tabs++;
-    if (e.operation === "tab_close") tabs--;
+    if (e.operation === "tab_create" && e.tabId) tabs.add(e.tabId);
+    if (e.operation === "tab_close" && e.tabId) tabs.delete(e.tabId);
   }
   for (let i = events.length - 1; i >= 0 && events[i]?.at === last?.at; i--) tail++;
   return {
     ...task,
     live,
-    tabs: live ? Math.max(0, tabs) : 0,
+    tabs: live ? [...tabs] : [],
     start: old?.start || events[0]?.at || 0,
     last,
     tail,
@@ -44,12 +52,89 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
   };
 }
 
+type Deliver = (update: PreviewUpdate) => void;
+type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscribe">;
+
+// One stream across all windows. Invalidate delivery synchronously, even when
+// the old subscription has not returned its ID yet. Never put frames in Centre.
+export class Preview {
+  private idle = Promise.resolve();
+  current:
+    | { owner: object; tabId: string; generation: number | null; send: Deliver; close: () => void }
+    | undefined;
+
+  revoke(tabId: string) {
+    const view = this.current;
+    if (view?.tabId === tabId && view.generation !== null) {
+      view.generation = null;
+      view.send("released");
+    }
+  }
+
+  stop(owner?: object) {
+    const view = this.current;
+    if (view && (!owner || view.owner === owner)) {
+      this.current = undefined;
+      view.close();
+    }
+    return this.idle;
+  }
+
+  closedTab(tabId: string) {
+    if (this.current?.tabId === tabId) void this.stop();
+  }
+
+  open(c: Stream, owner: object, tabId: string, send: Deliver) {
+    void this.stop();
+    const done = Promise.withResolvers<void>();
+    const view = {
+      owner,
+      tabId,
+      send,
+      generation: null,
+      close: () => {
+        done.resolve();
+        send("paused");
+      },
+    };
+    this.current = view;
+    this.idle = this.idle.then(async () => {
+      if (this.current !== view) return;
+      const start = c.preview_subscribe({ tabId });
+      const off = c.onPreview(async (frame) => {
+        // A static page may produce its only frame before the RPC returns.
+        if (
+          frame.tabId === tabId &&
+          frame.subscriptionId === (await start).subscriptionId &&
+          this.current === view
+        )
+          send(frame);
+      });
+      try {
+        const subscription = await start;
+        await done.promise;
+        await c.preview_unsubscribe(subscription);
+      } catch {
+        if (this.current === view) {
+          this.current = undefined;
+          send("unavailable");
+        }
+      } finally {
+        off();
+      }
+    });
+  }
+}
+
 export class Control {
+  readonly preview = new Preview();
   private client: Client | undefined;
   private monitor: Socket | undefined;
   private child: ChildProcess | undefined;
   private status: Status = "starting";
   private data = empty();
+  private signing = false;
+  private signIn: Centre["signIn"] = null;
   private seen = false;
   private approveAfter = 0;
   private closed = false;
@@ -79,6 +164,7 @@ export class Control {
   }
 
   private async release() {
+    void this.preview.stop();
     const { client, child } = this;
     this.client = this.child = undefined;
     this.monitor?.destroy();
@@ -86,6 +172,7 @@ export class Control {
     clearTimeout(this.timer);
     clearTimeout(this.expiry);
     this.data = empty();
+    this.signIn = null;
     this.dirty.clear();
     void client?.close();
     if (child?.pid && child.exitCode === null && !child.signalCode) {
@@ -170,7 +257,26 @@ export class Control {
     try {
       for await (const e of client.events_subscribe()) {
         if (this.client !== client) return;
-        if (e.type === "state") this.dirty.add(e.taskId);
+        if (e.type === "state") {
+          this.dirty.add(e.taskId);
+          if (e.operation === "tab_close" && e.tabId) this.preview.closedTab(e.tabId);
+          const view = this.preview.current;
+          if (
+            e.operation === "file_chooser" &&
+            e.requestId &&
+            view &&
+            view.tabId === e.tabId &&
+            view.generation !== null
+          )
+            view.send({
+              tabId: e.tabId,
+              generation: view.generation,
+              requestId: e.requestId,
+              multiple: !!e.multiple,
+            });
+          if (e.tabId && (e.operation === "handback" || e.operation === "takeover"))
+            this.preview.revoke(e.tabId);
+        }
         // Agent changes have no task and are only available on the live stream.
         else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
         if (!this.again) {
@@ -196,16 +302,19 @@ export class Control {
     const dirty = this.dirty;
     this.dirty = new Set();
     try {
-      const [approvals, grants, agents, sessions, tasks] = await Promise.all([
+      const signIn = this.signIn;
+      const [approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
         c.approvals_list(),
         c.grants_list(),
         c.agents_list(),
         c.session_list(),
         c.tasks_list(),
+        c.identity_list(),
       ]);
       const previous = new Map(this.data.cards.map((t) => [t.id, t]));
       const cards: Card[] = [];
       for (const task of tasks) {
+        if (task.agent.id === c.agentId) continue;
         const old = previous.get(task.id);
         const live = sessions.some((s) => s.id === task.id);
         cards.push(
@@ -214,12 +323,35 @@ export class Control {
             : await summary(c, task, live, old),
         );
       }
+      const view = this.preview.current;
+      if (view && view.generation !== null) {
+        const { tabId, generation } = view;
+        const sessionId =
+          signIn?.tabId === tabId
+            ? signIn.sessionId
+            : cards.find((t) => t.tabs.includes(tabId))?.id;
+        const tabs = sessionId ? await c.tab_list({ sessionId }).catch(() => []) : [];
+        const owner = tabs?.find((t) => t.id === tabId)?.ownership;
+        if (
+          this.preview.current === view &&
+          view.generation === generation &&
+          (owner?.controller !== "human" || owner.generation !== generation)
+        )
+          this.preview.revoke(tabId);
+      }
       if (this.client !== c) return;
+      if (signIn && signIn === this.signIn && !sessions.some((s) => s.id === signIn.sessionId))
+        this.signIn = null;
       const people = agents.filter(
         (a) => a.name !== name || cards.some((t) => t.agent.id === a.id),
       );
       this.data = {
         agents: people,
+        signIn: this.signIn,
+        identities: identities.map((i) => ({
+          ...i,
+          held: sessions.some((s) => s.identityId === i.id),
+        })),
         changes: this.data.changes,
         cards: cards.reverse(),
         grants,
@@ -248,6 +380,61 @@ export class Control {
     } finally {
       this.reading = false;
       if (this.again) this.refresh();
+    }
+  }
+
+  watch(owner: object, tabId: string, send: Deliver) {
+    if (
+      !this.client ||
+      this.status !== "connected" ||
+      (this.signIn?.tabId !== tabId && !this.data.cards.some((card) => card.tabs.includes(tabId)))
+    )
+      return send("unavailable");
+    this.preview.open(this.client, owner, tabId, send);
+    if (this.signIn?.tabId === tabId && this.preview.current)
+      this.preview.current.generation = this.signIn.generation;
+  }
+
+  async remote(owner: object, [method, data]: Remote) {
+    const c = this.client;
+    const view = this.preview.current;
+    if (
+      !c ||
+      this.status !== "connected" ||
+      !view ||
+      view.owner !== owner ||
+      view.tabId !== data.tabId
+    )
+      return false;
+    try {
+      if (this.signIn?.tabId === data.tabId && (method === "takeover" || method === "handback"))
+        return false;
+      if (method === "takeover") {
+        const result = await c.takeover(data);
+        if (this.preview.current !== view || !result.settled || result.controller !== "human")
+          return false;
+        view.generation = result.generation;
+        return result.generation;
+      }
+      if (data.generation !== view.generation) return false;
+      if (method === "files_answer") {
+        await c.files_answer({ tabId: data.tabId, requestId: data.requestId, paths: null });
+        return true;
+      }
+      if (method === "handback") {
+        view.generation = null;
+        await c.handback(data);
+        return true;
+      }
+      return await c.human_input(data);
+    } catch {
+      if (
+        this.preview.current === view &&
+        "generation" in data &&
+        data.generation === view.generation
+      )
+        this.preview.revoke(data.tabId);
+      return false;
     }
   }
 
@@ -298,6 +485,56 @@ export class Control {
       }
       if (this.status !== "connected") return false;
       switch (a[0]) {
+        case "sign_in": {
+          if (this.signIn || this.signing) return false;
+          this.signing = true;
+          try {
+            const url = a[2];
+            const origin = new URL(url).origin;
+            const { id: identityId } = await c.identity_create({
+              name: a[1],
+              colour: "blue",
+              allowedSites: [origin],
+              allowedAgents: [],
+            });
+            try {
+              const { session, tab } = await c.identity_open({
+                identityId,
+                url,
+                ...(process.env.POOL_SMOKE_DIR && { localOrigins: [origin] }),
+              });
+              if (this.client !== c || tab.ownership.controller !== "human") return false;
+              this.signIn = {
+                identityId,
+                sessionId: session.id,
+                tabId: tab.id,
+                generation: tab.ownership.generation,
+              };
+            } catch {
+              await c.identity_delete({ identityId });
+              return false;
+            }
+          } finally {
+            this.signing = false;
+          }
+          break;
+        }
+        case "save_sign_in":
+        case "cancel_sign_in": {
+          const sessionId = a[1];
+          if (this.signing || this.signIn?.sessionId !== sessionId) return false;
+          this.signing = true;
+          const { identityId } = this.signIn;
+          try {
+            if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
+            await c.session_close({ sessionId });
+            if (a[0] === "cancel_sign_in") await c.identity_delete({ identityId });
+            this.signIn = null;
+          } finally {
+            this.signing = false;
+          }
+          break;
+        }
         case "refresh":
           break;
         case "pause":
@@ -321,6 +558,8 @@ export class Control {
           break;
         }
         case "grant":
+          if (a[2] === "identity" && (this.signIn?.identityId === a[3] || this.signing))
+            return false;
           await c.grant_create({
             agentId: a[1],
             operation: a[2],

@@ -94,7 +94,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         .trim()
         .replace(/^\S*bun /, "") === `${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
-    const shop = { localOrigins: [site] };
+    const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
     const { id: sessionId } = await agent.session_create(shop);
     await page
       .locator(".agent-link")
@@ -115,7 +115,109 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.getByText(/1 tab/).waitFor();
     const otherTab = await agent.tab_create({ sessionId });
     await card.getByText(/2 tabs/).waitFor();
+    await agent.action_run({
+      tabId: otherTab.id,
+      generation: 0,
+      action: { kind: "goto", url: `${site}/form` },
+    });
+    const preview = card.getByRole("region", { name: "Page preview" });
+    const live = async () => {
+      await preview.getByText("Live", { exact: true }).waitFor();
+      assert.ok(await preview.getByRole("img").evaluate((img) => img.naturalWidth > 0));
+    };
+    await button("Watch tab 1", card).click();
+    await live();
+    assert.ok(
+      await page.evaluate(async (id) => {
+        const rows = await window.pool.timeline(id);
+        return !JSON.stringify(rows).includes("base64");
+      }, sessionId),
+    );
+    // Exercise the real hide handler without ever showing or focusing a window.
+    await app.evaluate(({ BrowserWindow }) => {
+      BrowserWindow.getAllWindows()[0].emit("hide");
+    });
+    await button("Resume preview", card).click();
+    await live();
+    await button("Close preview", card).click();
+    await preview.waitFor({ state: "detached" });
+    await button("Watch tab 2", card).click();
+    await live();
+    const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
+    const other = { tabId: otherTab.id };
+    const take = button("Take over", preview);
+    const back = button("Hand back to agent", preview);
+    await take.click();
+    await back.waitFor();
+    const period = { ...other, generation: (await agent.control_status(other)).generation };
+    assert.equal(
+      await remote("human_input", { ...period, tabId, input: { kind: "text", text: "wrong" } }),
+      false,
+    );
+    await back.click();
+    await take.waitFor();
+    assert.equal(await remote("handback", period), false);
+    await take.click();
+    await preview.getByText("You’re in control", { exact: true }).waitFor();
+    assert.equal(
+      await remote("human_input", { ...period, input: { kind: "text", text: "late" } }),
+      false,
+    );
+    const img = preview.locator("img");
+    const box = await img.boundingBox();
+    await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
+    await page.keyboard.press("Escape");
+    await page.keyboard.type("Ada");
+    await page.keyboard.press("Tab");
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("blur"));
+    });
+    await preview.getByText("Input paused").waitFor();
+    await page.keyboard.type("invalid@");
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("focus"));
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", "ada@example.test");
+      document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData }));
+    });
+    await page.keyboard.press("Enter");
+    await back.click();
+    await take.waitFor();
+    let after = (await agent.control_status(other)).generation;
+    const actOther = (action) => agent.action_run({ ...other, generation: after, action });
+    await assert.rejects(actOther({ kind: "scroll", x: 0, y: 10 }), { code: "stale_snapshot" });
+    const snapshot = await actOther({ kind: "snapshot" });
+    assert.ok(snapshot.text.includes("Choose a workshop"));
+    await actOther({ kind: "scroll", x: 0, y: 10 });
+    const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+    assert.ok(!JSON.stringify([log, await agent.diagnostics(other)]).includes("ada@example.test"));
+    console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
+    await take.click();
+    await back.waitFor();
+    await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
+    await button("Plant survey", preview).click();
+    await back.click();
+    await take.waitFor();
+    after = (await agent.control_status(other)).generation;
+    const chosen = await actOther({ kind: "snapshot" });
+    assert.ok(
+      chosen.text
+        .split("\n")
+        .some((line) => line.includes("Plant survey") && line.includes("selected")),
+    );
+    await actOther({ kind: "goto", url: `${site}/files` });
+    await take.click();
+    await back.waitFor();
+    for (const key of ["Tab", "Tab", "Enter"]) await page.keyboard.press(key);
+    const cancel = button("Cancel", preview);
+    await cancel.click();
+    await cancel.waitFor({ state: "detached" });
+    await back.click();
+    await take.waitFor();
+    console.log("PASS service-backed select menu and file cancellation without a system dialog");
     await agent.tab_close({ tabId: otherTab.id });
+    await preview.waitFor({ state: "detached" });
+    console.log("PASS live preview, pause on hide, resume, deselect and tab close");
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
     await card.getByText("<b>Checking stock</b>").waitFor();
@@ -123,6 +225,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card
       .getByRole("list")
       .getByText(/Navigate · completed/)
+      .nth(2)
       .waitFor();
     await button("Hide activity", card).click();
     console.log(
@@ -135,10 +238,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const { elements } = await act({ kind: "snapshot" });
       return (name) => elements.find((e) => e.testId === name).ref;
     }
-    async function checkout(act = run) {
-      const ref = await observe(act);
-      for (const name of ["add-book", "checkout"]) await act({ kind: "click", ref: ref(name) });
-      return observe(act);
+    async function checkout() {
+      const ref = await observe();
+      await run({ kind: "click", ref: ref("add-book") });
+      const click = () => run({ kind: "click", ref: ref("checkout") });
+      await assert.rejects(click(), { code: "approval_required" });
+      const request = await agent.approval_request({ sessionId });
+      await approvals.getByText("Page label · Checkout").waitFor();
+      await approve.click();
+      await approvals.waitFor({ state: "detached" });
+      await click();
+      assert.equal((await agent.approval_status(request)).status, "consumed");
+      return observe();
     }
     async function review(ref, early = false, reject = false) {
       const click = () => run({ kind: "click", ref });
@@ -200,8 +311,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const { id: tabId } = await agent.tab_create({ sessionId });
       const run = (action) => agent.action_run({ tabId, generation: 0, action });
       await run({ kind: "goto", url: `${site}/shop` });
-      const ref = (await checkout(run))("place-order");
-      const click = () => run({ kind: "click", ref });
+      const ref = await observe(run);
+      await run({ kind: "click", ref: ref("add-book") });
+      const click = () => run({ kind: "click", ref: ref("checkout") });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
       return { sessionId, request, click };
@@ -253,6 +365,44 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Revoke").click();
     await changes.getByText(/Grant revoked/).waitFor();
     await page.getByText("No active grants.").waitFor();
+    const identities = page.getByRole("region", { name: "Identities" });
+    await button("Add sign-in").click();
+    await page.getByLabel("Identity name").fill("Station");
+    await page.getByLabel("Start URL").fill(`${site}/auth`);
+    await button("Open site").click();
+    await identities.getByText("You’re in control", { exact: true }).waitFor();
+    await identities.getByText(site, { exact: true }).waitFor();
+    await button("Agent page", identities).focus();
+    await page.keyboard.press("Tab");
+    for (const text of ["member", "member-test"]) {
+      await page.keyboard.press("Tab");
+      await page.keyboard.type(text);
+    }
+    await page.keyboard.press("Enter");
+    // Allow the fixture to set its session cookie on the redirect.
+    await delay(750);
+    await button("Save sign-in").click();
+    await button("Add sign-in").waitFor();
+    await button("New grant").click();
+    await page.locator('select[name="agent"]').selectOption(agent.agentId);
+    await page.locator('select[name="operation"]').selectOption("identity");
+    const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
+    await page.getByLabel("Allow more than one use").check();
+    await button("Create grant").click();
+    await button("Revoke").waitFor();
+    const open = () => agent.session_create({ ...shop, identityId });
+    const signed = await open();
+    await identities.getByText(/Only one session/).waitFor();
+    await assert.rejects(open(), { code: "busy" });
+    const account = await agent.tab_create({ sessionId: signed.id });
+    const visit = (action) => agent.action_run({ tabId: account.id, generation: 0, action });
+    await visit({ kind: "goto", url: `${site}/auth/account` });
+    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
+    await agent.session_close({ sessionId: signed.id });
+    await button("Revoke").click();
+    await page.getByText("No active grants.").waitFor();
+    await assert.rejects(open(), { code: "permission_denied" });
+    console.log("PASS sign-in, scoped grant, exclusive hold and revocation");
     await button("Pause", card).click();
     await card.locator(".agent-status").getByText("Paused").waitFor();
     await page.getByLabel("Filter tasks").selectOption("Running");

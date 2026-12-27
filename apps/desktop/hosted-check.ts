@@ -1,0 +1,486 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { app, BrowserWindow, type WebContents, webContents } from "electron";
+
+const dir = process.env.POOL_SMOKE_DIR;
+const url = process.env.POOL_FIXTURE;
+assert(dir && url);
+const root = mkdtempSync(join(dir, "agents-"));
+const fallback = mkdtempSync(join(dir, "fallback-"));
+app.setActivationPolicy("accessory");
+app.dock?.hide();
+app.enableSandbox();
+app.commandLine.appendSwitch("disable-background-networking");
+for (const path of ["userData", "sessionData", "downloads", "crashDumps"] as const)
+  app.setPath(path, path === "downloads" ? fallback : dir);
+function fail(error: unknown) {
+  console.error(error);
+  app.exit(1);
+}
+function mark(event: string) {
+  console.log(Date.now(), event);
+}
+process.on("uncaughtException", fail);
+app.on("window-all-closed", () => mark("window-all-closed"));
+app.on("before-quit", () => mark("before-quit"));
+app.on("will-quit", () => mark("will-quit"));
+app.on("quit", () => mark("quit"));
+process.on("exit", () => mark("process exit"));
+let created = 0;
+app.on("browser-window-created", (_, win) => {
+  created++;
+  const id = win.id;
+  win.once("closed", () => mark(`window ${id} closed`));
+  assert(!win.isVisible() && !win.isFocused());
+  const unexpected = () => fail(Error("Window shown, focused or fullscreen"));
+  win.on("show", unexpected);
+  win.on("focus", unexpected);
+  win.on("enter-full-screen", unexpected);
+  win.on("enter-html-full-screen", unexpected);
+});
+
+async function navigate(wc: WebContents, script: string) {
+  const loaded = new Promise<void>((resolve) => wc.once("did-finish-load", () => resolve()));
+  await wc.executeJavaScript(script, true);
+  await loaded;
+}
+async function signIn(wc: WebContents, user: string) {
+  await wc.loadURL(`${url}/auth`);
+  await navigate(
+    wc,
+    `get("username").value="${user}"; get("password").value="${user}-test";
+    get("sign-in").click()`,
+  );
+  assert.equal(wc.getURL(), `${url}/auth/account`);
+}
+
+async function checkNetwork(
+  create: (options?: import("./hosted/network").NetworkOptions) => Hosted,
+) {
+  const source = process.env.POOL_SOURCE;
+  const sink = process.env.POOL_SINK;
+  assert(source && sink);
+  const unlisted = create();
+  await assert.rejects(
+    (await unlisted.openPage()).webContents.loadURL(`${sink}/default`),
+    /BLOCKED_BY_CLIENT/,
+  );
+  await unlisted.destroy();
+
+  for (const permit of [false, true]) {
+    const host = create({ localOrigins: permit ? [source, sink] : [source] });
+    const wc = (await host.openPage()).webContents;
+    const run = (code: string) => wc.executeJavaScript(code);
+    const results = new Map<string, string>();
+    wc.session.webRequest.onErrorOccurred((e) => results.set(e.url, e.error));
+    wc.session.webRequest.onCompleted((e) => results.set(e.url, "ok"));
+    for (const label of permit ? ["allowed", "safe-chain"] : ["unlisted", "private", "bad-chain"]) {
+      await wc.loadURL(source);
+      const redirect = label.endsWith("chain");
+      const target: string = label === "private" ? sink.replace("127.0.0.1", "10.20.30.40") : sink;
+      const base = `${redirect ? `${source}/first` : target}/${label}/`;
+      const responses = await run(`(async () => {
+        const base = ${JSON.stringify(base)};
+        const send = (worker, path) => new Promise(resolve => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = e => resolve(e.data);
+          worker.postMessage(base + path, [channel.port2]);
+        });
+        await navigator.serviceWorker.register("/sw.js", {scope:"/"});
+        const sw = await navigator.serviceWorker.ready;
+        const frame = document.createElement("iframe");
+        frame.src = base + "frame";
+        const result = document.createElement("iframe");
+        result.name = "result";
+        const form = document.createElement("form");
+        form.method = "post";
+        form.action = base + "form";
+        form.target = "result";
+        document.body.append(frame, result, form);
+        form.submit();
+        navigator.sendBeacon(base + "beacon", "test");
+        const attempts = [
+          fetch(base + "fetch").then(() => true, () => false),
+          new Promise(resolve => {
+            const xhr = new XMLHttpRequest();
+            xhr.open("GET", base + "xhr");
+            xhr.onload = () => resolve(true);
+            xhr.onerror = () => resolve(false);
+            xhr.send();
+          }),
+          new Promise(resolve => {
+            const image = new Image();
+            image.onload = () => resolve(true);
+            image.onerror = () => resolve(false);
+            image.src = base + "image";
+          }),
+          send(new Worker("/worker.js"), "worker"),
+          send(sw.active, "sw"),
+        ];
+        attempts.push(new Promise(resolve => {
+          const ws = new WebSocket(base.replace("http:", "ws:") + "socket");
+          ws.onopen = () => ws.send("probe");
+          ws.onmessage = e => { ws.close(); resolve(e.data === "probe"); };
+          ws.onerror = () => resolve(false);
+        }));
+        return Promise.all(attempts);
+      })()`);
+      // WebSocket handshakes reject redirects, even between allowed origins.
+      assert.deepEqual(
+        responses,
+        [permit, permit, permit, permit, permit, permit && !redirect],
+        label,
+      );
+      for (const name of ["frame", "form", "beacon", "worker", "sw", "fetch", "xhr", "image"]) {
+        const key = `${target}/${label}/${name}`;
+        for (let i = 0; i < 100 && !results.has(key); i++) await delay(20);
+        assert.equal(results.get(key), permit ? "ok" : "net::ERR_BLOCKED_BY_CLIENT", key);
+      }
+      const load = wc.loadURL(`${base}document`);
+      if (permit) {
+        await load;
+        assert.equal(wc.getURL(), `${target}/${label}/document`);
+      } else await assert.rejects(load, /BLOCKED_BY_CLIENT/);
+      console.log("PASS channels", label);
+    }
+    await host.destroy();
+  }
+
+  const identity = create({ localOrigins: [source, sink], allowedSites: [source] });
+  const wc = (await identity.openPage()).webContents;
+  await wc.loadURL(source);
+  for (const base of [sink, `${source}/first`])
+    await assert.rejects(wc.loadURL(`${base}/identity`), /BLOCKED_BY_CLIENT/);
+  await identity.destroy();
+  console.log("PASS identity-confined navigation");
+}
+
+type Hosted = ReturnType<typeof import("./hosted/windows").createHostedSession>;
+async function until(test: () => boolean) {
+  for (let i = 0; i < 200 && !test(); i++) await delay(15);
+  assert(test(), "Condition not met");
+}
+
+async function checkFiles(host: Hosted) {
+  // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+  const { pendingFiles, answerFiles } = await import("./hosted/files.ts");
+  assert(dir);
+  const path = join(dir, "approved.txt");
+  writeFileSync(path, "approved");
+  const page = await host.openPage();
+  const wc = page.webContents;
+  const run = (code: string) => wc.executeJavaScript(code, true);
+  await wc.loadURL(`${url}/files`);
+  const pickers = ["showOpenFilePicker", "showDirectoryPicker", "showSaveFilePicker"];
+  for (const name of pickers) {
+    assert.equal(await run(`typeof window.${name}`), "undefined");
+    assert.equal(await run(`try { window.${name}() } catch(e) { e.name }`), "TypeError");
+  }
+  async function choose(gesture: () => Promise<unknown>) {
+    const previous = pendingFiles(page)?.id;
+    await gesture();
+    await until(() => pendingFiles(page)?.id !== previous && !!pendingFiles(page));
+    const request = pendingFiles(page);
+    assert(request);
+    return request;
+  }
+  const point = await run(`single.onclick = e => { window.trusted = e.isTrusted; };
+    single.oncancel = e => window.cancelled = e.isTrusted;
+    const r=single.getBoundingClientRect(); ({x:r.x+8,y:r.y+8})`);
+  const first = await choose(async () => {
+    for (const type of ["mousePressed", "mouseReleased"])
+      await wc.debugger.sendCommand("Input.dispatchMouseEvent", {
+        ...point,
+        type,
+        button: "left",
+        clickCount: 1,
+      });
+  });
+  assert(!first.multiple && (await run("trusted")));
+  await assert.rejects(answerFiles(page, "unknown", null), /Stale/);
+  await answerFiles(page, first.id, null);
+  assert.deepEqual(await run("[single.files.length, window.cancelled]"), [0, true]);
+  const old = await choose(() => run("setTimeout(()=>multiple.click(),50)"));
+  assert(old.multiple);
+  const current = await choose(() => run("single.click()"));
+  await assert.rejects(answerFiles(page, old.id, [path]), /Stale/);
+  await assert.rejects(answerFiles(page, current.id, [dir]), /individual/);
+  await assert.rejects(answerFiles(page, current.id, ["relative.txt"]), /individual/);
+  await assert.rejects(answerFiles(page, current.id, [path, path]), /individual/);
+  await answerFiles(page, current.id, [path]);
+  await assert.rejects(answerFiles(page, current.id, null), /Stale/);
+  assert.deepEqual(await run("[single.files.length,multiple.files.length]"), [1, 0]);
+  const result = await run(`get('send-single').click(); new Promise(resolve=>{
+    const out=get("single-result");
+    new MutationObserver(()=>resolve(JSON.parse(out.textContent))).observe(out,{childList:true});
+  })`);
+  assert.deepEqual(result, [
+    { name: "approved.txt", size: 8, hash: createHash("sha256").update("approved").digest("hex") },
+  ]);
+  await run(
+    `new Promise(resolve=>{const f=document.createElement('iframe'); f.onload=()=>resolve();f.src="/files";document.body.append(f)})`,
+  );
+  const child = wc.mainFrame.frames[0];
+  assert(child);
+  const nested = await choose(() => child.executeJavaScript("single.click()", true));
+  await answerFiles(page, nested.id, [path]);
+  assert.equal(await child.executeJavaScript("single.files[0].name"), "approved.txt");
+  const last = await choose(() => run("multiple.webkitdirectory=true; multiple.click()"));
+  await assert.rejects(answerFiles(page, last.id, [dir]), /individual/);
+  await page.destroy();
+  await assert.rejects(answerFiles(page, last.id, [path]), /Stale/);
+  assert(!page.failure);
+  const lost = await host.openPage();
+  lost.webContents.debugger.detach();
+  await until(() => lost.webContents.isDestroyed());
+  assert.match(String(lost.failure), /detached/);
+  console.log("PASS file chooser, upload binding, lifecycle");
+}
+
+async function checkDownloads(a: Hosted, b: Hosted, left: WebContents, right: WebContents) {
+  await right.loadURL(`${url}/files`);
+  await Promise.all(
+    [left, right].map((w) => w.executeJavaScript("get('attachment').click()", true)),
+  );
+  const run = (code: string) => left.executeJavaScript(code, true);
+  await run("get('download').click()");
+  for (const href of ["URL.createObjectURL(new Blob(['blob']))", "'data:text/plain,data'"])
+    await run(
+      `{ const a=document.createElement("a"); a.download="../escape.txt";a.href=${href};a.click() }`,
+    );
+  await until(
+    () =>
+      a.downloads.length === 4 &&
+      b.downloads.length === 1 &&
+      [...a.downloads, ...b.downloads].every((d) => d.state === "completed"),
+  );
+  const files = [...a.downloads, ...b.downloads];
+  assert.equal(new Set(files.map((d) => basename(d.path))).size, 5);
+  for (const record of files) {
+    assert.equal(record.size, statSync(record.path).size);
+    assert.match(basename(record.path), /^[a-f0-9-]{36}$/);
+    assert.equal(record.origin, readFileSync(record.path, "utf8") === "data" ? "null" : url);
+  }
+  for (const host of [a, b]) {
+    const folder = dirname(host.downloads[0]?.path ?? "");
+    assert.deepEqual(
+      readdirSync(folder).sort(),
+      host.downloads.map((d) => basename(d.path)).sort(),
+    );
+    assert(host.downloads.some((d) => d.name === "attachment.txt"));
+  }
+  assert.deepEqual(files.map((d) => readFileSync(d.path, "utf8")).sort(), [
+    "North pier, sample 42\n",
+    "Station report\n",
+    "Station report\n",
+    "blob",
+    "data",
+  ]);
+  await run(`location.href="${process.env.POOL_SOURCE}/slow-file"`);
+  await until(() => a.downloads.length === 5 && a.downloads[4]?.state === "progressing");
+  console.log("PASS contained download names, origins and bytes");
+}
+
+async function check() {
+  mark("ready");
+  if (process.argv.includes("--empty")) return;
+  // The unbundled Electron test needs explicit extensions for @pool/core's two relative imports.
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL?.includes("/packages/core/")) {
+        if (specifier === "./scheduler") return next("./scheduler.ts", context);
+        if (specifier === ".") return next("./index.ts", context);
+      }
+      return next(specifier, context);
+    },
+  });
+  // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+  const { createHostedSession } = await import("./hosted/windows.ts");
+  hooks.deregister();
+  assert(url);
+  const create = (options?: import("./hosted/network").NetworkOptions) =>
+    createHostedSession(join(root, crypto.randomUUID()), options);
+  assert.throws(() => createHostedSession("relative"), /absolute/);
+  assert.throws(() => createHostedSession(root), /EEXIST/);
+  const a = create({ localOrigins: [url, String(process.env.POOL_SOURCE)] });
+  const b = create({ localOrigins: [url] });
+  const first = await a.openPage();
+  const wc = first.webContents;
+  const win = BrowserWindow.fromWebContents(wc);
+  assert(win);
+  const run = (script: string) => wc.executeJavaScript(script, true);
+  assert(wc.debugger.isAttached(), "Debugger must be attached before site navigation");
+  assert(!win.isFocusable() && !win.isFullScreenable());
+  assert(win.excludedFromShownWindowsMenu && win.isHiddenInMissionControl());
+  assert(wc.audioMuted);
+  await wc.loadURL(`${url}/dashboard`);
+  assert.equal(
+    await run("typeof require + typeof process + typeof window.pool"),
+    "undefined".repeat(3),
+  );
+  await run(`new Promise(resolve => {
+    let frames = 0;
+    const initial = get('tick').textContent;
+    function frame() {
+      if (++frames > 2 && get('tick').textContent !== initial) resolve();
+      else requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })`);
+  assert(!(await wc.capturePage()).isEmpty());
+  assert(!win.isVisible());
+  console.log("PASS hidden animation, timer and capture");
+
+  const sibling = (await a.openPage()).webContents;
+  const other = (await b.openPage()).webContents;
+  const human = new BrowserWindow({
+    show: false,
+    focusable: false,
+    skipTaskbar: true,
+    hiddenInMissionControl: true,
+    webPreferences: { partition: "persist:human", sandbox: true },
+  });
+  assert(human.webContents.session.isPersistent());
+  await human.loadURL(`${url}/dashboard`);
+  const fingerprint = "[navigator.webdriver, navigator.userAgent]";
+  const baseline = await human.webContents.executeJavaScript(fingerprint);
+  assert.equal(baseline[0], false);
+  assert.deepEqual(await run(fingerprint), baseline);
+  console.log("PASS webdriver remains false and user agent unchanged");
+  assert(!wc.session.isPersistent() && !other.session.isPersistent());
+  assert.equal(wc.session, sibling.session);
+  assert.notEqual(wc.session, other.session);
+  await signIn(human.webContents, "member");
+  await signIn(wc, "member");
+  await signIn(other, "admin");
+  const cookies = new Set();
+  for (const [page, user] of [
+    [human.webContents, "member"],
+    [wc, "member"],
+    [other, "admin"],
+    [sibling, "member"],
+  ] as const) {
+    await page.loadURL(`${url}/auth/account`);
+    assert.equal(
+      await page.executeJavaScript("get('identity').textContent"),
+      `Signed in as ${user}`,
+    );
+    const jar = await page.session.cookies.get({ name: "fixture" });
+    assert.equal(jar.length, 1);
+    cookies.add(jar[0]?.value);
+  }
+  assert.equal(cookies.size, 3);
+  console.log("PASS form submits, separate accounts and shared sibling cookies");
+
+  await wc.loadURL(`${url}/popup`);
+  const attempt = (id: string, suffix = "result") =>
+    run(`
+    get("${id}").click();
+    new Promise(resolve => {
+      const output = get("${id}-${suffix}");
+      function check() {
+        if (["Requested", "Pending", ""].includes(output.textContent)) setTimeout(check, 10);
+        else resolve(output.textContent);
+      }
+      check();
+    })`);
+  assert.equal(await attempt("open-one"), "blocked");
+  await attempt("blank");
+  assert.equal(await attempt("alert"), "dismissed");
+  assert.equal(await attempt("confirm"), "false");
+  assert.match(await run("try { prompt() } catch(e) { e.message }"), /prompt.*not supported/i);
+  assert.equal(created, 4);
+  for (const [id, scheme] of [
+    ["mail", "mailto:"],
+    ["custom", "fixture-test:"],
+  ] as const) {
+    const cancelled = new Promise<void>((resolve) =>
+      wc.once("will-frame-navigate", (e) => {
+        const prevented = e.defaultPrevented;
+        e.preventDefault(); // Never hand a test URL to macOS, even on regression.
+        assert(prevented && e.url.startsWith(scheme));
+        resolve();
+      }),
+    );
+    await attempt(id);
+    await cancelled;
+  }
+  await run("get('fullscreen').click()");
+  assert.equal(await attempt("notifications"), "denied");
+  assert.equal(await attempt("camera"), "NotAllowedError");
+  assert.equal(await attempt("microphone"), "NotAllowedError");
+  assert.equal(await attempt("location"), "Location error 1");
+  // Electron denies fullscreen but can leave the request promise pending.
+  assert(!win.isFullScreen() && !(await run("!!document.fullscreenElement")));
+  assert.equal(await attempt("beforeunload"), "armed");
+  await navigate(wc, "get('leave').click()");
+  assert.equal(wc.getURL(), `${url}/article`);
+  await wc.loadURL(`${url}/files`);
+  await checkFiles(a);
+  await checkDownloads(a, b, wc, other);
+  await wc.loadURL(`${url}/media`);
+  assert.equal(await run("document.hasFocus()"), false);
+  assert.equal(await attempt("read", "status"), "Failed: NotAllowedError");
+  assert.equal(await attempt("write", "status"), "Failed: NotAllowedError");
+  console.log("PASS refused UI, external protocols and permissions, ordinary link works");
+
+  await run("get('audio').loop = true; get('audio').play()");
+  assert(await run("!get('audio').paused"));
+  assert(wc.audioMuted && !human.webContents.audioMuted);
+  console.log("PASS muted playback without muting the human window");
+
+  await wc.loadURL(`${url}/popup`);
+  assert.equal(await attempt("beforeunload"), "armed");
+  const renderers = app
+    .getAppMetrics()
+    .filter((p) => p.type === "Tab")
+    .map((p) => p.pid);
+  assert(renderers.includes(wc.getOSProcessId()));
+  mark("destroy first");
+  await first.destroy();
+  assert(wc.isDestroyed());
+  assert.equal(
+    await sibling.executeJavaScript("get('identity').textContent"),
+    "Signed in as member",
+  );
+  const partition = sibling.session;
+  mark("destroy A");
+  await a.destroy();
+  mark("cleared A");
+  await assert.rejects(a.openPage(), /closed/);
+  assert.deepEqual(await partition.cookies.get({}), []);
+  assert(sibling.isDestroyed() && !other.isDestroyed());
+  mark("destroy B");
+  await b.destroy();
+  mark("cleared B");
+  assert(other.isDestroyed() && !human.isDestroyed());
+  human.destroy();
+  for (let i = 0; i < 60 && app.getAppMetrics().some((p) => p.type === "Tab"); i++) await delay(50);
+  assert.equal(BrowserWindow.getAllWindows().length, 0);
+  for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+  assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
+  console.log(Date.now(), "PASS teardown, exited renderers", renderers);
+  assert.equal(a.downloads[4]?.state, "cancelled");
+  await checkNetwork(create);
+  assert.deepEqual(readdirSync(root), []);
+  assert.deepEqual(readdirSync(fallback), []);
+  console.log("PASS cancelled slow download and removed private directories");
+}
+app
+  .whenReady()
+  .then(check)
+  .then(() => {
+    console.log(
+      Date.now(),
+      "request quit",
+      BrowserWindow.getAllWindows().length,
+      webContents.getAllWebContents().map((w) => [w.id, w.debugger.isAttached()]),
+      process.getActiveResourcesInfo(),
+      app.getAppMetrics().map((p) => [p.pid, p.type]),
+    );
+    app.quit();
+  }, fail);
