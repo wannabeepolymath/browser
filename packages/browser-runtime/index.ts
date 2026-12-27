@@ -21,7 +21,13 @@ import {
   type Page,
 } from "playwright-core";
 import { contain, downloads } from "./containment";
-import { type DestinationPolicy, destinations, intercept } from "./destinations";
+import {
+  DestinationChanged,
+  type DestinationPolicy,
+  destinations,
+  expectNavigation,
+  intercept,
+} from "./destinations";
 import { diagnostics } from "./diagnostics";
 import { reserve } from "./identity";
 import { clearMenu, type FileRequest, type HumanInput, sendInput } from "./input";
@@ -32,10 +38,12 @@ export type { Diagnostics } from "./diagnostics";
 export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
+export { DestinationChanged };
 export type Options = {
   localOrigins?: readonly string[];
   identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
   onCancelTooLate?: (signal: AbortSignal) => void;
+  onReviewChanged?: (url: string, info: ClickInfo) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
   dialogs?: "accept" | "dismiss";
@@ -667,6 +675,7 @@ export class AgentSession {
             // Image-map areas have no layout box of their own.
             const activate = () => (area ? node.dispatchEvent("click") : node.click());
             if (operation === "browse") return await activate();
+            let navigation: ReturnType<typeof expectNavigation> | undefined;
             try {
               if (operation === "granted") {
                 // A grant must not leave a previous one-shot approval reusable.
@@ -682,9 +691,29 @@ export class AgentSession {
                   actionLabel: info.name.slice(0, 160),
                 };
                 this.#approvals.require(review, Date.now());
+                if (info.link || info.submits) {
+                  const frame = await node.ownerFrame();
+                  check();
+                  if (!area) await node.hover();
+                  const current = await elements.clickTarget(node, action.ref);
+                  check();
+                  if (current.details !== details || current.destination !== destination) {
+                    this.options.onReviewChanged?.(current.url, current);
+                    const refreshed = {
+                      ...review,
+                      destination: current.destination,
+                      details: current.details,
+                      actionLabel: current.name.slice(0, 160),
+                    };
+                    this.#approvals.require(refreshed, Date.now());
+                  }
+                  if (frame === page.mainFrame())
+                    navigation = expectNavigation(page, destination, info.method);
+                }
               }
             } catch (error) {
-              this.#state = transition(this.#state, "waiting_approval");
+              if (error instanceof Refusal && error.code === "approval_required")
+                this.#state = transition(this.#state, "waiting_approval");
               throw error;
             }
             this.#dispatching = true;
@@ -693,11 +722,15 @@ export class AgentSession {
               // Playwright can resolve a click when browser loss ends its navigation wait.
               this.#stop.signal.throwIfAborted();
             } catch {
-              this.#fail();
-              throw new Refusal("outcome_unknown", "Click result lost");
+              if (!navigation?.guard.refused) {
+                this.#fail();
+                throw new Refusal("outcome_unknown", "Click result lost");
+              }
             } finally {
+              navigation?.clear();
               this.#dispatching = false;
             }
+            if (navigation?.guard.refused) throw new DestinationChanged();
           }
         }
       } finally {

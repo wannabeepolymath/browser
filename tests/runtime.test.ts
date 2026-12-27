@@ -239,6 +239,20 @@ for (const target of ["link", "form", "method", "origin", "fragment", "post"]) {
   }
 }
 
+test("scripted navigation after cancelling a native link retains ordinary site policy", async () => {
+  const c = await visit("/article", a, true);
+  const page = human(c.s, c.id).page;
+  await page.setContent(`<a href="/form" data-testid="go"
+    onclick="event.preventDefault(); location.assign('/booking')">Go</a>`);
+  const ref = (await c.observe())("go");
+  await expect(c.click(ref)).rejects.toMatchObject({ code: "approval_required" });
+  const review = c.s.pending;
+  if (!review) throw Error("missing review");
+  c.s.approve(review, Date.now() + 5000);
+  await c.click(ref);
+  await until(() => page.url() === `${server.url}/booking`);
+});
+
 test("snapshot and review read DOM state in an isolated world", async () => {
   const c = await visit("/article", a, true);
   const page = contextOf(c.s).pages()[0];

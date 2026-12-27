@@ -1,7 +1,13 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type AgentSession, type ClickInfo, type HumanInput, Runtime } from "@pool/browser-runtime";
+import {
+  type AgentSession,
+  type ClickInfo,
+  DestinationChanged,
+  type HumanInput,
+  Runtime,
+} from "@pool/browser-runtime";
 import { Refusal, Scheduler, transition } from "@pool/core";
 import type {
   ActionRequest,
@@ -351,6 +357,8 @@ export async function createHost(
       });
       event(s.task, { ...fields, outcome: code });
       const review = s.browser.pending;
+      if (approved && s.review === approved && error instanceof DestinationChanged)
+        reviewStatus(s, "consumed");
       if (code === "approval_required" && review && live.has(s.task.id)) {
         reviewStatus(s, "denied");
         const a: StoredApproval = {
@@ -414,6 +422,9 @@ export async function createHost(
           ...(viewport && { viewport }),
           ...(identity && { identity }),
           onCancelTooLate: (signal) => late.add(signal),
+          onReviewChanged: (url, info) => {
+            s.grantableOrigin = grantableOrigin(url, info);
+          },
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
           classifyClick: (url, _id, info, matchOnly) => {
