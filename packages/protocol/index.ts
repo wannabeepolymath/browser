@@ -94,3 +94,5 @@ export const actionRequest = z.strictObject({
 });
 export type ActionRequest = z.infer<typeof actionRequest>;
 export type Action = ActionRequest["action"];
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+export * from "./ops.ts";

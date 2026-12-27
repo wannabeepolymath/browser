@@ -1,0 +1,449 @@
+import { join } from "node:path";
+import { type AgentSession, Runtime } from "@pool/browser-runtime";
+import { Refusal, Scheduler, transition } from "@pool/core";
+import type {
+  ActionRequest,
+  Agent,
+  ErrorCode,
+  Input,
+  Operation,
+  ServiceEvent,
+  Task,
+  TaskState,
+} from "@pool/protocol";
+import type { Store, StoredApproval } from "@pool/storage";
+
+export class Fault extends Error {
+  constructor(readonly code: ErrorCode) {
+    super(code);
+  }
+}
+export function codeOf(error: unknown): ErrorCode {
+  if (error instanceof Fault) return error.code;
+  if (error instanceof Refusal) {
+    switch (error.code) {
+      case "denied":
+        return "permission_denied";
+      case "stale":
+        return "stale_snapshot";
+      case "closed":
+        return "cancelled";
+      default:
+        return error.code;
+    }
+  }
+  if (error instanceof Error && error.name === "TimeoutError") return "timeout";
+  return "cancelled";
+}
+
+export type Principal = { agent: Agent; human: boolean };
+const limits = { tasks: 5, pages: 20, screenshots: 2 };
+const uuid = () => crypto.randomUUID();
+type Live = {
+  browser: AgentSession;
+  task: Task;
+  review?: StoredApproval;
+  paused: boolean;
+  inFlight: number;
+};
+type Context = { principal: Principal; signal: AbortSignal };
+type Handlers = {
+  [K in Exclude<Operation, "events_subscribe">]: (input: Input<K>, ctx: Context) => unknown;
+};
+
+export async function createHost(
+  store: Store,
+  directory: string,
+  approvalMs: number,
+  notify: (e: ServiceEvent) => void,
+  connections: () => number,
+) {
+  const scheduler = new Scheduler(limits);
+  const runtime = await Runtime.launch(scheduler);
+  const live = new Map<string, Live>();
+  let stop = new AbortController();
+
+  function event(task: Task, fields: Partial<ServiceEvent> = {}) {
+    const e: ServiceEvent = {
+      type: "state",
+      taskId: task.id,
+      at: Date.now(),
+      state: task.state,
+      ...fields,
+    };
+    store.events.append(e);
+    notify(e);
+  }
+  function change(task: Task, state: TaskState) {
+    if (task.state === state) return;
+    task.state = transition(task.state, state);
+    store.tasks.update(task.id, state);
+    event(task);
+  }
+  for (const task of store.tasks.list()) {
+    if (["paused", "human_controlled", "created", "queued"].includes(task.state)) {
+      task.state = "recovering";
+      store.tasks.update(task.id, task.state);
+    }
+    if (["recovering", "outcome_unknown"].includes(task.state))
+      event(task, { operation: "restart" });
+  }
+  for (const a of store.approvals.list()) {
+    if (a.status === "pending" || a.status === "approved") store.approvals.update(a.id, "denied");
+  }
+
+  function sync(s: Live) {
+    const tabs = s.browser.tabs;
+    for (const t of tabs) {
+      const old = store.tabs.get(t.id);
+      if (!old) {
+        store.tabs.create(t);
+        event(s.task, { operation: "tab_create", tabId: t.id });
+      } else if (old.ownership.generation !== t.ownership.generation)
+        store.tabs.update(t.id, t.ownership);
+    }
+    return tabs;
+  }
+  function state(s: Live) {
+    if (!live.has(s.task.id)) return;
+    const tabs = sync(s);
+    const current = s.browser.state;
+    const next = s.paused
+      ? "paused"
+      : tabs.some((t) => t.ownership.controller === "human")
+        ? "human_controlled"
+        : current;
+    if (s.task.state === next) return;
+    if (next === "waiting_approval" || s.task.state === "paused") change(s.task, "running");
+    change(s.task, next);
+  }
+  function session(id: string, ctx?: Context) {
+    const s = live.get(id);
+    if (!s || (ctx && s.task.agent.id !== ctx.principal.agent.id))
+      throw new Fault("session_not_found");
+    return s;
+  }
+  function tab(id: string, ctx?: Context) {
+    for (const s of live.values()) {
+      if (ctx && s.task.agent.id !== ctx.principal.agent.id) continue;
+      const t = sync(s).find((t) => t.id === id);
+      if (t) return { s, t };
+    }
+    throw new Fault("tab_not_found");
+  }
+  function running(s: Live) {
+    state(s);
+    if (s.task.state === "waiting_approval") throw new Fault("approval_required");
+    if (s.task.state !== "running") throw new Fault("session_paused");
+  }
+  function info(s: Live) {
+    state(s);
+    return { id: s.task.id, task: s.task, identityId: null };
+  }
+  function reviewStatus(s: Live, status: StoredApproval["status"]) {
+    const a = s.review;
+    if (!a) return;
+    a.status = status;
+    store.approvals.update(a.id, status);
+    event(s.task, { operation: `approval_${status}`, approvalId: a.id });
+    if (status !== "approved") delete s.review;
+  }
+  function transfer(s: Live, tabId: string, human: boolean) {
+    s.browser.transfer(tabId, human ? "human" : s.task.agent);
+    if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
+    event(s.task, { operation: human ? "takeover" : "handback", tabId });
+    state(s);
+    return tab(tabId).t.ownership;
+  }
+  function expire(s: Live) {
+    const a = s.review;
+    if (a && a.expiresAt <= Date.now()) {
+      // Revoke the pending generation. Runtime requires a new observation after transfer.
+      if (a.status === "pending") transfer(s, a.review.request.tabId, false);
+      else reviewStatus(s, "denied");
+    }
+  }
+  function pause(s: Live) {
+    s.paused = true;
+    if (s.inFlight) {
+      for (const t of s.browser.tabs)
+        if (t.ownership.controller !== "human") transfer(s, t.id, false);
+    }
+    state(s);
+  }
+  async function close(s: Live, completed = false) {
+    if (!live.delete(s.task.id)) return;
+    reviewStatus(s, "denied");
+    const closing = s.browser.close();
+    const result = s.browser.state;
+    change(
+      s.task,
+      result === "outcome_unknown" || result === "failed"
+        ? result
+        : completed
+          ? "completed"
+          : "cancelled",
+    );
+    store.sessions.release(s.task.id);
+    await closing;
+  }
+  function owned(agent: Agent) {
+    return [...live.values()].filter((s) => s.task.agent.id === agent.id);
+  }
+  function stopTask(task: Task) {
+    const s = live.get(task.id);
+    if (s) return close(s);
+    if (task.state === "recovering") change(task, "cancelled");
+  }
+  async function stopAll() {
+    stop.abort(new Fault("cancelled"));
+    stop = new AbortController();
+    await Promise.all(store.tasks.list().map(stopTask));
+  }
+  async function run(input: ActionRequest, ctx: Context) {
+    const { action, tabId, generation } = input;
+    const { s, t } = tab(tabId, ctx);
+    if (t.ownership.controller === "human") throw new Fault("not_owner");
+    if (generation !== t.ownership.generation) throw new Fault("stale_snapshot");
+    expire(s);
+    running(s);
+    const approved = action.kind === "click" && s.review?.status === "approved";
+    const id = uuid();
+    // Keep typed values and navigation query strings out of persisted action history.
+    const request =
+      "value" in action
+        ? { ...input, action: { ...action, value: "" } }
+        : action.kind === "goto"
+          ? { ...input, action: { ...action, url: new URL(action.url).origin } }
+          : input;
+    store.actions.create({ id, taskId: s.task.id, request, consequential: approved });
+    if (!store.actions.dispatch(id)) throw new Fault("cancelled");
+    const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };
+    event(s.task, fields);
+    s.inFlight++;
+    const abort = () => {
+      if (
+        !live.has(s.task.id) ||
+        !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation)
+      )
+        return;
+      // Runtime cannot interrupt an in-flight Playwright call without closing its page.
+      if (action.kind !== "wait") void s.browser.closeTab(tabId).catch(() => {});
+    };
+    ctx.signal.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await s.browser.run(s.task.agent, input);
+      if (ctx.signal.aborted) throw ctx.signal.reason;
+      if (
+        !live.has(s.task.id) ||
+        !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation)
+      )
+        throw new Fault("cancelled");
+      if (approved) reviewStatus(s, "consumed");
+      store.actions.recordOutcome(id, "completed");
+      event(s.task, { ...fields, outcome: "completed" });
+      return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
+    } catch (error) {
+      const code = s.browser.state === "outcome_unknown" ? "outcome_unknown" : codeOf(error);
+      store.actions.recordOutcome(id, {
+        code: error instanceof Refusal ? error.code : "closed",
+        message: code,
+      });
+      event(s.task, { ...fields, outcome: code });
+      const review = s.browser.pending;
+      if (code === "approval_required" && review && live.has(s.task.id)) {
+        reviewStatus(s, "denied");
+        const a: StoredApproval = {
+          id: uuid(),
+          review,
+          status: "pending",
+          expiresAt: Date.now() + approvalMs,
+        };
+        store.approvals.create(a);
+        s.review = a;
+        event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
+      }
+      if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
+      throw new Fault(code);
+    } finally {
+      s.inFlight--;
+      ctx.signal.removeEventListener("abort", abort);
+      state(s);
+    }
+  }
+
+  // Runtime takes the slot synchronously before its first await. Reject overload without queuing.
+  function admit(slots: Scheduler["tasks"]) {
+    const release = slots.tryAcquire();
+    if (!release) throw new Fault("busy");
+    release();
+  }
+
+  const handlers = {
+    status: () => ({
+      healthy: true,
+      pid: process.pid,
+      limits,
+      counts: {
+        connections: connections(),
+        sessions: live.size,
+        tabs: [...live.values()].reduce((n, s) => n + s.browser.tabs.length, 0),
+      },
+    }),
+    agents_list: () => store.agents.list(),
+    tasks_list: () => store.tasks.list(),
+    events_list: ({ taskId, from, until }) => store.events.list(taskId, from, until),
+    async stop_task({ taskId }) {
+      const task = store.tasks.get(taskId);
+      if (task) await stopTask(task);
+    },
+    stop_all: stopAll,
+    async session_create({ dialogs, identityId, viewport }, ctx) {
+      if (identityId) throw new Fault("permission_denied");
+      if (viewport) throw new Fault("invalid_request");
+      const signal = AbortSignal.any([ctx.signal, stop.signal]);
+      const agent = ctx.principal.agent;
+      admit(scheduler.tasks);
+      const browser = await runtime.session(agent, { dialogs: dialogs ?? "dismiss" }, signal);
+      if (signal.aborted) {
+        await browser.close();
+        throw signal.reason;
+      }
+      // Runtime reviews use session.id as taskId. Keep a 1:1 mapping across storage and RPC.
+      const task: Task = { id: browser.id, agent, state: "created" };
+      store.tasks.create(task);
+      store.sessions.create({ id: browser.id, task });
+      event(task);
+      change(task, "queued");
+      change(task, "running");
+      const s = { task, browser, paused: false, inFlight: 0 };
+      live.set(task.id, s);
+      return info(s);
+    },
+    session_list: (_, ctx) =>
+      (ctx.principal.human ? [...live.values()] : owned(ctx.principal.agent)).map(info),
+    session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
+    session_pause({ sessionId }, ctx) {
+      const s = session(sessionId, ctx.principal.human ? undefined : ctx);
+      pause(s);
+      return info(s);
+    },
+    session_resume({ sessionId }, ctx) {
+      const s = session(sessionId, ctx.principal.human ? undefined : ctx);
+      s.paused = false;
+      expire(s);
+      return info(s);
+    },
+    session_close: ({ sessionId }, ctx) => close(session(sessionId, ctx)),
+    async tab_create({ sessionId }, ctx) {
+      const s = session(sessionId, ctx);
+      running(s);
+      admit(scheduler.pages);
+      const id = await s.browser.open();
+      if (ctx.signal.aborted || s.paused) {
+        await s.browser.closeTab(id);
+        throw new Fault("cancelled");
+      }
+      return tab(id, ctx).t;
+    },
+    tab_list: ({ sessionId }, ctx) => sync(session(sessionId, ctx)),
+    async tab_close({ tabId }, ctx) {
+      const { s, t } = tab(tabId, ctx);
+      if (t.ownership.controller === "human") throw new Fault("not_owner");
+      running(s);
+      await s.browser.closeTab(tabId);
+      event(s.task, { operation: "tab_close", tabId });
+    },
+    action_run: run,
+    approval_request({ sessionId }, ctx) {
+      const s = session(sessionId, ctx);
+      expire(s);
+      if (s.review?.status !== "pending") throw new Fault("invalid_request");
+      return { approvalId: s.review.id };
+    },
+    approval_status({ approvalId }, ctx) {
+      const a = store.approvals.get(approvalId);
+      if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
+      const s = live.get(a.review.taskId);
+      if (s) expire(s);
+      return store.approvals.get(approvalId);
+    },
+    approvals_list() {
+      for (const s of live.values()) expire(s);
+      return store.approvals.pending();
+    },
+    approval_decide({ approvalId, decision }) {
+      const s = [...live.values()].find((s) => s.review?.id === approvalId);
+      if (!s) throw new Fault("permission_denied");
+      expire(s);
+      const a = s.review;
+      if (a?.status !== "pending") throw new Fault("permission_denied");
+      if (decision === "reject") transfer(s, a.review.request.tabId, false);
+      else {
+        s.browser.approve(a.review, a.expiresAt);
+        reviewStatus(s, "approved");
+        state(s);
+      }
+    },
+    takeover: ({ tabId }) => transfer(tab(tabId).s, tabId, true),
+    handback: ({ tabId }) => transfer(tab(tabId).s, tabId, false),
+    control_status: ({ tabId }, ctx) => tab(tabId, ctx).t.ownership,
+    handoff_request({ tabId, reason }, ctx) {
+      event(tab(tabId, ctx).s.task, { operation: "handoff_request", tabId, message: reason });
+    },
+    task_progress({ taskId, message }, ctx) {
+      event(session(taskId, ctx).task, { operation: "task_progress", message });
+    },
+    task_complete({ taskId }, ctx) {
+      const s = session(taskId, ctx);
+      running(s);
+      if (s.inFlight) throw new Fault("busy");
+      return close(s, true);
+    },
+    grant_create(input) {
+      if (!store.agents.get(input.agentId) || input.expiresAt <= Date.now())
+        throw new Fault("invalid_request");
+      const g = { ...input, id: uuid() };
+      store.grants.create(g);
+      return g;
+    },
+    grant_revoke({ grantId }) {
+      const g = store.grants.get(grantId);
+      if (!g) throw new Fault("invalid_request");
+      store.grants.update({ ...g, expiresAt: 0 });
+    },
+    grants_list: () => store.grants.list().filter((g) => g.expiresAt > Date.now()),
+    identity_create(input) {
+      const id = uuid();
+      const identity = {
+        ...input,
+        id,
+        lastUsed: null,
+        profileDir: join(directory, "profiles", id),
+      };
+      store.identities.create(identity);
+      return identity;
+    },
+    identity_list: () => store.identities.list(),
+    identity_delete({ identityId }) {
+      store.identities.delete(identityId);
+    },
+  } satisfies Handlers;
+  return {
+    handlers,
+    pause(agent: Agent) {
+      for (const s of owned(agent)) pause(s);
+    },
+    async disconnect(agent: Agent) {
+      await Promise.all(owned(agent).map((s) => close(s)));
+    },
+    async shutdown() {
+      stop.abort();
+      try {
+        await Promise.all([...live.values()].map((s) => close(s)));
+      } finally {
+        await runtime.close();
+      }
+    },
+  };
+}

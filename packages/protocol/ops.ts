@@ -1,0 +1,229 @@
+import { actionRequest, type Observation, type TaskState } from "@pool/protocol";
+import { z } from "zod";
+
+export const errorCode = z.enum([
+  "session_not_found",
+  "tab_not_found",
+  "not_owner",
+  "session_paused",
+  "permission_denied",
+  "approval_required",
+  "stale_snapshot",
+  "element_not_found",
+  "timeout",
+  "cancelled",
+  "outcome_unknown",
+  "invalid_request",
+  "unauthorized",
+  "busy",
+]);
+export type ErrorCode = z.infer<typeof errorCode>;
+export const maxRequestBytes = 1024 * 1024;
+export const maxResponseBytes = 16 * maxRequestBytes;
+
+const id = z.string().min(1).max(256);
+const timestamp = z.int().nonnegative();
+const empty = z.strictObject({});
+const ok = z.null();
+const agent = z.object({ id });
+const state = z.enum([
+  "created",
+  "queued",
+  "running",
+  "waiting_website",
+  "waiting_approval",
+  "waiting_auth",
+  "human_controlled",
+  "paused",
+  "recovering",
+  "completed",
+  "failed",
+  "cancelled",
+  "outcome_unknown",
+] satisfies TaskState[]);
+const task = z.object({ id, agent, state });
+const session = z.object({ id, task, identityId: id.nullable() });
+const ownership = z.object({
+  controller: z.union([agent, z.literal("human")]),
+  observers: z.array(agent),
+  generation: timestamp,
+});
+const tab = z.object({ id, sessionId: id, ownership });
+const bySession = z.strictObject({ sessionId: id });
+const byTab = z.strictObject({ tabId: id });
+const byTask = z.strictObject({ taskId: id });
+const byApproval = z.strictObject({ approvalId: id });
+// Resolve lazily since index re-exports this table alongside actionRequest.
+const request = z.lazy(() => actionRequest);
+const review = z.object({
+  agentId: id,
+  taskId: id,
+  request,
+  destination: z.string(),
+  details: z.string(),
+  operation: z.enum(["send", "submit", "purchase", "delete"]),
+});
+const approval = z.object({
+  id,
+  review,
+  expiresAt: timestamp,
+  status: z.enum(["pending", "approved", "denied", "consumed"]),
+});
+const identityFields = z.strictObject({
+  name: id,
+  colour: id,
+  allowedSites: z.array(z.url({ protocol: /^https?$/ })),
+  allowedAgents: z.array(id),
+});
+const identity = identityFields.extend({ id, lastUsed: timestamp.nullable() }).strip();
+const grantFields = z.strictObject({
+  agentId: id,
+  operation: z.enum(["identity", "upload"]),
+  resources: z.array(id).min(1),
+  expiresAt: timestamp,
+  reusable: z.boolean(),
+});
+const grant = grantFields.extend({ id });
+const event = z.object({
+  taskId: id,
+  at: timestamp,
+  type: z.literal("state"),
+  state,
+  operation: z.string().optional(),
+  tabId: id.optional(),
+  actionId: id.optional(),
+  kind: z.string().optional(),
+  outcome: z.union([z.literal("completed"), errorCode]).optional(),
+  message: z.string().optional(),
+  approvalId: id.optional(),
+});
+export type ServiceEvent = z.infer<typeof event>;
+export const hello = z.strictObject({
+  name: id,
+  version: id.optional(),
+  controlToken: z.string().optional(),
+  resumeToken: id.optional(),
+});
+export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id });
+const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
+const status = z.object({
+  healthy: z.boolean(),
+  pid: z.int().positive(),
+  limits,
+  counts: z.object({ connections: timestamp, sessions: timestamp, tabs: timestamp }),
+});
+
+function op<I extends z.ZodType, O extends z.ZodType>(
+  role: "agent" | "human" | "anyone",
+  input: I,
+  output: O,
+  hint?: "readOnly" | "consequential",
+) {
+  return {
+    role,
+    input,
+    output,
+    readOnly: hint === "readOnly",
+    consequential: hint === "consequential",
+  };
+}
+
+export const operations = {
+  session_create: op(
+    "agent",
+    z.strictObject({
+      identityId: id.optional(),
+      viewport: z
+        .strictObject({ width: z.int().positive().max(4096), height: z.int().positive().max(4096) })
+        .optional(),
+      dialogs: z.enum(["accept", "dismiss"]).optional(),
+    }),
+    session,
+  ),
+  session_status: op("agent", bySession, session, "readOnly"),
+  session_list: op("agent", empty, session.array(), "readOnly"),
+  session_pause: op("agent", bySession, session),
+  session_resume: op("agent", bySession, session),
+  session_close: op("agent", bySession, ok, "consequential"),
+  tab_create: op("agent", bySession, tab),
+  tab_list: op("agent", bySession, tab.array(), "readOnly"),
+  tab_close: op("agent", byTab, ok, "consequential"),
+  action_run: op(
+    "agent",
+    request,
+    z.union([
+      ok,
+      z.string(),
+      z.object({ base64: z.string() }),
+      z.custom<Observation>((v) => v !== null && typeof v === "object" && !Array.isArray(v)),
+    ]),
+    "consequential",
+  ),
+  approval_request: op("agent", bySession, byApproval),
+  approval_status: op(
+    "agent",
+    byApproval,
+    approval.pick({ id: true, status: true, expiresAt: true }),
+    "readOnly",
+  ),
+  handoff_request: op("agent", byTab.extend({ reason: id }), ok),
+  control_status: op("agent", byTab, ownership, "readOnly"),
+  task_progress: op("agent", byTask.extend({ message: id }), ok),
+  task_complete: op("agent", byTask, ok, "consequential"),
+
+  agents_list: op("human", empty, agent.extend({ name: id.nullable() }).array(), "readOnly"),
+  approvals_list: op("human", empty, approval.array(), "readOnly"),
+  approval_decide: op(
+    "human",
+    byApproval.extend({ decision: z.enum(["approve_once", "reject"]) }),
+    ok,
+    "consequential",
+  ),
+  grant_create: op("human", grantFields, grant, "consequential"),
+  grant_revoke: op("human", z.strictObject({ grantId: id }), ok, "consequential"),
+  grants_list: op("human", empty, grant.array(), "readOnly"),
+  takeover: op("human", byTab, ownership),
+  handback: op("human", byTab, ownership),
+  tasks_list: op("human", empty, task.array(), "readOnly"),
+  events_list: op(
+    "human",
+    byTask.extend({ from: timestamp.optional(), until: timestamp.optional() }),
+    event.array(),
+    "readOnly",
+  ),
+  events_subscribe: op("human", byTask.partial(), event, "readOnly"),
+  identity_create: op("human", identityFields, identity),
+  identity_list: op("human", empty, identity.array(), "readOnly"),
+  identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
+
+  status: op("anyone", empty, status, "readOnly"),
+  stop_task: op("anyone", byTask, ok, "consequential"),
+  stop_all: op("anyone", empty, ok, "consequential"),
+};
+export type Operation = keyof typeof operations;
+export type Input<K extends Operation> = z.input<(typeof operations)[K]["input"]>;
+export type Output<K extends Operation> = z.output<(typeof operations)[K]["output"]>;
+export function isOperation(name: unknown): name is Operation {
+  return typeof name === "string" && Object.hasOwn(operations, name);
+}
+
+// Bound the unfinished line too, including when a peer never sends a newline.
+export function lines(limit: number, receive: (line: string) => void, overflow: () => void) {
+  let rest = Buffer.alloc(0);
+  return (data: Buffer) => {
+    let start = 0;
+    while (start < data.length) {
+      const end = data.indexOf(10, start);
+      const part = data.subarray(start, end < 0 ? data.length : end);
+      if (rest.length + part.length > limit) return overflow();
+      const line = rest.length ? Buffer.concat([rest, part]) : part;
+      if (end < 0) {
+        rest = Buffer.from(line);
+        return;
+      }
+      rest = Buffer.alloc(0);
+      receive(line.toString("utf8"));
+      start = end + 1;
+    }
+  };
+}
