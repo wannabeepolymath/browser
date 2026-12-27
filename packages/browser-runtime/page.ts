@@ -76,6 +76,7 @@ export class Elements {
             .then((data) => {
               if (data) {
                 Object.assign(el, JSON.parse(data));
+                el.tag = redact(el.tag, secrets);
                 if (el.testId) el.testId = redact(el.testId, secrets).slice(0, 100);
               }
             })
