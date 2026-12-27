@@ -626,10 +626,34 @@ async function checkQuiet(wc: WebContents) {
   assert.equal(wc.getURL(), `${url}/article`);
 }
 
+async function checkPermissions(wc: WebContents) {
+  assert(app.commandLine.hasSwitch("use-fake-device-for-media-stream"));
+  await wc.loadURL(`${url}/permissions`);
+  const unsupported = new Set(["usb", "hid", "serial", "bluetooth", "protocol-handler"]);
+  for (const [name, expected] of [
+    ["camera", "NotAllowedError"],
+    ["microphone", "NotAllowedError"],
+    ["geolocation", "error 1"],
+    ["persistent-storage", "false"],
+    ["display-capture"],
+    ["midi"],
+    ["idle-detection"],
+    ["clipboard-read"],
+    ["clipboard-write"],
+    ...Array.from(unsupported, (name) => [name] as const),
+  ] as const) {
+    const response = await wc.executeJavaScript(`checkPermission('${name}', ${!!expected})`, true);
+    record(wc, name, response);
+    assert.equal(response.state, unsupported.has(name) ? "TypeError" : "denied", name);
+    if (expected) assert.equal(response.result, expected, name);
+  }
+}
+
 async function checkPolicy(host: Hosted) {
   try {
     const { webContents: wc } = await host.openPage();
     await checkQuiet(wc);
+    await checkPermissions(wc);
   } finally {
     await host.destroy();
   }

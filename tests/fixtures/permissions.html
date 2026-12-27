@@ -1,0 +1,33 @@
+<output data-testid="status" aria-label="Permission result"></output>
+<script>
+  async function permissionStatus(name) {
+    try {
+      return (await navigator.permissions.query({name})).state;
+    } catch (error) {
+      return error.name;
+    }
+  }
+
+  async function request(name) {
+    try {
+      if (name === 'persistent-storage') return String(await navigator.storage.persist());
+      if (name === 'geolocation') {
+        return await new Promise(resolve => navigator.geolocation.getCurrentPosition(
+          () => resolve('granted'), error => resolve('error ' + error.code), {timeout: 3000}));
+      }
+      const stream = await navigator.mediaDevices.getUserMedia(
+        name === 'camera' ? {video: true} : {audio: true});
+      for (const track of stream.getTracks()) track.stop();
+      return 'granted';
+    } catch (error) {
+      return error.name;
+    }
+  }
+
+  async function checkPermission(name, ask) {
+    const state = await permissionStatus(name);
+    const result = ask ? await request(name) : 'query only';
+    get('status').textContent = [name, state, result].join(' ');
+    return {state, result};
+  }
+</script>
