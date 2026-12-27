@@ -71,7 +71,7 @@ export function observations(wc: WebContents) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
   let refs = new Map<string, NodeRef>();
-  let inspected: { ref: string; node: NodeRef; generation: number; url: string } | undefined;
+  let inspected: { ref: string; node: NodeRef; url: string } | undefined;
   function discard() {
     inspected = undefined;
   }
@@ -349,14 +349,14 @@ export function observations(wc: WebContents) {
     snapshot,
     main,
     discard,
-    retain(ref: string, generation: number, url: string) {
+    retain(ref: string, url: string) {
       // Only main-frame clicks are supported, so the frame and page URLs must agree.
-      inspected = { ref, node: main(ref), generation, url };
+      inspected = { ref, node: main(ref), url };
     },
-    consume(ref: string, generation: number) {
+    consume(ref: string) {
       const target = inspected;
       discard();
-      if (!target || target.ref !== ref || target.generation !== generation) return;
+      if (!target || target.ref !== ref) return;
       if (target.url !== wc.getURL() || target.node.frameId !== top) throw stale();
       if (refs.has(ref)) return;
       // Re-resolve this exact backend node through the usual AX and connected-DOM checks.

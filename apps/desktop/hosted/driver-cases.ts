@@ -77,7 +77,8 @@ export async function checkDriver(
         '<button data-testid="send" onclick="document.title+=1">Send</button>'; document.title = ""`);
       const target = await ref("send");
       const approved = await page.inspectClick(0, target);
-      if (change === "submit") await wc.executeJavaScript("get('send').setAttribute('form','post')");
+      if (change === "submit")
+        await wc.executeJavaScript("get('send').setAttribute('form','post')");
       if (change === "rename") await wc.executeJavaScript("get('send').textContent='Delete'");
       const result = await page.activate(0, target, approved);
       if (change === "submit") assert.equal(result?.changed.method, "post");
@@ -121,8 +122,8 @@ export async function checkDriver(
     const observed = observations(wc);
     const button = (await observed.snapshot()).elements.find((e) => e.testId === "keep");
     assert(button);
-    observed.retain(button.ref, 0, wc.getURL() + "#different");
-    assert.throws(() => observed.consume(button.ref, 0), stale);
+    observed.retain(button.ref, wc.getURL() + "#different");
+    assert.throws(() => observed.consume(button.ref), stale);
     await go("/article");
     assert.deepEqual(events.at(-1), { type: "navigation", origin: url });
     const link = await ref("findings-link");

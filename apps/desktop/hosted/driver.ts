@@ -21,7 +21,9 @@ type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"
 type Receive = (event: PageEvent) => void;
 type Effect = (dispatch?: boolean) => void;
 
-function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
+export type HostedPageDriver = PageDriver & { discardClick?(): void };
+
+function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver {
   const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
   wc.once("destroyed", () => {
@@ -96,6 +98,7 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
       .toPNG();
   };
   return {
+    discardClick: elements.discard,
     async execute(generation, action) {
       elements.discard();
       check(generation);
@@ -166,43 +169,40 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
         elements.main(ref);
         const { area, ...facts } = await page.driver.clickTarget(ref);
         check(generation);
-        elements.retain(ref, generation, facts.url);
+        elements.retain(ref, facts.url);
         return facts;
       })();
     },
     async activate(generation, ref, expected, beforeDispatch) {
       check(generation);
-      const activate = async () => {
-        elements.main(ref);
-        const target = await page.driver.clickTarget(ref);
-        check(generation);
-        const input = page.driver.pointer(ref, target.area, checkPending);
-        const dispatch = () =>
-          input.dispatch(() => {
-            check(generation);
-            effect?.();
-            beforeDispatch?.();
-          });
-        if (!expected) {
-          await dispatch();
-          return null;
-        }
-        return activateReviewed(expected, {
-          dispatch,
-          hover: () => input.hover(checkPending),
-          mainFrame: true,
-          async inspect() {
-            const { area, ...facts } = await input.inspect();
-            return facts;
-          },
-          check: () => check(generation),
-          expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
-        });
-      };
       return control.agent(async () => {
-        const expire = elements.consume(ref, generation);
+        const expire = elements.consume(ref);
         try {
-          return await activate();
+          elements.main(ref);
+          const target = await page.driver.clickTarget(ref);
+          check(generation);
+          const input = page.driver.pointer(ref, target.area, checkPending);
+          const dispatch = () =>
+            input.dispatch(() => {
+              check(generation);
+              effect?.();
+              beforeDispatch?.();
+            });
+          if (!expected) {
+            await dispatch();
+            return null;
+          }
+          return await activateReviewed(expected, {
+            dispatch,
+            hover: () => input.hover(checkPending),
+            mainFrame: true,
+            async inspect() {
+              const { area, ...facts } = await input.inspect();
+              return facts;
+            },
+            check: () => check(generation),
+            expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
+          });
         } finally {
           expire?.();
         }

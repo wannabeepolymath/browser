@@ -220,7 +220,7 @@ test("a plain approved button sends its reviewed facts and can require fresh app
     });
     reply({ changed: { ...button, name: "Delete", details: "two" } });
     expect(await action).toMatchObject({ code: "approval_required" });
-    expect(task.pending?.actionLabel).toBe("Delete");
+    expect(task.pending).toMatchObject({ actionLabel: "Delete" });
   } finally {
     await task.close();
   }

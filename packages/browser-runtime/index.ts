@@ -678,9 +678,7 @@ export class AgentSession {
           const result = await page.activate(
             generation,
             action.ref,
-            info.link || info.submits || "dispatch" in scope
-              ? { details, destination, method: info.method }
-              : undefined,
+            { details, destination, method: info.method },
             beforeDispatch,
             scope,
           );
