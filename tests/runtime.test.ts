@@ -714,6 +714,25 @@ test("diagnostics are bounded copies and omit URL secrets, headers and bodies", 
   expect(log().errors).toContain("Probe failure");
 });
 
+async function checkLiveDiagnostics(s: AgentSession, id: string) {
+  const { page } = human(s, id);
+  await page.evaluate(async () => {
+    console.log("checking workshop");
+    setTimeout(() => {
+      throw Error("Workshop unavailable");
+    }, 0);
+    await (await fetch("/shop/api/orders")).json();
+  });
+  await until(() => {
+    const log = s.diagnostics(id);
+    return (
+      log.errors.includes("Workshop unavailable") &&
+      log.network.some((r) => r.url.endsWith("/shop/api/orders"))
+    );
+  });
+  expect(s.diagnostics(id).console).toContainEqual({ type: "log", text: "checking workshop" });
+}
+
 test("pointer-only takeover leaves diagnostics available after handback", async () => {
   const { s, id } = await visit("/slow");
   const h = human(s, id);
@@ -723,8 +742,7 @@ test("pointer-only takeover leaves diagnostics available after handback", async 
   await h.click("error");
   await h.page.getByTestId("error-result").filter({ hasText: "500" }).waitFor();
   s.transfer(id, a);
-  await h.page.evaluate(() => console.log("resumed"));
-  expect(s.diagnostics(id).console).toContainEqual({ type: "log", text: "resumed" });
+  await checkLiveDiagnostics(s, id);
   expect(s.diagnostics(id).network.some((r) => r.url.endsWith("/slow/api/error"))).toBe(false);
 });
 
@@ -736,7 +754,6 @@ test("diagnostics withhold buffered entries and delayed console, errors and path
   const { s, id } = await visit("/form");
   const h = human(s, id);
   await h.page.evaluate(() => {
-    console.log("before takeover");
     document.addEventListener("input", (e) => {
       const value = (e.target as HTMLInputElement).value;
       console.log("during", value);
@@ -747,7 +764,7 @@ test("diagnostics withhold buffered entries and delayed console, errors and path
       });
     });
   });
-  expect(s.diagnostics(id).console).toContainEqual({ type: "log", text: "before takeover" });
+  await checkLiveDiagnostics(s, id);
   await s.takeover(id);
   await h.click("name");
   await h.send({ kind: "text", text: "orchid427" });
@@ -818,14 +835,15 @@ test("handback masks copies before truncation and releases the next registration
   await h.page.evaluate(() => {
     const label = document.createElement("label");
     const value = (document.getElementById("name") as HTMLInputElement).value;
-    label.dataset.testid = `${"i".repeat(94) + value}0123456789`;
-    label.textContent = `${"l".repeat(94) + value}0123456789`;
+    label.dataset.testid = `${"i".repeat(94)}${value}0123456789`;
+    label.textContent = `${"l".repeat(94)}${value}0123456789`;
     document.body.append(label);
   });
   const back = client(s, id, a, s.transfer(id, a));
   const snapshot = await back.run({ kind: "snapshot" });
   expect(JSON.stringify(snapshot)).not.toContain("Orchid");
   expect(snapshot).toMatchObject({
+    text: expect.stringContaining(`label ${"l".repeat(94)}…01234 [ref=`),
     elements: expect.arrayContaining([
       expect.objectContaining({
         testId: `${"i".repeat(94)}…01234`,
