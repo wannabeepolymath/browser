@@ -119,9 +119,22 @@ export function reviewText(details: string) {
   return { text: details, digest: null };
 }
 
-export function activity(e: ServiceEvent) {
+export const engineMessages = {
+  running: "",
+  stopped:
+    "The agent browser stopped. It will start again with the next task. Check anything that was in progress before retrying it.",
+  starting: "Starting the agent browser…",
+  failed: "The agent browser could not start.",
+};
+export type Engine = keyof typeof engineMessages;
+export const engineUnavailable = (code: unknown) => code === "engine_unavailable";
+export type LiveEvent = ServiceEvent | { type: "engine"; state: Engine; at: number };
+
+export function activity(e: LiveEvent) {
+  if (e.type === "engine") return engineMessages[e.state];
   if (e.type === "connection") return `Agent ${e.operation}`;
-  if (e.type === "grant") return `Grant ${e.operation === "consumed" ? "used" : e.operation}`;
+  if (e.type === "grant") return `Permission ${e.operation === "consumed" ? "used" : e.operation}`;
+  if (e.type !== "state") return "";
   if (e.message) return e.message;
   if (!e.operation) return labels[e.state];
   const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
@@ -156,7 +169,8 @@ export type Centre = {
     tabId: string;
     generation: number;
   } | null;
-  changes: Exclude<ServiceEvent, TaskEvent>[];
+  engine?: Engine;
+  changes: Extract<ServiceEvent, { type: "connection" | "grant" }>[];
   grants: Output<"grants_list">;
   approvals: Approval[];
   cards: Card[];

@@ -11,8 +11,11 @@ import {
   type AgentState,
   type Card,
   type Centre,
+  type Engine,
+  engineUnavailable,
   group,
   type ListedTask,
+  type LiveEvent,
   pending,
   type Status,
   siteAccess,
@@ -293,7 +296,8 @@ export class Control {
 
   private async listen(client: Client) {
     try {
-      for await (const e of client.events_subscribe()) {
+      const events: AsyncIterable<LiveEvent> = client.events_subscribe();
+      for await (const e of events) {
         if (this.client !== client) return;
         if (e.type === "state") {
           this.dirty.add(e.taskId);
@@ -323,7 +327,12 @@ export class Control {
             view.checking = Symbol();
         }
         // Agent changes have no task and are only available on the live stream.
-        else this.data.changes = [e, ...this.data.changes.slice(0, 49)];
+        else if (e.type === "connection" || e.type === "grant")
+          this.data.changes = [e, ...this.data.changes.slice(0, 49)];
+        else if (e.type === "engine") {
+          this.data.engine = e.state;
+          this.changed();
+        } else continue;
         if (!this.again) {
           this.again = true;
           this.timer = setTimeout(() => this.refresh(), 40);
@@ -341,6 +350,7 @@ export class Control {
       await delay(500);
       if (this.client === client) {
         for (const card of this.data.cards) this.dirty.add(card.id);
+        delete this.data.engine;
         void this.listen(client);
         this.refresh();
       }
@@ -360,6 +370,12 @@ export class Control {
     const dirty = this.dirty;
     this.dirty = new Set();
     try {
+      // Read once per subscription. A live event during this read takes precedence.
+      if (!this.data.engine) {
+        const snapshot: { pid: number; engine?: Engine } = await c.status();
+        if (this.client !== c) return;
+        this.data.engine ??= snapshot.engine ?? "running";
+      }
       const signIn = this.signIn;
       const [approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
         c.approvals_list(),
@@ -433,6 +449,7 @@ export class Control {
           ...i,
           taskId: sessions.find((s) => s.identityId === i.id)?.id,
         })),
+        ...(this.data.engine && { engine: this.data.engine }),
         changes: this.data.changes,
         cards: cards.reverse(),
         grants,
@@ -513,7 +530,8 @@ export class Control {
         await c.handback(data);
         if (this.data.held[data.tabId] === data.generation) delete this.data.held[data.tabId];
         return true;
-      } catch {
+      } catch (error) {
+        this.engineFailed(c, error);
         this.refresh();
         return false;
       }
@@ -584,6 +602,7 @@ export class Control {
       else if (input.kind === "up") view.pressed.delete(`mouse:${input.button}`);
       return await c.human_input(data);
     } catch (error) {
+      this.engineFailed(c, error);
       if (
         this.preview.current === view &&
         "generation" in data &&
@@ -640,9 +659,25 @@ export class Control {
     return true;
   }
 
+  private engineFailed(c: Client | undefined, error: unknown) {
+    if (c && this.client === c && error instanceof PoolError && engineUnavailable(error.code)) {
+      this.data.engine = "failed";
+      this.changed();
+      return error.code;
+    }
+    return false;
+  }
+
   async act(a: AgentAction) {
     const c = this.client;
     try {
+      if (a[0] === "restart" && this.status === "connected" && this.data.engine === "failed") {
+        this.status = "starting";
+        this.changed();
+        await this.release();
+        await this.start();
+        return true;
+      }
       if (a[0] === "restart" && this.status === "disconnected") {
         await this.start();
         return true;
@@ -690,9 +725,9 @@ export class Control {
                 tabId: tab.id,
                 generation: tab.ownership.generation,
               };
-            } catch {
+            } catch (error) {
               await c.identity_delete({ identityId });
-              return false;
+              throw error;
             }
           } finally {
             this.signing = false;
@@ -774,8 +809,9 @@ export class Control {
       }
       return true;
     } catch (error) {
+      const failure = this.engineFailed(c, error);
       if (a[0] === "delete_identity" && error instanceof PoolError) return error.code;
-      return false;
+      return failure;
     } finally {
       if (this.status === "connected") this.refresh();
     }
