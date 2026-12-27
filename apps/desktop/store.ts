@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract.ts";
-import { web } from "./model.ts";
+import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
+import { web } from "./model";
 
 export class Store {
   db: DatabaseSync;

@@ -8,10 +8,10 @@ import {
   sameOrigin,
   sameSite,
   type Transfer,
-} from "./contract.ts";
-import { filePath } from "./download.ts";
-import { defaults, internal, newId, pages, preferences, web } from "./model.ts";
-import { Store } from "./store.ts";
+} from "./contract";
+import { filePath } from "./download";
+import { defaults, internal, newId, pages, preferences, web } from "./model";
+import { Store } from "./store";
 export class Profile {
   store: Store;
   session: Electron.Session;

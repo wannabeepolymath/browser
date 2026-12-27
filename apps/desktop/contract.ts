@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { colours, type Preferences, preferences, type WindowState, web } from "./model.ts";
+import { colours, type Preferences, preferences, type WindowState, web } from "./model";
 
 export const chromeURL = "pool://chrome/";
 export const commands = [

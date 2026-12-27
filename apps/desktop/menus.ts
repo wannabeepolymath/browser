@@ -1,5 +1,5 @@
 import { type MenuItemConstructorOptions as Item, Menu } from "electron";
-import type { Command } from "./contract.ts";
+import type { Command } from "./contract";
 
 export function menus(run: (command: Command) => void, select: (index: number) => void) {
   const item = (label: string, command: Command, accelerator?: string): Item => ({

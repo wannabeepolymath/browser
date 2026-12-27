@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import type { Bridge, Command } from "./contract.ts";
+import type { Bridge, Command } from "./contract";
 
 declare global {
   interface Window {

@@ -12,9 +12,9 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Entry, State, Visit } from "./contract.ts";
-import { engines, home, internal, pages, type Tab } from "./model.ts";
-import { Icon, run, send } from "./ui.tsx";
+import type { Entry, State, Visit } from "./contract";
+import { engines, home, internal, pages, type Tab } from "./model";
+import { Icon, run, send } from "./ui";
 
 export function useHistory(q: string, enabled: boolean) {
   const [entries, set] = useState<Visit[]>([]);

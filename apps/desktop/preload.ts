@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
-import type { Bridge, Signal, State } from "./contract.ts";
+import type { Bridge, Signal, State } from "./contract";
 
 const bridge: Bridge = {
   send: (...args) => ipcRenderer.send("action", args),

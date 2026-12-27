@@ -28,8 +28,8 @@ import {
   type State,
   sameOrigin,
   trusted,
-} from "./contract.ts";
-import { menus } from "./menus.ts";
+} from "./contract";
+import { menus } from "./menus";
 import {
   destination,
   external,
@@ -45,8 +45,8 @@ import {
   Tabs,
   type WindowState,
   web,
-} from "./model.ts";
-import { Profile } from "./profile.ts";
+} from "./model";
+import { Profile } from "./profile";
 
 const hidden = process.env.POOL_SMOKE_DIR;
 if (hidden) {

@@ -33,10 +33,10 @@ import {
   promptDelay,
   type Signal,
   type State,
-} from "./contract.ts";
-import { Library, useHistory } from "./library.tsx";
-import { colours, home, internal, type Space, web } from "./model.ts";
-import { Icon, run, send } from "./ui.tsx";
+} from "./contract";
+import { Library, useHistory } from "./library";
+import { colours, home, internal, type Space, web } from "./model";
+import { Icon, run, send } from "./ui";
 
 function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
   function drop(e: DragEvent, id: string) {
