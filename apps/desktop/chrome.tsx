@@ -1,4 +1,5 @@
 import {
+  Activity,
   ArrowLeft,
   ArrowRight,
   Bookmark,
@@ -26,17 +27,10 @@ import {
 } from "lucide-react";
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import {
-  type Command,
-  commands,
-  type Prompt,
-  promptDelay,
-  type Signal,
-  type State,
-} from "./contract.ts";
-import { Library, useHistory } from "./library.tsx";
-import { colours, home, internal, type Space, web } from "./model.ts";
-import { Icon, run, send } from "./ui.tsx";
+import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
+import { Library, useHistory } from "./library";
+import { colours, home, internal, type Space, web } from "./model";
+import { Icon, run, send, useArming } from "./ui";
 
 function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
   function drop(e: DragEvent, id: string) {
@@ -193,33 +187,9 @@ function Create({ close }: { close: () => void }) {
   );
 }
 function PromptTray({ prompt }: { prompt: Prompt }) {
-  const [armed, arm] = useState(false);
-  const readyAt = useRef(Infinity);
-  const pressed = useRef<EventTarget | null>(null);
-  useLayoutEffect(() => {
-    const timer = setTimeout(() => {
-      readyAt.current = performance.now();
-      arm(true);
-    }, promptDelay);
-    return () => clearTimeout(timer);
-  }, []);
+  const { armed, guard } = useArming();
   return (
-    <div
-      className="tray permission"
-      role="alert"
-      onPointerDownCapture={(e) => {
-        pressed.current = armed && e.timeStamp >= readyAt.current ? e.target : null;
-      }}
-      onKeyDownCapture={(e) => {
-        if ((e.key === "Enter" || e.key === " ") && (e.repeat || e.timeStamp < readyAt.current))
-          e.preventDefault();
-      }}
-      onClickCapture={(e) => {
-        // Native keyboard and accessibility activations have no pointer press.
-        if (!armed || (e.detail && pressed.current !== e.target)) e.stopPropagation();
-        pressed.current = null;
-      }}
-    >
+    <div className="tray permission" role="alert" {...guard}>
       <span className="flex-1 break-all">
         {prompt.external
           ? `Open ${prompt.external} in another app?`
@@ -248,6 +218,7 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
 type Suggestion = { key?: string; label: string; detail: string; go: () => void };
 const titles: Partial<Record<Command, string>> = {
   new: "New tab",
+  stopAgents: "Stop all agents",
   private: "New private window",
   window: "New window",
   workspace: "New workspace",
@@ -329,6 +300,15 @@ function Browser() {
     return () => window.removeEventListener("keydown", onEscape);
   });
   if (!s || !space || !tab) return null;
+  const { visible, waiting, running, status } = s.agents;
+  const summary =
+    status === "external"
+      ? "Outside your control"
+      : status === "disconnected"
+        ? "Disconnected"
+        : status === "starting"
+          ? "Connecting…"
+          : `${running} running · ${waiting} waiting on you`;
   const horizontal = s.prefs.layout === "horizontal";
   const compact = !horizontal && s.collapsed;
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
@@ -373,6 +353,7 @@ function Browser() {
     if (mode === "palette") {
       const options = commands
         .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
+        .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
         .map((c) => ({
           label: titles[c] ?? c.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
           detail: "Command",
@@ -419,6 +400,22 @@ function Browser() {
               </>
             )}
           </button>
+          {visible && (
+            <button
+              type="button"
+              title={summary}
+              aria-label={`Agents, ${summary}`}
+              className="agent-link flex items-center text-left gap-2"
+              onClick={() => run("agents")}
+            >
+              <Activity size={16} />
+              {!compact && (
+                <span>
+                  Agents<small className="block">{summary}</small>
+                </span>
+              )}
+            </button>
+          )}
           <footer>
             {!compact && (
               <>
@@ -525,6 +522,18 @@ function Browser() {
               />
             )}
           </div>
+          {visible && (horizontal || waiting > 0) && (
+            <button
+              type="button"
+              className="agent-badge flex items-center gap-1"
+              title={summary}
+              aria-label={`Agents, ${summary}`}
+              onClick={() => run("agents")}
+            >
+              <Activity size={16} />
+              {waiting > 0 && <strong>{waiting}</strong>}
+            </button>
+          )}
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}

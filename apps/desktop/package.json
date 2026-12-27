@@ -5,13 +5,16 @@
   "type": "module",
   "main": "dist/main.cjs",
   "scripts": {
-    "smoke": "bun run bundle && node smoke.mjs",
+    "smoke": "bun run bundle && node --experimental-transform-types smoke.mjs",
     "start": "bun run bundle && env -u ELECTRON_RUN_AS_NODE electron .",
     "bundle": "bun bundle.ts",
     "typecheck": "tsc --noEmit",
     "lint": "biome check ."
   },
   "dependencies": {
+    "@pool/protocol": "workspace:*",
+    "@pool/sdk": "workspace:*",
+    "@pool/service": "workspace:*",
     "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

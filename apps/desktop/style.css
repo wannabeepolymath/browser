@@ -449,3 +449,93 @@ strong {
     animation: none;
   }
 }
+.agent-link {
+  margin-top: auto;
+  padding: 8px 9px;
+}
+.agent-link + footer {
+  margin-top: 0;
+}
+.agent-badge {
+  padding: 5px 7px;
+}
+.agent-badge strong {
+  min-width: 19px;
+  padding: 1px 4px;
+  border-radius: 10px;
+  color: var(--paper);
+  background: var(--accent);
+  font-size: 12px;
+}
+.agents {
+  overflow-wrap: anywhere;
+  padding-top: 24px;
+}
+.agents :focus-visible {
+  scroll-margin-top: 80px;
+}
+.agents summary:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.agent-heading {
+  position: sticky;
+  top: 0;
+  background: var(--paper);
+  padding-block: 14px;
+  border-bottom: 1px solid var(--edge);
+  margin-bottom: 20px;
+}
+.agents h1,
+.agent-row h2 {
+  margin: 0;
+}
+.agent-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-card {
+  padding: 16px 18px;
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+.agent-card ol {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--edge);
+}
+.agent-card li {
+  padding: 4px 0;
+  gap: 14px;
+}
+.agent-status {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.agent-status[data-group="Running"],
+.agent-card .link {
+  color: var(--accent);
+}
+.warning,
+.agent-status[data-group="Failed"] {
+  color: light-dark(#9a3929, #ffa795);
+}
+.agent-status[data-group="Waiting on you"],
+.review-icon {
+  color: light-dark(#835108, #f3cb7b);
+}
+.review {
+  background: var(--field);
+}
+.review-detail {
+  margin-block: 4px 12px;
+  white-space: pre-wrap;
+  max-height: 13em;
+  overflow: auto;
+  padding: 10px 12px;
+  background: var(--paper);
+  border-radius: 7px;
+}

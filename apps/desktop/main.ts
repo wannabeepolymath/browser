@@ -17,9 +17,11 @@ import {
 import {
   type Action,
   action,
+  agentAction,
   type Command,
   chromeURL,
   decision,
+  id,
   type Prompt,
   promptDelay,
   query,
@@ -28,8 +30,9 @@ import {
   type State,
   sameOrigin,
   trusted,
-} from "./contract.ts";
-import { menus } from "./menus.ts";
+} from "./contract";
+import { Control } from "./control";
+import { menus } from "./menus";
 import {
   destination,
   external,
@@ -45,9 +48,10 @@ import {
   Tabs,
   type WindowState,
   web,
-} from "./model.ts";
-import { Profile } from "./profile.ts";
+} from "./model";
+import { Profile } from "./profile";
 
+delete process.env.POOL_CONTROL_TOKEN;
 const hidden = process.env.POOL_SMOKE_DIR;
 if (hidden) {
   if (process.platform === "darwin") {
@@ -76,6 +80,11 @@ const secure = {
 const windows = new Set<Shell>();
 let regular: Profile;
 let quitting = false;
+const control = new Control(
+  app.getAppPath(),
+  refresh,
+  hidden ? join(hidden, "agents", "pool.sock") : undefined,
+);
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
 function save() {
@@ -109,6 +118,7 @@ class Shell {
     done: (ok: boolean) => void;
   } | null = null;
   find = "";
+  approvalTimes = new Map<string, number>();
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
     this.profile = privateMode ? profile(true) : regular;
@@ -183,7 +193,15 @@ class Shell {
     if (!wc || wc.isDestroyed()) return;
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
+    const agents = control.state(this.tabs.active.url === "pool://agents/");
+    this.approvalTimes = new Map(
+      agents.centre?.approvals.map((a) => [
+        a.id,
+        this.approvalTimes.get(a.id) ?? performance.now() + promptDelay,
+      ]),
+    );
     const data: State = {
+      agents,
       ...this.tabs.state,
       private: privateMode,
       prefs,
@@ -563,6 +581,15 @@ class Shell {
           refresh();
         }
         return;
+      case "stopAgents":
+        void control.stopAll().catch(() => this.run("agents"));
+        return;
+      case "agents": {
+        const tab = list.find((t) => t.url === "pool://agents/");
+        if (!tab) return this.open("pool://agents/");
+        tabs.select(tab.id);
+        break;
+      }
       case "settings":
       case "downloads":
       case "history":
@@ -702,9 +729,31 @@ ipcMain.handle("history", (e, ...args) => {
   const q = query.safeParse(args[0]);
   return w && args.length === 1 && q.success ? w.profile.store.search(q.data) : [];
 });
-app.on("before-quit", () => {
+ipcMain.handle("agent", (e, ...args) => {
+  const w = sender(e);
+  if (!w || args.length !== 1 || w.tabs.active.url !== "pool://agents/") return false;
+  const a = agentAction.safeParse(args[0]);
+  if (!a.success) return false;
+  if (
+    a.data[0] === "approve_once" &&
+    performance.now() < (w.approvalTimes.get(a.data[1]) ?? Infinity)
+  )
+    return false;
+  return control.act(a.data);
+});
+ipcMain.handle("timeline", (e, ...args) => {
+  const w = sender(e);
+  const task = id.safeParse(args[0]);
+  return w?.tabs.active.url === "pool://agents/" && args.length === 1 && task.success
+    ? control.timeline(task.data)
+    : [];
+});
+app.on("before-quit", (e) => {
+  if (quitting) return;
+  e.preventDefault();
   if (regular) save();
   quitting = true;
+  void control.close().finally(() => app.quit());
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
@@ -735,10 +784,12 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
+  void control.start();
   popup = menus(
     (c) => {
       const w = focused();
       if (w) w.run(c);
+      else if (c === "stopAgents") void control.stopAll().catch(() => {});
       else if (["window", "new", "private"].includes(c)) new Shell(c === "private");
     },
     (i) => focused()?.select(i),

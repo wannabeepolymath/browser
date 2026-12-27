@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { action, chromeURL, decision, query, requested, sameSite, trusted } from "./contract.ts";
-import { destination, external, home, resolve, restore, snapshot, Tabs, web } from "./model.ts";
+import { action, chromeURL, decision, query, requested, sameSite, trusted } from "./contract";
+import { destination, external, home, resolve, restore, snapshot, Tabs, web } from "./model";
 
 const url = "https://example.com/";
 test("search and browsing", () => {
@@ -133,8 +133,8 @@ test("only chrome main frame and structured messages", () => {
   expect(query.safeParse({}).success).toBeFalse();
 });
 
-import { filePath } from "./download.ts";
-import { defaults, frameAllowed } from "./model.ts";
+import { filePath } from "./download";
+import { defaults, frameAllowed } from "./model";
 
 test("page frame policy distinguishes document navigation and embedded content", () => {
   for (const address of [

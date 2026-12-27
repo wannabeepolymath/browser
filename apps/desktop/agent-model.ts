@@ -1,0 +1,101 @@
+import type { Output, ServiceEvent, Task, TaskState } from "@pool/protocol";
+
+export const labels = {
+  created: "Starting",
+  queued: "Queued",
+  running: "Running",
+  waiting_website: "Waiting for the site",
+  waiting_approval: "Waiting on you",
+  waiting_auth: "Waiting for sign-in",
+  human_controlled: "Under your control",
+  paused: "Paused",
+  recovering: "Recovering",
+  completed: "Finished",
+  failed: "Failed",
+  cancelled: "Stopped",
+  outcome_unknown: "Outcome unknown",
+} satisfies Record<TaskState, string>;
+
+export function group(state: TaskState) {
+  switch (state) {
+    case "failed":
+    case "outcome_unknown":
+      return "Failed";
+    case "cancelled":
+    case "completed":
+      return "Finished";
+    case "waiting_approval":
+    case "waiting_auth":
+    case "human_controlled":
+      return "Waiting on you";
+    case "recovering":
+    case "paused":
+      return labels[state];
+    default:
+      return "Running";
+  }
+}
+
+type Request = Output<"approvals_list">[number];
+export type Approval = Omit<Request, "review"> & { review: Omit<Request["review"], "request"> };
+export function pending(a: Pick<Approval, "expiresAt" | "status">, now: number) {
+  return a.status === "pending" && now < a.expiresAt;
+}
+
+export function activation(armed: boolean, detail: number, samePress: boolean) {
+  return armed && (!detail || samePress);
+}
+
+// The runtime binds the visible page text and a digest of the reviewed target.
+// Older or different detail formats must stay visible verbatim.
+export function reviewText(details: string) {
+  try {
+    const pair: unknown = JSON.parse(details);
+    if (
+      Array.isArray(pair) &&
+      pair.length === 2 &&
+      typeof pair[0] === "string" &&
+      typeof pair[1] === "string" &&
+      /^[a-f0-9]{64}$/.test(pair[1])
+    )
+      return { text: pair[0] as string, digest: pair[1] as string };
+  } catch {
+    // Plain text is valid too.
+  }
+  return { text: details, digest: null };
+}
+
+export function activity(e: ServiceEvent) {
+  if (e.message) return e.message;
+  if (!e.operation) return labels[e.state];
+  const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
+  const text = action.replaceAll("_", " ");
+  return (
+    text.charAt(0).toUpperCase() +
+    text.slice(1) +
+    (e.outcome ? ` · ${e.outcome.replaceAll("_", " ")}` : "")
+  );
+}
+
+export type Card = Task & {
+  live: boolean;
+  tabs: number;
+  start: number;
+  last: ServiceEvent | null;
+  revision: number;
+  tail: number;
+};
+export type Centre = {
+  agents: Output<"agents_list">;
+  grants: Output<"grants_list">;
+  approvals: Approval[];
+  cards: Card[];
+};
+export type Status = "starting" | "connected" | "external" | "disconnected";
+export type AgentState = {
+  status: Status;
+  visible: boolean;
+  running: number;
+  waiting: number;
+  centre: Centre | null;
+};

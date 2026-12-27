@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { connect } from "@pool/sdk";
+
+export function tree(pid) {
+  const table = execFileSync("ps", ["-axo", "pid=,ppid="], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/).map(Number));
+  const ids = new Set([pid]);
+  for (const p of ids) for (const [id, parent] of table) if (parent === p) ids.add(id);
+  return [...ids];
+}
+export async function gone(pids) {
+  for (const pid of new Set(pids)) {
+    for (let i = 0; i < 120; i++) {
+      try {
+        process.kill(pid, 0);
+      } catch {
+        break;
+      }
+      await delay(50);
+    }
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH", message: /ESRCH/ });
+  }
+  console.log("Exited PIDs", pids);
+}
+
+export async function external(socketPath, launch) {
+  const service = spawn("bun", ["../service/index.ts"], {
+    env: { ...process.env, POOL_SOCKET: socketPath, POOL_CONTROL_TOKEN: "" },
+    stdio: "ignore",
+  });
+  let pids = [service.pid];
+  try {
+    let agent;
+    for (let i = 0; i < 100 && !agent; i++) {
+      agent = await connect({ socketPath, name: "Independent" }).catch(() => undefined);
+      if (!agent) await delay(100);
+    }
+    assert.ok(agent);
+    assert.equal((await agent.status()).pid, service.pid);
+    const { id } = await agent.session_create();
+    pids = tree(service.pid);
+    const page = await launch();
+    await page.evaluate(() => window.pool.send("command", "agents"));
+    await page.getByText(/running without a control centre/).waitFor({ timeout: 12000 });
+    assert.equal(await page.evaluate((id) => window.pool.agent("pause", id), id), false);
+    assert.equal((await agent.session_status({ sessionId: id })).task.state, "running");
+    assert.equal(await page.locator("[data-task]").count(), 0);
+    await page.getByText("Stop all tasks and restart service").click();
+    await page
+      .locator(`[data-task="${id}"] .agent-status`)
+      .getByText("Stopped")
+      .waitFor({ timeout: 12000 });
+    await agent.close();
+    console.log("PASS external service stays uncontrolled until explicit stop and restart");
+    return page;
+  } finally {
+    if (service.exitCode === null && !service.signalCode) service.kill();
+    await gone(pids);
+  }
+}
+
+export async function exerciseAgents(page, app, socketPath, menu) {
+  const fixture = spawn("bun", ["../../tests/fixtures/server.ts"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let agent;
+  try {
+    const site = (await once(fixture.stdout, "data"))[0].toString().trim();
+    const button = (name, root = page) => root.getByRole("button", { name, exact: true });
+    const send = (...args) => page.evaluate((args) => window.pool.send(...args), args);
+    const action = (...args) => page.evaluate((args) => window.pool.agent(...args), args);
+    await send("command", "new");
+    await send("navigate", "pool://agents");
+    await page.getByText(/No agents connected/).waitFor({ timeout: 12000 });
+    assert.equal(await page.locator(".agent-link").count(), 0);
+    await send("command", "close");
+    await page.locator("article.agents").waitFor({ state: "detached" });
+    agent = await connect({ name: "Shop helper", socketPath });
+    const { pid } = await agent.status();
+    assert.ok(tree(app.process().pid).includes(pid));
+    await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
+    const { id: sessionId } = await agent.session_create();
+    await page
+      .locator(".agent-link")
+      .getByText(/1 running/)
+      .waitFor();
+    assert.equal(await action("pause", sessionId), false);
+    await page.locator(".agent-link").click();
+    const card = page.locator(`[data-task="${sessionId}"]`);
+    await card.getByText("Shop helper").waitFor();
+    const { id: tabId } = await agent.tab_create({ sessionId });
+    let generation = 0;
+    const run = (action) => agent.action_run({ tabId, generation, action });
+    await run({ kind: "goto", url: `${site}/shop` });
+    await card.getByText(/1 tab/).waitFor();
+    const otherTab = await agent.tab_create({ sessionId });
+    await card.getByText(/2 tabs/).waitFor();
+    await agent.tab_close({ tabId: otherTab.id });
+    await card.getByText(/1 tab/).waitFor();
+    await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
+    await card.getByText("<b>Checking stock</b>").waitFor();
+    await button("View activity", card).click();
+    await card
+      .getByRole("list")
+      .getByText(/Navigate · completed/)
+      .waitFor();
+    await button("Hide activity", card).click();
+    console.log(
+      "PASS hidden until connected, sidebar, task summary, text-only activity and scoped IPC",
+    );
+    const approvals = page.locator(".review");
+    const approve = button("Approve once");
+    const orders = async () => await (await fetch(`${site}/shop/api/orders`)).json();
+    async function observe() {
+      const { elements } = await run({ kind: "snapshot" });
+      return (name) => elements.find((e) => e.testId === name).ref;
+    }
+    async function review(ref, early = false, reject = false) {
+      const click = () => run({ kind: "click", ref });
+      await assert.rejects(click(), { code: "approval_required" });
+      const request = await agent.approval_request({ sessionId });
+      await approvals.getByText(`${site}/shop`, { exact: true }).waitFor();
+      await approvals.getByText(/Field supplies/).waitFor();
+      await approvals.getByText("Review fingerprint").waitFor();
+      assert.equal(await approvals.locator(".review-detail *").count(), 0);
+      await page.locator("header .agent-badge").getByText("1").waitFor();
+      if (early) {
+        assert.ok(await approve.isDisabled());
+        assert.equal(await action("approve_once", request.approvalId), false);
+        const box = await approve.boundingBox();
+        await page.mouse.click(box.x + 12, box.y + 10);
+        await page.mouse.down();
+        await approvals.locator(".primary:enabled").waitFor();
+        await page.mouse.up();
+        assert.equal((await agent.approval_status(request)).status, "pending");
+        assert.deepEqual(await orders(), []);
+      }
+      if (reject) await button("Reject").click();
+      else await approve.click();
+      await approvals.waitFor({ state: "detached" });
+      assert.equal((await agent.approval_status(request)).status, reject ? "denied" : "approved");
+      assert.equal(await action("approve_once", request.approvalId), false);
+      if (!reject) {
+        await click();
+        assert.equal((await agent.approval_status(request)).status, "consumed");
+      }
+    }
+    let ref = await observe();
+    await review(ref("add-book"));
+    await review(ref("checkout"));
+    ref = await observe();
+    for (const [name, value] of Object.entries({
+      card: "4242424242424242",
+      expiry: "12/40",
+      cvv: "123",
+    }))
+      await run({ kind: "fill", ref: ref(name), value });
+    await review(ref("place-order"), true);
+    for (let i = 0; i < 50 && !(await orders()).length; i++) await delay(50);
+    assert.deepEqual(await orders(), [{ id: "order-1", items: ["book"] }]);
+    const pen = (await observe())("add-pen");
+    await assert.rejects(run({ kind: "click", ref: pen }), { code: "approval_required" });
+    const expiring = await agent.approval_request({ sessionId });
+    await approve.waitFor();
+    await approvals.waitFor({ state: "detached", timeout: 8000 });
+    assert.equal(await action("approve_once", expiring.approvalId), false);
+    assert.equal((await agent.approval_status(expiring)).status, "denied");
+    console.log("PASS idle approval expires without a decision");
+    generation = (await agent.control_status({ tabId })).generation;
+    await review((await observe())("add-pen"), false, true);
+    assert.equal((await orders()).length, 1);
+    console.log(
+      "PASS real review destination, early and held input, one order, stale decisions and rejection",
+    );
+    await button("New grant").click();
+    await page.locator('select[name="agent"]').selectOption(agent.agentId);
+    await page.getByLabel("File path").fill("/tmp/synthetic.txt");
+    await button("Create grant").click();
+    await page.getByText(/synthetic.txt/).waitFor();
+    await button("Revoke").click();
+    await page.getByText("No active grants.").waitFor();
+    await button("Pause", card).click();
+    await card.locator(".agent-status").getByText("Paused").waitFor();
+    await page.getByLabel("Filter tasks").selectOption("Running");
+    assert.equal(await card.count(), 0);
+    await page.getByLabel("Filter tasks").selectOption("All tasks");
+    await button("Resume", card).click();
+    await card.locator(".agent-status").getByText("Running").waitFor();
+    await button("Stop", card).click();
+    await card.locator(".agent-status").getByText("Stopped").waitFor();
+    for (const shortcut of [false, true]) {
+      const ids = [(await agent.session_create()).id, (await agent.session_create()).id];
+      if (shortcut) await menu("Alt+Shift+.", "Stop All Agents");
+      else await page.getByRole("button", { name: /Stop all agents/ }).click();
+      for (const id of ids)
+        await page.locator(`[data-task="${id}"] .agent-status`).getByText("Stopped").waitFor();
+      assert.equal((await agent.session_list()).length, 0);
+    }
+    console.log(
+      "PASS grant creation and revocation, filter, pause, resume, stop, stop all and shortcut",
+    );
+    const crash = await agent.session_create();
+    const recovered = page.locator(`[data-task="${crash.id}"]`);
+    await recovered.locator(".agent-status").getByText("Running").waitFor();
+    const pids = tree(pid);
+    process.kill(pid, "SIGKILL");
+    await page.getByText(/service disconnected/).waitFor();
+    await gone(pids);
+    await button("Restart service").click();
+    await recovered.locator(".agent-status").getByText("Recovering").waitFor({ timeout: 12000 });
+    assert.equal(await button("Resume", recovered).count(), 0);
+    await button("Stop", recovered).click();
+    await recovered.locator(".agent-status").getByText("Stopped").waitFor();
+    await send("command", "close");
+    await page.locator("article.agents").waitFor({ state: "detached" });
+    console.log("PASS service crash, explicit restart and recovery without auto-resume");
+  } finally {
+    fixture.kill();
+    await agent?.close();
+    await gone([fixture.pid]);
+  }
+}

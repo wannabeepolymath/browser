@@ -1,5 +1,7 @@
 import type { LucideIcon } from "lucide-react";
-import type { Bridge, Command } from "./contract.ts";
+import { type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
+import { activation } from "./agent-model";
+import { type Bridge, type Command, promptDelay } from "./contract";
 
 declare global {
   interface Window {
@@ -34,4 +36,34 @@ export function Icon({
       <Graphic size={16} />
     </button>
   );
+}
+
+export function useArming() {
+  const [armed, arm] = useState(false);
+  const readyAt = useRef(Infinity);
+  const pressed = useRef<EventTarget | null>(null);
+  useLayoutEffect(() => {
+    const timer = setTimeout(() => {
+      readyAt.current = performance.now();
+      arm(true);
+    }, promptDelay);
+    return () => clearTimeout(timer);
+  }, []);
+  const guard: HTMLAttributes<HTMLElement> = {
+    onPointerDownCapture(e) {
+      pressed.current = armed && e.timeStamp >= readyAt.current ? e.target : null;
+    },
+    onPointerCancelCapture() {
+      pressed.current = null;
+    },
+    onKeyDownCapture(e) {
+      if ((e.key === "Enter" || e.key === " ") && (e.repeat || e.timeStamp < readyAt.current))
+        e.preventDefault();
+    },
+    onClickCapture(e) {
+      if (!activation(armed, e.detail, pressed.current === e.target)) e.stopPropagation();
+      pressed.current = null;
+    },
+  };
+  return { armed, guard };
 }
