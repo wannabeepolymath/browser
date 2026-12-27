@@ -61,7 +61,7 @@ test("bad or oversized input ends the channel once, discarding trailing messages
     `${JSON.stringify(frame)}\n`,
     "a".repeat(maxRequestBytes + 1),
     ...[
-      { ...call, expected: undefined },
+      { ...call, expected: null },
       { ...call, script: "private" },
       { ...execute, action: { kind: "click", ref } },
     ].map((x) => `${JSON.stringify(x)}\n`),
@@ -79,19 +79,98 @@ test("bad or oversized input ends the channel once, discarding trailing messages
   }
 });
 
+test("the private pipe accepts unreviewed clicks and only supported session options", () => {
+  const { expected, ...plain } = call;
+  const open = { v: 1, op: "openSession", id: "c", sessionId: "s" };
+  const options = { localOrigins: ["http://localhost:5000"] };
+  const accepts = (message: unknown) => fromService.schema.safeParse(message).success;
+  expect(accepts(plain)).toBe(true);
+  expect(accepts({ ...plain, expected: { ...expected, method: 1 } })).toBe(false);
+  expect(accepts({ ...open, options })).toBe(true);
+  for (const extra of [
+    { dialogs: "accept" },
+    { viewport: { width: 640, height: 480 } },
+    { identity: "me" },
+  ])
+    expect(accepts({ ...open, options: { ...options, ...extra } })).toBe(false);
+  const stop = { ...ack, op: "stopPreview" };
+  expect(accepts(stop)).toBe(false);
+  expect(accepts({ ...stop, id: "c" })).toBe(true);
+  expect(accepts({ ...ack, id: "c" })).toBe(false);
+});
+
+test("chooser ownership and loss of a session with no pages are explicit", () => {
+  const accepts = (message: unknown) => fromDesktop.schema.safeParse(message).success;
+  const chooser = {
+    v: 1,
+    sequence: 1,
+    event: "chooser",
+    pageId: "p",
+    requestId: "r",
+    multiple: false,
+    extensions: [".txt"],
+  };
+  expect(accepts({ ...chooser, generation: 0 })).toBe(true);
+  expect(accepts(chooser)).toBe(false);
+  const lost = { v: 1, sequence: 2, event: "sessionLost" };
+  expect(accepts({ ...lost, sessionId: "s" })).toBe(true);
+  expect(accepts({ ...lost, pageId: "p" })).toBe(false);
+});
+
+test("a native destination refusal always follows input, changed facts always precede it", () => {
+  const accepts = (message: unknown) => fromDesktop.schema.safeParse(message).success;
+  const reply = { v: 1, id: "c" };
+  const denied = { ...reply, error: "permission_denied" };
+  expect(accepts({ ...denied, dispatched: false })).toBe(true);
+  expect(accepts(denied)).toBe(false);
+  const changed = { ...denied, destinationChanged: true, dispatched: true };
+  expect(accepts(changed)).toBe(true);
+  expect(accepts({ ...changed, dispatched: false })).toBe(false);
+  expect(accepts({ ...changed, error: "cancelled" })).toBe(false);
+  expect(accepts({ ...reply, result: null, dispatched: true })).toBe(true);
+  expect(accepts({ ...reply, result: null })).toBe(false);
+  const facts = {
+    ...call.expected,
+    name: "Submit",
+    site: "https://example.test",
+    url: "https://example.test",
+    testId: null,
+    ambiguous: false,
+    link: false,
+    submits: true,
+    implicitWrite: false,
+    password: false,
+    payment: false,
+  };
+  const refresh = { ...reply, dispatched: false, result: { changed: facts } };
+  expect(accepts(refresh)).toBe(true);
+  expect(accepts({ ...refresh, dispatched: true })).toBe(false);
+  const inspect = { ...reply, dispatched: false, result: facts };
+  expect(accepts(inspect)).toBe(true);
+  expect(accepts({ ...inspect, result: { ...facts, url: "about:blank" } })).toBe(true);
+  for (const extra of [
+    { url: "https://example.test/?private" },
+    { testId: "submit" },
+    { area: true },
+  ])
+    expect(accepts({ ...inspect, result: { ...facts, ...extra } })).toBe(false);
+});
+
 test("one frame per stream until ack, oversized previews drop and screenshots fail", async () => {
   const stream = new PassThrough();
   const writer = pipeWriter(fromDesktop, stream);
   const huge = "a".repeat(maxResponseBytes);
   expect(await writer.send({ ...frame, frame: { ...frame.frame, base64: huge } })).toBe(false);
-  await expect(writer.send({ v: 1, id: "c", result: { base64: huge } })).rejects.toThrow();
+  await expect(
+    writer.send({ v: 1, id: "c", dispatched: false, result: { base64: huge } }),
+  ).rejects.toThrow();
   expect(await writer.send(frame)).toBe(true);
   expect(await writer.send(frame)).toBe(false);
   writer.ack("other");
   expect(await writer.send(frame)).toBe(false);
   writer.ack("stream");
   expect(await writer.send(frame)).toBe(true);
-  const screenshot = { v: 1, id: "c", result: { base64: "YWJj" } } as const;
+  const screenshot = { v: 1, id: "c", dispatched: false, result: { base64: "YWJj" } } as const;
   expect(await writer.send(screenshot)).toBe(true);
   stream.end();
   const messages = await text(stream);

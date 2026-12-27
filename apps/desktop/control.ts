@@ -32,6 +32,7 @@ import {
   type Remote,
 } from "./contract";
 import { fromService, pipeReader } from "./driver-pipe";
+import { driverEndpoint } from "./hosted/endpoint";
 
 const handingBack = Symbol();
 const name = "Pool desktop";
@@ -187,6 +188,7 @@ export class Control {
   private client: Client | undefined;
   private monitor: Socket | undefined;
   private child: ChildProcess | undefined;
+  private endpoint: ReturnType<typeof driverEndpoint> | undefined;
   private status: Status = "starting";
   private data = empty();
   private signing = false;
@@ -223,6 +225,8 @@ export class Control {
   private async release() {
     void this.preview.stop();
     const { client, child } = this;
+    const closing = this.endpoint?.close();
+    this.endpoint = undefined;
     this.client = this.child = undefined;
     this.monitor?.destroy();
     this.monitor = undefined;
@@ -240,6 +244,7 @@ export class Control {
       const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
       await exited.finally(() => clearTimeout(timer));
     }
+    await closing;
   }
 
   async close() {
@@ -248,6 +253,7 @@ export class Control {
   }
 
   async start() {
+    const { hostedDriver } = await import("./hosted/driver");
     if (this.closed) return;
     this.status = "starting";
     this.changed();
@@ -267,20 +273,28 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
-      child.stdin.once("error", () => finish(false));
+      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver);
+      this.endpoint = endpoint;
+      child.stdin.once("error", invalid);
       child.stdin.write(`${controlToken}\n`);
       child.once("error", () => finish(false));
-      child.once("exit", () => finish(false));
+      child.once("exit", invalid);
       function invalid() {
         finish(false);
+        void endpoint.close().catch(() => {});
         child.stdin.end();
       }
-      // No hosted endpoint is enabled yet. Reject unsolicited messages.
       child.stdout.on(
         "data",
-        pipeReader(fromService, (line) => finish(line === "ready"), invalid, invalid),
+        pipeReader(
+          fromService,
+          (line) => (line === "ready" ? finish(true) : invalid()),
+          endpoint.receive,
+          invalid,
+        ),
       );
       child.stdout.once("error", invalid);
+      child.stdout.once("end", invalid);
     });
     if (this.closed) return;
     try {

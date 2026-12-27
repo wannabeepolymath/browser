@@ -180,21 +180,32 @@ export function takeover(
         clearTimeout(timer);
       }
     },
-    humanInput: (event: HumanInput, generation: number) =>
+    humanInput: (event: HumanInput, generation: number, before?: (dispatch?: boolean) => void) =>
       asHuman(generation, async () => {
-        if (event.kind === "options" || event.kind === "select") return menu(event, generation);
+        if (event.kind === "options" || event.kind === "select")
+          return menu(event, generation, before);
         if (event.kind === "keyDown" || "text" in event) {
           await focusFrames(true); // Includes frames added since takeover.
-          await markInput();
+          await markInput(undefined, () => before?.(false));
         }
+        before?.();
         return input(event);
       }),
-    handback: (generation: number) =>
+    handback: (generation: number, check?: () => void) =>
       asHuman(generation, async () => {
-        for (const key of keys) await input({ kind: "keyUp", key });
-        for (const button of buttons) await input({ kind: "up", button, ...point });
+        for (const key of keys) {
+          check?.();
+          await input({ kind: "keyUp", key });
+        }
+        for (const button of buttons) {
+          check?.();
+          await input({ kind: "up", button, ...point });
+        }
+        check?.();
         await focusFrames(false);
+        check?.();
         await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+        check?.();
         settled = undefined;
         reset();
         return control.transfer(driver);

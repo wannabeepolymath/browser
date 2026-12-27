@@ -1,0 +1,235 @@
+import { randomUUID } from "node:crypto";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Writable } from "node:stream";
+import type { ErrorCode } from "@pool/protocol";
+import type {
+  ClickFacts,
+  DriverAction,
+  PageDriver,
+} from "../../../packages/browser-runtime/driver";
+import type { HumanInput } from "../../../packages/browser-runtime/input";
+import type { PreviewOptions } from "../../../packages/browser-runtime/preview";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { DestinationChanged } from "../../../packages/browser-runtime/destinations.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { Refusal } from "../../../packages/core/index.ts";
+import type { DriverRequest, DriverResponse } from "../driver-pipe";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { fromDesktop, pipeWriter } from "../driver-pipe.ts";
+import type { hostedDriver } from "./driver";
+
+type Call = Exclude<DriverRequest, { op: "cancel" | "ack" }>;
+type Page = {
+  driver: PageDriver;
+  sessionId: string;
+  generation: number;
+  applied: number;
+  tail: Promise<void>;
+  check?: (dispatch?: boolean) => void;
+};
+
+function facts(info: ClickFacts) {
+  const origin = new URL(info.url).origin;
+  return { ...info, url: origin === "null" ? "about:blank" : origin, testId: null };
+}
+
+export function driverEndpoint(output: Writable, fail: () => void, create: typeof hostedDriver) {
+  const writer = pipeWriter(fromDesktop, output);
+  const sessions = new Map<string, ReturnType<typeof hostedDriver>>();
+  const pages = new Map<string, Page>();
+  const streams = new Map<string, { pageId: string; stop: () => Promise<void> }>();
+  const pending = new Set<string>();
+  const cancelled = new Set<string>();
+  let sequence = 0;
+  let closed = false;
+  let closing: Promise<void[]> | undefined;
+  const emit = (message: DriverResponse) => {
+    if (!closed) void writer.send(message).catch(fail);
+  };
+  async function stop(id: string) {
+    const stream = streams.get(id);
+    streams.delete(id);
+    writer.ack(id);
+    await stream?.stop();
+  }
+  async function end(sessionId: string) {
+    const session = sessions.get(sessionId);
+    sessions.delete(sessionId);
+    await session?.close();
+  }
+  async function run(call: Call, page: Page | undefined, check: (dispatch?: boolean) => void) {
+    if (call.op === "stopPreview") return stop(call.subscriptionId);
+    const { sessionId } = call;
+    if (call.op === "openSession") {
+      if (sessions.has(sessionId)) throw new Refusal("invalid_request", "Duplicate session");
+      sessions.set(
+        sessionId,
+        create(join(tmpdir(), `pool-hosted-${randomUUID()}`), {
+          localOrigins: call.options.localOrigins ?? [],
+        }),
+      );
+      return;
+    }
+    const session = sessions.get(sessionId);
+    if (!session) throw new Refusal("closed", "Session closed");
+    if (call.op === "closeSession") return end(sessionId);
+    if (call.op === "stopDiagnostics") return session.stopDiagnostics();
+    if (!("pageId" in call)) throw Error("Invalid request");
+    const { pageId, generation } = call;
+    if (call.op === "openPage") {
+      if (page || generation !== 0) throw new Refusal("invalid_request", "Invalid page");
+      const driver = await session.openPage(
+        (event) => {
+          const current = pages.get(pageId);
+          if (!current) return;
+          const base = { v: 1, pageId, sequence: ++sequence } as const;
+          if (event.type === "chooser") {
+            const { id: requestId, ...rest } = event.request;
+            emit({ ...base, event: "chooser", generation: current.applied, requestId, ...rest });
+          } else if (event.type === "navigation")
+            emit({ ...base, event: "navigation", origin: event.origin });
+          else {
+            pages.delete(pageId);
+            for (const [id, stream] of streams)
+              if (stream.pageId === pageId) void stop(id).catch(fail);
+            if (!sessions.has(sessionId)) return;
+            if (event.type === "lost") {
+              emit({ v: 1, sequence, sessionId, event: "sessionLost" });
+              void end(sessionId).catch(fail);
+            } else emit({ ...base, event: "closed" });
+          }
+        },
+        (dispatch) => {
+          const active = pages.get(pageId)?.check;
+          if (!active) throw new Refusal("closed", "Page closed");
+          active(dispatch);
+        },
+      );
+      if (!sessions.has(sessionId)) {
+        await driver.close();
+        throw new Refusal("closed", "Session closed");
+      }
+      pages.set(pageId, { driver, sessionId, generation, applied: 0, tail: Promise.resolve() });
+      return;
+    }
+    if (!page || page.sessionId !== sessionId) throw new Refusal("closed", "Missing page");
+    const d = page.driver;
+    page.check = check;
+    check(false);
+    switch (call.op) {
+      case "setControl":
+        await d.setControl(generation, call.human);
+        page.applied = generation;
+        return;
+      case "closePage":
+        return d.close();
+      case "diagnostics":
+        return d.diagnostics();
+      case "inspectClick":
+        return facts(await d.inspectClick(generation, call.ref));
+      case "activate": {
+        const result = await d.activate(generation, call.ref, call.expected);
+        return result && { changed: facts(result.changed) };
+      }
+      case "execute": {
+        const value = await d.execute(generation, call.action as DriverAction);
+        return Buffer.isBuffer(value) ? { base64: value.toString("base64") } : value;
+      }
+      case "answerFiles":
+        return d.answerFiles(generation, call.requestId, call.paths);
+      case "humanInput":
+        return d.humanInput(generation, call.input as HumanInput);
+      case "preview": {
+        const { subscriptionId } = call;
+        const unsubscribe = await d.preview(call.options as PreviewOptions, ({ data, ...size }) => {
+          emit({
+            v: 1,
+            event: "frame",
+            sequence: ++sequence,
+            frame: { ...size, tabId: pageId, subscriptionId, base64: data.toString("base64") },
+          });
+        });
+        streams.set(subscriptionId, { pageId, stop: unsubscribe });
+      }
+    }
+  }
+
+  function receive(call: DriverRequest) {
+    if (closed) return;
+    if (call.op === "ack") return void writer.ack(call.subscriptionId);
+    const { id } = call;
+    if (call.op === "cancel") {
+      if (pending.has(id)) cancelled.add(id);
+      return;
+    }
+    if (pending.has(id) || pending.size >= 64) return fail();
+    pending.add(id);
+    const page = "pageId" in call ? pages.get(call.pageId) : undefined;
+    // Ownership changes invalidate work immediately, even behind an awaited effect.
+    if (
+      page &&
+      call.op === "setControl" &&
+      call.sessionId === page.sessionId &&
+      call.generation === page.generation + 1
+    )
+      page.generation++;
+    let dispatched = false;
+    function check(mark = true) {
+      if (closed || cancelled.has(id)) throw new Refusal("closed", "Cancelled");
+      if (
+        page &&
+        "pageId" in call &&
+        (!sessions.has(page.sessionId) ||
+          pages.get(call.pageId) !== page ||
+          (call.op !== "setControl" && call.generation !== page.generation))
+      )
+        throw new Refusal("stale", "Ownership changed");
+      if (mark) dispatched = true;
+    }
+    async function perform() {
+      try {
+        const result = await run(call as Call, page, check);
+        if (!closed)
+          await writer.send({ v: 1, id, dispatched, result: result ?? null } as DriverResponse);
+      } catch (error) {
+        if (error instanceof DestinationChanged && dispatched)
+          return emit({
+            v: 1,
+            id,
+            error: "permission_denied",
+            dispatched: true,
+            destinationChanged: true,
+          });
+        let code: ErrorCode = "action_failed";
+        if (!dispatched) {
+          try {
+            check(false);
+          } catch (reason) {
+            error = reason;
+          }
+        }
+        if (error instanceof Refusal) {
+          if (error.code === "denied") code = "permission_denied";
+          if (error.code === "stale") code = "stale_snapshot";
+          if (error.code === "closed") code = "cancelled";
+          if (error.code === "invalid_request") code = "invalid_request";
+        }
+        emit({ v: 1, id, dispatched, error: code });
+      } finally {
+        if (page) delete page.check;
+        pending.delete(id);
+        cancelled.delete(id);
+      }
+    }
+    if (page) page.tail = page.tail.then(perform).catch(fail);
+    else void perform().catch(fail);
+  }
+  return {
+    receive,
+    close() {
+      closed = true;
+      return (closing ??= Promise.all([...sessions.keys()].map(end)));
+    },
+  };
+}
