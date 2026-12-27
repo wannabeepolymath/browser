@@ -9,7 +9,11 @@ type CallFields<T> = T extends { id: string } ? Omit<T, "v" | "id"> : never;
 type Call = CallFields<Exclude<DriverRequest, { op: "cancel" }>>;
 type Reply = Extract<DriverResponse, { id: string }>;
 type Result = Extract<Reply, { result: unknown }>["result"];
-type Pending = { finish: (reply: Reply) => void; fail: (shutdown: boolean) => void };
+type Pending = {
+  finish: (reply: Reply) => void;
+  fail: (shutdown: boolean) => void;
+  cancelSession?: string;
+};
 
 function invalid(): never {
   // pipeReader closes the channel without logging either side's private data.
@@ -106,7 +110,15 @@ export function driverClient(output: Writable) {
       void writer
         .send({ v: 1, id, ...request }, () => {
           before?.();
-          pending.set(id, { finish, fail });
+          const entry: Pending = { finish, fail };
+          if (
+            "sessionId" in request &&
+            (effect ||
+              (request.op === "setControl" && !request.human) ||
+              (request.op === "execute" && request.action.kind === "screenshot"))
+          )
+            entry.cancelSession = request.sessionId;
+          pending.set(id, entry);
         })
         .catch((error) => {
           if (pending.has(id)) close();
@@ -134,6 +146,13 @@ export function driverClient(output: Writable) {
       },
     );
     return {
+      cancelEffects() {
+        for (const [id, entry] of pending) {
+          if (entry.cancelSession !== sessionId) continue;
+          delete entry.cancelSession;
+          void writer.send({ v: 1, op: "cancel", id }).catch(() => close());
+        }
+      },
       stopDiagnostics: () => call({ op: "stopDiagnostics", sessionId }, empty),
       async close() {
         if (!sessions.has(sessionId)) return;
@@ -157,23 +176,33 @@ export function driverClient(output: Writable) {
           });
         });
         return {
-          execute: (generation, action) =>
-            call({ ...page, generation, op: "execute", action }, (r) => {
-              switch (action.kind) {
-                case "text":
-                  return typeof r === "string" ? r : invalid();
-                case "snapshot":
-                  return r && typeof r === "object" && "elements" in r ? r : invalid();
-                case "screenshot":
-                  return r && typeof r === "object" && "base64" in r
-                    ? Buffer.from(r.base64, "base64")
-                    : invalid();
-                case "paste":
-                  return r && typeof r === "object" && "sourceOrigin" in r ? r : invalid();
-                default:
-                  return empty(r);
-              }
-            }),
+          async execute(generation, action, check, acquireCapture) {
+            const release = action.kind === "screenshot" && (await acquireCapture?.());
+            try {
+              return await call(
+                { ...page, generation, op: "execute", action },
+                (r) => {
+                  switch (action.kind) {
+                    case "text":
+                      return typeof r === "string" ? r : invalid();
+                    case "snapshot":
+                      return r && typeof r === "object" && "elements" in r ? r : invalid();
+                    case "screenshot":
+                      return r && typeof r === "object" && "base64" in r
+                        ? Buffer.from(r.base64, "base64")
+                        : invalid();
+                    case "paste":
+                      return r && typeof r === "object" && "sourceOrigin" in r ? r : invalid();
+                    default:
+                      return empty(r);
+                  }
+                },
+                check,
+              );
+            } finally {
+              if (release) release();
+            }
+          },
           inspectClick: (generation, ref) =>
             call({ ...page, generation, op: "inspectClick", ref }, (r) =>
               r && typeof r === "object" && "details" in r ? r : invalid(),

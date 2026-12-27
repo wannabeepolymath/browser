@@ -448,6 +448,7 @@ export class AgentSession {
 
   transfer(id: string, owner: Ownership["controller"], observers: Agent[] = []) {
     const tab = this.#tab(id);
+    if (tab.control.ownership.controller === "human") this.driver.cancelEffects?.();
     tab.pending.abort();
     tab.pending = new AbortController();
     const previous = tab.control.ownership.controller;
@@ -479,6 +480,7 @@ export class AgentSession {
     // A mouse press can still be waiting for its move. Drain the current human
     // operation before changing generation, while keeping agent takeover immediate.
     if (tab.control.ownership.controller === "human") {
+      this.driver.cancelEffects?.();
       tab.pending.abort();
       tab.pending = new AbortController();
       const generation = await this.#human(id, undefined, async () => this.transfer(id, "human"));
@@ -575,6 +577,8 @@ export class AgentSession {
     check();
     const signal = cancel ? AbortSignal.any([cancel, tab.pending.signal]) : tab.pending.signal;
     const done = await this.#acquire(tab.queue, signal);
+    const cancelEffects = this.driver.cancelEffects;
+    if (cancelEffects) signal.addEventListener("abort", cancelEffects);
     try {
       check();
       switch (action.kind) {
@@ -629,6 +633,7 @@ export class AgentSession {
       let dispatched = false;
       const beforeDispatch = () => {
         check();
+        this.driver.cancelEffects?.();
         this.#grant = undefined;
         dispatched = this.#dispatching = true;
       };
@@ -664,6 +669,8 @@ export class AgentSession {
             completed,
           );
           if (result) {
+            // A remote check after the write can still require fresh approval.
+            if (dispatched) dispatched = this.#dispatching = false;
             check();
             const current = result.changed;
             this.options.onReviewChanged?.(current.url, current);
@@ -678,18 +685,23 @@ export class AgentSession {
         }
         if (dispatched) completed();
       } catch (error) {
+        if (error instanceof Error && "dispatched" in error && error.dispatched === false)
+          throw error;
         if (dispatched && !(error instanceof DestinationChanged)) {
           this.#fail();
           throw new Refusal("outcome_unknown", "Click result lost");
         }
-        if (error instanceof Refusal && error.code === "approval_required")
+        if (error instanceof Refusal && error.code === "approval_required") {
+          this.driver.cancelEffects?.();
           this.#state = transition(this.#state, "waiting_approval");
+        }
         throw error;
       } finally {
         if (this.#grant === check) this.#grant = undefined;
         if (dispatched) this.#dispatching = false;
       }
     } finally {
+      if (cancelEffects) signal.removeEventListener("abort", cancelEffects);
       done();
     }
   }
@@ -711,6 +723,7 @@ export class AgentSession {
 
   close() {
     if (!this.#closing) {
+      this.driver.cancelEffects?.();
       this.#stop.abort();
       for (const tab of this.#tabs.values()) tab.pending.abort();
       if (this.#state !== "failed" && this.#state !== "outcome_unknown")

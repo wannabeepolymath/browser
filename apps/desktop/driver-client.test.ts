@@ -1,12 +1,17 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { AgentSession } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
+import { Scheduler } from "../../packages/core";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
 async function pair() {
   const output = new PassThrough();
-  const sent: Record<string, string>[] = [];
+  const sent: Record<string, unknown>[] = [];
   output.on("data", (line) => sent.push(JSON.parse(line)));
   let losses = 0;
   const client = driverClient(output);
@@ -17,7 +22,7 @@ async function pair() {
     () => client.close(),
   );
   read(Buffer.from("token\n"));
-  const last = () => sent.at(-1) ?? {};
+  const last = (): Record<string, unknown> => sent.at(-1) ?? {};
   const send = (message: object) => read(Buffer.from(`${JSON.stringify({ v: 1, ...message })}\n`));
   const reply = (result: unknown = null, dispatched = false) =>
     send({ id: last().id, dispatched, result });
@@ -30,7 +35,18 @@ async function pair() {
     reply();
     return page;
   }
-  return { client, sent, last, send, reply, session, sessionId, open, losses: () => losses };
+  return {
+    output,
+    client,
+    sent,
+    last,
+    send,
+    reply,
+    session,
+    sessionId,
+    open,
+    losses: () => losses,
+  };
 }
 
 test("the dispatch callback precedes writing, refusal and blocked navigation remain distinct", async () => {
@@ -137,4 +153,145 @@ test("64 outstanding calls, capacity returns after a response, loss reported onc
   expect(empty.losses()).toBe(1);
   empty.client.close();
   expect(empty.losses()).toBe(1);
+});
+
+const facts = {
+  site: "https://shop.test",
+  url: "https://shop.test",
+  testId: null,
+  name: "Buy",
+  destination: "https://shop.test/checkout",
+  method: "post",
+  details: "one",
+  ambiguous: false,
+  submits: true,
+  implicitWrite: false,
+  password: false,
+  payment: false,
+  link: false,
+};
+
+async function agentPair(grant = false) {
+  const p = await pair();
+  const agent = { id: "owner" };
+  const task = new AgentSession(
+    () => p.session,
+    () => {
+      throw Error("no browser context");
+    },
+    agent,
+    new Scheduler(),
+    async () => true,
+    { classifyClick: () => (grant ? "granted" : "purchase") },
+    mkdtempSync(join(tmpdir(), "pool-client-")),
+    0,
+    async () => {},
+  );
+  p.output.on("data", (data) => {
+    const { id, op } = JSON.parse(data);
+    if (["openPage", "closeSession", "inspectClick"].includes(op))
+      queueMicrotask(() =>
+        p.send({ id, dispatched: false, result: op === "inspectClick" ? facts : null }),
+      );
+  });
+  const tabId = await task.open();
+  const click = (signal?: AbortSignal) =>
+    task.run(agent, { tabId, generation: 0, action: { kind: "click", ref: "r" } }, signal);
+  return { ...p, task, click, agent };
+}
+
+test("confirmed refusals, changed reviews and loss after writing an approved click", async () => {
+  for (const outcome of ["stale", "changed", "blocked", "lost", "success"]) {
+    const { task, click, client, last, send, reply } = await agentPair();
+    try {
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      const review = task.pending;
+      if (!review) throw Error("Missing review");
+      task.approve(review, Date.now() + 10000);
+      const result = click().catch((e) => e);
+      await Bun.sleep(0);
+      const { op, id } = last();
+      expect(op).toBe("activate");
+      if (outcome === "stale") send({ id, dispatched: false, error: "stale_snapshot" });
+      if (outcome === "changed") reply({ changed: { ...facts, details: "two" } });
+      if (outcome === "blocked")
+        send({ id, error: "permission_denied", dispatched: true, destinationChanged: true });
+      if (outcome === "lost") client.close();
+      if (outcome === "success") reply(null, true);
+      const value = await result;
+      if (outcome === "stale") expect(value).toMatchObject({ code: "stale_snapshot" });
+      if (outcome === "changed") expect(task.pending?.details).toBe("two");
+      if (outcome === "blocked") expect(value).toBeInstanceOf(DestinationChanged);
+      if (outcome === "lost") expect(value).toMatchObject({ code: "outcome_unknown" });
+      if (outcome === "success") expect(value).toBeUndefined();
+      expect(task.state).toBe(
+        outcome === "changed"
+          ? "waiting_approval"
+          : outcome === "lost"
+            ? "outcome_unknown"
+            : "running",
+      );
+    } finally {
+      await task.close();
+    }
+  }
+});
+
+test("only outstanding effects are cancelled on abort, approval, dispatch or close", async () => {
+  for (const reason of ["abort", "approval", "dispatch", "close"]) {
+    const { task, agent, click, last, sent, send } = await agentPair(reason === "dispatch");
+    try {
+      const tabId = await task.open();
+      const cancel = new AbortController();
+      const action = { kind: "fill", ref: "field", value: "one" };
+      const run = task.run(agent, { tabId, generation: 0, action }, cancel.signal).catch((e) => e);
+      await Bun.sleep(0);
+      const { id } = last();
+      if (reason === "abort") cancel.abort();
+      if (reason === "close") await task.close();
+      if (reason === "approval")
+        await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      if (reason === "dispatch") {
+        const result = click();
+        await Bun.sleep(0);
+        expect(last().op).toBe("activate");
+        send({ id: last().id, dispatched: true, result: null });
+        await result;
+      }
+      expect(sent.filter((m) => m.op === "cancel")).toEqual([{ v: 1, op: "cancel", id }]);
+      send({ id, dispatched: false, error: "cancelled" });
+      expect(await run).toMatchObject({ code: "cancelled", dispatched: false });
+    } finally {
+      await task.close();
+    }
+  }
+});
+
+test("cancellation leaves reads and other sessions alone, capture admission is released", async () => {
+  const { client, session, open, reply, send, sent, last } = await pair();
+  const other = client.session([], () => {});
+  reply();
+  const sibling = (await other).openPage(() => {});
+  reply();
+  const input = (await sibling).activate(0, "s");
+  const otherId = last().id;
+  const page = await open();
+  const read = page.execute(0, { kind: "text" });
+  const readId = last().id;
+  let released = false;
+  const shot = page.execute(0, { kind: "screenshot" }, undefined, async () => () => {
+    released = true;
+  });
+  await Bun.sleep(0);
+  const { id } = last();
+  session.cancelEffects?.();
+  session.cancelEffects?.();
+  expect(sent.filter((m) => m.op === "cancel")).toEqual([{ v: 1, op: "cancel", id }]);
+  send({ id, dispatched: false, error: "cancelled" });
+  await expect(shot).rejects.toMatchObject({ code: "cancelled" });
+  expect(released).toBe(true);
+  send({ id: readId, dispatched: false, result: "yes" });
+  send({ id: otherId, dispatched: true, result: null });
+  expect(await read).toBe("yes");
+  expect(await input).toBeNull();
 });

@@ -57,6 +57,8 @@ export interface PageDriver {
 }
 
 export interface SessionDriver {
+  // Remote adapters cannot re-run the service's synchronous check at the effect.
+  cancelEffects?(): void;
   openPage(receive: (event: PageEvent) => void): Promise<PageDriver>;
   stopDiagnostics(): Promise<void>;
   saveIdentity?(): Promise<void>;
