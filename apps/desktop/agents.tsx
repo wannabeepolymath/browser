@@ -15,6 +15,7 @@ import {
   reviewText,
   siteAccess,
   siteDuration,
+  siteGranted,
 } from "./agent-model";
 import type { AgentAction, Chooser } from "./contract";
 import { run, useArming } from "./ui";
@@ -34,11 +35,13 @@ function elapsed(card: Card, now: number) {
 }
 
 function Review({
+  allowed,
   request,
   name,
   act,
   arming,
 }: {
+  allowed: boolean;
   request: Approval;
   name: string;
   act: Act;
@@ -48,7 +51,6 @@ function Review({
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
   const site = siteAccess(request);
-  const [allowed, allow] = useState(false);
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -113,7 +115,7 @@ function Review({
               onClick={async () => {
                 if (busy || !pending(request, Date.now())) return;
                 setBusy(true);
-                allow(await act("always_allow", id));
+                await act("always_allow", id);
                 setBusy(false);
               }}
             >
@@ -691,7 +693,19 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
           <p className="subtle">
             <bdi>{i.allowedSites.join(", ") || "No sites allowed"}</bdi>
           </p>
-          {login?.identityId === i.id ? (
+          {login?.identityId === i.id && login.saved ? (
+            <div className="agent-row mt-2">
+              <p role="status">Sign-in saved. Close the sign-in session before granting access.</p>
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => finish(true)}
+              >
+                Close sign-in
+              </button>
+            </div>
+          ) : login?.identityId === i.id ? (
             <>
               <p className="mt-2">
                 Sign in on the page below. Save once the site shows you’re signed in.
@@ -874,7 +888,7 @@ export function Agents({ state }: { state: AgentState }) {
   const [selected, select] = useState("");
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<AgentAction[0] | null>(null);
   useEffect(() => {
     void window.pool.agent("refresh");
   }, []);
@@ -884,9 +898,9 @@ export function Agents({ state }: { state: AgentState }) {
     return () => clearInterval(timer);
   }, [live]);
   async function act(...args: AgentAction) {
-    setError(false);
+    setError(null);
     const ok = await window.pool.agent(...args);
-    if (!ok && !["approve_once", "reject"].includes(args[0])) setError(true);
+    if (!ok && !["approve_once", "reject"].includes(args[0])) setError(args[0]);
     return ok;
   }
   const cards = data?.cards.filter(
@@ -911,7 +925,7 @@ export function Agents({ state }: { state: AgentState }) {
           </button>
         )}
       </div>
-      {error && (
+      {error && !(error === "save_sign_in" && data?.signIn?.saved) && (
         <p role="alert" className="warning">
           Pool couldn’t make that change. Check the task and try again.
         </p>
@@ -953,6 +967,7 @@ export function Agents({ state }: { state: AgentState }) {
               <Review
                 key={a.id}
                 arming={arming}
+                allowed={siteGranted(a, data.grants)}
                 request={a}
                 name={agentName(data, a.review.agentId)}
                 act={act}

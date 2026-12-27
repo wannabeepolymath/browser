@@ -17,6 +17,7 @@ import {
   type Status,
   siteAccess,
   siteDuration,
+  siteGranted,
 } from "./agent-model";
 import {
   type AgentAction,
@@ -393,7 +394,22 @@ export class Control {
           signIn?.tabId === tabId
             ? signIn.sessionId
             : cards.find((t) => t.tabs.includes(tabId))?.id;
-        const tabs = sessionId ? await c.tab_list({ sessionId }) : [];
+        const tabs = sessionId
+          ? await c.tab_list({ sessionId }).catch((error) => {
+              if (
+                signIn?.sessionId !== sessionId ||
+                !(error instanceof PoolError) ||
+                error.code !== "session_not_found"
+              )
+                throw error;
+              // A lost tab_close during resubscription must not stall every future refresh.
+              if (this.signIn === signIn) {
+                this.signIn = null;
+                this.preview.closedTab(tabId);
+              }
+              return [];
+            })
+          : [];
         const owner = tabs?.find((t) => t.id === tabId)?.ownership;
         if (this.preview.current === view && view.generation === generation) {
           if (owner?.controller !== "human" || owner.generation !== generation)
@@ -666,6 +682,7 @@ export class Control {
               });
               if (this.client !== c || tab.ownership.controller !== "human") return false;
               this.signIn = {
+                saved: false,
                 name: a[1],
                 origin,
                 identityId,
@@ -688,7 +705,13 @@ export class Control {
           if (this.signing || this.signIn?.sessionId !== sessionId) return false;
           this.signing = true;
           try {
-            if (a[0] === "save_sign_in") await c.identity_save({ sessionId });
+            const login = this.signIn;
+            if (a[0] === "save_sign_in" && !login.saved) {
+              await c.identity_save({ sessionId });
+              login.saved = true;
+              this.preview.closedTab(login.tabId);
+              this.changed();
+            }
             await c.session_close({ sessionId });
             this.signIn = null;
           } finally {
@@ -718,7 +741,7 @@ export class Control {
           if (a[0] !== "reject" && performance.now() < this.approveAfter) return false;
           if (a[0] === "always_allow") {
             const grant = siteAccess(request);
-            if (!grant || this.data.stale) return false;
+            if (!grant || this.data.stale || siteGranted(request, this.data.grants)) return false;
             this.approveAfter = performance.now() + promptDelay;
             await c.grant_create({ ...grant, expiresAt: Date.now() + siteDuration });
           } else {
