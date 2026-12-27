@@ -281,7 +281,11 @@ export async function startService({
 
   let closing: Promise<void> | undefined;
   function close() {
-    closing ??= shutdown();
+    closing ??= shutdown().then(() => {
+      // A lost child-close event can leave Playwright's own timer running.
+      // Only the standalone service owns the process.
+      if (import.meta.main) process.exit();
+    });
     return closing;
   }
   async function shutdown() {
@@ -329,7 +333,7 @@ export async function startService({
     chmodSync(socketPath, 0o600);
     return { socketPath, close };
   } catch (error) {
-    await close();
+    await shutdown();
     throw error;
   }
 }
