@@ -90,7 +90,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok(environment.includes(`POOL_SOCKET=${socketPath}`));
     const privateLaunch =
       !environment.includes("POOL_CONTROL_TOKEN=") &&
-      /^\S*bun .*\/service-child\.ts$/.test(launchInfo("ww").trim());
+      launchInfo("ww")
+        .trim()
+        .replace(/^\S*bun /, "") === `${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const { id: sessionId } = await agent.session_create();
     await page
@@ -201,34 +203,32 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await approvals.locator(".primary:enabled").waitFor();
     const second = await pendingShop();
     await approvals.nth(1).waitFor();
-    const added = await approve.first().isDisabled();
+    assert.ok(privateLaunch);
+    assert.ok(await approve.first().isDisabled());
+    assert.equal(await action("approve_once", first.request.approvalId), false);
     const stable = () => approvals.locator(".primary:enabled").nth(1).waitFor();
     await stable();
     const original = await approve.first().boundingBox();
     const fingerprint = approvals.first().locator("summary");
     await fingerprint.click();
-    const moved = await approve.evaluateAll((buttons) => buttons.every((b) => b.disabled));
+    await approvals.locator(".primary:disabled").nth(1).waitFor({ timeout: 450 });
+    assert.ok(await approve.first().isDisabled());
     await fingerprint.click();
     await stable();
-    await button("Reject").first().click();
+    // Send both before chrome receives the updated list.
+    const decisions = await page.evaluate(
+      ([one, two]) =>
+        Promise.all([window.pool.agent("reject", one), window.pool.agent("approve_once", two)]),
+      [first.request.approvalId, second.request.approvalId],
+    );
+    assert.deepEqual(decisions, [true, false]);
     await approvals.nth(1).waitFor({ state: "detached" });
     const shifted = await approve.boundingBox();
     assert.ok(Math.abs(original.y - shifted.y) < 1 && Math.abs(original.x - shifted.x) < 1);
-    const removed = await approve.isDisabled();
+    assert.ok(await approve.isDisabled());
     await page.mouse.click(original.x + 12, original.y + 10);
-    const refused = !(await action("approve_once", second.request.approvalId));
-    const pending = (await agent.approval_status(second.request)).status === "pending";
-    assert.deepEqual(
-      { privateLaunch, added, moved, removed, refused, pending },
-      {
-        privateLaunch: true,
-        added: true,
-        moved: true,
-        removed: true,
-        refused: true,
-        pending: true,
-      },
-    );
+    assert.equal(await action("approve_once", second.request.approvalId), false);
+    assert.equal((await agent.approval_status(second.request)).status, "pending");
     await approve.click();
     await approvals.waitFor({ state: "detached" });
     await second.click();
