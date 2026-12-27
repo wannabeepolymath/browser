@@ -1,0 +1,8 @@
+{
+  "name": "@pool/storage",
+  "private": true,
+  "exports": "./index.ts",
+  "dependencies": {
+    "@pool/protocol": "workspace:*"
+  }
+}
