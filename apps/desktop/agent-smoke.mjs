@@ -238,10 +238,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const { elements } = await act({ kind: "snapshot" });
       return (name) => elements.find((e) => e.testId === name).ref;
     }
-    async function checkout(act = run) {
-      const ref = await observe(act);
-      for (const name of ["add-book", "checkout"]) await act({ kind: "click", ref: ref(name) });
-      return observe(act);
+    async function checkout() {
+      const ref = await observe();
+      await run({ kind: "click", ref: ref("add-book") });
+      const click = () => run({ kind: "click", ref: ref("checkout") });
+      await assert.rejects(click(), { code: "approval_required" });
+      const request = await agent.approval_request({ sessionId });
+      await approvals.getByText("Page label · Checkout").waitFor();
+      await approve.click();
+      await approvals.waitFor({ state: "detached" });
+      await click();
+      assert.equal((await agent.approval_status(request)).status, "consumed");
+      return observe();
     }
     async function review(ref, early = false, reject = false) {
       const click = () => run({ kind: "click", ref });
@@ -303,8 +311,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const { id: tabId } = await agent.tab_create({ sessionId });
       const run = (action) => agent.action_run({ tabId, generation: 0, action });
       await run({ kind: "goto", url: `${site}/shop` });
-      const ref = (await checkout(run))("place-order");
-      const click = () => run({ kind: "click", ref });
+      const ref = await observe(run);
+      await run({ kind: "click", ref: ref("add-book") });
+      const click = () => run({ kind: "click", ref: ref("checkout") });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
       return { sessionId, request, click };
