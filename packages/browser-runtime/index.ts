@@ -43,6 +43,7 @@ export type Options = {
     url: string,
     testId: string | null,
     info: ClickInfo,
+    matchOnly: boolean,
   ) => "browse" | "granted" | Consequence;
 };
 
@@ -231,6 +232,8 @@ export class AgentSession {
   #saved = false;
   #stop = new AbortController();
   #rejected: Review | undefined;
+  // The existing review fingerprint binds the target, destination and form values across snapshots.
+  #declined = new Map<string, Consequence>();
   #approvals = new Approvals();
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
@@ -534,10 +537,12 @@ export class AgentSession {
       }
     });
   }
-  reject(review: Review) {
+  reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
       throw new Refusal("denied", "Review changed");
     this.#rejected = this.pending;
+    if (explicit)
+      this.#declined.set(JSON.stringify([review.agentId, review.details]), review.operation);
     this.#approvals = new Approvals();
     this.#state = transition(this.#state, "running");
   }
@@ -649,14 +654,16 @@ export class AgentSession {
             if (!(await this.allows(new URL(destination), true)))
               throw new Refusal("denied", "Destination blocked");
             check();
+            const declined = this.#declined.get(JSON.stringify([agent.id, details]));
+            const match = this.options.classifyClick?.(url, testId, info, !!declined) ?? "submit";
             if (
               this.#rejected?.agentId === agent.id &&
               isDeepStrictEqual(this.#rejected.request, parsed.data)
             ) {
               this.#rejected = undefined;
-              throw new Refusal("denied", "Action rejected");
+              if (match !== "granted") throw new Refusal("denied", "Action rejected");
             }
-            const operation = this.options.classifyClick?.(url, testId, info) ?? "submit";
+            const operation = match === "granted" && declined ? declined : match;
             // Image-map areas have no layout box of their own.
             const activate = () => (area ? node.dispatchEvent("click") : node.click());
             if (operation === "browse") return await activate();

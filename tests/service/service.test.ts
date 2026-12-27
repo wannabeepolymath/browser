@@ -456,7 +456,9 @@ describe("service", () => {
     await refused(shop.run({ kind: "click", ref: order }), "permission_denied");
     const generation = (await a.control_status({ tabId: shop.tabId })).generation;
     ref = await shop.observe(generation);
-    const confirmed = await shop.approve(ref("place-order"), generation);
+    const confirmed = await shop.pending(ref("place-order"), generation);
+    expect((await human.approvals_list())[0]?.review.grantableOrigin).toBe(site.url);
+    await human.approval_decide({ ...confirmed, decision: "approve_once" });
     await shop.run({ kind: "click", ref: ref("place-order") }, generation);
     expect((await a.approval_status(confirmed)).status).toBe("consumed");
     await refused(
@@ -491,6 +493,20 @@ describe("service", () => {
     expect(
       await shop.run({ kind: "text" }, (await a.control_status({ tabId: shop.tabId })).generation),
     ).toContain("Sign in");
+    await refused(shop.run({ kind: "click", ref }), "permission_denied");
+    const grant = await human.grant_create({
+      agentId: a.agentId,
+      operation: "submit",
+      resources: [site.url],
+      expiresAt: Date.now() + 30000,
+      reusable: false,
+    });
+    try {
+      await shop.run({ kind: "click", ref });
+      expect(await human.grants_list()).not.toContainEqual(grant);
+    } finally {
+      await human.grant_revoke({ grantId: grant.id });
+    }
   });
 
   async function take(tab: { tabId: string }, controller = human) {

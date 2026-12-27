@@ -230,14 +230,14 @@ export async function createHost(
     const owner = transferred(s, tabId, "takeover");
     return { ...owner, ...(await pending) };
   }
-  function reject(s: Live, a: StoredApproval) {
-    if (a.status === "pending") s.browser.reject(a.review);
+  function reject(s: Live, a: StoredApproval, explicit = true) {
+    if (a.status === "pending") s.browser.reject(a.review, explicit);
     reviewStatus(s, "denied");
     state(s);
   }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) reject(s, a);
+    if (a && a.expiresAt <= Date.now()) reject(s, a, false);
   }
   function pause(s: Live, human = false) {
     // Neither an agent pause nor a disconnect can replace a human pause.
@@ -416,14 +416,18 @@ export async function createHost(
           onCancelTooLate: (signal) => late.add(signal),
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
-          classifyClick: (url, _id, info) => {
+          classifyClick: (url, _id, info, matchOnly) => {
             const op = classifyClick(info);
             if (op === "browse") return op;
             const origin = grantableOrigin(url, info);
-            if (origin && permissions.use(agent.id, op, origin)) return "granted";
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
-            return op;
+            if (!origin) return op;
+            if (!matchOnly) return permissions.use(agent.id, op, origin) ? "granted" : op;
+            // Report a match without consuming a grant that cannot authorize this action.
+            if (!store.grants.lookup(agent.id, op, origin).length) return op;
+            s.grantableOrigin = null;
+            return "granted";
           },
         },
         signal,
