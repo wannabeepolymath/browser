@@ -104,3 +104,13 @@ for (const mode of ["healthy", "restart", "timeout"]) {
     }
   }, 15000);
 }
+
+test("replacement cleanup requires this parent and this exact launch argument", async () => {
+  const { matchesLaunch } = await import("../../packages/browser-runtime");
+  const tag = `--pool-launch-id=${crypto.randomUUID()}`;
+  const child = `${process.pid} /opt/Chromium --headless`;
+  expect(matchesLaunch(`${child} ${tag} --mute-audio`, tag)).toBe(true);
+  expect(matchesLaunch(`${process.ppid} /opt/Chromium ${tag}`, tag)).toBe(false);
+  expect(matchesLaunch(`${child} ${tag}-other`, tag)).toBe(false);
+  expect(matchesLaunch(`${child} --pool-launch-id=other`, tag)).toBe(false);
+});
