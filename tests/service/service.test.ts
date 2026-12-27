@@ -548,6 +548,23 @@ describe("service", () => {
     return { ...tab, generation };
   }
 
+  test("control wait uses the wait deadline only when waitMs is supplied", async () => {
+    const a = await agent();
+    const { tabId } = await page(a);
+    const timers = spyOn(globalThis, "setTimeout");
+    try {
+      await a.control_status({ tabId });
+      expect(timers).toHaveBeenCalledWith(expect.any(Function), 10000);
+      for (const waitMs of [0, 1]) {
+        timers.mockClear();
+        await a.control_status({ tabId, waitMs });
+        expect(timers).toHaveBeenCalledWith(expect.any(Function), 40000);
+      }
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   test("control wait wakes for takeover and handback and preserves the plain response", async () => {
     const a = await agent(),
       b = await agent();
@@ -557,11 +574,11 @@ describe("service", () => {
     expect(JSON.stringify(initial)).toBe(
       JSON.stringify({ controller: { id: a.agentId }, observers: [], generation: 0 }),
     );
-    const wait = { tabId, afterGeneration: initial.generation, waitMs: 5000 };
+    const wait = { tabId, afterGeneration: initial.generation, waitMs: 30000 };
     const foreign = performance.now();
     await refused(b.control_status(wait), "tab_not_found");
     expect(performance.now() - foreign).toBeLessThan(1500);
-    await refused(a.control_status({ ...wait, waitMs: 5001 }), "invalid_request");
+    await refused(a.control_status({ ...wait, waitMs: 30001 }), "invalid_request");
     await refused(a.control_status({ ...wait, waitMs: -1 }), "invalid_request");
     await refused(a.control_status({ ...wait, waitMs: 1.5 }), "invalid_request");
     await refused(a.control_status({ ...wait, afterGeneration: -1 }), "invalid_request");
@@ -577,7 +594,7 @@ describe("service", () => {
     expect(taken).toEqual(await a.control_status(tab));
     expect(taken.controller).toBe("human");
     expect(await a.control_status(wait)).toEqual(taken);
-    const returned = a.control_status({ tabId, waitMs: 5000 });
+    const returned = a.control_status({ tabId, waitMs: 30000 });
     await a.status();
     const back = await human.handback(period);
     expect(await returned).toEqual(back);

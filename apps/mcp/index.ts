@@ -68,9 +68,9 @@ function description(name: Unary) {
     case "approval_status":
       return "Check the approvalId from approval_required. Only approved permits the original action once. Stop on denied or consumed. Denied can include expiry and gives no reason.";
     case "handoff_request":
-      return "Ask the human to take control once, for example to sign in. Call control_status with afterGeneration set to your last generation and waitMs 5000. On takeover, wait again with the human's generation for handback. If the wait expires or the same blocker remains after handback, explain what is needed and stop.";
+      return "Ask the human to take control once, for example to sign in. Call control_status with afterGeneration set to your last generation and waitMs 30000. While the human has control, repeat that wait with their generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":
-      return "Read tab ownership immediately or wait up to waitMs (max 5000) for a generation newer than afterGeneration. An unchanged generation means the wait expired. After handback take a fresh snapshot with the returned generation before any other action.";
+      return "Read tab ownership immediately or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means the wait expired. After handback take a fresh snapshot with the returned generation before any other action.";
     default:
       return name.replaceAll("_", " ");
   }
