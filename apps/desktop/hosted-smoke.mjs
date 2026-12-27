@@ -15,6 +15,7 @@ await runWithProjectBun(import.meta.path);
 
 function networkFixtures() {
   const hits = [];
+  const reviewed = [];
   const local = { hostname: "127.0.0.1", port: 0, development: false };
   const sink = Bun.serve({
     ...local,
@@ -46,6 +47,12 @@ function networkFixtures() {
     ...local,
     fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname.startsWith("/review/")) {
+        reviewed.push(`${req.method} ${pathname}`);
+        if (pathname === "/review/redirect") return Response.redirect("/review/final", 307);
+        if (pathname === "/review/blocked")
+          return Response.redirect(`${sink.url.origin}/review/final`, 307);
+      }
       if (pathname === "/slow-file") {
         server.timeout(req, 0);
         return new Response(
@@ -80,7 +87,7 @@ function networkFixtures() {
       });
     },
   });
-  return { source, sink, hits };
+  return { source, sink, hits, reviewed };
 }
 
 function checkSink(hits) {
@@ -97,7 +104,7 @@ function checkSink(hits) {
 const downloadCount = () => readdirSync(join(homedir(), "Downloads")).length;
 const before = downloadCount();
 delete process.env.ELECTRON_RUN_AS_NODE;
-const { source, sink, hits } = networkFixtures();
+const { source, sink, hits, reviewed } = networkFixtures();
 const fixture = await startFixtureServer();
 // A separate port makes a TCP connection observable even without an HTTP request.
 let connections = 0;
@@ -218,6 +225,16 @@ try {
   }
   console.log("PASS desktop safety", samples.length, "samples");
   console.log("Sink", hits);
+  if (process.argv.includes("--driver")) {
+    console.log("Reviewed requests", reviewed);
+    assert.deepEqual(reviewed, [
+      "GET /review/link",
+      "POST /review/form",
+      "GET /review/redirect",
+      "GET /review/final",
+      "GET /review/blocked",
+    ]);
+  }
   assert.equal(status, 0);
   assert.equal(downloadCount(), before);
   if (hint) {

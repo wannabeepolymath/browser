@@ -54,7 +54,7 @@ function interact(this: HTMLElement, action: HostedAction) {
       else if (this.isContentEditable) document.execCommand("selectAll");
     }
     const value = action.kind === "type" ? action.text : action.value;
-    return !!query(this, "paste:" + encodeURIComponent(value));
+    return !!query(this, `paste:${encodeURIComponent(value)}`);
   }
   return false;
 }
@@ -136,9 +136,17 @@ export function actions(
     if (!("ref" in action) || !action.ref) throw new Refusal("stale", "Missing target");
     const ref = action.ref;
     const node = elements.current(ref);
-    const { session, backendNodeId } = node;
-    const target = action.kind === "click" ? await clickTarget(ref) : undefined;
-    if (target) await check(target.destination);
+    const { session } = node;
+    if (action.kind === "click" || action.kind === "hover") {
+      const target = action.kind === "click" ? await clickTarget(ref) : undefined;
+      if (target) await check(target.destination);
+      const input = pointer(ref, target?.area ?? false);
+      await input.hover();
+      if (!target) return;
+      if (!isDeepStrictEqual(target, await input.inspect()))
+        throw new Refusal("stale", "Target changed");
+      return input.dispatch();
+    }
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
     try {
@@ -156,49 +164,101 @@ export function actions(
         session,
       );
       await send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode }, session);
+      return settled(node);
     }
-    if (action.kind === "click" || action.kind === "hover") {
+    if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+  }
+
+  async function settled(node: ReturnType<typeof elements.current>) {
+    const { session } = node;
+    // Let the renderer process the input and its navigation request before observing again.
+    await send(
+      "Runtime.evaluate",
+      {
+        contextId: node.executionContextId,
+        expression: "new Promise(resolve=>requestAnimationFrame(resolve))",
+        awaitPromise: true,
+      },
+      session,
+    ).catch((error) => {
+      if (
+        !/Cannot find context|Execution context was destroyed|Inspected target navigated/i.test(
+          String(error),
+        )
+      )
+        throw error;
+    });
+
+    if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+  }
+
+  function pointer(ref: string, area: boolean) {
+    const node = elements.current(ref);
+    const { session, backendNodeId } = node;
+    async function position() {
+      if (!(await elements.call(node, String(interact), { kind: "click", ref }, ref)))
+        throw new Refusal("denied", "Target unavailable");
       const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
       const q = quads[0];
       if (!q) throw new Refusal("stale", "Observe the page again");
-      const point = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
-      elements.current(ref);
-      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...point }, session);
-      if (action.kind === "hover") return;
-      // Hover handlers can change the destination or form without replacing the node.
-      if (!isDeepStrictEqual(target, await clickTarget(ref)))
-        throw new Refusal("stale", "Target changed");
-      if (!(await elements.call(node, String(interact), action, ref)))
-        throw new Refusal("denied", "Target moved");
-      const moved = await send("DOM.getContentQuads", { backendNodeId }, session);
-      if (!isDeepStrictEqual(quads, moved.quads)) throw new Refusal("stale", "Target moved");
-      elements.current(ref);
-      for (const type of ["mousePressed", "mouseReleased"])
+      return { quads, x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+    }
+    let point: Awaited<ReturnType<typeof position>>;
+    return {
+      async hover() {
+        if (area) return;
+        point = await position();
+        elements.current(ref);
         await send(
           "Input.dispatchMouseEvent",
-          { type, ...point, button: "left", clickCount: 1 },
+          { type: "mouseMoved", x: point.x, y: point.y },
           session,
         );
-    }
-    // Let the renderer process the input and its navigation request before observing again.
-    if (action.kind === "click" || action.kind === "press")
-      await send(
-        "Runtime.evaluate",
-        {
-          contextId: node.executionContextId,
-          expression: "new Promise(resolve=>requestAnimationFrame(resolve))",
-          awaitPromise: true,
-        },
-        session,
-      ).catch((error) => {
-        if (
-          !/Cannot find context|Execution context was destroyed|Inspected target navigated/i.test(
-            String(error),
+      },
+      async inspect() {
+        if (!area && !isDeepStrictEqual(point.quads, (await position()).quads))
+          throw new Refusal("stale", "Target moved");
+        return clickTarget(ref);
+      },
+      async dispatch() {
+        elements.current(ref);
+        // Chromium can queue form submission until after the next animation frame.
+        // Keep the request guard installed until that navigation finishes.
+        let pending = false;
+        function navigation(
+          _: unknown,
+          name: string,
+          data: { frameId: string; disposition: string },
+        ) {
+          if (
+            name === "Page.frameRequestedNavigation" &&
+            data.frameId === node.frameId &&
+            data.disposition === "currentTab"
           )
-        )
-          throw error;
-      });
-    if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+            pending = true;
+        }
+        const stopped = () => {
+          pending = false;
+        };
+        wc.debugger.on("message", navigation);
+        wc.on("did-stop-loading", stopped);
+        try {
+          if (area) await elements.call(node, "function(){this.click();return true}", null, ref);
+          else
+            for (const type of ["mousePressed", "mouseReleased"])
+              await send(
+                "Input.dispatchMouseEvent",
+                { type, x: point.x, y: point.y, button: "left", clickCount: 1 },
+                session,
+              );
+          await settled(node);
+          if (pending) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+        } finally {
+          wc.debugger.off("message", navigation);
+          wc.off("did-stop-loading", stopped);
+        }
+      },
+    };
   }
-  return { act, clickTarget };
+  return { act, clickTarget, pointer };
 }
