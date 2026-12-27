@@ -235,7 +235,7 @@ describe("MCP over stdio", () => {
       expect((await ok(c, "approval_status", approval)).status).toBe("consumed");
     }
     await p.run({ kind: "click", ref: ref("add-book") });
-    await p.run({ kind: "click", ref: ref("checkout") });
+    await click("checkout");
     ref = await p.snapshot();
     for (const [id, value] of Object.entries({
       card: "4242424242424242",
