@@ -231,6 +231,21 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   return row;
 }
 
+// Pair dispatches with results, applying the same privacy rules as recent activity.
+export function watchSteps(events: ServiceEvent[]) {
+  const settled = new Set(
+    events.flatMap((e) => (e.type === "state" && e.outcome && e.actionId ? [e.actionId] : [])),
+  );
+  return events.flatMap((e) => {
+    if (e.type !== "state" || (e.actionId && !e.outcome && settled.has(e.actionId))) return [];
+    const row = recordActivity([], e);
+    if (!row) return [];
+    const failed = !!e.outcome && e.outcome !== "completed";
+    const pending = e.operation === "action_run" && !e.outcome;
+    return [{ row, failed, pending }];
+  });
+}
+
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;

@@ -87,3 +87,11 @@ export async function importPasswords(
   }
   return counts;
 }
+
+export function exportPasswordCsv(logins: readonly Login[]) {
+  const quote = (text: string) => `"${text.replaceAll('"', '""')}"`;
+  const rows = logins.map(({ origin, username, password }) =>
+    [new URL(origin).host, origin, username, password].map(quote).join(","),
+  );
+  return ["name,url,username,password", ...rows].join("\r\n");
+}

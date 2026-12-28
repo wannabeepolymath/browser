@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
+import type { PasswordReply, PasswordRequest } from "./passwords";
 
 export const chromeURL = "pool://chrome/";
 export const commands = [
@@ -166,6 +167,7 @@ export function canImport(w?: {
   return !!w && !w.profile.privateMode && w.tabs.active.url === "pool://settings/";
 }
 export interface Bridge {
+  passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (
     request: ImportRequest,
     progress?: (percent: number) => void,

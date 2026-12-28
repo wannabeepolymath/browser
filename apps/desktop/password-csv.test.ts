@@ -6,6 +6,21 @@ const origin = "https://shop.example";
 const header = "url,username,password";
 const login = { row: 2, origin, username: "emi", password: "correct-horse" };
 
+test("CSV export uses the Chromium header and round-trips commas, quotes, CR and LF", async () => {
+  const { exportPasswordCsv } = await import("./password-csv");
+  const logins = [
+    { origin, username: "emi, jr", password: 'fake"moon' },
+    { origin, username: "sam\ruser", password: "fake\nsun" },
+    { origin, username: "", password: "fake\r\nstar" },
+  ] as const;
+  const text = exportPasswordCsv(logins);
+  expect(text.split(/\r?\n/)[0]).toBe("name,url,username,password");
+  expect(text).toContain('"emi, jr","fake""moon"');
+  expect(text).toContain('"sam\ruser","fake\nsun"');
+  expect(text).toContain('"fake\r\nstar"');
+  expect(parsePasswordCsv(text)).toEqual(logins.map((item, i) => ({ row: i + 2, ...item })));
+});
+
 for (const columns of [
   "name,URL,UserName,PASSWORD,notes",
   "name,Origin,username,password,notes",

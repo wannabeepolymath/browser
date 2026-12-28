@@ -18,6 +18,7 @@ const bridge: Bridge = {
       ipcRenderer.send("preview", key, null);
     };
   },
+  passwords: (request) => ipcRenderer.invoke("passwords", request),
   async browserImport(request, progress) {
     const update = (_: unknown, n: number) => progress?.(n);
     ipcRenderer.on("import-progress", update);
