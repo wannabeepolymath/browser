@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { inspect } from "node:util";
 import { parsePasswordCsv } from "./password-csv";
 
 const origin = "https://shop.example";
@@ -54,3 +55,20 @@ test("CSV numbers skipped records, omits secrets from reasons and ignores empty 
     { row: 8, skipped: "empty_password" },
   ]);
 });
+
+for (const [problem, field] of [
+  ["unterminated quote", '"blue-moon'],
+  ["text after a closing quote", '"blue-moon"extra'],
+]) {
+  test(`CSV rejects ${problem} without returning or exposing earlier rows`, () => {
+    let error: unknown;
+    try {
+      parsePasswordCsv(`${header}\n${origin},emi-user,correct-horse\n${origin},sam-user,${field}`);
+    } catch (cause) {
+      error = cause;
+    }
+    expect(error).toMatchObject({ code: "invalid_csv" });
+    const details = inspect(error, { depth: null, showHidden: true, customInspect: false });
+    expect(details).not.toMatch(/emi-user|correct-horse|sam-user|blue-moon/);
+  });
+}

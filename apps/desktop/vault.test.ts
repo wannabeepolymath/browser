@@ -53,7 +53,7 @@ function fixture() {
   };
   const open = () => openVault(store.db, encryption, () => state.now);
   const rows = () => store.db.prepare("SELECT * FROM passwords ORDER BY id").all();
-  return { vault: open(), open, path, state, rows };
+  return { vault: open(), open, path, state, rows, encryption };
 }
 
 test("vault persists metadata and reads a password only by id", async () => {
@@ -223,4 +223,74 @@ test("import refuses to write any row without encryption", async () => {
   state.available = false;
   await expect(importPasswords(vault, parsePasswordCsv(csv))).rejects.toMatchObject(unavailable);
   expect(rows()).toEqual([]);
+});
+
+test("racing saves for the same account keep the winning password and return one id", async () => {
+  const { vault, open, rows } = fixture();
+  const second = open();
+  const [a, b] = await Promise.all([
+    vault.save(login),
+    second.save({ ...login, origin: page, password: other.password }),
+  ]);
+  expect([a.status, b.status].sort()).toEqual(["exists", "saved"]);
+  expect(a.id).toBe(b.id);
+  expect(rows()).toHaveLength(1);
+  expect(await vault.password(a.id)).toBe(a.status === "saved" ? login.password : other.password);
+});
+
+for (const attempt of ["update", "remove"]) {
+  for (const winner of ["update", "remove"]) {
+    test(`a stale ${attempt} reports conflict when another ${winner} wins during decryption`, async () => {
+      const { vault, encryption, open } = fixture();
+      const { id } = await vault.save(login);
+      const second = open();
+      const decrypt = encryption.decryptStringAsync;
+      // The first operation has read the old row. Finish the competing edit before it resumes.
+      encryption.decryptStringAsync = async (bytes) => {
+        encryption.decryptStringAsync = decrypt;
+        if (winner === "update") await second.update(id, "winning-password");
+        else await second.remove(id);
+        return decrypt(bytes);
+      };
+      const pending = attempt === "update" ? vault.update(id, "stale-password") : vault.remove(id);
+      await expect(pending).rejects.toMatchObject({ code: "conflict" });
+      expect(await vault.password(id)).toBe(winner === "update" ? "winning-password" : undefined);
+    });
+  }
+}
+
+test("an unreadable username blocks a new save only at its own origin", async () => {
+  const { vault, state, rows } = fixture();
+  const { id } = await vault.save(login);
+  const before = rows();
+  state.broken.add(login.username);
+  await expect(vault.save({ ...other, origin: page })).rejects.toMatchObject({
+    code: "undecryptable",
+  });
+  expect(rows()).toEqual(before);
+  const saved = await vault.save({ ...other, origin: "https://books.example" });
+  expect(saved.status).toBe("saved");
+  expect(await vault.password(saved.id)).toBe(other.password);
+  state.broken.clear();
+  expect(await vault.password(id)).toBe(login.password);
+});
+
+test("a stopped import reports only committed additions and does not expose secrets", async () => {
+  const { vault, state } = fixture();
+  await vault.save(login);
+  // The existing fixture has one duplicate, one new account and two skipped rows.
+  const input = parsePasswordCsv(
+    `${csv}\n${origin},pat-user,bad-pass\n${origin},jo-user,last-pass`,
+  );
+  state.broken.add("bad-pass");
+  const result = await importPasswords(vault, input).catch((error) => error);
+  expect((await vault.list()).map((entry) => entry.username).sort()).toEqual([
+    login.username,
+    other.username,
+  ]);
+  const details = inspect(result, { depth: null, showHidden: true, customInspect: false });
+  expect(details).not.toMatch(
+    /emi-user|correct-horse|changed|sam-user|blue-moon|plain-http|pat-user|bad-pass|jo-user|last-pass/,
+  );
+  expect(result).toMatchObject({ code: "unavailable", stopped: true, imported: 1 });
 });
