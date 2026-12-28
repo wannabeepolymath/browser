@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { AgentSession } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import { Scheduler } from "../../packages/core";
+import { Control } from "./control";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
@@ -607,4 +608,101 @@ test("a rejected live takeover still fails the session", async () => {
   } finally {
     await task.close();
   }
+});
+
+for (const wrong of ["reply", "event"]) {
+  test(`lost pages drop buffered frames but reject mismatched ${wrong} IDs`, async () => {
+    const { open, sessionId, client, last, send, reply } = await pair();
+    const page = await open();
+    const { pageId } = last();
+    const preview = page.preview({ width: 640, height: 480, quality: 60 }, () => {});
+    const { subscriptionId } = last();
+    reply();
+    await preview;
+    const scroll = page.execute(0, { kind: "scroll", x: 0, y: 40 }).catch((e) => e.code);
+    const { id } = last();
+    send({ event: "sessionLost", sessionId, sequence: 1 });
+    send({
+      event: "frame",
+      sequence: 2,
+      frame: {
+        tabId: pageId,
+        subscriptionId,
+        base64: "",
+        timestamp: 1,
+        viewportWidth: 640,
+        viewportHeight: 480,
+      },
+    });
+    send({ event: "closed", sequence: 3, pageId });
+    expect(client.available).toBe(true);
+    expect(await scroll).toBe("outcome_unknown");
+    if (wrong === "reply") send({ id: pageId, dispatched: false, result: null });
+    else send({ event: "closed", sequence: 4, pageId: id });
+    expect(client.available).toBe(false);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`cancellation replies after ${lost ? "loss" : "close"} are consumed once`, async () => {
+    const { open, session, sessionId, client, last, send, reply } = await pair();
+    const page = await open();
+    const edit = () =>
+      page.execute(0, { kind: "fill", ref: "field", value: "one" }).catch((e) => e.code);
+    const first = edit();
+    const { id } = last();
+    const second = edit();
+    session.cancelEffects?.();
+    if (lost) send({ event: "sessionLost", sessionId, sequence: 1 });
+    else {
+      const closing = session.close();
+      reply();
+      await closing;
+    }
+    const ack = { id, dispatched: false, error: "cancelled" };
+    send(ack);
+    expect(await first).toBe(lost ? "outcome_unknown" : "cancelled");
+    expect(await second).toBe("outcome_unknown");
+    expect(client.available).toBe(true);
+    send(ack);
+    expect(client.available).toBe(false);
+  });
+}
+
+test("ordinary close does not accumulate lost-page IDs", async () => {
+  const { open, session, client, last, send, reply } = await pair();
+  await open();
+  const { pageId } = last();
+  const closing = session.close();
+  reply();
+  await closing;
+  expect(client.available).toBe(true);
+  send({ event: "closed", pageId, sequence: 1 });
+  expect(client.available).toBe(false);
+});
+
+test("restart waits for cleanup and quit propagates a prompt cleanup error", async () => {
+  const control = new Control(import.meta.dir, () => {});
+  const gate = Promise.withResolvers<void>();
+  const endpoint = { close: () => gate.promise };
+  Object.assign(control, {
+    status: "connected",
+    data: { engine: "failed" },
+    cleanupMs: 10,
+    endpoint,
+  });
+  control.start = async () => {};
+  const restart = control.act(["restart"]);
+  await Bun.sleep(40);
+  expect(Bun.peek.status(restart)).toBe("pending");
+  gate.resolve();
+  expect(await restart).toBe(true);
+  Object.assign(control, {
+    endpoint: {
+      close: async () => {
+        throw Error("cleanup failed");
+      },
+    },
+  });
+  await expect(control.close()).rejects.toThrow("cleanup failed");
 });

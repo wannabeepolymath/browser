@@ -13,8 +13,8 @@ type Pending = {
   finish: (reply: Reply) => void;
   fail: (shutdown: boolean) => void;
   sessionId: string | undefined;
-  cancellable: "agent" | "human" | false;
-  lifecycle: boolean;
+  cancellable: "agent" | "human" | "cancelled" | false;
+  abandon: () => void;
 };
 
 function invalid(): never {
@@ -22,6 +22,8 @@ function invalid(): never {
   throw Error("Unexpected driver reply");
 }
 const empty = (result: Result) => (result === null ? undefined : invalid());
+// A cancellation acknowledgement just after close can prove the effect never ran.
+const cancellationGraceMs = 250;
 class NotDispatched extends Fault {
   readonly dispatched = false;
 }
@@ -30,8 +32,8 @@ class NotDispatched extends Fault {
 export function driverClient(output: Writable, lifecycleMs = 30_000) {
   const writer = pipeWriter(fromService, output);
   const pending = new Map<string, Pending>();
-  // The peer still owes one reply for each retired request. Keep only its id.
-  const retired = new Set<string>();
+  // A retired request can receive one reply, a lost page any number of buffered events.
+  const retired = new Map<string, "reply" | "page">();
   const sessions = new Map<string, (lost: boolean) => void>();
   const pages = new Map<string, (event: PageEvent, generation?: number) => void>();
   const streams = new Map<string, { sessionId: string; pageId: string; frame: FrameHandler }>();
@@ -46,13 +48,16 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     for (const end of sessions.values()) end(!shutdown);
     streams.clear();
   }
-  function retire(id: string) {
-    if (!closed && retired.add(id).size > 1024) close();
+  function retire(id: string, kind: "reply" | "page" = "reply") {
+    if (!closed && retired.set(id, kind).size > 1024) close();
   }
   function receive(message: DriverResponse) {
     if (closed) return;
     if ("id" in message) {
-      if (retired.delete(message.id)) return;
+      if (retired.get(message.id) === "reply") {
+        retired.delete(message.id);
+        return;
+      }
       const p = pending.get(message.id);
       if (!p) invalid();
       p.finish(message);
@@ -66,6 +71,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
       if (!end) invalid();
       return end(true);
     }
+    const pageId = message.event === "frame" ? message.frame.tabId : message.pageId;
+    if (retired.get(pageId) === "page") return;
     if (message.event === "frame") {
       const { tabId, subscriptionId, base64, ...data } = message.frame;
       const stream = streams.get(subscriptionId);
@@ -86,8 +93,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
 
   function cancel(id: string) {
     const entry = pending.get(id);
-    if (!entry?.cancellable) return;
-    entry.cancellable = false;
+    if (!entry?.cancellable || entry.cancellable === "cancelled") return;
+    entry.cancellable = "cancelled";
     void writer.send({ v: 1, op: "cancel", id }).catch(() => close());
   }
   function call<T>(
@@ -104,9 +111,14 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     const promise = new Promise<T>((resolve, reject) => {
       if (closed) throw new Fault("engine_unavailable");
       if (!closing && pending.size >= 64) throw new Fault("busy");
-      function expire(reason: unknown) {
-        if (!("sessionId" in request) || !pending.delete(id)) return;
+      function remove() {
+        if (!pending.delete(id)) return false;
         retire(id);
+        if (request.op === "openPage") retire(request.pageId, "page");
+        return true;
+      }
+      function expire(reason: unknown) {
+        if (!("sessionId" in request) || !remove()) return;
         const { sessionId } = request;
         sessions.get(sessionId)?.(true);
         // A lost session already satisfies a request to stop it.
@@ -128,6 +140,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         reject(
           new Fault(effect ? "outcome_unknown" : shutdown ? "cancelled" : "engine_unavailable"),
         );
+      function abandon() {
+        if (!remove()) return;
+        if (request.op === "closeSession") resolve(decode(null));
+        else fail(false);
+      }
       function finish(reply: Reply) {
         if ("destinationChanged" in reply) {
           if (request.op !== "activate" || !request.expected) invalid();
@@ -163,7 +180,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               : effect || (request.op === "execute" && request.action.kind === "screenshot")
                 ? "agent"
                 : false;
-          pending.set(id, { finish, fail, sessionId, cancellable, lifecycle });
+          pending.set(id, { finish, fail, sessionId, cancellable, abandon });
           if (lifecycle) timer = setTimeout(() => expire(new Fault("timeout")), lifecycleMs);
           if (cancellable || request.op === "openSession") signal?.addEventListener("abort", abort);
         })
@@ -188,13 +205,20 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     const owned = new Set<string>();
     function end(failed: boolean) {
       if (!sessions.delete(sessionId)) return;
-      for (const [id, entry] of pending) {
-        if (entry.sessionId !== sessionId || (!failed && !entry.lifecycle)) continue;
-        pending.delete(id);
-        retire(id);
-        entry.fail(!failed);
+      const cancelled: Pending[] = [];
+      for (const entry of pending.values()) {
+        if (entry.sessionId !== sessionId) continue;
+        if (!failed && entry.cancellable === "cancelled") cancelled.push(entry);
+        else entry.abandon();
       }
-      for (const id of owned) pages.get(id)?.({ type: "closed" });
+      if (cancelled.length)
+        setTimeout(() => {
+          for (const entry of cancelled) entry.abandon();
+        }, cancellationGraceMs);
+      for (const id of owned) {
+        if (failed) retire(id, "page");
+        pages.get(id)?.({ type: "closed" });
+      }
       if (failed) lost();
     }
     await call(
