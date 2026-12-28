@@ -1,0 +1,106 @@
+import type { Action, Input, Observation } from "@browzer/protocol";
+import { BrowzerError, type Client } from "@browzer/sdk";
+
+type Options = Pick<Input<"session_create">, "objective" | "localOrigins"> & {
+  waitForApproval?: boolean;
+};
+type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
+type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
+type Query = { role?: string; name?: string; text?: string };
+
+export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
+  const { id, task } = await client.session_create(options);
+  const taskId = task.id;
+  return {
+    id,
+    taskId,
+    async newPage() {
+      const tab = await client.tab_create({ sessionId: id });
+      return pageFor(client, tab.id, tab.ownership.generation, waitForApproval);
+    },
+    progress: (message: string) => client.task_progress({ taskId, message }),
+    complete: (result?: string) => client.task_complete({ taskId, result }),
+  };
+}
+
+export type Session = Awaited<ReturnType<typeof openSession>>;
+export type Page = Awaited<ReturnType<Session["newPage"]>>;
+
+function pageFor(client: Client, tabId: string, generation: number, waitForApproval = false) {
+  let latest: Observation | undefined;
+
+  async function run(action: Action) {
+    const request = { tabId, generation, action };
+    try {
+      return await client.action_run(request);
+    } catch (error) {
+      // Never refresh stale generations or refs automatically. A retry could hit another element.
+      if (
+        !waitForApproval ||
+        !(error instanceof BrowzerError) ||
+        error.code !== "approval_required" ||
+        !error.approvalId
+      )
+        throw error;
+      const approvalId = error.approvalId;
+      // The service bounds each long poll by the review's remaining lifetime.
+      for (;;) {
+        const { status, expiresAt } = await client.approval_status({ approvalId, waitMs: 30000 });
+        if (expiresAt <= Date.now()) throw new BrowzerError("permission_denied", approvalId);
+        if (status === "approved") return client.action_run(request);
+        if (status !== "pending") throw new BrowzerError("permission_denied", approvalId);
+      }
+    }
+  }
+
+  return {
+    goto: (url: string) => run({ kind: "goto", url }),
+    async snapshot(options: Fields<"snapshot"> = {}) {
+      latest = (await run({ ...options, kind: "snapshot" })) as Observation;
+      return latest;
+    },
+    // Raw page access could bypass approval and privacy rules. Search snapshot refs only.
+    // The snapshot has one label per role. Name matches it exactly, text by substring.
+    find(query: Query) {
+      if (!latest) throw new Error("Call page.snapshot() before page.find()");
+      const { role, name, text } = query;
+      const { elements } = latest;
+      // Headless snapshots can replace the structured role with the HTML tag.
+      // Match the role line too, always using a ref from the structured list.
+      const lines = role
+        ? latest.text.split("\n").filter((line) => line.trimStart().startsWith(`${role} `))
+        : [];
+      const candidates = elements.filter(
+        (e) =>
+          role === undefined ||
+          role === e.tag ||
+          lines.some((line) => line.endsWith(` [ref=${e.ref}]`)),
+      );
+      const hits = candidates.filter(
+        (e) =>
+          (name === undefined || e.label === name) &&
+          (text === undefined || e.label.includes(text)),
+      );
+      if (hits.length === 1 && hits[0]) return hits[0].ref;
+      const near = hits.length ? hits : candidates.length ? candidates : elements;
+      const labels = near.slice(0, 5).map((e) => `${e.tag} "${e.label}" [${e.ref}]`);
+      throw new Error(
+        `${hits.length ? "Ambiguous" : "No match for"} ${JSON.stringify(query)}. Near matches: ${labels.join(", ") || "none"}`,
+      );
+    },
+    text: (options: Fields<"text"> = {}) => run({ ...options, kind: "text" }) as Promise<string>,
+    click: (ref: string) => run({ kind: "click", ref }),
+    fill: (ref: string, value: string) => run({ kind: "fill", ref, value }),
+    select: (ref: string, value: string) => run({ kind: "select", ref, value }),
+    submit: (ref: string) => run({ kind: "submit", ref }),
+    hover: (ref: string) => run({ kind: "hover", ref }),
+    scroll: (options: Fields<"scroll">) => run({ ...options, kind: "scroll" }),
+    back: () => run({ kind: "back" }),
+    forward: () => run({ kind: "forward" }),
+    reload: () => run({ kind: "reload" }),
+    wait: (options: Wait) => run({ ...options, kind: "wait" }) as Promise<null | { met: boolean }>,
+    screenshot: (options: Fields<"screenshot"> = {}) =>
+      run({ ...options, kind: "screenshot" }) as Promise<{ base64: string }>,
+    close: () => client.tab_close({ tabId }),
+  };
+}

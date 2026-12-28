@@ -1,0 +1,185 @@
+import { expect, test } from "bun:test";
+import type { ActionRequest, Observation, Output } from "@browzer/protocol";
+import { BrowzerError, type Client, openSession } from ".";
+
+const url = "http://127.0.0.1:8080";
+const options = { objective: "Register", localOrigins: [url] };
+const snapshot: Observation = {
+  url,
+  title: "Registration",
+  text: "  textbox Full name [ref=a]\n  button Save [ref=b]\n  button Save draft [ref=c]",
+  truncated: false,
+  elements: [
+    { tag: "input", label: "Full name", ref: "a", testId: null },
+    { tag: "button", label: "Save", ref: "b", testId: null },
+    { tag: "button", label: "Save draft", ref: "c", testId: null },
+  ],
+};
+
+function fake(overrides: Partial<Client> = {}) {
+  const calls: unknown[] = [];
+  const client = {
+    session_create: async (args: unknown) => {
+      calls.push(args);
+      return { id: "session", task: { id: "task" } };
+    },
+    tab_create: async (args: unknown) => {
+      calls.push(args);
+      return { id: "tab", ownership: { generation: 7 } };
+    },
+    action_run: async (request: ActionRequest) => {
+      calls.push(request);
+      return request.action.kind === "snapshot" ? snapshot : null;
+    },
+    tab_close: async (args: unknown) => calls.push(["close", args]),
+    task_progress: async (args: unknown) => calls.push(["progress", args]),
+    task_complete: async (args: unknown) => calls.push(["complete", args]),
+    ...overrides,
+  } as unknown as Client;
+  return { client, calls };
+}
+
+test("page and session forward protocol fields and keep the tab generation", async () => {
+  const { client, calls } = fake();
+  const session = await openSession(client, { ...options, waitForApproval: true });
+  const page = await session.newPage();
+  await page.goto(url);
+  expect(await page.snapshot()).toEqual(snapshot);
+  await page.snapshot({ ref: "a" });
+  await page.text();
+  await page.text({ ref: "a", offset: 2 });
+  await page.click("b");
+  await page.fill("a", "Ada");
+  await page.select("d", "birds");
+  await page.submit("b");
+  await page.hover("c");
+  await page.scroll({ ref: "a", x: 1, y: -50 });
+  await page.back();
+  await page.forward();
+  await page.reload();
+  await page.wait({ ms: 10 });
+  await page.wait({ text: "Saving", absent: true, timeoutMs: 500 });
+  await page.screenshot();
+  await page.screenshot({ ref: "a", width: 80, height: 60, fullPage: false });
+  await page.close();
+  await session.progress("Saved");
+  await session.complete("Registered");
+  const actions = [
+    { kind: "goto", url },
+    { kind: "snapshot" },
+    { kind: "snapshot", ref: "a" },
+    { kind: "text" },
+    { kind: "text", ref: "a", offset: 2 },
+    { kind: "click", ref: "b" },
+    { kind: "fill", ref: "a", value: "Ada" },
+    { kind: "select", ref: "d", value: "birds" },
+    { kind: "submit", ref: "b" },
+    { kind: "hover", ref: "c" },
+    { kind: "scroll", ref: "a", x: 1, y: -50 },
+    { kind: "back" },
+    { kind: "forward" },
+    { kind: "reload" },
+    { kind: "wait", ms: 10 },
+    { kind: "wait", text: "Saving", absent: true, timeoutMs: 500 },
+    { kind: "screenshot" },
+    { kind: "screenshot", ref: "a", width: 80, height: 60, fullPage: false },
+  ];
+  expect(calls).toStrictEqual([
+    options,
+    { sessionId: "session" },
+    ...actions.map((action) => ({ tabId: "tab", generation: 7, action })),
+    ["close", { tabId: "tab" }],
+    ["progress", { taskId: "task", message: "Saved" }],
+    ["complete", { taskId: "task", result: "Registered" }],
+  ]);
+});
+
+test("find uses only the latest labels and explains misses and ambiguity", async () => {
+  let ref = "a";
+  const { client } = fake({
+    action_run: async () => ({
+      ...snapshot,
+      text: snapshot.text.replace("[ref=a]", `[ref=${ref}]`),
+      elements: snapshot.elements.map((e) => (e.ref === "a" ? { ...e, ref } : e)),
+    }),
+  });
+  const page = await (await openSession(client, options)).newPage();
+  expect(() => page.find({})).toThrow("snapshot");
+  await page.snapshot();
+  expect(page.find({ role: "textbox", text: "name" })).toBe("a");
+  expect(page.find({ name: "Save" })).toBe("b");
+  expect(() => page.find({ role: "button", name: "Send" })).toThrow(/No match.*Save/);
+  expect(() => page.find({ text: "Save" })).toThrow(/Ambiguous.*\[b\].*\[c\]/);
+  ref = "fresh";
+  await page.snapshot();
+  expect(page.find({ role: "textbox", name: "Full name" })).toBe("fresh");
+  expect(page.find({ role: "input" })).toBe("fresh");
+});
+
+for (const code of [
+  "approval_required",
+  "stale_snapshot",
+  "element_not_found",
+  "not_owner",
+] as const) {
+  test(`propagates ${code} without taking another action`, async () => {
+    const error = new BrowzerError(code, "decision");
+    let attempts = 0;
+    const { client } = fake({
+      action_run: async () => {
+        attempts++;
+        throw error;
+      },
+    });
+    const session = await openSession(
+      client,
+      code === "approval_required" ? options : { waitForApproval: true },
+    );
+    await expect((await session.newPage()).click("a")).rejects.toBe(error);
+    expect(attempts).toBe(1);
+  });
+}
+
+for (const decision of ["approved", "denied", "consumed", "expired", "changed"] as const) {
+  test(`approval: ${decision}`, async () => {
+    const requests: ActionRequest[] = [];
+    let polls = 0;
+    const { client } = fake({
+      async action_run(request) {
+        requests.push(request);
+        if (requests.length === 1 || decision === "changed")
+          throw new BrowzerError("approval_required", requests.length === 1 ? "review" : "new");
+        return null;
+      },
+      async approval_status(args): Promise<Output<"approval_status">> {
+        expect(args).toEqual({ approvalId: "review", waitMs: 30000 });
+        if (++polls > 2) throw Error("Extra poll");
+        return {
+          id: "review",
+          expiresAt: decision === "expired" && polls === 2 ? 0 : Date.now() + 60000,
+          status:
+            polls === 1 || decision === "expired"
+              ? "pending"
+              : decision === "changed"
+                ? "approved"
+                : decision,
+        };
+      },
+    });
+    const page = await (await openSession(client, { waitForApproval: true })).newPage();
+    const result = page.submit("b");
+    if (decision === "approved") expect(await result).toBeNull();
+    else if (decision === "changed")
+      await expect(result).rejects.toMatchObject({ approvalId: "new" });
+    else await expect(result).rejects.toMatchObject({ code: "permission_denied" });
+    expect(polls).toBe(2);
+    const request: ActionRequest = {
+      tabId: "tab",
+      generation: 7,
+      action: { kind: "submit", ref: "b" },
+    };
+    expect(requests).toEqual(
+      decision === "approved" || decision === "changed" ? [request, request] : [request],
+    );
+  });
+}
