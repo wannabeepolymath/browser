@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
+import type { LoginChoice, LoginOffer, LoginReply } from "./login";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 
@@ -84,8 +85,15 @@ export type State = WindowState & {
   forward: boolean;
   zoom: number;
   prompt: Prompt | null;
+  login?: LoginOffer;
 };
 export const id = z.string().uuid();
+export const loginMessage = z.strictObject({
+  username: z.string(),
+  password: z.string(),
+  destination: z.string(),
+});
+export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
   z.tuple([z.enum(["restart", "replace", "refresh"])]),
   z.tuple([
@@ -171,6 +179,7 @@ export function canImport(w?: {
   return !!w && !w.profile.privateMode && w.tabs.active.url === "pool://settings/";
 }
 export interface Bridge {
+  answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (
     request: ImportRequest,

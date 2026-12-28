@@ -45,6 +45,7 @@ import { createRoot } from "react-dom/client";
 import { agentMark, type SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
+import type { LoginChoice, LoginOffer } from "./login";
 import { colours, home, internal, type Space, type Tab, tabList, web } from "./model";
 import { AddressDisplay, Icon, run, SiteIcon, send, useArming, WatchContext } from "./ui";
 
@@ -271,6 +272,55 @@ function Create({ close }: { close: () => void }) {
       </button>
       <Icon label="Cancel" icon={X} click={close} />
     </form>
+  );
+}
+function LoginTray({ offer }: { offer: LoginOffer }) {
+  const { armed, guard } = useArming();
+  const [error, report] = useState("");
+  const [busy, wait] = useState(false);
+  const disabled = !armed || busy;
+  const save = offer.op === "save";
+  async function answer(choice: LoginChoice) {
+    wait(true);
+    const result = await window.pool.answerLogin(offer.id, choice);
+    if ("error" in result) {
+      report(
+        result.error === "auth_required"
+          ? "Touch ID is required. It was cancelled or isn’t available right now."
+          : result.error === "conflict"
+            ? "This login changed. Sign in again to update it."
+            : "Pool couldn’t save this change.",
+      );
+      wait(false);
+    }
+  }
+  return (
+    <div className="tray permission" role="alert" {...guard}>
+      <span className="flex-1 break-all">
+        {error || (
+          <>
+            {save ? "Save password for " : "Update the saved password for "}
+            <bdi>{offer.username}</bdi> on <strong>{new URL(offer.origin).host}</strong>?
+          </>
+        )}
+      </span>
+      {!error && (
+        <>
+          <button disabled={disabled} type="button" onClick={() => answer("never")}>
+            Never for this site
+          </button>
+          <button
+            disabled={disabled}
+            className="primary"
+            type="button"
+            onClick={() => answer(offer.op)}
+          >
+            {save ? "Save" : "Update"}
+          </button>
+        </>
+      )}
+      <Icon disabled={disabled} label="Dismiss" icon={X} click={() => answer("dismiss")} />
+    </div>
   );
 }
 function PromptTray({ prompt }: { prompt: Prompt }) {
@@ -939,6 +989,7 @@ function Browser() {
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
+          {!prompt && !editing && s.login && <LoginTray key={s.login.id} offer={s.login} />}
         </header>
         {palette ? (
           <div className="palette-shade" data-native={web(tab.url) && !tab.crashed && !tab.error}>

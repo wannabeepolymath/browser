@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as https } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -10,6 +12,11 @@ import executablePath from "electron";
 import { _electron } from "playwright-core";
 import { exerciseAgents, external, gone, tree } from "./agent-smoke.mjs";
 
+assert.doesNotMatch(
+  readFileSync(join(import.meta.dirname, "dist/page.cjs"), "utf8"),
+  /offerLogin|answerLogin|neverSave|\.password\(|node:|sqlite|CREATE TABLE|safeStorage/i,
+  "The sandboxed page preload must not include Node or password vault code",
+);
 delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "pool-hidden-"));
 const socketPath = join(dir, "agents", "pool.sock");
@@ -41,17 +48,7 @@ async function importSection(page) {
   await section.getByText("Latest 100,000 visits").waitFor();
   return section;
 }
-async function exercisePasswords(page, captures) {
-  const input = join(dir, "logins.csv");
-  const output = join(dir, "export.csv");
-  const rows = [
-    "https://shop.example,ada@example.test,synthetic-horse",
-    "https://mail.example,lee@example.test,synthetic-sun",
-  ];
-  writeFileSync(
-    input,
-    ["url,username,password", ...rows, rows[0], "http://shop.example,a,b"].join("\n"),
-  );
+async function smokePasswords(input = "", output = "") {
   await app.evaluate(
     ({ app }, [input, output]) => {
       // Opaque test tokens last only for this process. Never use the system Keychain.
@@ -75,6 +72,19 @@ async function exercisePasswords(page, captures) {
     },
     [input, output],
   );
+}
+async function exercisePasswords(page, captures) {
+  const input = join(dir, "logins.csv");
+  const output = join(dir, "export.csv");
+  const rows = [
+    "https://shop.example,ada@example.test,synthetic-horse",
+    "https://mail.example,lee@example.test,synthetic-sun",
+  ];
+  writeFileSync(
+    input,
+    ["url,username,password", ...rows, rows[0], "http://shop.example,a,b"].join("\n"),
+  );
+  await smokePasswords(input, output);
   const list = (p) => p.evaluate(() => window.pool.passwords({ op: "list" }));
   assert.ok((await list(page)).error);
   await page.evaluate(() => window.pool.send("command", "settings"));
@@ -177,6 +187,177 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
+const captures = process.env.POOL_LOGIN_CAPTURES;
+const flags = [];
+const origins = [];
+if (captures) {
+  const key = join(dir, "key.pem");
+  const cert = join(dir, "cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+      "-days",
+      "1",
+    ],
+    { stdio: "ignore" },
+  );
+  const tls = { key: readFileSync(key), cert: readFileSync(cert) };
+  const spki = new X509Certificate(tls.cert).publicKey.export({ type: "spki", format: "der" });
+  flags.push(
+    `--ignore-certificate-errors-spki-list=${createHash("sha256").update(spki).digest("base64")}`,
+  );
+  let count = 0;
+  for (let i = 0; i < 2; i++) {
+    const site = https(tls, (req, res) => {
+      if (req.method === "POST") return res.writeHead(303, { Location: `/?done=${++count}` }).end();
+      res.setHeader("Content-Type", "text/html");
+      res.end(`<!doctype html><title>Example sign in</title>
+        <form method="post" action="/session"><input type="email" autocomplete="username">
+        <input type="password" autocomplete="current-password"><button>Sign in</button></form>`);
+    });
+    await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
+    server.on("close", () => site.close());
+    origins.push(`https://127.0.0.1:${site.address().port}/`);
+  }
+}
+
+async function exerciseLogins(page, cmd) {
+  await smokePasswords();
+  await page.evaluate(() => {
+    const check = (text) => {
+      if (text.includes("fake-canary-")) window.leaked = true;
+    };
+    window.pool.subscribe((state) => check(JSON.stringify(state)));
+    new MutationObserver(() => check(document.body.innerHTML)).observe(document.body, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+    });
+  });
+  const tray = page.locator(".tray.permission");
+  const button = (name) => tray.getByRole("button", { name, exact: true });
+  const owner = (value) =>
+    app.evaluate((_, value) => {
+      process.env.POOL_PASSWORD_AUTH = value;
+    }, value);
+  async function visit(chrome, address) {
+    const bar = chrome.getByLabel("Address or search");
+    await bar.fill(address);
+    await bar.press("Enter");
+    await bar.blur();
+    await chrome
+      .getByRole("button", { name: "Example sign in", exact: true })
+      .waitFor({ timeout: 5000 });
+    const site = app.windows().find((p) => p.url() === address);
+    assert.ok(site);
+    site.setDefaultTimeout(5000);
+    return site;
+  }
+  let site = await visit(page, origins[0]);
+  let username;
+  let count = 0;
+  async function submit(value, how = "click", chrome = page) {
+    await site.locator("input[type=email]").fill(username);
+    const field = site.locator("input[type=password]").first();
+    await field.fill(`fake-canary-${value}`);
+    if (how === "enter") await field.press("Enter");
+    else await site.locator("button").click();
+    await site.waitForURL(`**/?done=${++count}`);
+    if (how === "silent") {
+      await delay(180);
+      assert.equal(await chrome.locator(".tray.permission").count(), 0);
+    }
+  }
+  for (const theme of ["light", "dark"]) {
+    username = theme === "light" ? "ada@example.test" : "lee@example.test";
+    await cmd("settings");
+    await page.getByLabel("Appearance").selectOption(theme);
+    await page.locator(`[data-theme="${theme}"]`).waitFor();
+    await cmd("close");
+    await page.getByLabel("Appearance").waitFor({ state: "detached" });
+    async function capture(name) {
+      await delay(150);
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(captures, `${theme}-${name}.png`) });
+    }
+    await submit("first");
+    await button("Save").waitFor();
+    assert.ok((await tray.innerText()).includes(username));
+    await capture("save");
+    await button("Save").click();
+    await tray.waitFor({ state: "detached" });
+    await cmd("settings");
+    await page.getByRole("region", { name: "Passwords" }).getByText(username).waitFor();
+    await cmd("close");
+    await submit("first", "silent");
+    await submit("second", "enter");
+    await button("Update").waitFor();
+    await capture("update");
+    await owner("no");
+    await button("Update").click();
+    await tray.getByText(/Touch ID is required/).waitFor();
+    await capture("denied");
+    await button("Dismiss").click();
+    await tray.waitFor({ state: "detached" });
+    await submit("first", "silent");
+    await owner("yes");
+    await submit("second");
+    await button("Update").click();
+    await tray.waitFor({ state: "detached" });
+    await submit("second", "silent");
+    console.log(
+      "PASS",
+      theme,
+      "same-origin redirect, Save, Settings, unchanged, denied and allowed Update",
+    );
+  }
+  username = "other@example.test";
+  await site.evaluate(() => {
+    document.querySelector("input[type=email]").value = "script@example.test";
+    document.querySelector("input[type=password]").value = "fake-canary-script";
+    document.forms[0].requestSubmit();
+  });
+  await site.waitForURL(`**/?done=${++count}`);
+  await delay(180);
+  assert.equal(await tray.count(), 0);
+  await site.evaluate(() =>
+    document.forms[0].insertAdjacentHTML("beforeend", '<input type="password">'),
+  );
+  await submit("registration", "silent");
+  await submit("discard");
+  await button("Save").waitFor();
+  await site.goto(origins[1]);
+  await tray.waitFor({ state: "detached" });
+  await submit("never");
+  await button("Never for this site").click();
+  await tray.waitFor({ state: "detached" });
+  await submit("never", "silent");
+  assert.ok(!(await page.evaluate(() => window.leaked)));
+  const opened = app.waitForEvent("window", { timeout: 5000 });
+  await cmd("private");
+  const priv = await opened;
+  await priv.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+  site = await visit(priv, origins[0]);
+  await submit("private", "silent", priv);
+  console.log(
+    "PASS scripted submit, registration, cross-origin discard, Never, canary and private window",
+  );
+}
+
 // Only this process must stay in the background. The owner can switch apps.
 function watchFocus(pid) {
   if (process.platform !== "darwin") return () => {};
@@ -198,7 +379,7 @@ let checkFocus;
 async function launch() {
   app = await _electron.launch({
     executablePath,
-    args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output"],
+    args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output", ...flags],
     env: { ...process.env, POOL_SMOKE_DIR: dir },
     timeout: 15000,
   });
@@ -267,6 +448,13 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Pool");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (captures) {
+    await exerciseLogins(page, cmd);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (process.env.POOL_PASSWORD_CAPTURES) {
     await exercisePasswords(page, process.env.POOL_PASSWORD_CAPTURES);
     await exit();
