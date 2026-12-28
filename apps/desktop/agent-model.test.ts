@@ -1246,19 +1246,19 @@ test("a watched tab follows its latest frame without a task refresh", async () =
   expect(watchLabel(tab.id, tab.label, null)).toBe("survey.test");
 });
 
-test("the held tab’s frame supplies both the watch label and the takeover strip", async () => {
+test("the held tab’s frame supplies the address during takeover", async () => {
   const { control, period } = await connected();
   const tab = model.sidebarTasks(control.state(true))[0]?.tabs[0];
   await control.close();
   if (!tab) throw Error("Missing tab");
   const frame = { tabId: period.tabId, host: "owner.example:8443" };
-  for (const fallback of [tab.label, "Address hidden during takeover"]) {
+  for (const fallback of [tab.label, ""]) {
     expect(watchLabel(tab.id, fallback, frame)).toBe(frame.host);
   }
 });
 
 test("missing, unavailable and other-tab frames preserve the original watch labels", () => {
-  for (const fallback of ["survey.test", "Tab 2", "Address hidden during takeover"]) {
+  for (const fallback of ["survey.test", "Tab 2", ""]) {
     expect(watchLabel("second", fallback)).toBe(fallback);
     expect(watchLabel("second", fallback, null)).toBe(fallback);
     expect(watchLabel("second", fallback, { tabId: "second", host: null })).toBe(fallback);
@@ -1401,6 +1401,22 @@ test("display preserves HTTP and the HTTPS host, port and exact path, icons foll
   }
 });
 
+test("failed loads use an unlabelled shield while loaded pages keep their security state", async () => {
+  Object.assign(globalThis, { window: { pool: {} } });
+  try {
+    const { AddressSecurity } = await import("./ui");
+    const indicator = (tab: { url: string; error?: string }) =>
+      renderToStaticMarkup(createElement(AddressSecurity, { tab }));
+    const failed = indicator({ url: "https://offline.test:1/notes", error: "ERR_UNSAFE_PORT" });
+    expect(failed).toContain("lucide-shield");
+    expect(failed).not.toMatch(/aria-label|title=|Not secure/);
+    expect(indicator({ url: "http://books.test/" })).toContain("Not secure</span>");
+    expect(indicator({ url: "https://books.test/" })).toContain('aria-label="HTTPS"');
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
 test("approval evidence removes only repeated labels and the empty purchase expiry", () => {
   const digest = "d".repeat(64);
   const read = (text: string) =>
@@ -1424,15 +1440,21 @@ test("task summary distinguishes driving and paused tasks without blank counts",
   expect(model.taskSummary(groups, 1)).toEqual({
     waiting: 0,
     activity: "You’re driving",
-    summary: "You’re driving 1 task · 1 Paused",
+    summary: "You’re driving 1 task · 1 paused",
   });
   expect(model.taskSummary([{ status: "Working" }, { status: "Working" }], 1).summary).toBe(
-    "1 Needs you · 2 Working",
+    "2 working · 1 needs you",
   );
-  expect(model.taskSummary([], 0, 1).summary).toBe("1 Working");
+  expect(model.taskSummary([], 0, 1).summary).toBe("1 working");
   expect(model.taskSummary([], 0).summary).toBe("No active tasks");
-  expect(model.taskSummary([{ status: "Done" }, { status: "Stopped" }], 0).summary).toBe(
-    "1 Done · 1 Stopped",
+});
+
+test("the sidebar counts only live work, leaving completed and stopped tasks in history", () => {
+  const history = [{ status: "Done" }, { status: "Stopped" }];
+  expect(model.taskSummary(history, 0).summary).toBe("No active tasks");
+  const live = ["You’re driving", "Working", "Needs you", "Paused"].map((status) => ({ status }));
+  expect(model.taskSummary([...history, ...live], 2).summary).toBe(
+    "You’re driving 1 task · 1 working · 1 needs you · 1 paused",
   );
 });
 
