@@ -108,17 +108,30 @@ function store(db: Database) {
       JSON.stringify(i.allowedAgents),
       i.lastUsed,
     ] as const;
-  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?, ?)");
+  const insertTask = write(
+    "INSERT INTO tasks(id,agentId,state,humanSignIn,objective) VALUES (?, ?, ?, ?, ?)",
+  );
+  const addTask = (t: Task, humanSignIn = false) =>
+    insertTask(t.id, t.agent.id, t.state, humanSignIn, t.objective ?? null);
   const tasks = read(
     "tasks",
-    ({ id, agentId, state, humanSignIn }: TaskRow & { humanSignIn: number }) => ({
+    ({
+      id,
+      agentId,
+      state,
+      humanSignIn,
+      objective,
+      result,
+    }: TaskRow & { humanSignIn: number; objective: string | null; result: string | null }) => ({
+      ...(objective && { objective }),
+      ...(result && { result }),
       id,
       agent: { id: agentId },
       state,
       humanSignIn: Boolean(humanSignIn),
     }),
   );
-  const updateTask = write("UPDATE tasks SET state=? WHERE id=? AND state=?");
+  const updateTask = write("UPDATE tasks SET state=?, result=? WHERE id=? AND state=?");
   const deleteTask = db.query<{ id: string }, string>("DELETE FROM tasks WHERE id=? RETURNING id");
   const addSession = write("INSERT INTO sessions VALUES (?, ?, ?, ?)");
   const addTab = write("INSERT INTO tabs VALUES (?, ?, ?, ?, ?)");
@@ -218,18 +231,18 @@ function store(db: Database) {
     },
     tasks: {
       ...tasks,
-      create: (t: Task, humanSignIn = false) => addTask(t.id, t.agent.id, t.state, humanSignIn),
+      create: addTask,
       createWithSession: db.transaction(
         (t: Task, humanSignIn: boolean, identityId: string | null) => {
-          addTask(t.id, t.agent.id, t.state, humanSignIn);
+          addTask(t, humanSignIn);
           addSession(t.id, t.id, identityId, identityId !== null);
         },
       ),
-      update(id: string, state: Task["state"]) {
+      update(id: string, state: Task["state"], result?: string) {
         const task = tasks.get(id);
         if (!task) return false;
         try {
-          return updateTask(transition(task.state, state), id, task.state);
+          return updateTask(transition(task.state, state), result ?? null, id, task.state);
         } catch (error) {
           if (error instanceof Refusal) return false;
           throw error;

@@ -652,6 +652,16 @@ function Task({
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
         {card.engine && ` · ${card.engine === "hosted" ? "In app" : "Headless"}`}
       </p>
+      {card.objective && (
+        <p className="mt-2">
+          <bdi>{card.objective}</bdi>
+        </p>
+      )}
+      {card.result && (
+        <p className="mt-2">
+          Result from agent · <bdi>{card.result}</bdi>
+        </p>
+      )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "outcome_unknown" && (
         <p className="warning">

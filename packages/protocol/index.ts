@@ -16,7 +16,13 @@ export type TaskState =
   | "failed"
   | "cancelled"
   | "outcome_unknown";
-export type Task = { id: string; agent: Agent; state: TaskState };
+export type Task = {
+  id: string;
+  agent: Agent;
+  state: TaskState;
+  objective?: string;
+  result?: string;
+};
 export type Session = { id: string; task: Task };
 export type Ownership = {
   controller: Agent | "human";

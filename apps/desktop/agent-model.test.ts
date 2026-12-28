@@ -682,6 +682,36 @@ test("revoke warns only about tasks using this agent’s sign-in", async () => {
   }
 });
 
+test("task cards keep the objective and show the agent result on completion", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const [task] = await client.tasks_list();
+    if (!task) throw Error("Missing task");
+    Object.assign(task, { objective: "Verify <receipt>", state: "running" });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Verify &lt;receipt&gt;");
+    expect(await centreHtml(control)).not.toContain("Result from agent");
+    Object.assign(task, { state: "completed", result: "Received <one>" });
+    Object.assign(client, { session_list: async () => [] });
+    await refresh();
+    const html = await centreHtml(control);
+    expect(html).toContain("Verify &lt;receipt&gt;");
+    expect(html).toContain("Result from agent");
+    expect(html).toContain("Received &lt;one&gt;");
+    expect(
+      activity({
+        type: "state",
+        taskId: task.id,
+        state: "completed",
+        at: 1,
+        message: "Received <one>",
+      }),
+    ).toContain("Result from agent");
+  } finally {
+    await control.close();
+  }
+});
+
 test("task rows show the live session engine and drop it on completion", async () => {
   const { control, client, refresh } = await connected();
   try {

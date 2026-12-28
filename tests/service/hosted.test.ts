@@ -162,6 +162,7 @@ test("revoking a sign-in stops only its agent’s matching sessions and explains
   await c.session_pause({ sessionId: target.id });
   await human.grant_revoke({ grantId: work.id });
   expect((await c.session_list()).map((s) => s.id)).toEqual([other.id, temporary.id]);
+  expect((await human.tasks_list()).find((t) => t.id === target.id)?.result).toBeUndefined();
   expect((await human.events_list({ taskId: target.id })).at(-1)).toMatchObject({
     state: "cancelled",
     message: "Stopped because sign-in access was revoked.",
@@ -177,6 +178,76 @@ test("revoking a sign-in stops only its agent’s matching sessions and explains
   const access = await grant(human.agentId, ["work"]);
   await human.grant_revoke({ grantId: access.id });
   expect((await human.session_list()).some((s) => s.id === login.session.id)).toBeTrue();
+});
+
+test("the owner sees bounded redacted task objectives and results after completion", async () => {
+  await start();
+  const limit = "a".repeat(120);
+  for (const bad of [`${limit}x`, " \t "]) {
+    await expect(c.session_create({ objective: bad })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  }
+  const { id, task } = await c.session_create({
+    objective: "Find\u202ehttps://owner.test/p?q=private",
+  });
+  expect(task.objective).toBe("Find https://owner.test");
+  for (const bad of [`${limit}x`, " \t "]) {
+    await expect(c.task_complete({ taskId: id, result: bad })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  }
+  expect((await c.session_status({ sessionId: id })).task.result).toBeUndefined();
+  await c.task_complete({ taskId: id, result: "Found\nhttps://owner.test/private" });
+  const result = "Found https://owner.test";
+  expect(await human.tasks_list()).toMatchObject([
+    { id, state: "completed", objective: task.objective, result },
+  ]);
+  expect((await human.events_list({ taskId: id })).at(-1)).toMatchObject({
+    state: "completed",
+    message: result,
+  });
+  using db = new Database(join(dir, "pool.sqlite"));
+  expect(db.query("SELECT objective, result FROM tasks WHERE id=?").get(id)).toEqual({
+    objective: task.objective,
+    result,
+  });
+  const next = await c.session_create({ objective: limit });
+  await c.task_complete({ taskId: next.id, result: limit });
+  expect((await human.tasks_list()).at(-1)).toMatchObject({ objective: limit, result: limit });
+  const bare = await c.session_create();
+  await c.task_complete({ taskId: bare.id });
+  expect((await human.tasks_list()).at(-1)?.result).toBeUndefined();
+});
+
+test("MCP exposes owner-facing objective and result fields", async () => {
+  await start();
+  const client = new Mcp(
+    { name: "notes", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, "mcp"],
+        env: { POOL_SOCKET: join(dir, "pool.sock") },
+      }),
+    );
+    const { tools } = await client.listTools();
+    for (const name of ["session_create", "task_complete"])
+      expect(tools.find((t) => t.name === name)?.description).toContain("owner");
+    const objective = "Check delivery";
+    const result = "Ready on Friday";
+    const reply = await client.callTool({ name: "session_create", arguments: { objective } });
+    const {
+      result: { id: taskId },
+    } = reply.structuredContent as { result: { id: string } };
+    await client.callTool({ name: "task_complete", arguments: { taskId, result } });
+    expect(await human.tasks_list()).toMatchObject([{ id: taskId, objective, result }]);
+  } finally {
+    await client.close();
+  }
 });
 
 test("session creation persists the task and session together or neither", async () => {

@@ -52,7 +52,19 @@ const state = z.enum([
   "cancelled",
   "outcome_unknown",
 ] satisfies TaskState[]);
-const task = z.object({ id, agent, state });
+export function agentText(value: string) {
+  const clean = value
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+    .replace(/https?:\/\/\S+/gi, (url) => URL.parse(url)?.origin ?? "[link]")
+    .trim();
+  return clean.length > 120 ? `${clean.slice(0, 119)}…` : clean;
+}
+const note = z
+  .string()
+  .max(120)
+  .refine((text) => agentText(text).length > 0)
+  .optional();
+const task = z.object({ id, agent, state, objective: note, result: note });
 const sessionEngine = z.enum(["headless", "hosted"]);
 const session = z.object({ id, task, identityId: id.nullable() });
 const ownership = z.object({
@@ -240,6 +252,7 @@ export const operations = {
     "agent",
     z.strictObject({
       engine: sessionEngine.optional(),
+      objective: note,
       identityId: id.optional(),
       identity: id.optional(),
       ...contextOptions,
@@ -291,7 +304,7 @@ export const operations = {
     "readOnly",
   ),
   task_progress: op("agent", byTask.extend({ message: id }), ok),
-  task_complete: op("agent", byTask, ok, "consequential"),
+  task_complete: op("agent", byTask.extend({ result: note }), ok, "consequential"),
 
   agents_list: op("human", empty, agent.extend({ name: id.nullable() }).array(), "readOnly"),
   approvals_list: op("human", empty, approval.array(), "readOnly"),

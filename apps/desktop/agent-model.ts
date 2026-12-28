@@ -1,4 +1,11 @@
-import type { Input, Output, ServiceEvent, TaskEvent, TaskState } from "@pool/protocol";
+import {
+  agentText,
+  type Input,
+  type Output,
+  type ServiceEvent,
+  type TaskEvent,
+  type TaskState,
+} from "@pool/protocol";
 
 export const labels = {
   created: "Starting",
@@ -135,7 +142,7 @@ export function activity(e: LiveEvent) {
   if (e.type === "connection") return `Agent ${e.operation}`;
   if (e.type === "grant") return `Permission ${e.operation === "consumed" ? "used" : e.operation}`;
   if (e.type !== "state") return "";
-  if (e.message) return e.message;
+  if (e.message) return e.state === "completed" ? `Result from agent · ${e.message}` : e.message;
   if (!e.operation) return labels[e.state];
   const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
   const text = action.replaceAll("_", " ");
@@ -192,11 +199,7 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   const tabId = operation === "handoff_request" ? e.tabId : undefined;
   let reason = "";
   if (agent || tabId) {
-    reason = (e.message ?? "")
-      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
-      .replace(/https?:\/\/\S+/gi, (url) => URL.parse(url)?.origin ?? "[link]")
-      .trim();
-    if (reason.length > 120) reason = `${reason.slice(0, 119)}…`;
+    reason = agentText(e.message ?? "");
     if (agent) text = reason;
   }
   if (operation === "action_run" && e.kind) {

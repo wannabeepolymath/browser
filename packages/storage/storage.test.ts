@@ -81,7 +81,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
@@ -101,7 +101,7 @@ test("legacy profiles stay saved and old tasks keep their original classificatio
   {
     using old = new Database(path);
     old.run(
-      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; PRAGMA user_version=1",
+      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; PRAGMA user_version=1",
     );
   }
   const next = open(path);
