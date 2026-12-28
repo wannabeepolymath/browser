@@ -183,3 +183,80 @@ test("a browse click interrupted during navigation has an unknown outcome", asyn
   await session.closeTab(id);
   expect(await result).toMatchObject({ code: "outcome_unknown" });
 });
+
+for (const type of ["button", "submit"]) {
+  test(`${type} reviews show changed pairs, omit secrets and ignore unrelated edits`, async () => {
+    const { approve, click, page, inputs } = await visit(`
+      <dialog open><form id="pay" method="post" onsubmit="event.preventDefault()">
+        Send money <span>private-pan</span> <input name="amount" value="50">
+        <input name="pin" type="password" value="private-password">
+        <input name="pan" autocomplete="cc-number" value="private-pan">
+        <input name="cvv" inputmode="numeric" value="private-cvv">
+        <input type="file"><input type="hidden" value="private-token">
+        ${button.replace("<button", `<button type="${type}"`)}
+      </form><input name="outside" value="private-outside"></dialog>
+      <input form="pay" name="recipient" value="Alice">`);
+    await page.locator("[type=file]").setInputFiles({
+      name: "private-file.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from("test"),
+    });
+    const first = await approve();
+    await page.locator("[name=recipient]").fill("Bob");
+    await page.locator("[name=amount]").fill("5000");
+    const next = await approve();
+    await page.locator("[name=pin]").fill("private-new");
+    const changed = await approve();
+    for (const [text, amount, recipient] of [
+      [first, "50", "Alice"],
+      [next, "5000", "Bob"],
+      [changed, "5000", "Bob"],
+    ] as const) {
+      expect(text).toContain("Confirm");
+      expect(text).toContain("Send money");
+      expect(text).toContain(`amount: ${amount}`);
+      expect(text).toContain(`recipient: ${recipient}`);
+      expect(text).not.toContain("private-");
+    }
+    await page.locator("[name=outside]").fill("other");
+    await page.locator("[type=hidden]").evaluate((el: HTMLInputElement) => {
+      el.value = "rotated";
+    });
+    await page.locator("button").evaluate((el) => el.classList.add("active"));
+    await click();
+    expect(await inputs()).toHaveLength(3);
+  });
+}
+
+test("dialog review excludes other fields and still binds terms beyond the readable limit", async () => {
+  const { page, approve, click, inputs } = await visit(`
+    <input name="query" value="elsewhere">
+    <dialog open><span>${"a".repeat(4200)} Alice</span>${button}</dialog>`);
+  const original = await approve();
+  expect(original).toHaveLength(4096);
+  await page.locator("dialog > span").evaluate((el) => {
+    el.textContent = el.textContent?.replace("Alice", "Bob") ?? "";
+  });
+  expect(await approve()).toBe(original);
+  await page.locator("input").fill("other");
+  await click();
+  expect(await inputs()).toHaveLength(3);
+});
+
+test("a checked choice and every selected option belong to the approval", async () => {
+  const { page, approve, click, inputs } = await visit(`
+    <dialog open>
+      <input type="checkbox" name="notify" value="buyer" checked>
+      <select name="order" multiple><option selected>Tea</option><option>Milk</option></select>
+      ${button}
+    </dialog>`);
+  expect(await approve()).toContain("notify: buyer (checked)");
+  await page.locator("input").evaluate((e: HTMLInputElement) => {
+    e.checked = false;
+  });
+  expect(await approve()).toContain("notify: buyer (unchecked)");
+  await page.locator("select").selectOption(["Tea", "Milk"]);
+  expect(await approve()).toContain("order: Tea, Milk");
+  await click();
+  expect(await inputs()).toHaveLength(3);
+});

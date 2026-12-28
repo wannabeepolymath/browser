@@ -20,6 +20,7 @@ export type ClickInfo = {
 };
 
 export const registered = selectors.register("poolnode", isolated, { contentScript: true });
+const reviewTextLimit = 4096;
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
@@ -139,6 +140,7 @@ export class Elements {
       testId: string | null;
       summary: string;
       payload: string;
+      masked?: string[];
     };
     try {
       target = JSON.parse(String(await result.textContent()));
@@ -150,14 +152,16 @@ export class Elements {
       if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
     }
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
-    const { payload, summary, ...rest } = target;
-    const secrets = await this.privateValues();
+    const { payload, summary, masked = [], ...rest } = target;
+    const secrets = [...(await this.privateValues()), ...masked].sort(
+      (a, b) => b.length - a.length,
+    );
     return {
       ...rest,
       name: redact(name, secrets),
       site: new URL(this.page.url()).origin,
       details: JSON.stringify([
-        redact([name, summary].filter(Boolean).join("\n"), secrets),
+        redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
         new Bun.CryptoHasher("sha256").update(JSON.stringify([payload, name])).digest("hex"),
       ]),
     };

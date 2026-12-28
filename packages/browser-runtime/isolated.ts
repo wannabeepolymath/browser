@@ -78,17 +78,45 @@ export function isolated() {
         : node.closest("form");
     const controls = Array.from(form?.elements ?? []);
     const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
-    // Plain Playwright buttons can send a draft even without a form. Keep the
-    // editable values in scope, including controls associated by form="...".
-    const plain = headless && !ancestor && !method;
-    const fields = Array.from(document.querySelectorAll<HTMLInputElement>("input,textarea,select"))
-      .filter(
-        (e) =>
-          !plain ||
-          ((!form || e.form === form) &&
-            !["hidden", "button", "submit", "reset", "image"].includes(e.type)),
-      )
-      .map((e) => [e.name, e.value, e.checked]);
+    const transaction = headless && (!ancestor || !!method);
+    const container = form ?? (transaction && node.closest<HTMLElement>('dialog,[role="dialog"]'));
+    // biome-ignore lint/performance/useDomNodeTextContent: only rendered terms belong in the review
+    const terms = container ? container.innerText : "";
+    const pairs: string[] = [],
+      masked: string[] = [];
+    const fields = [];
+    const scope = transaction ? (node.getRootNode() as Document | ShadowRoot) : document;
+    for (const e of scope.querySelectorAll<HTMLInputElement>("input,textarea,select")) {
+      if (!transaction) {
+        fields.push([e.name, e.value, e.checked]);
+        continue;
+      }
+      // Form ownership includes external controls. Without a form or dialog,
+      // a script can send any of the document's editable fields.
+      if (form ? e.form !== form : container && !container.contains(e)) continue;
+      if (["hidden", "button", "submit", "reset", "image"].includes(e.type)) continue;
+      const label = e.name || e.getAttribute("aria-label") || e.id || e.type;
+      const values =
+        e instanceof HTMLSelectElement
+          ? Array.from(e.selectedOptions, (o) => o.value)
+          : e.files
+            ? Array.from(e.files, (f) => f.name)
+            : [e.value];
+      const toggle = e.type === "checkbox" || e.type === "radio";
+      fields.push([label, values, toggle && e.checked]);
+      if (
+        e.type === "password" ||
+        e.type === "file" ||
+        /(?:^|\s)cc-/i.test(e.autocomplete) ||
+        /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id)
+      ) {
+        masked.push(...values.filter(Boolean));
+        continue;
+      }
+      pairs.push(
+        `${label}: ${values.join(", ")}${toggle ? (e.checked ? " (checked)" : " (unchecked)") : ""}`,
+      );
+    }
     return {
       area: node instanceof HTMLAreaElement,
       url: location.href,
@@ -112,12 +140,11 @@ export function isolated() {
           /(?:^|\s)cc-/i.test(e.autocomplete) ||
           (e.inputMode === "numeric" && /^(card|cardnumber|cvv|cvc)$/i.test(e.name || e.id)),
       ),
-      // Keep visible transaction terms, excluding unrelated page updates.
-      // biome-ignore lint/performance/useDomNodeTextContent: include only rendered terms
-      summary: plain ? "" : (form?.innerText ?? ""),
+      ...(transaction && { masked }),
+      summary: [terms, ...pairs].filter(Boolean).join("\n"),
       payload: JSON.stringify(
-        plain
-          ? [destination, ambiguous, fields]
+        transaction
+          ? [destination, ambiguous, method, target, terms, fields]
           : [
               location.href,
               node.outerHTML,
