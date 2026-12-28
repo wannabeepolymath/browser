@@ -19,8 +19,10 @@ import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client"
 import { startService } from "../../apps/service";
 import * as downloads from "../../apps/service/download";
 import { type AgentSession, type Options, Runtime } from "../../packages/browser-runtime";
-import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
+import type { PageDriver, PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
+import { formatReview } from "../../packages/browser-runtime/isolated";
 import { Refusal } from "../../packages/core";
+import type { Action, TaskEvent } from "../../packages/protocol";
 import { type Client, connect } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
 import { until } from "../client";
@@ -40,6 +42,7 @@ function fake(engine: "hosted" | "headless") {
     viewport: undefined as Options["viewport"],
     files: new Map<string, { guid: string; bytes: number; origin: string; name: string }>(),
     clicks: 0,
+    lastPage: undefined as { page: PageDriver; receive: (e: PageEvent) => void } | undefined,
     read: async () => "Visit",
     loseOnClick: false,
     prepareClick: undefined as (() => Promise<void>) | undefined,
@@ -71,7 +74,7 @@ function fake(engine: "hosted" | "headless") {
         stopDiagnostics: async () => {},
         openPage: async (receive) => {
           pages.add(receive);
-          return {
+          const page: PageDriver = {
             async close() {
               if (pages.delete(receive)) receive({ type: "closed" });
             },
@@ -111,6 +114,8 @@ function fake(engine: "hosted" | "headless") {
             download: (id) => this.files.get(id),
             diagnostics: async () => log(engine),
           };
+          this.lastPage = { page, receive };
+          return page;
         },
       };
     },
@@ -1266,6 +1271,242 @@ test("approval wait ignores a newer pending review in the same session", async (
   const old = await c.approval_status({ approvalId, waitMs: 30000 }, AbortSignal.timeout(1000));
   expect(old.status).toBe("denied");
   expect(await human.approvals_list()).toHaveLength(1);
+});
+
+describe("owner step details", () => {
+  const secret = "canary-private";
+  const request = `http://canary-user:canary-pass@127.0.0.1:9000/canary-path?q=${secret}#canary-fragment`;
+
+  async function task(label = "Checkout") {
+    const { id: taskId } = await c.session_create({ localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId: taskId });
+    if (!headless.lastPage) throw Error("Missing fake page");
+    const { page, receive } = headless.lastPage;
+    const facts = formatReview(
+      {
+        ...(await page.inspectClick(0, "book")),
+        area: false,
+        summary: "canary-details",
+        payload: "",
+      },
+      label,
+      [secret],
+      () => "canary-fingerprint",
+    );
+    page.inspectClick = async () => ({ ...facts, site: url });
+    const run = (action: Action) => c.action_run({ tabId, generation: 0, action });
+    const click = () => run({ kind: "click", ref: "button" });
+    async function review(decision: "approve_once" | "reject" = "approve_once") {
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      const approval = await c.approval_request({ sessionId: taskId });
+      const card = (await human.approvals_list()).find((a) => a.id === approval.approvalId);
+      expect(card?.review.actionLabel).toBe(facts.name.slice(0, 160));
+      await human.approval_decide({ ...approval, decision });
+      return approval;
+    }
+    function navigate(origin: string, finish?: () => void) {
+      page.execute = async () => {
+        receive({ type: "navigation", origin });
+        finish?.();
+        return undefined;
+      };
+      return run({ kind: "goto", url: request });
+    }
+    async function check(expected: ({ host: string } | { controlLabel: string })[] = []) {
+      // Check the stored JSON too: protocol parsing can discard an undeclared field.
+      using db = new Database(join(dir, "pool.sqlite"), { readonly: true });
+      const rows = db
+        .query<{ event: string }, [string]>(
+          "SELECT event FROM events WHERE taskId=? ORDER BY at, id",
+        )
+        .all(taskId);
+      expect(JSON.stringify(rows)).not.toContain("canary-");
+      const events = rows.map(({ event }) => JSON.parse(event) as TaskEvent);
+      expect(await human.events_list({ taskId })).toEqual(events);
+      const annotated = events.filter((e) => "host" in e || "controlLabel" in e);
+      for (const e of annotated) {
+        expect(e).toMatchObject({ operation: "action_run", tabId, outcome: "completed" });
+        expect(e.kind).toBe("host" in e ? "goto" : "click");
+      }
+      expect(
+        annotated.map((e) => ({
+          ...("host" in e && { host: e.host }),
+          ...("controlLabel" in e && { controlLabel: e.controlLabel }),
+        })),
+      ).toEqual(expected);
+    }
+    return { taskId, tabId, page, receive, run, click, review, navigate, check };
+  }
+
+  test("only the final HTTP host survives redirects in stored and live outcomes", async () => {
+    await start();
+    const t = await task();
+    const stream = human.events_subscribe({ taskId: t.taskId }, AbortSignal.timeout(5000));
+    const first = stream.next();
+    await human.status();
+    await t.navigate("https://shop.example:8443");
+    expect((await first).value).toMatchObject({ kind: "goto" });
+    expect((await stream.next()).value).toMatchObject({
+      outcome: "completed",
+      host: "shop.example",
+    });
+    await stream.return?.();
+    await t.check([{ host: "shop.example" }]);
+  });
+
+  test("failed and non-HTTP navigations add no host", async () => {
+    await start();
+    const t = await task();
+    await expect(
+      t.navigate("https://failed.example", () => {
+        throw new Refusal("denied", "canary-error");
+      }),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+    await t.navigate("null");
+    await t.check();
+  });
+
+  test("a final host fits up to 253 characters without truncating the site identity", async () => {
+    await start();
+    const t = await task();
+    const host = [...Array(3).fill("a".repeat(63)), "b".repeat(61)].join(".");
+    await t.navigate(`https://${host}`);
+    await t.navigate(`https://${host}b`);
+    await t.check([{ host }]);
+  });
+
+  for (const [name, label, expected] of [
+    ["plain", "Checkout", "Checkout"],
+    ["controls and bidi", "  Check\u202eou\u0001t   now  ", "Checkout now"],
+    ["long", "Checkout ".padEnd(100, "a"), "Checkout ".padEnd(80, "a")],
+    ["literal ellipsis", "Checkout …", "Checkout …"],
+    ["masked", `Checkout ${secret}`, undefined],
+    ["empty", "   ", undefined],
+  ] as const) {
+    test(`approved click records only safe reviewed text (${name})`, async () => {
+      await start();
+      const t = await task(label);
+      await t.review();
+      await t.check();
+      await t.click();
+      await t.check(expected ? [{ controlLabel: expected }] : []);
+    });
+  }
+
+  test.each(["denied", "expired", "failed", "granted", "ordinary"])(
+    "Checkout stays generic when %s",
+    async (mode) => {
+      await start();
+      const t = await task();
+      if (mode === "granted" || mode === "ordinary") {
+        if (mode === "granted") {
+          await human.grant_create({
+            operation: "purchase",
+            resources: [url],
+            agentId: c.agentId,
+            expiresAt: Date.now() + 60000,
+            reusable: true,
+          });
+        } else {
+          const info = await t.page.inspectClick(0, "button");
+          t.page.inspectClick = async () => ({ ...info, link: true, submits: false });
+        }
+        await t.click();
+      } else {
+        const approval = await t.review(mode === "denied" ? "reject" : "approve_once");
+        if (mode === "failed")
+          headless.prepareClick = async () => {
+            throw new Refusal("denied", "failed");
+          };
+        const { expiresAt } = await c.approval_status(approval);
+        const clock = spyOn(Date, "now");
+        try {
+          if (mode === "expired") clock.mockReturnValue(expiresAt + 1);
+          await expect(t.click()).rejects.toMatchObject({
+            code: mode === "expired" ? "approval_required" : "permission_denied",
+          });
+        } finally {
+          clock.mockRestore();
+        }
+      }
+      await t.check();
+    },
+  );
+
+  test("private fill and owner file choice add no field values or filenames to history", async () => {
+    await start();
+    const t = await task();
+    await t.run({ kind: "fill", ref: "canary-field", value: secret });
+    const { generation } = await human.takeover({ tabId: t.tabId });
+    const id = crypto.randomUUID();
+    t.receive({ type: "chooser", request: { id, multiple: false, extensions: [".pdf"] } });
+    const paths = [join(dir, "canary-invoice.pdf")];
+    const answer = spyOn(t.page, "answerFiles");
+    await human.files_answer({ tabId: t.tabId, requestId: id, generation, paths });
+    expect(answer.mock.calls[0]?.[2]).toEqual(paths);
+    await t.check();
+  });
+
+  for (const kind of ["goto", "click"]) {
+    test.each(["takeover", "generation change"])(
+      `late ${kind} after %s stays generic`,
+      async (mode) => {
+        await start();
+        const t = await task();
+        const change = () =>
+          browser.transfer(t.tabId, mode === "takeover" ? "human" : { id: c.agentId });
+        if (kind === "goto") await t.navigate("https://shop.example", change);
+        else {
+          await t.review();
+          const activate = t.page.activate;
+          t.page.activate = async (...args) => {
+            const result = await activate(...args);
+            change();
+            return result;
+          };
+          await t.click();
+        }
+        expect((await c.control_status({ tabId: t.tabId })).generation).toBeGreaterThan(0);
+        await t.check();
+      },
+    );
+  }
+
+  test("interleaved reviews and destinations stay with their own task and tab", async () => {
+    await start();
+    const a = await task();
+    const b = await task("Book visit");
+    await a.navigate("https://shop.example");
+    await b.navigate("https://clinic.example");
+    await a.review();
+    await b.review();
+    await b.click();
+    await a.click();
+    await a.check([{ host: "shop.example" }, { controlLabel: "Checkout" }]);
+    await b.check([{ host: "clinic.example" }, { controlLabel: "Book visit" }]);
+  });
+
+  test("only the owner can list and subscribe to either agent's events", async () => {
+    await start();
+    const other = await connect({ socketPath: join(dir, "pool.sock"), name: "other" });
+    try {
+      for (const client of [c, other]) {
+        const { id: taskId } = await client.session_create();
+        const denied = { code: "unauthorized" };
+        await expect(c.events_list({ taskId })).rejects.toMatchObject(denied);
+        await expect(c.events_subscribe({ taskId }).next()).rejects.toMatchObject(denied);
+        const stream = human.events_subscribe({ taskId });
+        const next = stream.next();
+        await human.status();
+        await client.task_progress({ taskId, message: "Checking delivery" });
+        expect((await next).value).toMatchObject({ taskId, operation: "task_progress" });
+        expect((await human.events_list({ taskId })).at(-1)?.message).toBe("Checking delivery");
+        await stream.return?.();
+      }
+    } finally {
+      await other.close();
+    }
+  });
 });
 
 describe("submit service", () => {
