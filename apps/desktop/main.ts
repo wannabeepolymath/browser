@@ -1387,7 +1387,7 @@ void app.whenReady().then(() => {
   const smoke = app as { updateRequests?: number };
   if (hidden) smoke.updateRequests = 0;
   updates = updater(
-    app.isPackaged ? app.getVersion() : "",
+    app.isPackaged ? desktopVersion(app) : "",
     !!hidden,
     regular.store,
     safeStorage,
@@ -1399,6 +1399,8 @@ void app.whenReady().then(() => {
         }
       : fetch,
     updateChanged,
+    () => control.canRestart({ allowDisconnected: true }),
+    () => control.cancelRestart(),
   );
   if (updates.state.status !== "unavailable") {
     const check = () => void updates.check();

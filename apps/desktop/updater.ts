@@ -48,6 +48,7 @@ export function updater(
   request: RequestUpdate,
   changed: () => void,
   canRestart: () => Promise<boolean> = async () => true,
+  cancelRestart: () => Promise<void> = async () => {},
 ) {
   const enabled = !!version && !hidden;
   const state: UpdateState = {
@@ -57,7 +58,12 @@ export function updater(
     percent: 0,
     checked: 0,
   };
+  let restartId = 0;
   function show(status: Status, percent = 0) {
+    if (state.status === "waiting" && status !== "waiting") {
+      clearTimeout(retry);
+      void cancelRestart().catch(() => {});
+    }
     state.status = status;
     state.percent = percent;
     changed();
@@ -166,10 +172,11 @@ export function updater(
   }
   async function restart() {
     if (state.status !== "ready" && state.status !== "later") return;
+    const id = ++restartId;
     show("waiting");
     async function attempt() {
       const allowed = await canRestart().catch(() => false);
-      if (state.status !== "waiting") return;
+      if (id !== restartId || state.status !== "waiting") return;
       if (!allowed) retry = setTimeout(attempt, 15_000);
       else {
         try {
@@ -182,7 +189,6 @@ export function updater(
     await attempt();
   }
   function later() {
-    clearTimeout(retry);
     if (state.status === "waiting" || state.status === "ready") show("later");
   }
   return { state, check, restart, later };
