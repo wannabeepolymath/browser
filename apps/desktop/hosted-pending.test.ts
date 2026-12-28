@@ -96,7 +96,7 @@ function desktop(output: Writable, holdControl = false) {
 function pipe() {
   const requests = new PassThrough(),
     replies = new PassThrough();
-  const driver = driverClient(requests);
+  const driver = driverClient(requests, 500);
   const peer = desktop(replies);
   const sent: string[] = [];
   function send(call: DriverRequest) {
