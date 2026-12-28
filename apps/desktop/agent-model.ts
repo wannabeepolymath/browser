@@ -226,6 +226,7 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
+  engine?: Output<"session_list">[number]["engine"];
   tabs: string[];
   start: number;
   lastAt: number;

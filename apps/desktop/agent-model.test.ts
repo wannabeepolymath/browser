@@ -641,6 +641,34 @@ async function centreHtml(control: Control) {
   }
 }
 
+test("task rows show the live session engine and drop it on completion", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const [task] = await client.tasks_list();
+    if (!task) throw Error("Missing task");
+    const card = () => control.state(true).centre?.cards[0];
+    for (const [engine, label] of [
+      ["headless", "Headless"],
+      ["hosted", "In app"],
+    ] as const) {
+      if (engine === "hosted") task.id = crypto.randomUUID();
+      Object.assign(client, { session_list: async () => [{ id: task.id, engine }] });
+      await refresh();
+      expect(card()?.engine).toBe(engine);
+      expect(await centreHtml(control)).toContain(` · ${label}`);
+    }
+    task.state = "completed";
+    Object.assign(client, { session_list: async () => [] });
+    await refresh();
+    expect(card()?.engine).toBeUndefined();
+    const html = await centreHtml(control);
+    expect(html).toContain("Finished");
+    expect(html).not.toMatch(/Headless|In app/);
+  } finally {
+    await control.close();
+  }
+});
+
 test("the agent browser banner follows status and live events without inventing agent activity", async () => {
   const { control, client } = await connected("stopped");
   const emit = async (type: string, state: string) => {

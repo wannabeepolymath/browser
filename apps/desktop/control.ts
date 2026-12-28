@@ -440,12 +440,14 @@ export class Control {
       for (const task of tasks) {
         if (task.humanSignIn) continue;
         const old = previous.get(task.id);
-        const live = sessions.some((s) => s.id === task.id);
-        cards.push(
+        const session = sessions.find((s) => s.id === task.id);
+        const live = !!session;
+        const card =
           old && old.live === live && old.state === task.state && !dirty.has(task.id)
             ? { ...old, currentOrigin: task.currentOrigin }
-            : await summary(c, task, live, old),
-        );
+            : await summary(c, task, live, old);
+        if (session) card.engine = session.engine;
+        cards.push(card);
       }
       const held: Centre["held"] = {};
       for (const card of cards) {
