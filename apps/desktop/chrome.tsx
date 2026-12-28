@@ -43,7 +43,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { agentMark, type SidebarTask } from "./agent-model";
+import { agentMark, type SidebarTask, taskSummary } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
@@ -515,7 +515,7 @@ function AgentGroups({
                 aria-label={`Watch ${tab.label} · ${name}`}
                 aria-description={state}
                 aria-current={selected === tab.id ? "page" : undefined}
-                title={tab.label}
+                title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
                 onClick={() => watch(tab.id)}
               >
                 <AgentIcon status={state} site={tab.label} />
@@ -538,6 +538,13 @@ function Browser() {
   const [selected, setSelected] = useState("");
   const [expanded, expand] = useState(false);
   const [panel, setPanel] = useState(true);
+  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
+  useEffect(() => {
+    const query = matchMedia("(max-width: 1050px)");
+    const resize = () => setNarrow(query.matches);
+    query.addEventListener("change", resize);
+    return () => query.removeEventListener("change", resize);
+  }, []);
   function select(id: string, full = false) {
     setSelected(id);
     expand(full);
@@ -672,12 +679,12 @@ function Browser() {
     return () => window.removeEventListener("keydown", onEscape, intercept);
   });
   if (!s || !space || !tab || !list) return null;
-  const { visible, running, status } = s.agents;
-  // Control's waiting total includes tasks the owner is already driving.
-  const waiting = Math.max(
-    groups.filter((g) => g.status === "Needs you").length,
-    s.agents.waiting - groups.filter((g) => g.status === "You’re driving").length,
-  );
+  const { visible, status } = s.agents;
+  const {
+    waiting,
+    activity,
+    summary: counts,
+  } = taskSummary(groups, s.agents.waiting, s.agents.running);
   const summary =
     status === "external"
       ? "Outside your control"
@@ -685,19 +692,12 @@ function Browser() {
         ? "Disconnected"
         : status === "starting"
           ? "Connecting…"
-          : `${running} running · ${waiting} waiting on you`;
-  const activity = [
-    "Needs you",
-    "You’re driving",
-    "Working",
-    "Paused",
-    "Recovering",
-    "Done",
-    "Stopped",
-  ].find((label) => groups.some((g) => g.status === label));
-  const agentLabel = activity ? `Agents, ${activity}, ${summary}` : `Agents, ${summary}`;
+          : counts;
+  const agentLabel = `Agents, ${summary}`;
   const horizontal = s.prefs.layout === "horizontal";
-  const compact = !horizontal && s.collapsed;
+  // Watching temporarily borrows the sidebar space without changing the saved layout.
+  const compactPanel = stage && panel && narrow;
+  const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
@@ -836,14 +836,13 @@ function Browser() {
   );
   const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
-  const badge = waiting > 0 ? "Needs you" : activity;
   const strip = (
     <Strip
       list={list}
       undo={undo}
       space={space}
       collapsed={compact}
-      activity={horizontal || compact ? badge : undefined}
+      activity={horizontal || compact ? activity : undefined}
     />
   );
   return (
@@ -865,7 +864,14 @@ function Browser() {
         <aside>
           <div className="traffic drag" />
           <nav className="sections" aria-label="Browser sections">
-            <Icon label="Toggle sidebar" icon={PanelLeft} click={() => run("sidebar")} />
+            <Icon
+              label="Toggle sidebar"
+              icon={PanelLeft}
+              click={() => {
+                if (compactPanel) setPanel(false);
+                if (!compactPanel || s.collapsed) run("sidebar");
+              }}
+            />
             {visible && (
               <button
                 type="button"
@@ -875,7 +881,7 @@ function Browser() {
                 data-active={tab.url === "pool://agents/"}
                 onClick={agents}
               >
-                <AgentIcon status={badge} />
+                <AgentIcon status={activity} />
               </button>
             )}
             {!compact && (
@@ -902,27 +908,20 @@ function Browser() {
             )}
           </nav>
           <Workspaces s={s} space={space} compact={compact} />
-          <div className="sidebar-list">
-            {strip}
-            {!compact && !!groups.length && (
-              <AgentGroups
-                groups={groups}
-                selected={selected}
-                watch={(id) => {
-                  select(id, true);
-                  if (tab.url !== "pool://agents/") run("agents");
-                }}
-              />
-            )}
-          </div>
+          <div className="sidebar-list">{strip}</div>
+          {!!groups.length && (
+            <AgentGroups
+              groups={groups}
+              selected={selected}
+              watch={(id) => {
+                select(id, true);
+                if (tab.url !== "pool://agents/") run("agents");
+              }}
+            />
+          )}
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
-              {activity && (
-                <span className="task-status" data-status={activity}>
-                  {activity}
-                </span>
-              )}
               <small className="block">{summary}</small>
             </button>
           )}
@@ -1027,7 +1026,7 @@ function Browser() {
               aria-label={agentLabel}
               onClick={agents}
             >
-              <AgentIcon status={badge} />
+              <AgentIcon status={activity} />
               {waiting > 0 && <strong>{waiting}</strong>}
             </button>
           )}
