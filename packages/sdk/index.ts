@@ -49,6 +49,7 @@ type Call<K extends Unary> = (
     : [params: Input<K>, signal?: AbortSignal]
 ) => Promise<Output<K>>;
 export type Client = { [K in Unary]: Call<K> } & {
+  readonly closed: Promise<void>;
   connectionId: string;
   agentId: string;
   resumeToken: string;
@@ -210,6 +211,7 @@ export async function connect(options: Options): Promise<Client> {
     return {
       ...info,
       ...methods,
+      closed,
       events_subscribe: subscribe,
       onPreview(handler: PreviewHandler) {
         previews.add(handler);

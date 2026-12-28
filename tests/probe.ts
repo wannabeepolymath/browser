@@ -4,7 +4,8 @@ type Desktop = {
   front: number;
   windows: number[];
   outputs: number[] | null;
-  motion: number[];
+  motionBefore: number[];
+  motionAfter: number[];
   cursor: [number, number];
   clipboard: number;
   inputSincePrevious: boolean;
@@ -93,7 +94,7 @@ export class Probe {
           return (
             prev &&
             s.cursor.some((v, j) => v !== prev.cursor[j]) &&
-            s.motion.every((v, j) => v === prev.motion[j])
+            s.motionAfter.every((v, j) => v === prev.motionBefore[j])
           );
         }).length,
         cursorUnchanged: this.#desktop.every((s) =>

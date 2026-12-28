@@ -12,39 +12,46 @@ import { connect, PoolError } from "@pool/sdk";
 import { z } from "zod";
 import { actionOutput, actionResult, approvalAdvice, failure, reply } from "./result";
 
-async function open(info?: Implementation) {
+async function open(info?: Implementation, resumeToken?: string) {
   const label = {
     name: info?.name.slice(0, 256) || "MCP",
     version: info?.version.slice(0, 256) || undefined,
   };
-  try {
-    return { client: await connect(label), started: false };
-  } catch {
-    const proc = Bun.spawn(
-      [
-        process.execPath,
-        "--no-install",
-        join(import.meta.dir, "../cli/index.ts"),
-        "service",
-        "start",
-      ],
-      {
-        env: { ...process.env, POOL_CONTROL_TOKEN: "", POOL_RESUME_TOKEN: "" },
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      },
-    );
-    const started = (await proc.exited) === 0;
-    // A competing start can win the lock before its Chromium and socket are ready.
-    const until = Date.now() + (started ? 0 : 10000);
-    for (;;) {
-      try {
-        return { client: await connect(label), started };
-      } catch {
-        if (Date.now() >= until) throw new PoolError("busy");
-        await Bun.sleep(100);
+  // Only a cold start can launch a service. A replacement may still be binding the socket.
+  let started = false;
+  if (!resumeToken) {
+    try {
+      return { client: await connect(label), started: false };
+    } catch {
+      const proc = Bun.spawn(
+        [
+          process.execPath,
+          "--no-install",
+          join(import.meta.dir, "../cli/index.ts"),
+          "service",
+          "start",
+        ],
+        {
+          env: { ...process.env, POOL_CONTROL_TOKEN: "", POOL_RESUME_TOKEN: "" },
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      );
+      started = (await proc.exited) === 0;
+    }
+  }
+  const until = Date.now() + (started ? 0 : 10000);
+  for (;;) {
+    try {
+      return { client: await connect({ ...label, resumeToken }), started };
+    } catch (error) {
+      if (resumeToken && error instanceof PoolError && error.code === "unauthorized") {
+        resumeToken = undefined;
+        continue;
       }
+      if (Date.now() >= until) throw new PoolError("busy");
+      await Bun.sleep(100);
     }
   }
 }
@@ -54,7 +61,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
+      return "Start an isolated session. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
     case "session_close":
       return "Cancel unfinished work and close the session. This records the task as cancelled. Use task_complete for successful work.";
     case "task_complete":
@@ -179,11 +186,20 @@ function build(getService: typeof open) {
 
 export async function serve() {
   let connection: ReturnType<typeof open> | undefined;
+  let resumeToken: string | undefined;
   function getService(info?: Implementation) {
-    connection ??= open(info).catch((error) => {
-      connection = undefined;
-      throw error;
-    });
+    connection ??= open(info, resumeToken)
+      .then((service) => {
+        resumeToken = service.client.resumeToken;
+        void service.client.closed.then(() => {
+          connection = undefined;
+        });
+        return service;
+      })
+      .catch((error) => {
+        connection = undefined;
+        throw error;
+      });
     return connection;
   }
   const handle = serveStdio(() => build(getService), {
