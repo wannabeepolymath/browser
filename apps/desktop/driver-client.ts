@@ -1,4 +1,5 @@
 import type { Writable } from "node:stream";
+import type { Options } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import type { FrameHandler } from "../../packages/browser-runtime/preview";
@@ -200,6 +201,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     localOrigins: readonly string[],
     lost: () => void,
     signal?: AbortSignal,
+    viewport?: Options["viewport"],
   ): Promise<SessionDriver> {
     const sessionId = crypto.randomUUID();
     const owned = new Set<string>();
@@ -222,7 +224,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
       if (failed) lost();
     }
     await call(
-      { op: "openSession", sessionId, options: { localOrigins: [...localOrigins] } },
+      {
+        op: "openSession",
+        sessionId,
+        options: { localOrigins: [...localOrigins], ...(viewport && { viewport }) },
+      },
       (result) => {
         empty(result);
         sessions.set(sessionId, end);

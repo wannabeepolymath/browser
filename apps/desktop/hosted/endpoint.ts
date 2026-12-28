@@ -67,6 +67,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
         sessionId,
         create(join(tmpdir(), `pool-hosted-${randomUUID()}`), {
           localOrigins: call.options.localOrigins ?? [],
+          ...(call.options.viewport && { viewport: call.options.viewport }),
         }),
       );
       return;

@@ -18,7 +18,7 @@ import { cli } from "../../apps/cli/setup";
 import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
 import * as downloads from "../../apps/service/download";
-import { type AgentSession, Runtime } from "../../packages/browser-runtime";
+import { type AgentSession, type Options, Runtime } from "../../packages/browser-runtime";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import { type Client, connect } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
@@ -36,6 +36,7 @@ function fake(engine: "hosted" | "headless") {
   return {
     available: true,
     origins: [] as readonly string[],
+    viewport: undefined as Options["viewport"],
     files: new Map<string, { guid: string; bytes: number; origin: string; name: string }>(),
     clicks: 0,
     read: async () => "Visit",
@@ -44,8 +45,14 @@ function fake(engine: "hosted" | "headless") {
       this.available = false;
       for (const lose of sessions) lose();
     },
-    async session(origins: readonly string[], lost: () => void): Promise<SessionDriver> {
+    async session(
+      origins: readonly string[],
+      lost: () => void,
+      _signal?: AbortSignal,
+      viewport?: Options["viewport"],
+    ): Promise<SessionDriver> {
       this.origins = origins;
+      this.viewport = viewport;
       const pages = new Set<(e: PageEvent) => void>();
       const close = async () => {
         sessions.delete(lose);
@@ -548,7 +555,7 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   for (const unsupported of [
     { identity: "id" },
     { identityId: "id" },
-    { viewport: { width: 800, height: 600 } },
+    { viewport: { width: 4097, height: 600 } },
     { dialogs: "accept" as const },
   ])
     await expect(c.session_create({ ...hosted, ...unsupported })).rejects.toMatchObject({
@@ -563,7 +570,14 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   expect(await c.diagnostics({ tabId })).toEqual(log("headless"));
   await c.session_close({ sessionId });
   stopHeadless();
-  const s = await c.session_create({ ...hosted, dialogs: "dismiss", localOrigins: [url] });
+  const viewport = { width: 800, height: 600 };
+  const s = await c.session_create({
+    ...hosted,
+    viewport,
+    dialogs: "dismiss",
+    localOrigins: [url],
+  });
+  expect(desktop.viewport).toEqual(viewport);
   expect(desktop.origins).toEqual([url]);
   expect((await c.session_list()).map((s) => s.engine)).toEqual(["hosted"]);
   expect(await c.status()).toMatchObject({ engine: "stopped", hostedAvailable: true });
@@ -676,6 +690,7 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
     const tools = (await client.listTools()).tools;
     const description = tools.find((t) => t.name === "session_create")?.description;
     expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/);
+    expect(description).not.toMatch(/omit[^.]*viewport/);
     expect(description).not.toContain("In-app diagnostics are unavailable");
     for (const engine of ["hosted", "headless"]) {
       const {

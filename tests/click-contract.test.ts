@@ -84,7 +84,12 @@ describe("agent clicks", () => {
     await runtime?.close();
   });
 
-  async function visit(html: string, mode: "browse" | "granted" | "approved", refuse = false) {
+  async function visit(
+    html: string,
+    mode: "browse" | "granted" | "approved",
+    refuse = false,
+    viewport?: { width: number; height: number },
+  ) {
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -98,6 +103,7 @@ describe("agent clicks", () => {
     const { origin } = server.url;
     const s = await runtime.session(agent, {
       localOrigins: [origin],
+      ...(viewport && { viewport }),
       classifyClick: () => (mode === "approved" ? "send" : mode),
     });
     session = s;
@@ -137,6 +143,19 @@ describe("agent clicks", () => {
       s.run(agent, { tabId: id, generation: 0, action: { kind: "click", ref } }, signal);
     return { s, id, page, click, observed };
   }
+
+  test("custom viewport applies at first script and accepts clicks at its far edge", async () => {
+    const { page, click, observed } = await visit(
+      `<script>sessionStorage.size = [innerWidth, innerHeight]</script>
+       <button style="position:fixed;bottom:0;right:0" ${target}>Send</button>`,
+      "browse",
+      false,
+      { width: 911, height: 611 },
+    );
+    expect(await page.evaluate(() => sessionStorage.size)).toBe("911,611");
+    await click();
+    expect((await observed()).handled).toBe(1);
+  });
 
   for (const mode of ["browse", "granted", "approved"] as const) {
     for (const [name, html] of Object.entries({

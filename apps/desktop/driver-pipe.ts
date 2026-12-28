@@ -40,7 +40,7 @@ const action = actionRequest.shape.action.refine((a) => a.kind !== "click" && a.
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
-    options: operations.session_create.input.pick({ localOrigins: true }),
+    options: operations.session_create.input.pick({ localOrigins: true, viewport: true }),
   }),
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),

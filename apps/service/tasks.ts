@@ -497,7 +497,7 @@ export async function createHost(
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
       if (!hosted?.available) throw new Fault("engine_unavailable");
-      if (input.identity || input.identityId || viewport || dialogs === "accept")
+      if (input.identity || input.identityId || dialogs === "accept")
         throw new Fault("invalid_request");
       owner = { session: Runtime.createSession.bind(Runtime, scheduler, hosted) };
     }

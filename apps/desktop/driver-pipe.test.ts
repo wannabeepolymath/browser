@@ -126,9 +126,16 @@ test("the private pipe accepts unreviewed clicks and only supported session opti
   expect(accepts(plain)).toBe(true);
   expect(accepts({ ...plain, expected: { ...expected, method: 1 } })).toBe(false);
   expect(accepts({ ...open, options })).toBe(true);
+  for (const viewport of [
+    { width: 640, height: 480 },
+    { width: 4096, height: 1 },
+  ])
+    expect(accepts({ ...open, options: { ...options, viewport } })).toBe(true);
   for (const extra of [
     { dialogs: "accept" },
-    { viewport: { width: 640, height: 480 } },
+    { viewport: { width: 0, height: 480 } },
+    { viewport: { width: 640, height: 4097 } },
+    { viewport: { width: 640.1, height: 480 } },
     { identity: "me" },
   ])
     expect(accepts({ ...open, options: { ...options, ...extra } })).toBe(false);

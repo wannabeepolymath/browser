@@ -1,4 +1,5 @@
 import { BrowserWindow, session } from "electron";
+import type { Options } from "../../../packages/browser-runtime";
 import type { FrameHandler, PreviewOptions } from "../../../packages/browser-runtime/preview";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
@@ -24,7 +25,9 @@ function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: bo
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
 }
 
-export function createHostedSession(directory: string, options: NetworkOptions = {}) {
+export type HostedOptions = NetworkOptions & Pick<Options, "viewport">;
+
+export function createHostedSession(directory: string, options: HostedOptions = {}) {
   const partition = session.fromPartition(crypto.randomUUID());
   const allows = restrictNetwork(partition, options);
   partition.setPermissionCheckHandler(() => false);
@@ -65,6 +68,13 @@ export function createHostedSession(directory: string, options: NetworkOptions =
     async openPage() {
       if (destroyed) throw Error("Hosted session closed");
       const win = new BrowserWindow({
+        ...(options.viewport && {
+          width: options.viewport.width,
+          height: options.viewport.height,
+          useContentSize: true,
+          frame: false,
+          enableLargerThanScreen: true,
+        }),
         show: false,
         focusable: false,
         fullscreenable: false,

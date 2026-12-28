@@ -16,7 +16,11 @@ export async function checkDriver(
 ) {
   const source = process.env.POOL_SOURCE;
   assert(source);
-  const session = hostedDriver(join(root, crypto.randomUUID()), { localOrigins: [url, source] });
+  const viewport = { width: 720, height: 480 };
+  const session = hostedDriver(join(root, crypto.randomUUID()), {
+    localOrigins: [url, source],
+    viewport,
+  });
   const events: PageEvent[] = [];
   const page = await session.openPage((event) => events.push(event));
   const wc = BrowserWindow.getAllWindows()[0]?.webContents;
@@ -235,21 +239,29 @@ export async function checkDriver(
     await assert.rejects(run({ kind: "text", ref: contents }), stale);
     await run({ kind: "hover", ref: await ref("related") });
     await run({ kind: "scroll", x: 0, y: -100 });
+    assert.deepEqual(
+      await wc.executeJavaScript("({width:innerWidth,height:innerHeight})"),
+      viewport,
+    );
+    const capture = await run({ kind: "screenshot" });
+    assert(Buffer.isBuffer(capture));
+    assert.deepEqual(nativeImage.createFromBuffer(capture).getSize(), viewport);
     const image = await run({ kind: "screenshot", width: 200 });
     assert(Buffer.isBuffer(image));
     assert.equal(nativeImage.createFromBuffer(image).getSize().width, 200);
     await assert.rejects(run({ kind: "screenshot", fullPage: true, width: 400 }), denied);
     await run({ kind: "hover", ref: await ref("contents") });
     assert(Buffer.isBuffer(await run({ kind: "screenshot", ref: await ref("contents") })));
-    let received = false;
+    let received: typeof viewport | undefined;
     const stop = await page.preview({ width: 400, height: 300, quality: 60 }, (f) => {
-      if (f.data.length) received = true;
+      if (f.data.length) received = { width: f.viewportWidth, height: f.viewportHeight };
     });
     await wc.executeJavaScript(
       `(async()=>{for(let i=0;i<10;i++){document.body.style.background=i%2?"red":"white";await new Promise(requestAnimationFrame)}})()`,
     );
-    await until(() => received);
+    await until(() => !!received);
     await stop();
+    assert.deepEqual(received, viewport);
     await go("/media");
     await run({ kind: "back" });
     await run({ kind: "forward" });
@@ -312,6 +324,22 @@ export async function checkDriver(
     await assert.rejects(run({ kind: "snapshot" }), { code: "closed" });
   } finally {
     await session.close();
+  }
+  const limits = hostedDriver(join(root, crypto.randomUUID()), {
+    localOrigins: [url],
+    viewport: { width: 1, height: 4096 },
+  });
+  try {
+    const narrow = await limits.openPage(() => {});
+    await narrow.execute(0, { kind: "goto", url: url + "/article" });
+    const [window] = BrowserWindow.getAllWindows();
+    assert(window && !window.isVisible() && !window.isFocused());
+    assert.deepEqual(
+      await window.webContents.executeJavaScript("[innerWidth, innerHeight]"),
+      [1, 4096],
+    );
+  } finally {
+    await limits.close();
   }
   console.log("PASS hosted driver reads, ownership, privacy, input, files and close");
 }
