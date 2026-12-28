@@ -328,6 +328,27 @@ try {
     );
     process.exit(0);
   }
+  const hint = (name) => page.getByRole("button", { name, exact: true });
+  const bring = "Import bookmarks and history",
+    connect = "Connect an agent";
+  await hint(bring).click();
+  const section = page.getByRole("region", { name: "Import from another browser" });
+  await section.waitFor();
+  assert.ok(
+    await section.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight;
+    }),
+  );
+  await cmd("close");
+  await hint(`Dismiss ${bring}`).click();
+  await hint(bring).waitFor({ state: "detached" });
+  await hint(connect).click();
+  await page.getByText("pool setup", { exact: true }).waitFor({ timeout: 12000 });
+  await cmd("close");
+  await hint(`Dismiss ${connect}`).click();
+  await page.locator(".hints").waitFor({ state: "detached" });
+  console.log("PASS first-run links, independent dismissal and setup instructions");
   await exerciseAgents(page, app, socketPath, menu);
   await menu("S", "Toggle Sidebar");
   await page.locator('[data-compact="true"]').waitFor();
@@ -895,6 +916,7 @@ try {
   await restored.locator(`[data-tab="${saved[0].spaces[1].active}"]`).waitFor();
   await menu("T", "New Tab");
   await restored.locator(".tab:nth-child(2)[data-active=true]").waitFor();
+  assert.equal(await restored.locator(".hints").count(), 0);
   const added = await restored.locator(".tab:last-child").getAttribute("data-tab");
   await exit(true);
   const recovered = await external(socketPath, launch);

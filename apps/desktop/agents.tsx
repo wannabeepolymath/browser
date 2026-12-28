@@ -714,10 +714,9 @@ function LiveView({
 
 function SummaryLine({ row }: { row: Recent }) {
   return row.agent || row.request?.reason ? (
-    <span className="subtle flex min-w-0 gap-1">
-      {row.request && <span className="shrink-0 text-[var(--ink)]">{row.text} ·</span>}
-      <span className="shrink-0">Agent says:</span>
-      <bdi className="truncate italic">{row.request?.reason ?? row.text}</bdi>
+    <span className="subtle min-w-0">
+      {row.request && <span className="text-[var(--ink)]">{row.text} · </span>}
+      Agent says: <bdi className="italic">{row.request?.reason ?? row.text}</bdi>
     </span>
   ) : (
     <span>{row.text}</span>
@@ -736,7 +735,7 @@ function RecentActivity({ card }: { card: Card }) {
     );
   return (
     <details className="group mt-3">
-      <summary className="flex items-center justify-between gap-3 cursor-pointer">
+      <summary className="flex items-start justify-between gap-3 cursor-pointer">
         <SummaryLine row={latest} />
         <span className="flex items-center gap-1 shrink-0 text-[var(--accent)]">
           Recent activity <ChevronDown size={14} className="group-open:rotate-180" />
@@ -1215,7 +1214,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           </div>
         </form>
       )}
-      {!data.grants.length && !creating && <p>No active permissions.</p>}
+      {!data.grants.length && !creating && <p className="subtle">No active permissions.</p>}
       {data.grants.map((g) => (
         <div className="row" key={g.id}>
           <div>
@@ -1388,16 +1387,8 @@ export function Agents({ state }: { state: AgentState }) {
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
-          <div className="agent-card bg-[var(--field)]">
-            <strong>No agents connected yet.</strong>
-            <p className="mt-2">
-              Run{" "}
-              <code className="rounded border border-[var(--edge)] px-1.5 py-0.5">pool setup</code>{" "}
-              in your terminal to connect one.
-            </p>
-            <p className="subtle mt-2">
-              You’ll be able to watch tasks, review requests and take control of a tab here.
-            </p>
+          <div className="setup">
+            No agents connected yet. Run <code>pool setup</code> in your terminal to connect one.
           </div>
         ) : (
           <>

@@ -230,7 +230,10 @@ class Shell {
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(true);
-    if (!privateMode) agents.groups = sidebarTasks(agents);
+    if (!privateMode) {
+      store.updateHints(prefs, !!agents.centre?.agents.length);
+      agents.groups = sidebarTasks(agents);
+    }
     if (this.tabs.active.url !== "pool://agents/") agents.centre = null;
     if (!agents.centre) void control.preview.stop(this);
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
@@ -764,6 +767,8 @@ class Shell {
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
       case "prefs":
+        // A stale settings window cannot bring back a retired suggestion.
+        a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
         this.profile.prefs = a[1];
         store.set("prefs", a[1]);
         return refresh();

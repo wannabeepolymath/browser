@@ -330,6 +330,22 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       .first()
       .waitFor();
     await live();
+    const label = `Pressed “${"a".repeat(80)}”`;
+    await agent.task_progress({ taskId: sessionId, message: label });
+    const step = panel.locator(".task-steps li").filter({ hasText: label });
+    await step.waitFor();
+    assert.ok(
+      await step.evaluate((el) => {
+        const panel = el.closest(".panel-content");
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        return (
+          el.clientHeight > 2 * line &&
+          el.scrollWidth <= el.clientWidth &&
+          panel.scrollWidth <= panel.clientWidth &&
+          el.firstElementChild.getBoundingClientRect().top - el.getBoundingClientRect().top < line
+        );
+      }),
+    );
     const watchLabel = page.locator("#watch-label");
     await watchLabel.getByText("Agent tab").waitFor();
     await watchLabel.getByText("Tab 2").waitFor();
