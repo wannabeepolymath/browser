@@ -328,6 +328,7 @@ function Browser() {
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
+  const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
   const suggestions: Suggestion[] = [];
   if (editing && (q || mode === "palette")) {
@@ -592,9 +593,9 @@ function Browser() {
             ))}
           </div>
         )}
-        {s.prefs.bar && s.bookmarks.length > 0 && (
+        {bar.length > 0 && (
           <nav aria-label="Bookmarks bar" className="bar">
-            {s.bookmarks.map((b) => (
+            {bar.map((b) => (
               <button
                 type="button"
                 key={b.url}
@@ -602,7 +603,6 @@ function Browser() {
                 title={b.url}
                 onClick={() => send("navigate", b.url)}
               >
-                {b.folder ? `${b.folder} / ` : ""}
                 {b.title}
               </button>
             ))}

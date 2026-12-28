@@ -18,6 +18,15 @@ const bridge: Bridge = {
       ipcRenderer.send("preview", key, null);
     };
   },
+  async browserImport(request, progress) {
+    const update = (_: unknown, n: number) => progress?.(n);
+    ipcRenderer.on("import-progress", update);
+    try {
+      return await ipcRenderer.invoke("browser-import", request);
+    } finally {
+      ipcRenderer.off("import-progress", update);
+    }
+  },
   history: (q) => ipcRenderer.invoke("history", q),
   subscribe: (listener) => {
     const receive = (_: unknown, state: State, signal?: Signal) => listener(state, signal);

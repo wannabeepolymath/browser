@@ -19,6 +19,7 @@ import {
   action,
   agentAction,
   type Command,
+  canImport,
   chromeURL,
   decision,
   id,
@@ -34,6 +35,7 @@ import {
   trusted,
 } from "./contract";
 import { Control } from "./control";
+import { browserImport } from "./import";
 import { menus } from "./menus";
 import {
   destination,
@@ -654,6 +656,7 @@ class Shell {
                   w.cancel();
                   w.tabs.closed = [];
                 }
+              if (importing?.owner.profile === profile) importing.cancelled = true;
               store.clear();
               await profile.session.clearData();
               refresh();
@@ -754,6 +757,42 @@ ipcMain.on("action", (e, ...args) => {
   const parsed = action.safeParse(args[0]);
   if (parsed.success) w.act(parsed.data);
 });
+let importing: { owner: Shell; cancelled: boolean } | undefined;
+ipcMain.handle("browser-import", async (e, ...args) => {
+  const w = sender(e);
+  if (!w || !canImport(w) || args.length !== 1)
+    return { error: "Open Settings in a regular window." };
+  if (args[0]?.op === "cancel") {
+    if (importing?.owner === w) importing.cancelled = true;
+    return {};
+  }
+  if (importing) return { error: "Another import is running. Try again in a moment." };
+  const job = { owner: w, cancelled: false };
+  importing = job;
+  const tab = w.tabs.active.id;
+  try {
+    const result = await browserImport(
+      w.profile.store,
+      hidden || app.getPath("appData"),
+      args[0],
+      (percent) => {
+        if (
+          job.cancelled ||
+          quitting ||
+          !windows.has(w) ||
+          w.tabs.active.id !== tab ||
+          !canImport(sender(e))
+        )
+          throw new DOMException("Cancelled", "AbortError");
+        if (percent) e.sender.send("import-progress", percent);
+      },
+    );
+    if (result.runs) refresh();
+    return result;
+  } finally {
+    importing = undefined;
+  }
+});
 ipcMain.handle("history", (e, ...args) => {
   const w = sender(e);
   const q = query.safeParse(args[0]);
@@ -829,6 +868,8 @@ app.on("before-quit", (e) => {
   if (quitting) return;
   e.preventDefault();
   if (regular) save();
+  const pending = regular?.store.runs.find((r) => !r.imported);
+  if (pending) regular.store.undo(pending.id);
   quitting = true;
   void control.close().finally(() => app.quit());
 });
