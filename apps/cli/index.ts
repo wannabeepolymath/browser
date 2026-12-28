@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { isOperation, operations } from "@browzer/protocol";
+import { inputMessage, isOperation, operations } from "@browzer/protocol";
 import { BrowzerError, type Client, connect } from "@browzer/sdk";
 import { version } from "../../package.json";
 import { runWithProjectBun } from "./runtime";
@@ -105,7 +105,10 @@ async function execute(c: Client) {
       if (!isOperation(command) || command === "approval_decide" || command === "service_hold")
         invalid();
       const input = operations[command].input.safeParse(JSON.parse(id ?? "{}"));
-      if (!input.success) invalid();
+      if (!input.success)
+        throw Object.assign(new BrowzerError("invalid_request"), {
+          message: inputMessage(input.error.issues),
+        });
       if (command === "events_subscribe") {
         for await (const event of c.events_subscribe(input.data as never)) print(event);
         return;
@@ -133,7 +136,9 @@ if (import.meta.main) {
   } catch (error) {
     const code = error instanceof BrowzerError ? error.code : "invalid_request";
     const message =
-      error instanceof BrowzerError && code === "busy" && error.message !== code
+      error instanceof BrowzerError &&
+      (code === "busy" || code === "invalid_request") &&
+      error.message !== code
         ? error.message
         : undefined;
     if (values.json) console.error(JSON.stringify({ error: { code, message } }));

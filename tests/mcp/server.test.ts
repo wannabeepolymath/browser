@@ -57,6 +57,13 @@ test("modern tools describe every public operation and its identifiers before co
   const c = await modern(join(tmpdir(), `unused-${crypto.randomUUID()}.sock`));
   try {
     expect(c.getProtocolEra()).toBe("modern");
+    const result = await call(c, "task_complete", { taskId: "t", result: "private".repeat(20) });
+    expect(result.isError).toBeTrue();
+    expect(result.structuredContent).toEqual({
+      code: "invalid_request",
+      message: "result: at most 120 characters",
+    });
+    expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
     const annotations = {

@@ -38,6 +38,44 @@ async function call(command: string, input: object) {
   return JSON.parse(await new Response(child.stderr).text()).error;
 }
 
+test("SDK and CLI explain rejected parameters without echoing received values", async () => {
+  const marker = "private-sample".repeat(10);
+  const limit = "a".repeat(120);
+  const { id: taskId } = await agent.session_create({ objective: limit });
+  const { id: tabId } = await agent.tab_create({ sessionId: taskId });
+  const action = (action: object) => ({ tabId, generation: 0, action });
+  for (const [op, params, message] of [
+    ["session_create", { objective: marker }, "objective: at most 120 characters"],
+    ["task_complete", { taskId, result: marker }, "result: at most 120 characters"],
+    [
+      "action_run",
+      action({ kind: "scroll", direction: "down", amount: 30 }),
+      'action.x: expected number. action.y: expected number. action: unknown field "direction"',
+    ],
+    [
+      "action_run",
+      action({ kind: "wait", timeoutMs: 100 }),
+      "action: use ms for a delay or text with optional timeoutMs and absent",
+    ],
+    ["tab_close", { tabId, generation: 0 }, 'params: unknown field "generation"'],
+    [
+      "action_run",
+      action({ kind: "fill", ref: "r", value: [marker] }),
+      "action.value: expected string",
+    ],
+  ] as const) {
+    const error = { code: "invalid_request", message };
+    await expect(agent[op](params as never)).rejects.toMatchObject(error);
+    expect(await call(op, params)).toEqual(error);
+  }
+  await expect(agent.approval_request({ sessionId: taskId })).rejects.toMatchObject({
+    code: "invalid_request",
+    message: "invalid_request",
+  });
+  await agent.tab_close({ tabId });
+  await agent.task_complete({ taskId, result: limit });
+}, 15000);
+
 test("only the owner can hold admission, never generic CLI call", async () => {
   await expect(agent.service_hold({ hold: true })).rejects.toMatchObject({ code: "unauthorized" });
   expect(await call("service_hold", { hold: true })).toEqual({ code: "invalid_request" });

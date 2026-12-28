@@ -1,4 +1,6 @@
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { once } from "node:events";
+import { lstatSync, mkdirSync, unlinkSync } from "node:fs";
+import { createConnection } from "node:net";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { isOperation } from "../packages/protocol";
@@ -15,15 +17,20 @@ if (!dir || (mode !== "serve" && mode !== "call"))
   throw Error("Expected serve or call and a directory");
 const unix = resolve(dir, "worker.sock");
 
+function fail(message: string): never {
+  console.error(message);
+  process.exit(1);
+}
+
 if (mode === "call") {
-  if (!existsSync(unix)) {
-    console.error("Worker socket missing. Start serve first.");
-    process.exit(1);
-  }
   const response = await fetch("http://localhost/", {
     unix,
     method: "POST",
     body: JSON.stringify({ operation, params: JSON.parse(json) }),
+  }).catch((error) => {
+    if (error.code === "ENOENT" || error.code === "ECONNREFUSED")
+      fail("Worker is not running. Start serve first.");
+    throw error;
   });
   console.log(await response.text());
   if (!response.ok) process.exitCode = 1;
@@ -34,6 +41,20 @@ if (mode === "call") {
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
     throw Error("Use a private worker directory (0700)");
+  const old = lstatSync(unix, { throwIfNoEntry: false });
+  if (old) {
+    if (!old.isSocket()) fail("Worker path exists and is not a socket.");
+    const probe = createConnection(unix);
+    try {
+      await once(probe, "connect");
+      probe.destroy();
+      fail("Worker is already running. Use call instead.");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error;
+      if (lstatSync(unix).ino !== old.ino) fail("Worker socket changed. Try again.");
+      unlinkSync(unix);
+    }
+  }
   const client = await connect({ name: values.name, socketPath });
   const server = Bun.serve({
     unix,
