@@ -72,6 +72,7 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   paletteStill?: string;
+  undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
   agents: AgentState;
   prefs: Preferences;
@@ -110,6 +111,8 @@ const text = z.string().max(8192);
 export const action = z.union([
   z.tuple([z.literal("command"), z.enum(commands)]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space"]), id]),
+  z.tuple([z.literal("clearStale"), id, z.array(id)]),
+  z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),

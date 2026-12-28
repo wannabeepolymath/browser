@@ -9,7 +9,18 @@ import {
   sameSite,
   trusted,
 } from "./contract";
-import { destination, external, home, resolve, restore, snapshot, Tabs, web } from "./model";
+import {
+  destination,
+  external,
+  home,
+  resolve,
+  restore,
+  snapshot,
+  staleAfter,
+  Tabs,
+  tabList,
+  web,
+} from "./model";
 
 const url = "https://example.com/";
 test("search and browsing", () => {
@@ -71,6 +82,78 @@ test("workspaces restore independently, closed tabs return to their workspace", 
   first.url = "pool://chrome/";
   expect(restore([data])).toEqual([]);
 });
+test("only inactive owner tabs sink after 12 hours, without changing stored order", () => {
+  const tabs = new Tabs(),
+    s = tabs.current;
+  const fresh = tabs.open(url, true);
+  const old = tabs.open(url, true);
+  const audio = tabs.open(url, true);
+  audio.audio = true;
+  const pin = tabs.open(home, true);
+  pin.pinned = true;
+  const agents = tabs.open("pool://agents/", true);
+  const now = Date.now();
+  for (const t of s.tabs) t.lastSelected = now - staleAfter;
+  fresh.lastSelected = now;
+  const order = s.tabs.slice();
+  expect(staleAfter).toBe(43200000);
+  expect(tabList(s, now - 1).stale).toEqual([]);
+  expect(tabList(s, now).stale).toEqual([old]);
+  expect(tabList(s, now).ordered.at(-1)).toBe(old);
+  expect(s.tabs).toEqual(order);
+  const ids = order.map((t) => t.id);
+  expect(tabs.clearStale(crypto.randomUUID(), ids)).toEqual([]);
+  expect(tabs.clearStale(s.id, ids)).toEqual([old.id]);
+  expect(s.tabs).toEqual([tabs.active, fresh, audio, pin, agents]);
+  expect(tabs.reopen()?.id).toBe(old.id);
+  expect(tabs.active.lastSelected).toBeGreaterThanOrEqual(now);
+  expect(tabs.undo).toBeNull();
+});
+test("batch Undo and individual reopen each recover all 30 tabs at their original positions", () => {
+  const tabs = new Tabs(),
+    s = tabs.current;
+  const batch = Array.from({ length: 30 }, (_, i) => tabs.open(url + i, true));
+  const fresh = tabs.open(home, true);
+  const middle = batch[12];
+  if (!middle) throw Error("Missing tab");
+  tabs.move(fresh.id, middle.id);
+  const order = s.tabs.map((t) => t.id);
+  const clear = () => {
+    for (const tab of s.tabs) if (tab !== fresh) tab.lastSelected = 0;
+    tabs.clearStale(s.id, order);
+    expect(s.tabs).toHaveLength(2);
+    const undo = tabs.undo;
+    if (!undo) throw Error("Missing Undo");
+    return undo;
+  };
+  const first = clear();
+  expect(tabs.undoClear(crypto.randomUUID())).toEqual([]);
+  expect(tabs.undoClear(first.id)).toHaveLength(30);
+  expect(s.tabs.map((t) => t.id)).toEqual(order);
+  expect(tabList(s).stale).toEqual([]);
+  expect(tabs.reopen()).toBeUndefined();
+  const next = clear();
+  next.expires = Date.now() - 1;
+  expect(tabs.undoClear(next.id)).toEqual([]);
+  for (const tab of batch) expect(tabs.reopen()?.id).toBe(tab.id);
+  expect(s.tabs.map((t) => t.id)).toEqual(order);
+  for (const tab of batch) tabs.close(tab.id);
+  expect(tabs.closed).toHaveLength(25);
+});
+test("older sessions start fresh, saved times survive until selected", () => {
+  const tabs = new Tabs(),
+    t = tabs.open(url, true);
+  t.lastSelected = 1;
+  const saved = snapshot(tabs.state);
+  const copy = new Tabs(restore([saved])[0]);
+  expect(tabList(copy.current).stale.map((t) => t.id)).toEqual([t.id]);
+  copy.select(t.id);
+  expect(tabList(copy.current).stale).toEqual([]);
+  const legacy = JSON.parse(
+    JSON.stringify(saved, (key, value) => (key === "lastSelected" ? undefined : value)),
+  );
+  expect(tabList(new Tabs(restore([legacy])[0]).current).stale).toEqual([]);
+});
 test("permissions fail closed for unknown types, cross-origin requests, subframes and mixed decisions", () => {
   expect(requested("clipboard-read")).toEqual([]);
   expect(requested("media", ["unknown"])).toEqual([]);
@@ -109,6 +192,14 @@ test("only chrome main frame and structured messages", () => {
     [
       ["close", id],
       ["close", "oops"],
+    ],
+    [
+      ["clearStale", id, [id]],
+      ["clearStale", id, ["bogus"]],
+    ],
+    [
+      ["undoClear", id],
+      ["undoClear", 42],
     ],
     [
       ["bounds", 230, 80],

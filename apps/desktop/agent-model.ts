@@ -293,6 +293,19 @@ export type AgentState = {
 export const taskName = (card: Card, data: Centre) =>
   card.objective || data.agents.find((a) => a.id === card.agent.id)?.name || "Agent";
 
+export function agentMark(status?: string) {
+  switch (status) {
+    case "Working":
+      return "ring";
+    case "Needs you":
+      return "dot";
+    case "Done":
+      return "check";
+    case "You’re driving":
+      return "cursor";
+  }
+}
+
 export function taskStatus(card: Card, data: Centre) {
   if (data.approvals.some((a) => a.review.taskId === card.id) || card.handoffs.length)
     return "Needs you";

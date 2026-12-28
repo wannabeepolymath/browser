@@ -1202,6 +1202,15 @@ test.each(folders)("download export card uses %s", async (dir, expected) => {
   await control.close();
 });
 
+test("agent badges distinguish attention, work, completion and owner control", () => {
+  expect(model.agentMark("Working")).toBe("ring");
+  expect(model.agentMark("Needs you")).toBe("dot");
+  expect(model.agentMark("Done")).toBe("check");
+  expect(model.agentMark("You’re driving")).toBe("cursor");
+  for (const other of ["Paused", "Stopped", "Recovering", undefined])
+    expect(model.agentMark(other)).toBeUndefined();
+});
+
 test("sidebar exposes only the task summary and safe watch labels", async () => {
   const { control, period } = await connected();
   const state = control.state(true);

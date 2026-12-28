@@ -858,9 +858,32 @@ try {
   assert.equal(page.url(), "pool://chrome/");
 
   await exit();
+  // Age two inactive tabs in the isolated checkpoint, with a pinned tab just as old.
+  const checkpoint = new DatabaseSync(join(dir, "browser.sqlite"));
+  const before = saved[0].spaces[0].tabs;
+  const aged = before.filter((t) => !t.pinned && t.id !== saved[0].spaces[0].active).slice(0, 2);
+  assert.equal(aged.length, 2);
+  for (const tab of [before[0], ...aged]) tab.lastSelected = Date.now() - 13 * 60 * 60 * 1000;
+  checkpoint.prepare("UPDATE kv SET value=? WHERE key='session'").run(JSON.stringify(saved));
+  checkpoint.close();
   const restored = await launch();
   await restored.getByRole("heading", { name: "Settings" }).waitFor();
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 1);
+  const stale = restored.locator(".tidy ~ .tab");
+  const ids = (tabs) => tabs.evaluateAll((rows) => rows.map((t) => t.dataset.tab));
+  assert.deepEqual(
+    await ids(stale),
+    aged.map((t) => t.id),
+  );
+  await restored.locator(".tidy").getByText("Clear", { exact: true }).click();
+  await restored.getByText("Cleared 2 tabs").waitFor();
+  assert.deepEqual(
+    await ids(restored.locator(".tab")),
+    before.filter((t) => !aged.includes(t)).map((t) => t.id),
+  );
+  await restored.locator(".tidy").getByText("Undo").click();
+  await restored.locator(".tidy").waitFor({ state: "detached" });
+  console.log("PASS only stale tabs sink and close, Undo restores order");
   assert.deepEqual(
     await restored.locator(".tab").evaluateAll((tabs) => tabs.map((t) => t.dataset.tab)),
     saved[0].spaces[0].tabs.map((t) => t.id),

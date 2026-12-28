@@ -69,6 +69,10 @@ const id = z.string().uuid();
 const savedTab = z.object({
   id,
   url: z.string().refine(destination),
+  lastSelected: z
+    .int()
+    .nonnegative()
+    .default(() => Date.now()),
   pinned: z.boolean(),
   muted: z.boolean(),
   title: z.string(),
@@ -96,7 +100,14 @@ export type Space = Omit<z.infer<typeof workspace>, "tabs"> & { tabs: Tab[] };
 export type WindowState = { current: string; collapsed: boolean; spaces: Space[] };
 export const newId = () => crypto.randomUUID();
 function tab(url: string): Tab {
-  return { id: newId(), url, pinned: false, muted: false, title: internal(url) ? pages[url] : url };
+  return {
+    id: newId(),
+    url,
+    lastSelected: Date.now(),
+    pinned: false,
+    muted: false,
+    title: internal(url) ? pages[url] : url,
+  };
 }
 function space(name: string, colour: Space["colour"]): Space {
   const first = tab(home);
@@ -122,12 +133,39 @@ export function restore(raw: unknown): WindowState[] {
     );
   });
 }
+export const staleAfter = 12 * 60 * 60 * 1000;
+
+// Partition for display only. Selecting a tab brings it back to its saved position.
+export function tabList(space: Space, now = Date.now()) {
+  const recent: Tab[] = [],
+    stale: Tab[] = [];
+  let expires = Infinity;
+  for (const tab of space.tabs) {
+    if (tab.id !== space.active && !tab.pinned && !tab.audio && tab.url !== "pool://agents/") {
+      const at = tab.lastSelected + staleAfter;
+      if (at <= now) {
+        stale.push(tab);
+        continue;
+      }
+      expires = Math.min(expires, at);
+    }
+    recent.push(tab);
+  }
+  return { ordered: recent.concat(stale), stale, expires };
+}
+
+type Closed = {
+  space: string;
+  items: { tab: Tab; index: number }[];
+  undo?: { id: string; expires: number; count: number };
+};
 export class Tabs {
   state: WindowState;
-  closed: { space: string; tab: Tab; index: number }[] = [];
+  closed: Closed[] = [];
   constructor(state?: WindowState) {
     const first = space("Personal", "Sage");
     this.state = state ?? { current: first.id, spaces: [first], collapsed: false };
+    if (state) this.active.lastSelected = Date.now();
   }
   get current() {
     return (
@@ -151,6 +189,7 @@ export class Tabs {
     if (s) {
       this.state.current = s.id;
       s.active = id;
+      this.active.lastSelected = Date.now();
     }
   }
   open(url = home, background = false) {
@@ -159,21 +198,65 @@ export class Tabs {
     if (!background) this.current.active = t.id;
     return t;
   }
+  private remember(entry: Closed) {
+    this.closed.unshift(entry);
+    this.closed.length = Math.min(25, this.closed.length);
+  }
   close(id: string) {
     const s = this.current;
     const index = s.tabs.findIndex((t) => t.id === id);
     const t = s.tabs[index];
     if (!t) return;
-    this.closed.unshift({ space: s.id, index, tab: savedTab.parse(t) });
-    this.closed.length = Math.min(25, this.closed.length);
+    this.remember({ space: s.id, items: [{ index, tab: savedTab.parse(t) }] });
+    if (s.active === id && s.tabs.length > 1) {
+      const { ordered } = tabList(s);
+      const i = ordered.indexOf(t);
+      this.select((ordered[i + 1] ?? (ordered[i - 1] as Tab)).id);
+    }
     s.tabs.splice(index, 1);
     if (!s.tabs.length) this.open();
-    if (s.active === id) s.active = (s.tabs[index] ?? (s.tabs[index - 1] as Tab)).id;
+  }
+  clearStale(space: string, ids: string[]) {
+    const s = this.current;
+    if (space !== s.id) return [];
+    const requested = new Set(ids);
+    const remove = new Set(tabList(s).stale.filter((t) => requested.has(t.id)));
+    if (!remove.size) return [];
+    const items = s.tabs.flatMap((t, index) =>
+      remove.has(t) ? [{ index, tab: savedTab.parse(t) }] : [],
+    );
+    this.remember({
+      space,
+      items,
+      undo: { id: newId(), expires: Date.now() + 8000, count: items.length },
+    });
+    s.tabs = s.tabs.filter((t) => !remove.has(t));
+    return items.map((item) => item.tab.id);
+  }
+  get undo() {
+    const batch = this.closed[0];
+    return batch?.space === this.state.current && batch.undo && batch.undo.expires > Date.now()
+      ? batch.undo
+      : null;
+  }
+  undoClear(id: string) {
+    if (this.undo?.id !== id) return [];
+    const restored = this.closed.shift()?.items ?? [];
+    for (const { tab, index } of restored) {
+      tab.lastSelected = Date.now();
+      this.current.tabs.splice(index, 0, tab);
+    }
+    this.sort();
+    return restored.map((item) => item.tab);
   }
   reopen() {
-    const item = this.closed.shift();
+    const batch = this.closed[0];
+    if (!batch) return;
+    const item = batch.items.shift();
     if (!item) return;
-    this.state.current = item.space;
+    delete batch.undo;
+    if (!batch.items.length) this.closed.shift();
+    this.state.current = batch.space;
     this.current.tabs.splice(item.index, 0, item.tab);
     this.select(item.tab.id);
     this.sort();
