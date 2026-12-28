@@ -1002,7 +1002,8 @@ try {
     }
   }
   await sleep.selectOption("2 hours");
-  const waking = app.waitForEvent("window", { timeout: 5000 });
+  // Settings can finish attaching after its controls are already visible in chrome.
+  const waking = app.waitForEvent("window", { timeout: 5000, predicate: (p) => p.url() === url });
   await sleeping.click();
   const awake = await waking;
   await awake.getByText("Local reading list").waitFor({ timeout: 5000 });
