@@ -10,12 +10,12 @@ import { Scheduler } from "../../packages/core";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
-async function pair() {
+async function pair(lifecycleMs?: number) {
   const output = new PassThrough();
   const sent: Record<string, unknown>[] = [];
   output.on("data", (line) => sent.push(JSON.parse(line)));
   let losses = 0;
-  const client = driverClient(output);
+  const client = driverClient(output, lifecycleMs);
   const read = pipeReader(
     fromDesktop,
     () => {},
@@ -504,4 +504,54 @@ test("cancelled hosted opens release pipe capacity without waiting for either re
   expect(await results).toEqual(Array(64).fill("ok"));
   expect(client.available).toBe(true);
   client.close();
+});
+
+for (const op of ["openSession", "openPage", "closePage", "closeSession"]) {
+  test(`an unanswered ${op} only retires its session and accepts one late reply`, async () => {
+    const { client, open, session, last, reply, send, losses } = await pair(25);
+    const sibling = client.session([], () => {
+      throw Error("lost sibling");
+    });
+    reply();
+    const healthy = await sibling;
+    const page = await open();
+    const work =
+      op === "openSession"
+        ? client.session([], () => {})
+        : op === "openPage"
+          ? session.openPage(() => {})
+          : op === "closePage"
+            ? page.close()
+            : session.close();
+    const { id, sessionId } = last();
+    const result = await Promise.race([
+      work.catch((e) => e.code),
+      Bun.sleep(500).then(() => "pending"),
+    ]);
+    expect(result).toBe(op === "closeSession" ? undefined : "timeout");
+    expect(losses()).toBe(op === "openSession" ? 0 : 1);
+    expect(last()).toMatchObject({ op: "closeSession", sessionId });
+    send({ id, result: null, dispatched: false });
+    if (op !== "closeSession") reply();
+    const read = healthy.stopDiagnostics();
+    reply();
+    await read;
+    expect(client.available).toBe(true);
+    client.close(true);
+  });
+}
+
+test("a full pipe still admits a page close and rejects another read", async () => {
+  const { client, open, reply, last } = await pair();
+  const page = await open();
+  const requests = Array.from({ length: 64 }, () =>
+    page.execute(0, { kind: "text" }).catch(() => {}),
+  );
+  await expect(page.execute(0, { kind: "text" })).rejects.toMatchObject({ code: "busy" });
+  const closing = page.close().catch((e) => e.code);
+  expect(last().op).toBe("closePage");
+  reply();
+  expect(await closing).toBeUndefined();
+  client.close();
+  await Promise.all(requests);
 });
