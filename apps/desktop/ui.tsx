@@ -1,4 +1,4 @@
-import type { LucideIcon } from "lucide-react";
+import { Globe2, type LucideIcon } from "lucide-react";
 import { createContext, type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
 import { activation } from "./agent-model";
 import { type Bridge, type Command, promptDelay } from "./contract";
@@ -10,11 +10,40 @@ declare global {
 }
 export const WatchContext = createContext<{
   selected: string;
+  stage: boolean;
+  panel: boolean;
+  setPanel: (open: boolean) => void;
   select: (tabId: string) => void;
 } | null>(null);
 
 export const { send } = window.pool;
 export const run = (c: Command) => send("command", c);
+const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
+
+export function SiteIcon({ url }: { url: string }) {
+  const host = URL.parse(url)?.hostname.replace(/^www\./, "");
+  if (!host) return <Globe2 size={16} />;
+  let hue = 0;
+  for (const char of host) hue = (31 * hue + char.charCodeAt(0)) % tileColours.length;
+  return (
+    <span aria-hidden="true" className="site-icon" style={{ backgroundColor: tileColours[hue] }}>
+      {host.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+export function AddressDisplay({ url }: { url: string }) {
+  const parsed = URL.parse(url);
+  if (!parsed || !url.startsWith(parsed.origin) || !["https:", "http:"].includes(parsed.protocol))
+    return null;
+  return (
+    <span aria-hidden="true" className="address-display truncate" dir="ltr">
+      {parsed.protocol === "https:" ? parsed.host : parsed.origin}
+      <span className="subtle">{url.slice(parsed.origin.length)}</span>
+    </span>
+  );
+}
+
 export function Icon({
   label,
   icon: Graphic,

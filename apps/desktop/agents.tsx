@@ -1,5 +1,7 @@
 import type { Output, ServiceEvent } from "@pool/protocol";
 import {
+  Activity,
+  Check,
   ChevronDown,
   CircleStop,
   Eye,
@@ -8,6 +10,7 @@ import {
   Plus,
   ShieldCheck,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
@@ -31,9 +34,10 @@ import {
   siteGranted,
   taskName,
   taskStatus,
+  watchSteps,
 } from "./agent-model";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
-import { run, useArming, WatchContext } from "./ui";
+import { Icon, run, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
 const at = (ms: number) => new Date(ms).toLocaleTimeString();
@@ -178,7 +182,7 @@ function Review({
   );
 }
 
-function Timeline({ card }: { card: Card }) {
+function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   const [events, set] = useState<ServiceEvent[]>([]);
   const { id, revision } = card;
   useEffect(() => {
@@ -191,6 +195,31 @@ function Timeline({ card }: { card: Card }) {
       active = false;
     };
   }, [id, revision]);
+  const list = useRef<HTMLOListElement>(null);
+  useLayoutEffect(() => {
+    const node = list.current;
+    if (node && events.length) node.scrollTop = node.scrollHeight;
+  }, [events]);
+  if (steps) {
+    const rows = watchSteps(events);
+    return (
+      <ol ref={list} aria-label="Task steps" className="task-steps">
+        {rows.map(({ row, failed, pending }, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: events may share a timestamp.
+          <li key={`${row.at}-${i}`}>
+            {failed ? (
+              <TriangleAlert size={13} />
+            ) : pending || i === rows.length - 1 ? (
+              <span className="step-dot" />
+            ) : (
+              <Check size={13} />
+            )}
+            <SummaryLine row={row} />
+          </li>
+        ))}
+      </ol>
+    );
+  }
   return (
     <ol aria-label="Task activity">
       <li className="subtle">
@@ -214,7 +243,7 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
-type WatchedTask = { card: Card; data: Centre; act: Act };
+type WatchedTask = { card: Card; data: Centre; act: Act; reviews?: React.ReactNode };
 
 function WatchDock({
   task,
@@ -230,18 +259,22 @@ function WatchDock({
   const review = data.approvals.find((a) => a.review.taskId === card.id);
   const status = driving && !review ? "You’re driving" : taskStatus(card, data);
   const latest = card.recent[0];
-  return (
+  const watch = useContext(WatchContext);
+  const panel = watch?.stage && watch.panel;
+  const dock = (
     <fieldset className="watch-dock" aria-label="Watch controls">
       <div className="dock-summary">
         <div className="group-title">
-          <bdi className="truncate" title={name}>
-            {name}
-          </bdi>
+          {!panel && (
+            <bdi className="truncate" title={name}>
+              {name}
+            </bdi>
+          )}
           <span className="task-status" data-status={status}>
             {status}
           </span>
         </div>
-        {(latest || driving) && (
+        {!panel && (latest || driving) && (
           <div className="subtle truncate">
             {driving ? "You took control" : latest && <SummaryLine row={latest} />}
           </div>
@@ -252,19 +285,45 @@ function WatchDock({
           className="secondary"
           type="button"
           onClick={() => {
-            const card = document.getElementById(`review-${review.id}`);
-            card?.focus({ preventScroll: true });
-            card?.scrollIntoView({ block: "start" });
+            function focusReview() {
+              const target = document.getElementById(`review-${review?.id}`);
+              target?.focus({ preventScroll: true });
+              target?.scrollIntoView({ block: "start" });
+            }
+            if (watch?.stage && !panel) {
+              watch.setPanel(true);
+              requestAnimationFrame(focusReview);
+            } else focusReview();
           }}
         >
           Review
         </button>
       )}
       <button type="button" className="secondary" onClick={() => act("stop", card.id)}>
-        <CircleStop size={14} /> Stop
+        {(!panel || !review) && <CircleStop size={14} />} Stop
       </button>
       {children}
     </fieldset>
+  );
+  if (!panel) return dock;
+  return (
+    <section className="agent-panel" aria-label="Agent panel">
+      <div className="agent-row panel-heading">
+        <Activity size={16} />
+        <bdi className="truncate flex-1">{agentName(data, card.agent.id)}</bdi>
+        <Icon icon={X} label="Close agent panel" click={() => watch.setPanel(false)} />
+      </div>
+      <div className="panel-content">
+        {card.objective && (
+          <h2>
+            <bdi>{card.objective}</bdi>
+          </h2>
+        )}
+        <Timeline card={card} steps />
+        {task.reviews}
+      </div>
+      {dock}
+    </section>
   );
 }
 
@@ -279,6 +338,7 @@ function LiveView({
   login?: number;
   held?: React.ReactNode;
 }) {
+  const watch = useContext(WatchContext);
   const image = useRef<HTMLImageElement>(null);
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
@@ -316,6 +376,14 @@ function LiveView({
       } else if ("requestId" in frame) {
         request(frame);
       } else {
+        if (
+          viewport.current.width !== frame.viewportWidth ||
+          viewport.current.height !== frame.viewportHeight
+        )
+          image.current.style.setProperty(
+            "--ratio",
+            String(frame.viewportWidth / frame.viewportHeight),
+          );
         viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
         image.current.src = `data:image/jpeg;base64,${frame.base64}`;
       }
@@ -368,7 +436,8 @@ function LiveView({
     if (generation === null) {
       const result = await window.pool.remote("takeover", { tabId });
       if (typeof result === "number") {
-        if (task) preview.current?.scrollIntoView({ block: "start" });
+        if (watch?.stage && matchMedia("(max-width: 1050px)").matches) watch.setPanel(false);
+        if (task && !watch?.stage) preview.current?.scrollIntoView({ block: "start" });
         control(result);
       } else say("Couldn’t take control. Try again.");
     } else {
@@ -481,7 +550,7 @@ function LiveView({
     };
   }, [tabId, generation, status, busy, retry]);
   const preview = useRef<HTMLElement>(null);
-  const docked = !!task;
+  const docked = !!task && !watch?.stage;
   const driving = generation !== null;
   useLayoutEffect(() => {
     if (docked) preview.current?.scrollIntoView({ block: "start" });
@@ -520,6 +589,11 @@ function LiveView({
             <span className="subtle font-normal">Agent in control</span>
           )}
         </div>
+        {watch?.stage && (
+          <button type="button" className="link ml-auto" onClick={() => watch.select("")}>
+            Close preview
+          </button>
+        )}
         {!task && transferButton}
         {!watching && (
           <button
@@ -684,6 +758,7 @@ function RecentActivity({ card }: { card: Card }) {
 }
 
 function Task({
+  reviews,
   card,
   data,
   act,
@@ -695,11 +770,13 @@ function Task({
   data: Centre;
   act: Act;
   now: number;
+  reviews?: React.ReactNode;
   selected: string;
   select: (tabId: string) => void;
 }) {
   const { id, state, live } = card;
-  const docked = useContext(WatchContext) && card.tabs.includes(selected);
+  const watch = useContext(WatchContext);
+  const docked = watch && card.tabs.includes(selected);
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
   const [failed, failure] = useState(false);
@@ -722,6 +799,22 @@ function Task({
       </div>
     );
   }
+  if (watch?.stage)
+    return (
+      <section className="watch-stage" data-task={id}>
+        {data.stale && (
+          <p role="status" className="agent-notice">
+            Agent activity may be out of date. Trying again…
+          </p>
+        )}
+        <LiveView
+          key={selected}
+          tabId={selected}
+          held={held(selected)}
+          task={{ card, data, act, reviews }}
+        />
+      </section>
+    );
   const site = data.approvals.find(
     (a) => a.review.taskId === id && a.review.operation !== "download_export",
   )?.review.destination;
@@ -1162,12 +1255,20 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
+  const watch = useContext(WatchContext);
+  const focused = watch?.stage
+    ? data?.cards.find((c) => c.tabs.includes(watch.selected))
+    : undefined;
+  const layout = focused ? `${watch?.selected}:${watch?.panel}` : "list";
   const arming = useArming(
-    data?.approvals.length ? [...data.approvals, ...data.grants].map((a) => a.id).join(",") : "",
+    data?.approvals.length
+      ? layout + [...data.approvals, ...data.grants].map((a) => a.id).join(",")
+      : "",
   );
   const [filter, setFilter] = useState("All tasks");
   const [local, setLocal] = useState("");
-  const { selected, select } = useContext(WatchContext) ?? { selected: local, select: setLocal };
+  const [connections, showConnections] = useState(false);
+  const { selected, select } = watch ?? { selected: local, select: setLocal };
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState<AgentAction[0] | null>(null);
@@ -1190,6 +1291,39 @@ export function Agents({ state }: { state: AgentState }) {
       setError(args[0]);
     return result === true;
   }
+  const reviews = data?.approvals
+    .filter((a) => !focused || a.review.taskId === focused.id)
+    .map((a) => (
+      <Review
+        key={a.id}
+        arming={arming}
+        allowed={siteGranted(a, data.grants)}
+        request={a}
+        name={agentName(data, a.review.agentId)}
+        objective={data.cards.find((card) => card.id === a.review.taskId)?.objective}
+        act={act}
+      />
+    ));
+  if (focused && data)
+    return (
+      <>
+        {error && (
+          <p role="alert" className="warning">
+            Pool couldn’t make that change. Check the task and try again.
+          </p>
+        )}
+        <Task
+          key={focused.id}
+          card={focused}
+          data={data}
+          now={now}
+          selected={selected}
+          select={select}
+          act={act}
+          reviews={reviews}
+        />
+      </>
+    );
   const cards = data?.cards.filter(
     (t) =>
       filter === "All tasks" ||
@@ -1270,17 +1404,7 @@ export function Agents({ state }: { state: AgentState }) {
         ) : (
           <>
             {!!data.approvals.length && <h2>Waiting on you</h2>}
-            {data.approvals.map((a) => (
-              <Review
-                key={a.id}
-                arming={arming}
-                allowed={siteGranted(a, data.grants)}
-                request={a}
-                name={agentName(data, a.review.agentId)}
-                objective={data.cards.find((card) => card.id === a.review.taskId)?.objective}
-                act={act}
-              />
-            ))}
+            {reviews}
             <section className="task-list">
               <div className="agent-row task-heading">
                 <h2 className="mr-auto">Tasks</h2>
@@ -1321,7 +1445,11 @@ export function Agents({ state }: { state: AgentState }) {
             </section>
             <Grants data={data} act={act} />
             {!!data.changes.length && (
-              <details className="agent-card mt-6">
+              <details
+                className="agent-card mt-6"
+                open={connections}
+                onToggle={(e) => showConnections(e.currentTarget.open)}
+              >
                 <summary>Recent connections and permissions</summary>
                 <ol aria-label="Agent activity">
                   {data.changes.map((e) => (

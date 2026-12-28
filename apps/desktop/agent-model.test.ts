@@ -1263,3 +1263,45 @@ test("recently finished groups expire without dropping task history", async () =
   expect(centre.cards).toHaveLength(2);
   await control.close();
 });
+
+test("watch steps pair actions in order without exposing human events or claiming failed work completed", () => {
+  const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+  const click = { ...base, operation: "action_run", kind: "click", actionId: "a" };
+  const steps = model.watchSteps([
+    { ...base, operation: "tab_create" },
+    click,
+    { ...click, outcome: "completed" as const },
+    { ...base, operation: "task_progress", message: "private", human: true },
+    { ...click, actionId: "b", outcome: "approval_required" as const },
+    { ...click, actionId: "c", outcome: "outcome_unknown" as const },
+    { ...click, actionId: "d" },
+  ]);
+  expect(steps.map((s) => s.row.text)).toEqual([
+    "Opened a tab",
+    "Clicked an element",
+    "Clicking an element · result unknown",
+    "Clicking an element",
+  ]);
+  expect(steps.map((s) => s.failed)).toEqual([false, false, true, false]);
+  expect(steps.map((s) => s.pending)).toEqual([false, false, false, true]);
+});
+
+test("display preserves HTTP and the HTTPS host, port and exact path, icons follow the host", async () => {
+  Object.assign(globalThis, { window: { pool: {} } });
+  try {
+    const { AddressDisplay, SiteIcon } = await import("./ui");
+    const display = (url: string) => renderToStaticMarkup(createElement(AddressDisplay, { url }));
+    const tile = (url: string) => renderToStaticMarkup(createElement(SiteIcon, { url }));
+    const url = "https://books.test:8443/current%20edition?q=1#notes";
+    expect(display(url)).toContain(
+      '>books.test:8443<span class="subtle">/current%20edition?q=1#notes',
+    );
+    expect(display(url)).not.toContain("https://");
+    expect(display("http://books.test/")).toContain("http://books.test");
+    expect(display("pool://history/")).toBe("");
+    expect(tile(url)).toContain(">B</span>");
+    expect(tile(url)).toEqual(tile("http://books.test/about"));
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});

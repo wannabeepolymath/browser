@@ -16,7 +16,7 @@ import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import { engines, home, internal, pages, type Tab } from "./model";
-import { Icon, run, send } from "./ui";
+import { Icon, run, SiteIcon, send } from "./ui";
 
 export function useHistory(q: string, enabled: boolean) {
   const [entries, set] = useState<Visit[]>([]);
@@ -39,6 +39,7 @@ function Link({ entry }: { entry: Entry }) {
       className="link flex-1 min-w-0 text-left"
       onClick={() => send("navigate", entry.url)}
     >
+      <SiteIcon url={entry.url} />
       <strong className="block truncate">{entry.title}</strong>
       <span className="block truncate subtle">{entry.url}</span>
     </button>

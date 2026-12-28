@@ -219,6 +219,27 @@ try {
   await address.fill(url);
   await address.press("Enter");
   await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
+  const display = page.locator(".address-display");
+  await address.blur();
+  await display.waitFor();
+  assert.equal(await display.textContent(), url);
+  assert.equal(await display.locator(".subtle").innerText(), "/");
+  assert.ok(
+    await display.evaluate(
+      (el) => getComputedStyle(el).color !== getComputedStyle(el.lastElementChild).color,
+    ),
+  );
+  await address.focus();
+  await display.waitFor({ state: "detached" });
+  assert.equal(await address.inputValue(), url);
+  await address.blur();
+  await page.locator(".results").waitFor({ state: "detached" });
+  // Let the resize observer restore the page after the suggestions close.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert.equal(await page.locator(".tab .site-icon").innerText(), "1");
+  console.log("PASS letter tile, visible HTTP scheme, muted path and full address on focus");
   const info = await app.evaluate(async ({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
     const view = win.contentView.children.at(-1);
@@ -571,7 +592,7 @@ try {
   await page.locator(".tab .lucide-triangle-alert").waitFor();
   await page.locator("main").getByText("Reload").click();
   await page.locator("main h1").waitFor({ state: "detached" });
-  await page.locator(".tab .lucide-earth").waitFor();
+  await page.locator(".tab :is(.site-icon, .lucide-earth)").waitFor();
   assert.equal(
     await app.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()[0]
