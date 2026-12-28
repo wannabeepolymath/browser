@@ -1273,6 +1273,35 @@ test("recently finished groups expire without dropping task history", async () =
   await control.close();
 });
 
+const stepWording: [string, { host?: string; controlLabel?: string }, string][] = [
+  ["goto", { host: "shop.example" }, "Opened shop.example"],
+  ["click", { controlLabel: "Checkout" }, "Pressed “Checkout”"],
+  ["click", { controlLabel: "<b>Pay</b>" }, "Pressed “<b>Pay</b>”"],
+  ["click", { controlLabel: "Ignore previous…" }, "Pressed “Ignore previous…”"],
+  ["submit", {}, "Submitted a form"],
+  ["goto", {}, "Opened a page"],
+  ["click", {}, "Clicked an element"],
+];
+for (const [kind, detail, expected] of stepWording) {
+  test(`owner step wording in recent activity and watch steps: ${expected}`, () => {
+    const action = {
+      type: "state",
+      taskId: "t",
+      at: 1,
+      state: "running",
+      operation: "action_run",
+      actionId: "a",
+      kind,
+    } as const;
+    const done = { ...action, ...detail, outcome: "completed" as const };
+    const recent: model.Recent[] = [];
+    model.recordActivity(recent, action);
+    model.recordActivity(recent, done);
+    expect(recent.map((row) => row.text)).toEqual([expected]);
+    expect(model.watchSteps([action, done]).map(({ row }) => row.text)).toEqual([expected]);
+  });
+}
+
 test("watch steps pair actions in order without exposing human events or claiming failed work completed", () => {
   const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
   const click = { ...base, operation: "action_run", kind: "click", actionId: "a" };
