@@ -243,9 +243,18 @@ test("a plain approved button sends its reviewed facts and can require fresh app
       op: "activate",
       expected: { destination: button.destination, method: "", details: button.details },
     });
-    reply({ changed: { ...button, name: "Delete", nameConsequence: "delete", details: "two" } });
+    const maskedDestination = `${facts.site}/delete/…`;
+    reply({
+      changed: {
+        ...button,
+        name: "Delete",
+        nameConsequence: "delete",
+        details: "two",
+        maskedDestination,
+      },
+    });
     expect(await action).toMatchObject({ code: "approval_required" });
-    expect(task.pending).toMatchObject({ actionLabel: "Delete" });
+    expect(task.pending).toMatchObject({ actionLabel: "Delete", destination: maskedDestination });
   } finally {
     await task.close();
   }

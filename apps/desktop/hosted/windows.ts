@@ -3,7 +3,7 @@ import type { FrameHandler, PreviewOptions } from "../../../packages/browser-run
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { frameAllowed } from "../model.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { actions } from "./actions.ts";
+import { actions, policyFacts } from "./actions.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { clearClipboard } from "./clipboard.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -134,7 +134,9 @@ export function createHostedSession(directory: string, options: NetworkOptions =
         snapshot: control.agent(elements.snapshot, "read"),
         resolve: control.agent(elements.resolve),
         act: control.agent(driver.act),
-        clickTarget: control.agent(driver.clickTarget),
+        clickTarget: control.agent(async (ref: string) =>
+          policyFacts(await driver.clickTarget(ref)),
+        ),
         destroy,
         get failure() {
           return failure;

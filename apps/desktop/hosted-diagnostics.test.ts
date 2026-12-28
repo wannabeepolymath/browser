@@ -166,13 +166,18 @@ for (const read of ["diagnostics", "snapshot"]) {
     Object.assign(wc.debugger, { sendCommand: async (method: string) => replies[method] });
     const elements = observations(wc as unknown as WebContents);
     const driver = {
-      clickTarget: async () => ({ url }),
-      pointer: () => ({ dispatch: async (before: () => void) => before() }),
+      clickTarget: async () => ({ url, details: "Keep" }),
+      pointer: () => ({
+        async hover() {},
+        inspect: async () => ({ url, details: "Keep" }),
+        dispatch: async (before: () => void) => before(),
+      }),
     };
     Object.assign(window, { elements, driver, snapshot: elements.snapshot });
     const page = await hostedDriver("", {}).openPage(() => {});
     const [button] = (await elements.snapshot()).elements;
     if (!button) throw Error("missing button");
+    await expect(page.activate(0, button.ref)).rejects.toMatchObject({ code: "stale" });
     await page.inspectClick(0, button.ref);
     emit("Page.navigatedWithinDocument", { frameId: "child" });
     if (read === "diagnostics") {
@@ -182,6 +187,78 @@ for (const read of ["diagnostics", "snapshot"]) {
     await expect(page.activate(0, button.ref)).rejects.toMatchObject({ code: "stale" });
   });
 }
+
+test("only masked destinations cross the pipe, including changes after hover", async () => {
+  const { page, window, replies } = await pipe();
+  let wire = "";
+  replies.on("data", (chunk) => {
+    wire += chunk;
+  });
+  const site = new URL(url).origin;
+  const facts = {
+    site,
+    url,
+    testId: null,
+    name: "Send",
+    nameConsequence: "send",
+    method: "post",
+    ambiguous: false,
+    submits: true,
+    link: false,
+    implicitWrite: false,
+    password: true,
+    payment: false,
+    destination: `${url}send/private-123`,
+    maskedDestination: `${url}send/…`,
+    details: "digest1",
+  };
+  let stored: unknown;
+  let current = facts;
+  let presses = 0;
+  Object.assign(window.elements, {
+    main() {},
+    retain(_ref: string, _url: string, next: unknown) {
+      stored = next;
+    },
+    consume: () => ({ facts: stored }),
+  });
+  Object.assign(window, {
+    driver: {
+      clickTarget: async () => facts,
+      pointer: () => ({
+        async hover() {},
+        inspect: async () => current,
+        async dispatch(before: () => void) {
+          before();
+          presses++;
+        },
+      }),
+    },
+  });
+  const inspected = await page.inspectClick(0, "send");
+  const { details, destination, method } = inspected;
+  const expected = { details, destination, method };
+  expect(destination).toBe(site);
+  expect(inspected.maskedDestination).toBe(facts.maskedDestination);
+  expect(await page.activate(0, "send", expected)).toBeNull();
+  for (const change of [{ details: "different" }, { destination: "https://elsewhere.test" }]) {
+    await page.inspectClick(0, "send");
+    expect(await page.activate(0, "send", { ...expected, ...change })).not.toBeNull();
+  }
+  // A hover matching an older approval cannot recover a URL from a different inspection.
+  current = { ...facts, details: "older" };
+  await page.inspectClick(0, "send");
+  expect(await page.activate(0, "send", { ...expected, details: "older" })).not.toBeNull();
+  current = { ...facts, destination: `${url}send/private-456`, details: "digest2" };
+  await page.inspectClick(0, "send");
+  expect(await page.activate(0, "send", expected)).toMatchObject({
+    changed: { destination: site, details: "digest2", maskedDestination: facts.maskedDestination },
+  });
+  await page.inspectClick(0, "send");
+  await expect(page.activate(0, "send")).rejects.toMatchObject({ code: "stale_snapshot" });
+  expect(presses).toBe(1);
+  expect(wire).not.toContain("private-");
+});
 
 async function blockedTakeover() {
   const p = await pipe();

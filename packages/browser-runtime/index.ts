@@ -770,7 +770,7 @@ export class AgentSession {
             agentId: agent.id,
             request: parsed.data,
             operation,
-            destination,
+            destination: info.maskedDestination ?? destination,
             details,
             actionLabel: info.name.slice(0, 160),
           };
@@ -791,7 +791,7 @@ export class AgentSession {
             this.options.onReviewChanged?.(current.url, current);
             const refreshed = {
               ...review,
-              destination: current.destination,
+              destination: current.maskedDestination ?? current.destination,
               details: current.details,
               actionLabel: current.name.slice(0, 160),
             };

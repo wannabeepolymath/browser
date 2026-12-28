@@ -97,6 +97,7 @@ async function exercise(page: PageDriver, site: string, source: string, dir: str
   }
   const area = await ref("area");
   await assert.rejects(interrupt(area, 1), { code: "cancelled", dispatched: false });
+  await page.inspectClick(0, area);
   assert.equal(await page.activate(0, area), null);
   await go(`${source}/pipe`);
   const link = await ref("link");
