@@ -77,6 +77,7 @@ const bySession = z.strictObject({ sessionId: id });
 const byTab = z.strictObject({ tabId: id });
 const controlledTab = byTab.extend({ generation: timestamp });
 const byTask = z.strictObject({ taskId: id });
+const waitMs = z.int().min(0).max(30000).optional();
 const byApproval = z.strictObject({ approvalId: id });
 // Resolve lazily since index re-exports this table alongside actionRequest.
 const request = z.lazy(() => actionRequest);
@@ -306,7 +307,7 @@ export const operations = {
   approval_request: op("agent", bySession, byApproval),
   approval_status: op(
     "agent",
-    byApproval,
+    byApproval.extend({ waitMs }),
     approval.pick({ id: true, status: true, expiresAt: true }),
     "readOnly",
   ),
@@ -315,7 +316,7 @@ export const operations = {
     "agent",
     byTab.extend({
       afterGeneration: timestamp.optional(),
-      waitMs: z.int().min(0).max(30000).optional(),
+      waitMs,
     }),
     ownership,
     "readOnly",

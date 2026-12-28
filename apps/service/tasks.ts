@@ -70,7 +70,7 @@ type Live = {
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
-  controlWaits: Set<() => void>;
+  statusWaits: Set<() => void>;
   task: Task;
   review?: StoredApproval;
   exporting?: AbortController;
@@ -218,7 +218,8 @@ export async function createHost(
     }
     if (s.review && !current.has(s.review.review.request.tabId)) reviewStatus(s, "denied");
     s.generations = current;
-    for (const check of s.controlWaits) check();
+    // Decisions, transfers and closure all sync the session before returning.
+    for (const check of s.statusWaits) check();
     return tabs;
   }
   function humanControlled(tabs: AgentSession["tabs"]) {
@@ -269,24 +270,28 @@ export async function createHost(
     const { s, t } = tab(tabId, ctx);
     const last = afterGeneration ?? t.ownership.generation;
     if (!waitMs || t.ownership.generation > last) return t.ownership;
-    const { signal } = ctx;
+    await waitFor(s, ctx.signal, waitMs, () => {
+      const generation = s.generations.get(tabId);
+      return generation === undefined || generation > last;
+    });
+    return tab(tabId, ctx).t.ownership;
+  }
+  async function waitFor(s: Live, signal: AbortSignal, ms: number, ready: () => boolean) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(finish, waitMs);
+      const timer = setTimeout(finish, ms);
       function check() {
-        const generation = s.generations.get(tabId);
-        if (generation === undefined || generation > last) finish();
+        if (ready()) finish();
       }
       function finish() {
         clearTimeout(timer);
-        s.controlWaits.delete(check);
+        s.statusWaits.delete(check);
         signal.removeEventListener("abort", finish);
         resolve();
       }
-      s.controlWaits.add(check);
+      s.statusWaits.add(check);
       signal.addEventListener("abort", finish);
     });
     signal.throwIfAborted();
-    return tab(tabId, ctx).t.ownership;
   }
   function running(s: Live) {
     state(s);
@@ -568,7 +573,7 @@ export async function createHost(
           engine,
           grantableOrigin: null,
           generations: new Map(),
-          controlWaits: new Set(),
+          statusWaits: new Set(),
           activity: new Set(),
           inFlight: 0,
           identityId,
@@ -772,10 +777,15 @@ export async function createHost(
       if (s.review?.status !== "pending") throw new Fault("invalid_request");
       return { approvalId: s.review.id };
     },
-    approval_status({ approvalId }, ctx) {
+    async approval_status({ approvalId, waitMs }, ctx) {
       const a = store.approvals.get(approvalId);
       if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
       const s = live.get(a.review.taskId);
+      const review = s?.review;
+      if (s && waitMs && review?.id === approvalId && review.status === "pending") {
+        const ms = Math.min(waitMs, review.expiresAt - Date.now());
+        if (ms > 0) await waitFor(s, ctx.signal, ms, () => review.status !== "pending");
+      }
       if (s) expire(s);
       return store.approvals.get(approvalId);
     },

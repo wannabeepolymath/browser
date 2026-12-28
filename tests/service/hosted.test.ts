@@ -110,7 +110,7 @@ let desktop: ReturnType<typeof fake>, headless: ReturnType<typeof fake>;
 let c: Client, human: Client, service: Awaited<ReturnType<typeof startService>>, dir: string;
 let stopHeadless: () => void, restore: () => void;
 let browser: AgentSession;
-async function start(withDesktop = true, exports = false) {
+async function start(withDesktop = true, exports = false, approvalMs = 60000) {
   desktop = fake("hosted");
   headless = fake("headless");
   dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
@@ -133,6 +133,7 @@ async function start(withDesktop = true, exports = false) {
   restore = () => launch.mockRestore();
   service = await startService({
     ...options,
+    approvalMs,
     ...(exports && { downloads: dir }),
     ...(withDesktop && { hosted: desktop }),
   });
@@ -180,6 +181,32 @@ test.each(["headless", "hosted"] as const)(
   },
 );
 
+test.each(["headless", "hosted"] as const)("text wait for absence on %s", async (engine) => {
+  await start();
+  const { id: sessionId } = await c.session_create({ engine });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const read = spyOn(engine === "headless" ? headless : desktop, "read");
+  const text = "Loading…";
+  const wait = (timeoutMs: number, absent = true) =>
+    c.action_run({ tabId, generation: 0, action: { kind: "wait", text, timeoutMs, absent } });
+  expect(await wait(1000)).toEqual({ met: true });
+  expect(read).toHaveBeenCalledTimes(1);
+  read.mockResolvedValueOnce("Still Loading…");
+  expect(await wait(2000)).toEqual({ met: true });
+  expect(read).toHaveBeenCalledTimes(3);
+  read.mockResolvedValue(text);
+  expect(await wait(60)).toEqual({ met: false });
+  expect(await wait(1000, false)).toEqual({ met: true });
+  read.mockClear();
+  const waiting = wait(30000).catch((e) => e.code);
+  await until(() => read.mock.calls.length > 0);
+  await human.takeover({ tabId });
+  expect(await waiting).toBe("cancelled");
+  using db = new Database(join(dir, "pool.sqlite"));
+  expect(JSON.stringify(db.query("SELECT * FROM actions").all())).not.toContain(text);
+  expect(JSON.stringify(await human.events_list({ taskId: sessionId }))).not.toContain(text);
+});
+
 test("text wait validates mutually exclusive inputs and bounds", async () => {
   await start();
   const { id: sessionId } = await c.session_create();
@@ -193,6 +220,8 @@ test("text wait validates mutually exclusive inputs and bounds", async () => {
     { text: "" },
     { text: `${text}x` },
     { text, ms: 0 },
+    { ms: 50, absent: true },
+    { text, absent: "yes" },
     { text, ms: -1 },
     { ms: 0, timeoutMs: 1 },
     { text, timeoutMs: 0 },
@@ -1022,4 +1051,89 @@ test("download export rejection preserves the previous click refusal", async () 
   await human.approval_decide({ approvalId: await ask(), decision: "reject" });
   await expect(click()).rejects.toMatchObject({ code: "permission_denied" });
   await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+});
+
+async function pendingClick(approvalMs?: number) {
+  await start(true, false, approvalMs);
+  const { id: sessionId } = await c.session_create({ localOrigins: [url] });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const other = await c.tab_create({ sessionId });
+  await expect(
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } }),
+  ).rejects.toMatchObject({ code: "approval_required" });
+  return { ...(await c.approval_request({ sessionId })), sessionId, tabId: other.id };
+}
+
+test.each(["approve_once", "reject", "close", "expire"] as const)(
+  "approval wait wakes on %s",
+  async (reason) => {
+    const { approvalId, sessionId, tabId } = await pendingClick(
+      reason === "expire" ? 400 : undefined,
+    );
+    const query = { approvalId, waitMs: 30000 };
+    const original = await c.approval_status({ approvalId });
+    expect(original.status).toBe("pending");
+    expect(original.expiresAt).toBeGreaterThan(Date.now());
+    const abort = AbortSignal.timeout(2500);
+    const first = c.approval_status(query, abort);
+    const second = c.approval_status(query, abort);
+    await expect(
+      c.action_run({ tabId, generation: 0, action: { kind: "snapshot" } }),
+    ).rejects.toMatchObject({ code: "approval_required" });
+    expect(await c.diagnostics({ tabId })).toEqual(log("headless"));
+    if (reason === "close") await c.session_close({ sessionId });
+    else if (reason !== "expire") await human.approval_decide({ approvalId, decision: reason });
+    const expected = {
+      ...original,
+      status: reason === "approve_once" ? "approved" : "denied",
+    } as const;
+    expect(await first).toEqual(expected);
+    expect(await second).toEqual(expected);
+    expect(await c.approval_status(query, abort)).toEqual(expected);
+  },
+);
+
+test("approval wait limits, isolation, timeout, cancellation and control changes", async () => {
+  const { approvalId, tabId } = await pendingClick();
+  const query = { approvalId, waitMs: 30000 };
+  for (const waitMs of [-1, 30001, 0.5])
+    await expect(c.approval_status({ approvalId, waitMs })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  await expect(human.approval_status(query)).rejects.toMatchObject({ code: "permission_denied" });
+  const timers = spyOn(globalThis, "setTimeout");
+  try {
+    const normal = await c.approval_status({ approvalId });
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), 10000);
+    timers.mockClear();
+    expect(await c.approval_status({ approvalId, waitMs: 0 })).toEqual(normal);
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), 40000);
+    const begin = performance.now();
+    expect(await c.approval_status({ approvalId, waitMs: 80 })).toEqual(normal);
+    expect(performance.now() - begin).toBeGreaterThanOrEqual(65);
+  } finally {
+    timers.mockRestore();
+  }
+  const controller = new AbortController();
+  const waiting = c.approval_status(query, controller.signal).catch((e) => e.code);
+  await c.status();
+  controller.abort();
+  expect(await waiting).toBe("cancelled");
+  expect((await c.approval_status({ approvalId })).status).toBe("pending");
+  const control = c.control_status({ tabId, waitMs: 2000, afterGeneration: 0 });
+  await c.status();
+  await human.approval_decide({ approvalId, decision: "reject" });
+  const taken = await human.takeover({ tabId });
+  expect((await control).generation).toBe(taken.generation);
+});
+
+test("approval wait ignores a newer pending review in the same session", async () => {
+  const { approvalId, tabId } = await pendingClick();
+  await human.approval_decide({ approvalId, decision: "reject" });
+  await expect(
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "new" } }),
+  ).rejects.toMatchObject({ code: "approval_required" });
+  const old = await c.approval_status({ approvalId, waitMs: 30000 }, AbortSignal.timeout(1000));
+  expect(old.status).toBe("denied");
+  expect(await human.approvals_list()).toHaveLength(1);
 });

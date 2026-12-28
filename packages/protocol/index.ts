@@ -99,6 +99,7 @@ export const actionRequest = z.strictObject({
     z.strictObject({
       kind: z.literal("wait"),
       text: z.string().min(1).max(1024),
+      absent: z.boolean().optional(),
       timeoutMs: z.int().min(1).max(30000).optional(),
     }),
     z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional() }),

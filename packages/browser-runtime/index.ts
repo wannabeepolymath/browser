@@ -687,7 +687,8 @@ export class AgentSession {
                 );
                 polling.throwIfAborted();
                 check();
-                if (typeof value === "string" && value.includes(action.text)) return true;
+                if (typeof value === "string" && value.includes(action.text) !== !!action.absent)
+                  return true;
                 await delay(250, undefined, { signal: polling });
               }
             };

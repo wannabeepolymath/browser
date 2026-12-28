@@ -228,7 +228,7 @@ export async function startService({
         requests.set(id, controller);
         const kind = method === "action_run" ? (parsed.data as ActionRequest).action.kind : "";
         const timeout =
-          kind === "wait" || (method === "control_status" && "waitMs" in parsed.data)
+          kind === "wait" || "waitMs" in parsed.data
             ? 40000
             : method === "identity_open" || ["goto", "back", "forward", "reload"].includes(kind)
               ? 30000
