@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
-  BookmarkCheck,
   ChevronDown,
   ChevronUp,
   Clock3,
@@ -20,9 +19,11 @@ import {
   Search,
   Settings2,
   Shield,
+  Star,
   TriangleAlert,
   Volume2,
   VolumeX,
+  Waves,
   X,
 } from "lucide-react";
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -31,6 +32,20 @@ import { type Command, commands, type Prompt, type Signal, type State } from "./
 import { Library, useHistory } from "./library";
 import { colours, home, internal, type Space, web } from "./model";
 import { Icon, run, send, useArming } from "./ui";
+
+const pageIcons = {
+  [home]: Waves,
+  "pool://agents/": Activity,
+  "pool://bookmarks/": Bookmark,
+  "pool://history/": Clock3,
+  "pool://downloads/": Download,
+  "pool://settings/": Settings2,
+};
+
+function TabIcon({ url }: { url: string }) {
+  const Graphic = internal(url) ? pageIcons[url] : Globe2;
+  return <Graphic size={16} />;
+}
 
 function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
   function drop(e: DragEvent, id: string) {
@@ -46,9 +61,10 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
     <nav aria-label="Tabs" className="tabs">
       {space.tabs.map((t) => (
         <fieldset
-          className="tab group"
+          className="tab"
           aria-label={t.title}
           data-tab={t.id}
+          data-pinned={t.pinned}
           key={t.id}
           data-active={t.id === space.active}
           draggable
@@ -65,7 +81,7 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
             title={t.title}
             aria-label={t.title}
             aria-current={t.id === space.active ? "page" : undefined}
-            className="flex items-center gap-2 flex-1 min-w-0"
+            className="tab-select flex items-center gap-2 flex-1 min-w-0"
             onClick={() => send("select", t.id)}
             onKeyDown={(e) => {
               if (e.key === "Delete") send("close", t.id);
@@ -85,10 +101,8 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
               <LoaderCircle className="animate-spin" size={15} />
             ) : t.icon ? (
               <img alt="" src={t.icon} width="16" height="16" />
-            ) : internal(t.url) ? (
-              <span className="dot" />
             ) : (
-              <Globe2 size={15} />
+              <TabIcon url={t.url} />
             )}
             {!collapsed && <span className="truncate">{t.title}</span>}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
@@ -379,67 +393,90 @@ function Browser() {
       data-colour={space.colour}
       data-theme={s.prefs.theme}
       data-layout={s.prefs.layout}
+      data-private={s.private}
       data-compact={compact}
     >
-      {!horizontal && (
+      {horizontal ? (
+        <div className="horizontal drag">
+          <Workspaces s={s} space={space} />
+          {strip}
+          {plus}
+        </div>
+      ) : (
         <aside>
           <div className="traffic drag" />
-          <Workspaces s={s} space={space} compact={compact} />
-          {strip}
-          <button
-            className="new flex items-center gap-2"
-            type="button"
-            title="New tab"
-            aria-label="New tab"
-            onClick={() => run("new")}
-          >
-            <Plus size={16} />
+          <nav className="sections" aria-label="Browser sections">
+            <Icon label="Toggle sidebar" icon={PanelLeft} click={() => run("sidebar")} />
+            {visible && (
+              <button
+                type="button"
+                title={`Agents · ${summary}`}
+                aria-label={`Agents, ${summary}`}
+                className="icon agent-section"
+                data-active={tab.url === "pool://agents/"}
+                data-waiting={waiting > 0}
+                onClick={() => run("agents")}
+              >
+                <Activity size={16} />
+              </button>
+            )}
             {!compact && (
               <>
-                New tab<kbd className="ml-auto">⌘T</kbd>
+                <Icon
+                  label="History"
+                  icon={Clock3}
+                  active={tab.url === "pool://history/"}
+                  click={() => run("history")}
+                />
+                <Icon
+                  label="Bookmarks"
+                  icon={Bookmark}
+                  active={tab.url === "pool://bookmarks/"}
+                  click={() => run("bookmarks")}
+                />
+                <Icon
+                  label="Downloads"
+                  icon={Download}
+                  active={tab.url === "pool://downloads/"}
+                  click={() => run("downloads")}
+                />
               </>
             )}
-          </button>
-          {visible && (
-            <button
-              type="button"
-              title={summary}
-              aria-label={`Agents, ${summary}`}
-              className="agent-link flex items-center text-left gap-2"
-              onClick={() => run("agents")}
-            >
-              <Activity size={16} />
-              {!compact && (
-                <span>
-                  Agents<small className="block">{summary}</small>
-                </span>
-              )}
+          </nav>
+          <Workspaces s={s} space={space} compact={compact} />
+          {strip}
+          {visible && !compact && (
+            <button type="button" className="agent-link" onClick={() => run("agents")}>
+              <strong>Agents</strong>
+              <small className="block">{summary}</small>
             </button>
           )}
           <footer>
-            {!compact && (
-              <>
-                <Icon label="History" icon={Clock3} click={() => run("history")} />
-                <Icon label="Bookmarks" icon={Bookmark} click={() => run("bookmarks")} />
-                <Icon label="Downloads" icon={Download} click={() => run("downloads")} />
-              </>
-            )}
-            <Icon label="Settings" icon={Settings2} click={() => run("settings")} />
+            <button
+              className="new flex items-center gap-2"
+              type="button"
+              title="New tab"
+              aria-label="New tab"
+              onClick={() => run("new")}
+            >
+              <Plus size={16} />
+              {!compact && (
+                <>
+                  New tab<kbd className="ml-auto">⌘T</kbd>
+                </>
+              )}
+            </button>
+            <Icon
+              label="Settings"
+              icon={Settings2}
+              active={tab.url === "pool://settings/"}
+              click={() => run("settings")}
+            />
           </footer>
         </aside>
       )}
       <div className="body">
-        {horizontal && (
-          <div className="horizontal drag">
-            <Workspaces s={s} space={space} />
-            {strip}
-            {plus}
-          </div>
-        )}
         <header className="drag">
-          {!horizontal && (
-            <Icon label="Toggle sidebar" icon={PanelLeft} click={() => run("sidebar")} />
-          )}
           <Icon label="Back" icon={ArrowLeft} disabled={!s.back} click={() => run("back")} />
           <Icon
             label="Forward"
@@ -517,7 +554,7 @@ function Browser() {
               <Icon
                 label={saved ? "Remove bookmark" : "Bookmark page"}
                 active={saved}
-                icon={saved ? BookmarkCheck : Bookmark}
+                icon={Star}
                 click={() => run("bookmark")}
               />
             )}
