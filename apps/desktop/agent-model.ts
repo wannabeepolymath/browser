@@ -10,14 +10,14 @@ import {
 export const labels = {
   created: "Starting",
   queued: "Queued",
-  running: "Running",
+  running: "Working",
   waiting_website: "Waiting for the site",
-  waiting_approval: "Waiting on you",
+  waiting_approval: "Needs you",
   waiting_auth: "Waiting for sign-in",
-  human_controlled: "Under your control",
+  human_controlled: "You’re driving",
   paused: "Paused",
   recovering: "Recovering",
-  completed: "Finished",
+  completed: "Done",
   failed: "Failed",
   cancelled: "Stopped",
   outcome_unknown: "Outcome unknown",
@@ -127,6 +127,20 @@ export function reviewText(details: string) {
     // Plain text is valid too.
   }
   return { text: details, digest: null };
+}
+
+// The runtime prepends the button name. Keep unknown formats and nonempty or masked
+// fields verbatim. Only the empty expiry pair has no additional information.
+export function pageEvidence(review: Approval["review"]) {
+  const { text, digest } = reviewText(review.details);
+  const label = review.actionLabel;
+  if (!digest || !label || review.operation === "download_export") return { text, digest };
+  const rest =
+    text === label ? "" : text.startsWith(`${label}\n`) ? text.slice(label.length + 1) : text;
+  return {
+    text: review.operation === "purchase" ? rest.replace(/^expiry: $/gm, "") : rest,
+    digest,
+  };
 }
 
 export const engineMessages = {
@@ -368,3 +382,28 @@ export function sidebarTasks(state: AgentState, now = Date.now()) {
   });
 }
 export type SidebarTask = ReturnType<typeof sidebarTasks>[number];
+
+export const statuses = [
+  "Needs you",
+  "You’re driving",
+  "Working",
+  "Paused",
+  "Recovering",
+  "Done",
+  "Stopped",
+] as const;
+
+export function taskSummary(groups: Pick<SidebarTask, "status">[], totalWaiting: number) {
+  const count = (label: string) => groups.filter((g) => g.status === label).length;
+  // The service counts held tasks as waiting, and may have a pending review before its card.
+  const waiting = Math.max(count("Needs you"), totalWaiting - count("You’re driving"));
+  const summary = statuses.flatMap((label) => {
+    const n = label === "Needs you" ? waiting : count(label);
+    return n ? [`${n} ${label}`] : [];
+  });
+  return {
+    waiting,
+    summary: summary.join(" · ") || "No active tasks",
+    activity: waiting ? "Needs you" : statuses.find((label) => count(label)),
+  };
+}

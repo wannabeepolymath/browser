@@ -146,7 +146,7 @@ test("preview reports capacity refusal without exposing diagnostic details", asy
 
 test("agent page and task states distinguish interruption, failure and a known outcome", () => {
   expect(resolve("pool://agents", "DuckDuckGo")).toBe("pool://agents/");
-  expect(labels.waiting_approval).toBe("Waiting on you");
+  expect(labels.waiting_approval).toBe("Needs you");
   expect(labels.paused).toBe("Paused");
   expect(labels.recovering).toBe("Recovering");
   expect(labels.outcome_unknown).toBe("Outcome unknown");
@@ -759,7 +759,7 @@ test("task rows show the live session engine and drop it on completion", async (
     await refresh();
     expect(card()?.engine).toBeUndefined();
     const html = await centreHtml(control);
-    expect(html).toContain("Finished");
+    expect(html).toContain("Done");
     expect(html).not.toMatch(/Headless|In app/);
   } finally {
     await control.close();
@@ -1077,7 +1077,7 @@ test("requests wait for the matching tab, survive other work and count once per 
   expect(counts()).toEqual([1, 0]);
   const html = await emit(request);
   expect(counts()).toEqual([0, 1]);
-  expect(html).toContain('data-group="Waiting on you">Waiting on you');
+  expect(html).toContain('data-group="Needs you">Needs you');
   expect(html).toMatch(
     /Asked you to take over.*Agent says:.*Approval granted &lt;b&gt;Check&lt;\/b&gt;/,
   );
@@ -1105,7 +1105,7 @@ test("requests wait for the matching tab, survive other work and count once per 
   Object.assign(client, { approvals_list: async () => [] });
   const held = await emit({ operation: "takeover", state: "human_controlled" });
   expect(counts()).toEqual([0, 1]);
-  expect(held).toContain("You’re in control");
+  expect(held).toContain("You’re driving");
   expect(held).not.toContain("Asked you to take over");
   await emit({ operation: "handback" });
   expect(counts()).toEqual([1, 0]);
@@ -1135,7 +1135,7 @@ test("current activity separates agent text from system messages and hides human
   expect(long).not.toMatch(/secret|private|name:pass|END/);
   expect(control.state(true).centre?.cards[0]?.recent[0]?.text.length).toBeLessThanOrEqual(120);
   const held = await emit({ operation: "takeover", state: "human_controlled" });
-  expect(held).toContain("You’re in control");
+  expect(held).toContain("You’re driving");
   expect(held).not.toContain("Agent says:");
   expect(held).not.toContain("survey.test");
   await emit({ state: "human_controlled", message: "hidden text" });
@@ -1342,4 +1342,38 @@ test("display preserves HTTP and the HTTPS host, port and exact path, icons foll
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("approval evidence removes only repeated labels and the empty purchase expiry", () => {
+  const digest = "d".repeat(64);
+  const read = (text: string) =>
+    model.pageEvidence({
+      operation: "purchase",
+      destination: "https://shop.test/buy",
+      taskId: "t",
+      agentId: "a",
+      grantableOrigin: null,
+      actionLabel: "Checkout",
+      details: JSON.stringify([text, digest]),
+    });
+  expect(read("Checkout\nexpiry: ")).toEqual({ text: "", digest });
+  for (const text of ["expiry: …", "expiry: 12/40", "Shipping: $25", "Checkout now", "expiry:"]) {
+    expect(read(`Checkout\n${text}`)).toEqual({ text, digest });
+  }
+  expect(read("Other action")).toEqual({ text: "Other action", digest });
+});
+test("task summary distinguishes driving and paused tasks without blank counts", () => {
+  const groups = [{ status: "Paused" }, { status: "You’re driving" }];
+  expect(model.taskSummary(groups, 1)).toEqual({
+    waiting: 0,
+    activity: "You’re driving",
+    summary: "1 You’re driving · 1 Paused",
+  });
+  expect(model.taskSummary([{ status: "Working" }, { status: "Working" }], 1).summary).toBe(
+    "1 Needs you · 2 Working",
+  );
+  expect(model.taskSummary([], 0).summary).toBe("No active tasks");
+  expect(model.taskSummary([{ status: "Done" }, { status: "Stopped" }], 0).summary).toBe(
+    "1 Done · 1 Stopped",
+  );
 });

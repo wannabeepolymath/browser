@@ -1002,15 +1002,15 @@ strong {
   background: color-mix(in srgb, currentColor 8%, transparent);
   border-radius: 6px;
 }
-.agent-status[data-group="Running"],
+.agent-status[data-group="Working"],
 .agent-card .link:not(.warning) {
   color: var(--accent);
 }
 .warning,
-.agent-status[data-group="Failed"] {
+.agent-status[data-group="Stopped"] {
   color: light-dark(#9a3929, #ffa795);
 }
-.agent-status[data-group="Waiting on you"],
+.agent-status[data-group="Needs you"],
 .review-icon {
   color: light-dark(#835108, #f3cb7b);
 }
@@ -1020,6 +1020,10 @@ strong {
   margin-bottom: 12px;
   border-left: 3px solid light-dark(#ac7422, #f3cb7b);
   background: var(--field);
+}
+.agent-card .agent-row .review-action {
+  font-size: 17px;
+  letter-spacing: -0.02em;
 }
 .review-detail {
   margin-block: 4px 12px;
@@ -1076,9 +1080,6 @@ strong {
   color: var(--muted);
   font-size: var(--detail-size);
   font-weight: 500;
-}
-.agent-link .task-status {
-  float: right;
 }
 [data-status="Needs you"] {
   color: light-dark(#82400b, #ffcb89);
