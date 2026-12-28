@@ -18,12 +18,12 @@ export function pendingLogins<T>(now: () => number) {
       pending.set(tabKey(binding), { id, origin, generation, expires: now() + 30_000, value });
       return id;
     },
-    take(id: string, binding: Binding) {
+    take(id: string | ((value: T) => boolean), binding: Binding) {
       const key = tabKey(binding);
       const item = pending.get(key);
       if (
         !item ||
-        item.id !== id ||
+        (typeof id === "string" ? item.id !== id : !id(item.value)) ||
         item.origin !== binding.origin ||
         item.generation !== binding.generation
       )
@@ -114,5 +114,38 @@ export async function answerLogin(
     return {
       error: (error as { code?: unknown } | null)?.code === "conflict" ? "conflict" : "unavailable",
     };
+  }
+}
+
+export type FillAccounts = Map<string, { id: string; username: string }>;
+type FillDeps = {
+  vault: Vault;
+  pending: ReturnType<typeof pendingLogins<FillAccounts>>;
+};
+
+export async function fillAccounts({ vault, pending }: FillDeps, binding: Binding) {
+  pending.discard(binding);
+  const choices: FillAccounts = new Map();
+  for (const { id, username } of await vault.list(binding.origin))
+    choices.set(crypto.randomUUID(), { id, username });
+  if (choices.size) pending.put(binding, choices);
+  return Array.from(choices, ([id, { username }]) => ({ id, username }));
+}
+
+export async function fillLogin(
+  { vault, pending }: FillDeps,
+  id: string,
+  binding: Binding,
+  stillCurrent: () => boolean,
+) {
+  const account = pending.take((choices) => choices.has(id), binding)?.get(id);
+  if (!account) return { error: "not_found" } as const;
+  try {
+    const password = await vault.password(account.id);
+    if (!stillCurrent()) return { error: "stale" } as const;
+    if (password === undefined) return { error: "not_found" } as const;
+    return { username: account.username, password };
+  } catch {
+    return { error: "unavailable" } as const;
   }
 }

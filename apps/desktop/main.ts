@@ -44,6 +44,9 @@ import { browserImport } from "./import";
 import {
   answerLogin,
   type Binding,
+  type FillAccounts,
+  fillAccounts,
+  fillLogin,
   type LoginOffer,
   loginOrigin,
   offerLogin,
@@ -136,6 +139,72 @@ function profile(privateMode: boolean) {
   });
 }
 
+const generations = new WeakMap<WebContents, number>();
+function nextGeneration(wc: WebContents) {
+  const generation = (generations.get(wc) ?? 0) + 1;
+  generations.set(wc, generation);
+  return generation;
+}
+
+function fillOrigin(w: Shell) {
+  const wc = w.page;
+  if (
+    w.profile.privateMode ||
+    !wc ||
+    wc.isDestroyed() ||
+    w.tabs.active.crashed ||
+    w.tabs.active.error
+  )
+    return;
+  const frame = wc.mainFrame;
+  if (frame.isDestroyed() || frame.detached) return;
+  return loginOrigin({
+    kind: "owner",
+    privateMode: false,
+    isMainFrame: true,
+    pageUrl: wc.getURL(),
+    frameOrigin: frame.origin,
+  });
+}
+
+function hasLogin(w: Shell) {
+  const origin = fillOrigin(w);
+  if (!origin) return false;
+  try {
+    return passwordAccess(w, () => false).vault.has(origin);
+  } catch {
+    return false;
+  }
+}
+
+// Each request has its own reply channel, shared only with the captured top frame.
+function requestFrame(
+  wc: WebContents,
+  frame: Electron.WebFrameMain,
+  channel: string,
+  ...args: unknown[]
+) {
+  return new Promise<unknown>((resolve) => {
+    const { ipc } = wc;
+    const reply = `fill-reply-${newId()}`;
+    function finish(result: unknown) {
+      clearTimeout(timeout);
+      ipc.off(reply, receive);
+      resolve(result);
+    }
+    function receive(event: Electron.IpcMainEvent, value: unknown) {
+      if (event.senderFrame === frame) finish(value);
+    }
+    const timeout = setTimeout(() => finish(undefined), 1000);
+    ipc.on(reply, receive);
+    try {
+      frame.send(channel, reply, ...args);
+    } catch {
+      finish(undefined);
+    }
+  });
+}
+
 class Shell {
   win: BrowserWindow;
   tabs: Tabs;
@@ -162,6 +231,97 @@ class Shell {
     clearTimeout(this.login.timer);
     this.login.pending.discard(this.login.binding);
     this.login = undefined;
+  }
+  fillRow: State["fill"];
+  picker?: {
+    binding: Binding;
+    frame: Electron.WebFrameMain;
+    pending: ReturnType<typeof pendingLogins<FillAccounts>>;
+    token?: string;
+    timer: NodeJS.Timeout;
+  };
+  clearFill(reason?: "stale" | "none" | "unavailable") {
+    if (this.picker) {
+      clearTimeout(this.picker.timer);
+      this.picker.pending.discard(this.picker.binding);
+      delete this.picker;
+    }
+    this.fillRow = reason;
+  }
+  async fill(choice: string) {
+    if (choice === "dismiss") {
+      this.clearFill();
+      return this.paint();
+    }
+    const wc = this.page;
+    const origin = fillOrigin(this);
+    if (!wc || !origin || this.pending || !windows.has(this)) return;
+    if (choice === "open") {
+      if (!hasLogin(this)) return;
+      this.clearFill();
+      const binding = {
+        windowId: this.win.id,
+        tabId: this.tabs.active.id,
+        origin,
+        generation: nextGeneration(wc),
+      };
+      const timer = setTimeout(() => {
+        this.clearFill("stale");
+        this.paint();
+      }, 30000);
+      this.picker = {
+        binding,
+        frame: wc.mainFrame,
+        pending: pendingLogins<FillAccounts>(Date.now),
+        timer,
+      };
+    }
+    const picker = this.picker;
+    if (!picker) return;
+    const { binding, frame, pending } = picker;
+    const current = () =>
+      this.picker === picker &&
+      windows.has(this) &&
+      !this.pending &&
+      this.tabs.active.id === binding.tabId &&
+      this.page === wc &&
+      generations.get(wc) === binding.generation &&
+      fillOrigin(this) === binding.origin &&
+      wc.mainFrame === frame;
+    const finish = (reason?: "stale" | "none" | "unavailable") => {
+      if (this.picker !== picker) return;
+      this.clearFill(reason);
+      this.paint();
+    };
+    try {
+      const { vault } = passwordAccess(this, current);
+      if (choice === "open") {
+        const token = await requestFrame(wc, frame, "fill-probe");
+        if (!current()) return finish("stale");
+        if (!id.safeParse(token).success || typeof token !== "string") return finish("none");
+        picker.token = token;
+        const accounts = await fillAccounts({ vault, pending }, binding);
+        if (!current()) return finish("stale");
+        if (!accounts.length) return finish("unavailable");
+        this.fillRow = accounts;
+        return this.paint();
+      }
+      if (
+        !picker.token ||
+        !Array.isArray(this.fillRow) ||
+        !this.fillRow.some((a) => a.id === choice)
+      )
+        return;
+      if (!current()) return finish("stale");
+      this.fillRow = undefined;
+      const login = await fillLogin({ vault, pending }, choice, binding, current);
+      if (!current()) return finish("stale");
+      if ("error" in login) return finish(login.error === "unavailable" ? "unavailable" : "stale");
+      const result = await requestFrame(wc, frame, "fill-release", picker.token, login);
+      finish(result === "filled" ? undefined : "stale");
+    } catch {
+      finish("unavailable");
+    }
   }
   find = "";
   approvalList = "";
@@ -207,6 +367,7 @@ class Shell {
     win.on("resize", () => this.layout());
     win.on("closed", () => {
       windows.delete(this);
+      this.clearFill();
       this.clearLogin();
       this.cancel();
       for (const v of this.views.values()) v.webContents.close();
@@ -282,6 +443,8 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (hasLogin(this)) data.canFill = true;
+    if (this.fillRow) data.fill = this.fillRow;
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
     if (signal && !hidden) this.win.webContents.focus();
@@ -289,6 +452,7 @@ class Shell {
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.picker && this.picker.binding.tabId !== this.tabs.active.id) this.clearFill("stale");
     if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
     this.paint();
@@ -305,6 +469,7 @@ class Shell {
     const origin = web(wc.getURL()) ? new URL(wc.getURL()).origin : "Pool";
     const answer = url ? "ask" : decision(this.profile.store.grants, origin, needs);
     if (answer !== "ask") return done(answer === "allow");
+    this.clearFill();
     this.pending = {
       readyAt: performance.now() + promptDelay,
       prompt: { id: newId(), origin, rights: needs, external: url },
@@ -354,9 +519,13 @@ class Shell {
     // one trusted main-frame click, matching the exact link if its referrer is absent.
     let clicked: string | undefined;
     wc.ipc.on("page-click", (event, href) => {
-      if (event.senderFrame === wc.mainFrame) clicked = typeof href === "string" ? href : undefined;
+      if (event.senderFrame !== wc.mainFrame) return;
+      clicked = typeof href === "string" ? href : undefined;
+      if (wc === this.page && (this.picker || this.fillRow)) {
+        this.clearFill();
+        this.paint();
+      }
     });
-    let generation = 0;
     if (!this.profile.privateMode)
       wc.ipc.on("login", async (event, ...args) => {
         if (this.page !== wc || event.senderFrame !== wc.mainFrame || args.length !== 1) return;
@@ -371,8 +540,14 @@ class Shell {
           destination: parsed.data.destination,
         });
         if (!origin) return;
+        this.clearFill();
         this.clearLogin();
-        const binding = { windowId: this.win.id, tabId: t.id, origin, generation: ++generation };
+        const binding = {
+          windowId: this.win.id,
+          tabId: t.id,
+          origin,
+          generation: nextGeneration(wc),
+        };
         const pending = pendingLogins<PendingLogin>(Date.now);
         const timer = setTimeout(() => {
           this.clearLogin();
@@ -392,6 +567,10 @@ class Shell {
         }
       });
     const leave = (url?: string) => {
+      if (this.picker?.binding.tabId === t.id) {
+        this.clearFill("stale");
+        this.paint();
+      }
       const current = this.login?.binding;
       if (current?.tabId === t.id && (!url || vaultOrigin(url) !== current.origin)) {
         this.clearLogin();
@@ -459,6 +638,7 @@ class Shell {
     });
     wc.on("did-navigate-in-page", (_, url, main) => {
       if (main && web(url)) {
+        leave(url);
         t.url = url;
         this.changed();
       }
@@ -861,6 +1041,8 @@ class Shell {
       case "revoke":
         store.grant(a[1], a[2]);
         return refresh();
+      case "fill":
+        return void this.fill(a[1]);
       case "answer": {
         const p = this.pending;
         if (p && p.prompt.id === a[1] && this.page === p.wc && performance.now() >= p.readyAt) {
@@ -926,7 +1108,7 @@ ipcMain.handle("login-answer", async (e, ...args) => {
     const result = await answerLogin({ ...access, pending }, id, binding, choice);
     if (w.login === current && ("ok" in result || choice === "dismiss")) {
       w.clearLogin();
-      w.paint();
+      refresh();
     }
     return result;
   } catch {
@@ -974,6 +1156,7 @@ ipcMain.handle("passwords", async (e, ...args) => {
       },
     });
     const result = await handle(args[0]);
+    if (["import", "remove"].includes(args[0]?.op)) refresh();
     return active() ? result : refused;
   } catch {
     return { error: "unavailable" };

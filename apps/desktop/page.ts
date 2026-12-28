@@ -70,39 +70,9 @@ if (
       const form = event.target;
       if (!event.isTrusted || !(form instanceof HTMLFormElement) || form !== intent) return;
       intent = null;
-      const button = event.submitter;
-      const inputs = Array.from(form.elements).filter((e) => e instanceof HTMLInputElement);
-      const fields = inputs.map((field) => ({
-        type: field.type,
-        autocomplete: field.autocomplete,
-        visible:
-          field.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-          field.offsetWidth > 0 &&
-          field.offsetHeight > 0,
-        editable: !field.matches(":disabled") && !field.readOnly,
-        ownerEdited: edited.get(field) === field.value,
-      }));
-      const method = button?.getAttribute("formmethod") ?? form.method;
-      const target =
-        button?.getAttribute("formtarget") ??
-        form.getAttribute("target") ??
-        document.querySelector("base[target]")?.getAttribute("target") ??
-        "";
-      const action = form.action;
-      const destination =
-        (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
-        button.hasAttribute("formaction")
-          ? button.formAction
-          : action;
-      const pair = loginFields(
-        location.href,
-        { method, target, action, formAction: destination, fields },
-        "capture",
-      );
+      const pair = fieldsFor(form, "capture", event.submitter);
       if (!pair) return;
-      const username = inputs[pair.username];
-      const password = inputs[pair.password];
-      if (!username || !password) return;
+      const { username, password, destination } = pair;
       edited.delete(password);
       ipcRenderer.send("login", {
         username: username.value,
@@ -112,4 +82,97 @@ if (
     },
     true,
   );
+  function fieldsFor(form: HTMLFormElement, mode: "fill" | "capture", button?: HTMLElement | null) {
+    const controls = Array.from(form.elements);
+    const inputs = controls.filter((e) => e instanceof HTMLInputElement);
+    const fields = inputs.map((field) => ({
+      type: field.type,
+      autocomplete: field.autocomplete,
+      visible:
+        field.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+        field.offsetWidth > 0 &&
+        field.offsetHeight > 0,
+      editable: !field.matches(":disabled") && !field.readOnly,
+      ownerEdited: edited.get(field) === field.value,
+    }));
+    const method = button?.getAttribute("formmethod") ?? form.method;
+    const target =
+      button?.getAttribute("formtarget") ??
+      form.getAttribute("target") ??
+      document.querySelector("base[target]")?.getAttribute("target") ??
+      "";
+    const action = form.action;
+    if (typeof action !== "string" || typeof method !== "string") return;
+    const destination =
+      (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+      button.hasAttribute("formaction")
+        ? button.formAction
+        : action;
+    const pair = loginFields(
+      location.href,
+      { method, target, action, formAction: destination, fields },
+      mode,
+    );
+    if (!pair) return;
+    const username = inputs[pair.username];
+    const password = inputs[pair.password];
+    if (username && password) return { username, password, destination };
+  }
+
+  function eligible(form: HTMLFormElement) {
+    const pair = fieldsFor(form, "fill");
+    if (!pair) return;
+    for (const button of form.elements) {
+      if (
+        (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+        (button.type === "submit" || button.type === "image") &&
+        !fieldsFor(form, "fill", button)
+      )
+        return;
+    }
+    return pair;
+  }
+  let selection:
+    | {
+        token: string;
+        form: HTMLFormElement;
+        username: HTMLInputElement;
+        password: HTMLInputElement;
+      }
+    | undefined;
+  ipcRenderer.on("fill-probe", (_, reply) => {
+    selection = undefined;
+    for (const form of document.forms) {
+      const pair = eligible(form);
+      if (!pair) continue;
+      selection = { token: crypto.randomUUID(), form, ...pair };
+      break;
+    }
+    ipcRenderer.send(reply, selection?.token ?? "none");
+  });
+  ipcRenderer.on("fill-release", (_, reply, token, login) => {
+    const chosen = selection;
+    selection = undefined;
+    if (!chosen || token !== chosen.token) return ipcRenderer.send(reply, "stale");
+    const { form, username, password } = chosen;
+    const current = eligible(form);
+    if (
+      ![form, username, password].every((el) => el.isConnected && el.ownerDocument === document) ||
+      current?.username !== username ||
+      current.password !== password
+    )
+      return ipcRenderer.send(reply, "stale");
+    // Both values are in place before any page event handler runs.
+    const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!set) return ipcRenderer.send(reply, "stale");
+    edited.delete(password);
+    set.call(username, login.username);
+    set.call(password, login.password);
+    for (const field of [username, password]) {
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    password.focus({ preventScroll: true });
+    ipcRenderer.send(reply, "filled");
+  });
 }
