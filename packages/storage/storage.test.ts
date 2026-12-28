@@ -405,6 +405,20 @@ test("identity deletes its sessions and tabs, task deletes all task rows", () =>
   expect(db.agents.get(agent.id)?.id).toBe(agent.id);
 });
 
+test("restart retains finished tasks at the cutoff or without a known age", () => {
+  const db = open();
+  seed(db);
+  db.tasks.update(task.id, "completed");
+  db.tasks.create({ ...task, id: "undated", state: "completed" });
+  db.events.append({ type: "state", taskId: task.id, at: 100, state: "completed" });
+  const cutoff = 100 + 30 * 86400000;
+  db.recoverAfterRestart(cutoff);
+  expect(db.tasks.get(task.id)?.state).toBe("completed");
+  db.recoverAfterRestart(cutoff + 1);
+  expect(db.tasks.get(task.id)).toBeNull();
+  expect(db.tasks.get("undated")?.state).toBe("completed");
+});
+
 test("retention deletes only older events and paths, and events filter by task and time", () => {
   const db = open();
   seed(db);

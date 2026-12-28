@@ -16,6 +16,8 @@ import type {
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
 
+const finishedTaskRetentionMs = 30 * 24 * 60 * 60 * 1000;
+
 export type Identity = {
   id: string;
   name: string;
@@ -179,6 +181,9 @@ function store(db: Database) {
   );
   const unknown = write(`UPDATE tasks SET state='outcome_unknown' WHERE id IN (
     SELECT taskId FROM actions WHERE ${unresolved})`);
+  const pruneFinished = write(`DELETE FROM tasks
+    WHERE state IN ('completed','failed','cancelled')
+    AND id IN (SELECT taskId FROM events GROUP BY taskId HAVING MAX(at) < ?)`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
   const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
@@ -374,8 +379,10 @@ function store(db: Database) {
       create: write<[key: string, value: string]>("INSERT INTO settings VALUES (?,?)"),
       update: write<[key: string, value: string]>("UPDATE settings SET value=?2 WHERE key=?1"),
     },
-    recoverAfterRestart: db.transaction(() => {
+    recoverAfterRestart: db.transaction((now = Date.now()) => {
+      // Resolve interrupted dispatches before considering terminal records for removal.
       unknown();
+      pruneFinished(now - finishedTaskRetentionMs);
       for (const { id: taskId } of abandonSignIns.all()) {
         const at = Date.now();
         append(

@@ -250,6 +250,61 @@ test("MCP exposes owner-facing objective and result fields", async () => {
   }
 });
 
+test("startup removes only finished tasks whose last event is over 30 days old", async () => {
+  await start();
+  const agent = { id: c.agentId };
+  await c.close();
+  await human.close();
+  await service.close();
+  const day = 86400000;
+  const old = Date.now() - 31 * day;
+  const db = openStore(join(dir, "pool.sqlite"));
+  try {
+    for (const state of [
+      "completed",
+      "failed",
+      "cancelled",
+      "running",
+      "paused",
+      "outcome_unknown",
+    ] as const) {
+      db.tasks.create({ id: state, state, agent });
+      db.events.append({ type: "state", taskId: state, state, at: old });
+    }
+    db.tasks.create({ id: "recent", state: "completed", agent });
+    for (const at of [old, Date.now() - 29 * day])
+      db.events.append({ type: "state", taskId: "recent", state: "completed", at });
+    db.tasks.create({ id: "booking", state: "running", agent });
+    db.actions.create({
+      id: "buy",
+      taskId: "booking",
+      consequential: true,
+      request: { tabId: "shop", generation: 0, action: { kind: "click", ref: "book" } },
+    });
+    db.actions.dispatch("buy", old);
+    db.tasks.update("booking", "cancelled");
+    db.events.append({ type: "state", taskId: "booking", state: "cancelled", at: old });
+  } finally {
+    db.close();
+  }
+  const options = { socketPath: join(dir, "pool.sock"), controlToken: crypto.randomUUID() };
+  service = await startService(options);
+  human = await connect({ ...options, name: "owner" });
+  const tasks = await human.tasks_list();
+  expect(tasks.map((t) => t.id).sort()).toEqual([
+    "booking",
+    "outcome_unknown",
+    "paused",
+    "recent",
+    "running",
+  ]);
+  expect(tasks.find((t) => t.id === "booking")?.state).toBe("outcome_unknown");
+  for (const taskId of ["completed", "failed", "cancelled"])
+    expect(await human.events_list({ taskId })).toEqual([]);
+  for (const { id: taskId } of tasks)
+    expect((await human.events_list({ taskId }))[0]?.at).toBe(old);
+});
+
 test("session creation persists the task and session together or neither", async () => {
   await start();
   using db = new Database(`${dir}/pool.sqlite`);
