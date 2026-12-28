@@ -5,8 +5,13 @@ import { hostedDiagnostics } from "./diagnostics";
 
 async function page(session = hostedDiagnostics()) {
   let human = false;
-  const client = Object.assign(new EventEmitter(), { async sendCommand() {} });
-  const wc = Object.assign(new EventEmitter(), { debugger: client });
+  const commands: string[] = [];
+  const client = Object.assign(new EventEmitter(), {
+    async sendCommand(name: string) {
+      commands.push(name);
+    },
+  });
+  const wc = Object.assign(new EventEmitter(), { debugger: client, isDestroyed: () => false });
   const read = await session.watch(wc as unknown as WebContents, () => human);
   const emit = (method: string, data: object, target = "") =>
     client.emit("message", {}, method, data, target);
@@ -19,6 +24,7 @@ async function page(session = hostedDiagnostics()) {
       request: { url, method: "POST", headers: { token: "private" }, postData: "private" },
     });
   return {
+    commands,
     read,
     log,
     emit,
@@ -104,6 +110,23 @@ test("requests are bounded even if the server never finishes them", async () => 
   expect(read()?.network).toHaveLength(1);
 });
 
+test("redirects reuse one request ID without merging the two responses", async () => {
+  const { read, request, emit } = await page();
+  request(url);
+  emit("Network.requestWillBeSent", {
+    requestId: "a",
+    timestamp: 2,
+    redirectResponse: { status: 303 },
+    request: { url: "https://shop.test/checkout?private", method: "GET" },
+  });
+  emit("Network.responseReceived", { requestId: "a", response: { status: 200 } });
+  emit("Network.loadingFinished", { requestId: "a", timestamp: 2.5 });
+  expect(read()?.network.map(({ url, status, durationMs }) => [url, status, durationMs])).toEqual([
+    ["https://shop.test/cart", 303, 1000],
+    ["https://shop.test/checkout", 200, 500],
+  ]);
+});
+
 test("each list retains the last 100 entries and caps URLs and messages", async () => {
   const { read, log, emit, request } = await page();
   for (let i = 0; i < 101; i++) {
@@ -177,10 +200,13 @@ for (const input of [
     expect(b.read()?.console).toHaveLength(1);
     before();
     expect(b.read()).toBeUndefined();
+    expect(b.commands).toEqual(["Network.enable", "Network.disable"]);
     b.log("private");
     a.control(false);
     expect(a.read()).toBeUndefined();
-    expect((await page(session)).read()).toBeUndefined();
+    const later = await page(session);
+    expect(later.read()).toBeUndefined();
+    expect(later.commands).toEqual([]);
     other.log("active");
     expect(other.read()?.console).toHaveLength(1);
   });
