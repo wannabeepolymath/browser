@@ -111,7 +111,8 @@ async function diagnostics(session: SessionDriver, page: PageDriver, source: str
   const visit = { kind: "goto", url: `${url}?token=private` } as const;
   await page.execute(1, visit);
   const agent = await page.diagnostics();
-  assert(agent?.console.some((line) => line.text === `ready ${url}`));
+  assert(agent);
+  assert(agent.console.some((line) => line.text === `ready ${url}`));
   assert(agent.network.some((r) => r.url === url && r.status === 200));
   assert(!JSON.stringify(agent).includes("private"));
 

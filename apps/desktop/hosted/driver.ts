@@ -104,8 +104,7 @@ async function adapt(
       })
       .toPNG();
   };
-  // Only the pipe supplies an effect callback. Its diagnostics reply is still empty.
-  const read = effect ? undefined : await logs.watch(wc, control.human);
+  const read = await logs.watch(wc, control.human);
   return {
     discardClick: elements.discard,
     async execute(generation, action) {
@@ -168,7 +167,7 @@ async function adapt(
     },
     async diagnostics() {
       elements.discard();
-      return read?.();
+      return read();
     },
     close: page.destroy,
     async inspectClick(generation, ref) {

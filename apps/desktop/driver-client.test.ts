@@ -62,7 +62,7 @@ test("diagnostics distinguish an empty log, stopped collection and a mismatched 
   reply(null);
   expect(await stopped).toBeUndefined();
   const wrong = page.diagnostics();
-  reply("not a log");
+  reply({ base64: "YWJj" });
   await expect(wrong).rejects.toMatchObject({ code: "engine_unavailable" });
   expect(losses()).toBe(1);
 });

@@ -10,6 +10,8 @@ import {
   previewFrame,
 } from "@pool/protocol";
 import { z } from "zod";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { sanitized } from "../../packages/browser-runtime/diagnostics.ts";
 
 const id = actionRequest.shape.tabId;
 const generation = actionRequest.shape.generation;
@@ -72,6 +74,21 @@ const reply = z.strictObject({ v, id, dispatched: bool });
 const changed = z.strictObject({ changed: facts });
 const screenshot = z.strictObject({ base64: text });
 const paste = z.strictObject({ sourceOrigin: text, targetOrigin: text });
+// Match the collector's history and message limits. Hosted pages have no download evidence.
+const log = operations.diagnostics.output.shape;
+const message = text.max(1024);
+const diagnostics = z.strictObject({
+  console: log.console.element.strict().extend({ text: message }).array().max(100),
+  errors: message.array().max(100),
+  network: log.network.element
+    .strict()
+    .extend({
+      url: text.max(2048).refine((url) => URL.canParse(url) && sanitized(url) === url),
+      failure: message.nullable(),
+    })
+    .array()
+    .max(100),
+});
 const response = z.union([
   reply.extend({ error: errorCode }),
   // A native navigation can be blocked after page click handlers have run.
@@ -82,7 +99,7 @@ const response = z.union([
   }),
   reply.extend({
     dispatched: z.literal(false),
-    result: z.union([z.null(), text, snapshot, screenshot, facts, changed]),
+    result: z.union([z.null(), text, snapshot, screenshot, facts, changed, diagnostics]),
   }),
   reply.extend({
     dispatched: z.literal(true),
