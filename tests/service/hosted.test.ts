@@ -10,13 +10,13 @@ import { type Client, connect } from "../../packages/sdk";
 import { until } from "../client";
 
 const url = "http://127.0.0.1:9000";
-const log = {
-  console: [{ type: "log", text: "Visit ready" }],
+const log = (engine: string) => ({
+  console: [{ type: "log", text: `${engine} ready` }],
   errors: [],
-  network: [{ url: `${url}/visit`, method: "GET", status: 200, durationMs: 25, failure: null }],
-};
+  network: [{ url: `${url}/${engine}`, method: "GET", status: 200, durationMs: 25, failure: null }],
+});
 const hosted = { engine: "hosted" } as const;
-function fake() {
+function fake(engine: "hosted" | "headless") {
   const sessions = new Set<() => void>();
   return {
     available: true,
@@ -78,7 +78,7 @@ function fake() {
             humanInput: async () => undefined,
             answerFiles: async () => {},
             preview: async () => async () => {},
-            diagnostics: async () => log,
+            diagnostics: async () => log(engine),
           };
         },
       };
@@ -90,8 +90,8 @@ let desktop: ReturnType<typeof fake>, headless: ReturnType<typeof fake>;
 let c: Client, human: Client, service: Awaited<ReturnType<typeof startService>>, dir: string;
 let stopHeadless: () => void, restore: () => void;
 async function start(withDesktop = true) {
-  desktop = fake();
-  headless = fake();
+  desktop = fake("hosted");
+  headless = fake("headless");
   dir = mkdtempSync("/tmp/pool-hosted-");
   const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
   const launch = spyOn(Runtime, "start").mockImplementation(
@@ -158,7 +158,7 @@ test("hosted options are explicit, scoped to live sessions and independent of he
     dialogs: "accept",
   });
   const { id: tabId } = await c.tab_create({ sessionId });
-  expect(await c.diagnostics({ tabId })).toHaveProperty("network");
+  expect(await c.diagnostics({ tabId })).toEqual(log("headless"));
   await c.session_close({ sessionId });
   stopHeadless();
   const s = await c.session_create({ ...hosted, dialogs: "dismiss", localOrigins: [url] });
@@ -167,11 +167,11 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   expect(await c.status()).toMatchObject({ engine: "stopped", hostedAvailable: true });
   const t = await c.tab_create({ sessionId: s.id });
   const tab = { tabId: t.id };
-  expect(await c.diagnostics(tab)).toEqual(log);
+  expect(await c.diagnostics(tab)).toEqual(log("hosted"));
   const { generation } = await human.takeover(tab);
   await expect(c.diagnostics(tab)).rejects.toMatchObject({ code: "not_owner" });
   await human.handback({ ...tab, generation });
-  expect(await c.diagnostics(tab)).toEqual(log);
+  expect(await c.diagnostics(tab)).toEqual(log("hosted"));
 });
 test("mixed engines share admission and release slots after hosted loss", async () => {
   await start();
@@ -283,7 +283,7 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
         result: { id: tabId },
       } = await call("tab_create", { sessionId });
       const response = await call("diagnostics", { tabId });
-      expect(response).toMatchObject({ result: log });
+      expect(response).toMatchObject({ result: log(engine) });
     }
   } finally {
     await client.close();
