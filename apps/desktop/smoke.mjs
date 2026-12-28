@@ -980,6 +980,14 @@ try {
       (el) => getComputedStyle(el).color !== getComputedStyle(el.lastElementChild).color,
     ),
   );
+  // The title can paint before the history insert, and suggestions fetch only once per focus.
+  await page.waitForFunction(
+    async (url) =>
+      (await window.browzer.history(url)).some(
+        (row) => row.url === url && row.title === "Local library",
+      ),
+    url,
+  );
   await address.focus();
   await display.waitFor({ state: "detached" });
   assert.equal(await address.inputValue(), url);
