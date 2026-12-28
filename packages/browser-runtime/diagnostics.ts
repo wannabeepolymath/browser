@@ -23,10 +23,11 @@ export function sanitized(url: string) {
   const u = new URL(url);
   return /^https?:$/.test(u.protocol) ? (u.origin + u.pathname).slice(0, 2048) : u.protocol;
 }
+export const maxMessage = 1024;
 export const message = (s: string) =>
   s
     .replace(/https?:\/\/[^\s]+/gi, (url) => (URL.canParse(url) ? sanitized(url) : "[url]"))
-    .slice(0, 1024);
+    .slice(0, maxMessage);
 
 type Transfer = { tab: symbol; record: DownloadEvidence };
 const downloads = new WeakMap<BrowserContext, Map<string, Transfer>>();

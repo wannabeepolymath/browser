@@ -1,13 +1,13 @@
+import { maxDiagnosticLabel as maxLabel } from "@pool/protocol";
 import type { WebContents } from "electron";
 import type { Diagnostics } from "../../../packages/browser-runtime/diagnostics";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { append, message, sanitized } from "../../../packages/browser-runtime/diagnostics.ts";
+import { append, maxMessage, message, sanitized } from "../../../packages/browser-runtime/diagnostics.ts";
 import type { HumanInput } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { editsPage } from "../../../packages/browser-runtime/input.ts";
 
 type Pending = { started: number; entry: Diagnostics["network"][number] };
-const maxLabel = 32;
 
 type Argument = {
   type: string;
@@ -78,9 +78,15 @@ export function hostedDiagnostics() {
           return;
         if (method === "Runtime.consoleAPICalled") {
           const args: string[] = [];
+          let length = 0;
           for (const arg of data.args) {
             const value = primitive(arg);
-            if (value !== undefined) args.push(value);
+            if (value === undefined) continue;
+            length += value.length + (args.length ? 1 : 0);
+            // A truncated URL could turn its credentials into an apparent hostname.
+            const part = value.slice(0, maxMessage);
+            args.push(value.length > maxMessage ? part.replace(/https?:\/\/\S*$/i, "[url]") : part);
+            if (length >= maxMessage) break;
           }
           if (args.length)
             append(log.console, {

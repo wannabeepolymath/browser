@@ -11,7 +11,7 @@ import {
 } from "@pool/protocol";
 import { z } from "zod";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { sanitized } from "../../packages/browser-runtime/diagnostics.ts";
+import { maxMessage, sanitized } from "../../packages/browser-runtime/diagnostics.ts";
 
 const id = actionRequest.shape.tabId;
 const generation = actionRequest.shape.generation;
@@ -76,7 +76,7 @@ const screenshot = z.strictObject({ base64: text });
 const paste = z.strictObject({ sourceOrigin: text, targetOrigin: text });
 // Match the collector's history and message limits. Hosted pages have no download evidence.
 const log = operations.diagnostics.output.shape;
-const message = text.max(1024);
+const message = text.max(maxMessage);
 const diagnostics = z.strictObject({
   console: log.console.element.strict().extend({ text: message }).array().max(100),
   errors: message.array().max(100),
