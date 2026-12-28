@@ -25,19 +25,35 @@ const noop = () => {};
 let cleanup: () => Promise<void>;
 afterEach(() => cleanup());
 
-function desktop(output: Writable, holdControl = false) {
+function simulated(holdControl = false) {
   const held = Promise.withResolvers<void>();
-  const wait = () => held.promise;
-  const remote = { sessions: 0, pages: 0, effects: 0, controls: 0, failures: 0, lose: noop };
-  const fail = () => remote.failures++;
-  const endpoint = driverEndpoint(output, fail, () => {
+  const started = Promise.withResolvers<void>();
+  function wait() {
+    started.resolve();
+    return held.promise;
+  }
+  const remote = {
+    sessions: 0,
+    pages: 0,
+    effects: 0,
+    controls: 0,
+    failures: 0,
+    lose: noop,
+    navigate: noop,
+    holdAction: false,
+    holdClose: false,
+    rejectClose: false,
+  };
+  const create: Parameters<typeof driverEndpoint>[2] = () => {
     remote.sessions++;
     const pages = new Set<() => void>();
     return {
       stopDiagnostics: wait,
       async close() {
+        if (remote.holdClose) await wait();
         for (const close of pages) close();
         remote.sessions--;
+        if (remote.rejectClose) throw Error("Failed to clear partition");
       },
       async openPage(receive, effect) {
         remote.pages++;
@@ -48,6 +64,7 @@ function desktop(output: Writable, holdControl = false) {
         }
         pages.add(close);
         remote.lose = () => receive({ type: "lost" });
+        remote.navigate = () => receive({ type: "navigation", origin: url });
         async function input() {
           effect?.();
           remote.effects++;
@@ -56,7 +73,11 @@ function desktop(output: Writable, holdControl = false) {
         }
         return {
           close: () => wait().then(close),
-          execute: async () => "ok",
+          async execute(_, action) {
+            if (action.kind === "scroll") effect?.();
+            if (remote.holdAction) await wait();
+            return action.kind === "text" ? "ok" : undefined;
+          },
           diagnostics: async () => undefined,
           preview: async () => wait,
           async setControl() {
@@ -89,8 +110,14 @@ function desktop(output: Writable, holdControl = false) {
         };
       },
     };
-  });
-  return { endpoint, remote, release: held.resolve, fail };
+  };
+  return { create, remote, started: started.promise, release: held.resolve };
+}
+
+function desktop(output: Writable, holdControl = false) {
+  const peer = simulated(holdControl);
+  const fail = () => peer.remote.failures++;
+  return { ...peer, endpoint: driverEndpoint(output, fail, peer.create), fail };
 }
 
 function pipe() {
@@ -117,6 +144,7 @@ function pipe() {
   replies.write("token\n");
   cleanup = async () => {
     peer.release();
+    replies.resume();
     driver.close();
     await peer.endpoint.close();
   };
@@ -127,10 +155,16 @@ async function start() {
   const p = pipe();
   const dir = mkdtempSync("/tmp/pool-pending-");
   const options = { socketPath: `${dir}/s`, controlToken: crypto.randomUUID() };
-  const launch = spyOn(Runtime, "start").mockResolvedValue({
-    onDisconnect() {},
-    async close() {},
-  } as unknown as Runtime);
+  const headless = { available: true, session: async () => simulated().create("", {}) };
+  const launch = spyOn(Runtime, "start").mockImplementation(
+    async (scheduler) =>
+      ({
+        onDisconnect() {},
+        async close() {},
+        session: (...args: Parameters<Runtime["session"]>) =>
+          Runtime.createSession(scheduler, headless, ...args),
+      }) as unknown as Runtime,
+  );
   const dispose = cleanup;
   let service: Awaited<ReturnType<typeof startService>> | undefined;
   cleanup = async () => {
@@ -228,6 +262,117 @@ function bounded(work: Promise<unknown>, ms = 1000) {
   return Promise.race([work.then(() => "done"), Bun.sleep(ms).then(() => "pending")]);
 }
 
+for (const event of ["closed", "navigation"]) {
+  test(`late ${event} event after page timeout leaves both engines running`, async () => {
+    const { c, human, driver, replies, remote, release } = await start();
+    const sibling = await tab(c);
+    const headless = await c.session_create();
+    const head = await c.tab_create({ sessionId: headless.id });
+    const { sessionId, tabId } = await tab(c);
+
+    // Buffer real endpoint messages in order, including the close event before its reply.
+    replies.pause();
+    release();
+    const work = event === "closed" ? c.tab_close({ tabId }) : c.tab_create({ sessionId });
+    const outcome = work.catch((error) => error.code);
+    if (event === "navigation") {
+      await until(() => replies.readableLength > 0);
+      remote.navigate();
+    }
+    expect(await outcome).toBe("timeout");
+    replies.resume();
+    await until(() => replies.readableLength === 0);
+
+    const read = (tabId: string) =>
+      c.action_run({ tabId, generation: 0, action: { kind: "text" } }).catch((e) => e.code);
+    const tasks = await human.tasks_list();
+    const state = (id: string) => tasks.find((task) => task.id === id)?.state;
+    expect({
+      available: driver.available,
+      hosted: [state(sibling.sessionId), await read(sibling.tabId)],
+      headless: [state(headless.id), await read(head.id)],
+    }).toEqual({ available: true, hosted: ["running", "ok"], headless: ["running", "ok"] });
+    expect(remote).toMatchObject({ sessions: 1, pages: 1 });
+    expect((await c.status()).counts).toMatchObject({ sessions: 2, tabs: 2 });
+  });
+
+  test(`${event} for a never-opened page still invalidates the pipe after a timeout`, async () => {
+    const { driver, replies, drop } = pipe();
+    const session = await driver.session([], noop);
+    drop.remaining = 2;
+    await expect(session.openPage(noop)).rejects.toMatchObject({ code: "timeout" });
+    expect(driver.available).toBe(true);
+    const message = fromDesktop.schema.parse({
+      v: 1,
+      sequence: 1,
+      event,
+      pageId: crypto.randomUUID(),
+      ...(event === "navigation" && { origin: url }),
+    });
+    replies.write(`${JSON.stringify(message)}\n`);
+    expect(driver.available).toBe(false);
+  });
+}
+
+test("a prompt remote close failure reaches the caller and leaves a sibling usable", async () => {
+  const { c, remote, driver } = await start();
+  const { sessionId } = await tab(c);
+  const { tabId } = await tab(c);
+  remote.rejectClose = true;
+  await expect(c.session_close({ sessionId })).rejects.toMatchObject({ code: "action_failed" });
+  remote.rejectClose = false;
+  expect(driver.available).toBe(true);
+  expect(await c.action_run({ tabId, generation: 0, action: { kind: "text" } })).toBe("ok");
+});
+
+test("stop_all succeeds when both page open and session close replies are withheld", async () => {
+  const { c, human, remote, replies } = await start();
+  const { id: sessionId } = await c.session_create(hosted);
+  replies.pause();
+  const opening = c.tab_create({ sessionId }).catch(noop);
+  await until(() => remote.pages === 1 && replies.readableLength > 0);
+  const result = await c.stop_all().catch((e) => e.code);
+  expect(remote).toMatchObject({ sessions: 0, pages: 0 });
+  expect(await human.tasks_list()).toMatchObject([{ id: sessionId, state: "cancelled" }]);
+  expect(result).toBeNull();
+  replies.resume();
+  await opening;
+});
+
+for (const kind of ["text", "scroll", "preview stop"] as const) {
+  test(`service shutdown finishes after session close with ${kind} still pending`, async () => {
+    const { c, human, service, remote, started } = await start();
+    const { tabId, sessionId } = await tab(c);
+    remote.holdAction = true;
+    const work =
+      kind === "preview stop"
+        ? human.preview_unsubscribe(await human.preview_subscribe({ tabId }))
+        : c.action_run({
+            tabId,
+            generation: 0,
+            action: kind === "text" ? { kind } : { kind, x: 0, y: 50 },
+          });
+    void work.catch(noop);
+    await started;
+    expect(await c.session_close({ sessionId })).toBeNull();
+    expect(remote).toMatchObject({ sessions: 0, pages: 0 });
+    expect(await bounded(service.close())).toBe("done");
+  });
+}
+
+for (const stalled of [false, true]) {
+  test(`desktop quit with no child and ${stalled ? "stalled" : "responsive"} cleanup`, async () => {
+    const { driver, endpoint, remote } = pipe();
+    const session = await driver.session([], noop);
+    await session.openPage(noop);
+    remote.holdClose = stalled;
+    const control = new Control(import.meta.dir, noop);
+    Object.assign(control, { endpoint, cleanupMs: 50 });
+    expect(await bounded(control.close())).toBe("done");
+    if (!stalled) expect(remote).toMatchObject({ sessions: 0, pages: 0 });
+  });
+}
+
 for (const op of ["openPage", "closeSession"]) {
   test(`stop_all and shutdown finish without the ${op} reply`, async () => {
     const { c, service, drop, remote } = await start();
@@ -284,8 +429,13 @@ test("a retired reply is accepted once and its duplicate invalidates the pipe", 
   expect(driver.available).toBe(false);
 });
 
-for (const action of ["takeover", "approved click"]) {
-  test(`ordinary quit during pending ${action} records the hosted task state`, async () => {
+for (const [shutdown, action, state] of [
+  ["ordinary quit", "takeover", "cancelled"],
+  ["ordinary quit", "approved click", "outcome_unknown"],
+  ["ordinary quit", "read", "cancelled"],
+  ["unexpected EOF", "read", "failed"],
+]) {
+  test(`${shutdown} during pending ${action} records the hosted task state`, async () => {
     const dir = mkdtempSync("/tmp/pool-pending-");
     const socketPath = `${dir}/s`,
       controlToken = crypto.randomUUID();
@@ -301,7 +451,7 @@ for (const action of ["takeover", "approved click"]) {
     const { pid } = child;
     const exited = once(child, "exit");
     const control = new Control(import.meta.dir, noop, socketPath);
-    const { endpoint, release, remote, fail } = desktop(child.stdin, true);
+    const { endpoint, release, remote, fail, started } = desktop(child.stdin, true);
     Object.assign(control, { child, endpoint });
     cleanup = async () => {
       release();
@@ -317,7 +467,11 @@ for (const action of ["takeover", "approved click"]) {
     expect(pid).toBe((await client.status()).pid);
     const c = await connect({ name: "agent", socketPath });
     const { sessionId, tabId } = await tab(c);
-    if (action === "takeover") {
+    if (action === "read") {
+      remote.holdAction = true;
+      void c.action_run({ tabId, generation: 0, action: { kind: "text" } }).catch(noop);
+      await started;
+    } else if (action === "takeover") {
       await client.takeover({ tabId });
       await until(() => remote.controls === 1);
     } else {
@@ -329,11 +483,12 @@ for (const action of ["takeover", "approved click"]) {
       void click().catch(noop);
       await until(() => remote.effects === 1);
     }
-    await control.close();
+    if (shutdown === "ordinary quit") await control.close();
+    else child.stdin.end();
     expect((await exited)[0]).toBe(0);
     expect(remote.failures).toBe(0);
     using db = new Database(`${dir}/pool.sqlite`, { readonly: true });
     const task = db.query("SELECT state FROM tasks WHERE id=?").get(sessionId);
-    expect(task).toEqual({ state: action === "takeover" ? "cancelled" : "outcome_unknown" });
+    expect(task).toEqual({ state });
   }, 15000);
 }
