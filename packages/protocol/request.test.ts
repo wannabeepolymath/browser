@@ -1,5 +1,30 @@
 import { expect, test } from "bun:test";
-import { actionRequest } from ".";
+import { actionRequest, inputMessage, operations } from ".";
+
+test("input hints use only field names and rules, even if the validator includes private input", () => {
+  const marker = "nothing-from-this-value";
+  const secret = marker.repeat(6);
+  for (const [schema, input] of [
+    [operations.task_complete.input, { taskId: "t", result: secret }],
+    [
+      actionRequest,
+      { tabId: "t", generation: 0, action: { kind: "fill", ref: "r", value: [secret] } },
+    ],
+    [actionRequest, { tabId: "t", generation: 0, action: { kind: secret } }],
+  ] as const) {
+    const result = schema.safeParse(input, { reportInput: true, error: () => marker });
+    if (result.success) throw Error("Expected invalid parameters");
+    expect(inputMessage(result.error.issues)).not.toContain(marker);
+  }
+  const keys = Object.fromEntries([1, 2, 3, 4].map((n) => [n + "x".repeat(80), secret]));
+  const invalid = operations.tab_close.input.safeParse({ tabId: "t", ...keys });
+  if (invalid.success) throw Error("Expected unknown fields");
+  const hint = inputMessage(invalid.error.issues);
+  expect(hint.match(/unknown field/g)).toHaveLength(3);
+  expect(hint).toContain("x".repeat(39));
+  expect(hint).not.toContain("x".repeat(40));
+  expect(hint.length).toBeLessThanOrEqual(300);
+});
 
 test("clients can request bounded browser actions, only the host supplies authority", () => {
   const parse = (action: unknown) =>

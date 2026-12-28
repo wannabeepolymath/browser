@@ -1,4 +1,10 @@
-import { type Input, type Operation, type Output, operations } from "@browzer/protocol";
+import {
+  type Input,
+  inputMessage,
+  type Operation,
+  type Output,
+  operations,
+} from "@browzer/protocol";
 import { BrowzerError, connect } from "@browzer/sdk";
 import {
   type CallToolResult,
@@ -6,6 +12,7 @@ import {
   type Implementation,
   McpServer,
   type ServerContext,
+  type StandardSchemaWithJSON,
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
@@ -119,7 +126,6 @@ function build(getService: typeof open) {
         server.server.getClientVersion();
       const client = await getService(info);
       signal.throwIfAborted();
-      // registerTool validates with the same operation's input schema before dispatch.
       const result = await client[name](args as never, signal);
       if (name === "action_run" && "action" in args)
         return await actionResult(
@@ -176,13 +182,9 @@ function build(getService: typeof open) {
   }
 
   for (const name of (Object.keys(operations) as Operation[]).sort()) {
+    if (name === "events_subscribe") continue;
     const op = operations[name];
-    if (
-      op.role === "human" ||
-      (op.role === "anyone" && !op.readOnly) ||
-      name === "events_subscribe"
-    )
-      continue;
+    if (op.role === "human" || (op.role === "anyone" && !op.readOnly)) continue;
     const outputSchema = z.object({
       result: name === "action_run" ? actionOutput : op.output,
       notice: z.string().optional(),
@@ -192,11 +194,22 @@ function build(getService: typeof open) {
       }),
       ...(name === "handoff_request" && { pending: z.literal(true), tabId: z.string() }),
     });
+    // Publish the exact schema, but carry parse failures to our tool handler.
+    // Otherwise MCP turns them into unstructured validator text before dispatch.
+    const { version, vendor, jsonSchema } = op.input["~standard"];
+    const inputSchema: StandardSchemaWithJSON<unknown, z.ZodSafeParseResult<Input<Unary>>> = {
+      "~standard": {
+        version,
+        vendor,
+        jsonSchema,
+        validate: (value) => ({ value: op.input.safeParse(value) }),
+      },
+    };
     server.registerTool(
       name,
       {
         description: description(name),
-        inputSchema: op.input,
+        inputSchema,
         outputSchema,
         annotations: {
           readOnlyHint: op.readOnly,
@@ -206,7 +219,10 @@ function build(getService: typeof open) {
           openWorldHint: name === "action_run",
         },
       },
-      (args: Input<Unary>, ctx: ServerContext) => call(name, args, ctx.mcpReq),
+      (parsed, ctx: ServerContext) =>
+        parsed.success
+          ? call(name, parsed.data, ctx.mcpReq)
+          : failure("invalid_request", { message: inputMessage(parsed.error.issues) }),
     );
   }
   return server;
