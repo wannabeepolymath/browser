@@ -13,6 +13,7 @@ const approved: ClickFacts = {
   password: false,
   ambiguous: false,
   implicitWrite: false,
+  nameConsequence: "send",
   name: "Send",
   testId: "send",
   site: "https://shop.test",

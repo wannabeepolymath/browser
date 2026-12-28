@@ -1,5 +1,5 @@
 import { Refusal } from "@pool/core";
-import type { Action, Observation } from "@pool/protocol";
+import type { Action, Consequence, Observation } from "@pool/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
 import { type Aria, describe, formatReview, isolated, type ReviewTarget, redact } from "./isolated";
@@ -9,6 +9,7 @@ export { redact } from "./isolated";
 export type ClickInfo = {
   site: string;
   name: string;
+  nameConsequence: Consequence | null;
   destination: string;
   ambiguous: boolean;
   link: boolean;

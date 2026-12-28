@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { classifyClick } from "../../apps/service/policy";
-import type { ClickInfo } from "../../packages/browser-runtime";
+import { formatReview } from "../../packages/browser-runtime/isolated";
 
-const click: ClickInfo = {
+const click = {
   site: "https://example.org",
   destination: "https://example.org/order",
   name: "Next",
@@ -30,6 +30,7 @@ for (const [input, expected] of [
   [{ ...post, name: "Place order" }, "purchase"],
   [{ ...post, password: true }, "submit"],
   [{ ...get, payment: true }, "purchase"],
+  [{ ...post, payment: true, name: "Send" }, "purchase"],
   // Hosted card fields can be in another frame. Only the button name is available.
   [{ name: "Pay", payment: false }, "purchase"],
   [{ name: "Buy" }, "purchase"],
@@ -45,6 +46,13 @@ for (const [input, expected] of [
   [{ ambiguous: true, link: true }, "submit"],
 ] as const) {
   test(`click policy ${JSON.stringify(input)}`, () => {
-    expect(classifyClick({ ...click, ...input })).toBe(expected);
+    const { name, site, ...control } = { ...click, ...input };
+    const target = { ...control, url: site, testId: null, area: false, summary: "", payload: "" };
+    for (const secrets of [[], [name]]) {
+      const facts = formatReview(target, name, secrets, () => "digest");
+      expect(facts.name).toBe(secrets.length ? "…" : name);
+      if (secrets.length) expect(JSON.stringify(facts)).not.toContain(name);
+      expect(classifyClick({ ...facts, site })).toBe(expected);
+    }
   });
 }

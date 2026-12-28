@@ -718,7 +718,7 @@ export class AgentSession {
             operation,
             destination,
             details,
-            actionLabel: (info.maskedName ?? info.name).slice(0, 160),
+            actionLabel: info.name.slice(0, 160),
           };
           this.#approvals.require(review, Date.now());
           if (!info.link && !info.submits) this.#reserved = check;
@@ -734,13 +734,12 @@ export class AgentSession {
             if (dispatched) dispatched = this.#dispatching = false;
             check();
             const current = result.changed;
-            const name = current.maskedName ?? current.name;
-            this.options.onReviewChanged?.(current.url, { ...current, name });
+            this.options.onReviewChanged?.(current.url, current);
             const refreshed = {
               ...review,
               destination: current.destination,
               details: current.details,
-              actionLabel: name.slice(0, 160),
+              actionLabel: current.name.slice(0, 160),
             };
             this.#approvals.require(refreshed, Date.now());
           }

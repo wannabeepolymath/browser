@@ -1,4 +1,4 @@
-import type { Observation } from "@pool/protocol";
+import type { Consequence, Observation } from "@pool/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -311,7 +311,7 @@ export function redact(text: string, values: string[]) {
   return text;
 }
 
-export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site"> & {
+export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "nameConsequence"> & {
   area: boolean;
   url: string;
   testId: string | null;
@@ -319,6 +319,15 @@ export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site"> & {
   payload: string;
   masked?: string[];
 };
+
+// Both engines classify the original accessible name before it leaves the driver.
+function classifyName(name: string): Consequence | null {
+  if (/\b(buy|pay|purchase|order|checkout|subscribe|book)\b/i.test(name)) return "purchase";
+  if (/\b(send|post|publish|transfer)\b/i.test(name)) return "send";
+  if (/\b(delete|remove)\b/i.test(name)) return "delete";
+  if (/\b(confirm|submit)\b/i.test(name)) return "submit";
+  return null;
+}
 
 const reviewTextLimit = 4096;
 
@@ -330,11 +339,10 @@ export function formatReview(
 ) {
   const { payload, summary, masked = [], ...rest } = target;
   const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
-  const maskedName = redact(name, secrets);
   return {
     ...rest,
-    name,
-    ...(maskedName !== name && { maskedName }),
+    name: redact(name, secrets),
+    nameConsequence: classifyName(name),
     details: JSON.stringify([
       redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
       hash(JSON.stringify([payload, name])),

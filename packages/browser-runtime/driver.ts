@@ -10,8 +10,6 @@ import type { FrameHandler, PreviewOptions } from "./preview";
 // these facts to agent results, errors, events or logs, even on failed activation.
 // The agent gets null, an error code, or approval id/status/expiry via the protocol.
 export type ClickFacts = ClickInfo & {
-  // Only classification needs the original name. Present this label when different.
-  maskedName?: string | undefined;
   url: string;
   testId: string | null;
   details: string;
