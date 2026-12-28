@@ -130,6 +130,26 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(client.session_list(), [])
         self.assertEqual(requests[1]["params"], {})
 
+    def test_oversized_request_leaves_socket_usable(self):
+        with service([welcome(1), frame(3, result=None)]) as (path, requests):
+            with connect("reader", path) as client:
+                with self.assertRaises(BrowzerError) as raised:
+                    client.task_progress(taskId="t", message="鳥" * 350_000)
+                self.assertEqual(raised.exception.code, "invalid_request")
+                self.assertIsNone(client.task_progress(taskId="t", message="Reading the survey"))
+        self.assertEqual([request["id"] for request in requests], [1, 3])
+
+    def test_response_limit_excludes_newline(self):
+        title = "Where the terns went at low tide"
+        reply = frame(2, result=title)
+        with service([welcome(1), reply, frame(3, result=title + "!")]) as (path, _):
+            with connect("reader", path) as client, patch("browzer._MAX_RESPONSE", len(reply) - 1):
+                tab = {"id": "t", "ownership": {"generation": 0}}
+                self.assertEqual(client.act(tab, "text"), title)
+                with self.assertRaises(BrowzerError) as raised:
+                    client.act(tab, "text")
+                self.assertEqual(raised.exception.code, "action_failed")
+
     def test_disconnect_before_newline(self):
         partial = frame(2, result=None).rstrip(b"\n")
         tab = {"tabId": "t", "generation": 0}
