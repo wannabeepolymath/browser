@@ -13,7 +13,7 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
   const calls: string[] = [];
   const snapshots: string[] = [];
   let feed = "";
-  const gate = { allowed: false };
+  const gate = { allowed: false, failInstall: false, failStorage: false };
   const installer = Object.assign(new EventEmitter(), {
     setFeedURL({ url }: { url: string }) {
       feed = fileURLToPath(url);
@@ -26,7 +26,8 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
         readFileSync(new URL(file.url), "utf8"),
         (statSync(dirname(feed)).mode & 0o777).toString(8),
       );
-      installer.emit("update-downloaded");
+      if (gate.failInstall) installer.emit("error", Error("synthetic"));
+      else installer.emit("update-downloaded");
     },
     quitAndInstall() {
       calls.push("quit");
@@ -38,7 +39,10 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
     store,
     {
       isAsyncEncryptionAvailable: async () => true,
-      encryptStringAsync: async () => Buffer.from("ciphertext"),
+      encryptStringAsync: async (token) => {
+        if (gate.failStorage) throw Error(token);
+        return Buffer.from("ciphertext");
+      },
       decryptStringAsync: async () => ({ result: "synthetic", shouldReEncrypt: false }),
     },
     installer,
@@ -109,4 +113,22 @@ test("development and hidden runs skip even manual checks, credentials and resta
     expect(store.size).toBe(0);
     expect(feed()).toBe("");
   }
+});
+
+test("provider errors stay private and a failed handoff can retry", async () => {
+  const { client, gate, snapshots, calls, feed } = fixture();
+  gate.failStorage = true;
+  await client.check("synthetic");
+  expect(client.state.status).toBe("storage");
+  expect(client.state.configured).toBe(false);
+  expect(calls).toEqual([]);
+  gate.failStorage = false;
+  gate.failInstall = true;
+  await client.check("synthetic");
+  expect(client.state.status).toBe("install");
+  expect(existsSync(dirname(feed()))).toBe(false);
+  expect(snapshots.join()).not.toContain("synthetic");
+  gate.failInstall = false;
+  await client.check();
+  expect(client.state.status).toBe("ready");
 });

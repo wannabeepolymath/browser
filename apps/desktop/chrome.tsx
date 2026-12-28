@@ -481,6 +481,7 @@ const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
   history: [Clock3, "⌘Y"],
   downloads: [Download, "⇧⌘J"],
   settings: [Settings2, "⌘,"],
+  checkUpdates: [Download],
   agents: [Activity],
   stopAgents: [CircleStop, "⌥⇧⌘."],
   sidebar: [PanelLeft, "⌘S"],
@@ -523,6 +524,7 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
 
 const titles: Partial<Record<Command, string>> = {
   new: "New tab",
+  checkUpdates: "Check for updates…",
   stopAgents: "Stop all agents",
   private: "New private window",
   window: "New window",

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   app,
+  autoUpdater,
   BrowserWindow,
   clipboard,
   dialog,
@@ -39,6 +40,7 @@ import {
   sameOrigin,
   takeoverTarget,
   trusted,
+  updateAction,
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
@@ -75,6 +77,8 @@ import {
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { updateMessage } from "./update-message";
+import { updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 
 delete process.env.BROWZER_CONTROL_TOKEN;
@@ -114,6 +118,12 @@ const secure = {
 };
 const windows = new Set<Shell>();
 let regular: Profile;
+let updates: ReturnType<typeof updater>;
+function updateChanged() {
+  const item = Menu.getApplicationMenu()?.getMenuItemById("checkUpdates");
+  if (item) item.sublabel = updateMessage(updates.state);
+  for (const w of windows) if (w.tabs.active.url === "browzer://settings/") w.paint();
+}
 let quitting = false;
 const control = new Control(
   app.getAppPath(),
@@ -440,6 +450,7 @@ class Shell {
     }
     const data: State = {
       agents,
+      update: updates.state,
       ...this.tabs.state,
       undoClear: this.tabs.undo,
       private: privateMode,
@@ -956,6 +967,10 @@ class Shell {
         tabs.select(tab.id);
         break;
       }
+      case "checkUpdates":
+        void updates.check();
+        if (t.url === "browzer://settings/") return;
+        return this.open("browzer://settings/");
       case "settings":
       case "downloads":
       case "history":
@@ -1111,6 +1126,15 @@ ipcMain.on("action", (e, ...args) => {
   if (!w || args.length !== 1) return;
   const parsed = action.safeParse(args[0]);
   if (parsed.success) w.act(parsed.data);
+});
+ipcMain.on("update", (e, ...args) => {
+  if (args.length !== 1 || !canImport(sender(e))) return;
+  const parsed = updateAction.safeParse(args[0]);
+  if (!parsed.success) return;
+  const [action, token] = parsed.data;
+  if (action === "restart") void updates.restart();
+  else if (action === "later") updates.later();
+  else void updates.check(action === "remove" ? "" : token);
 });
 let passwords: Vault | undefined;
 function passwordAccess(w: Shell, active: () => boolean) {
@@ -1314,14 +1338,17 @@ ipcMain.handle("timeline", (e, ...args) => {
     ? control.timeline(task.data)
     : [];
 });
-app.on("before-quit", (e) => {
-  if (quitting) return;
-  e.preventDefault();
+function prepareQuit() {
   if (regular) save();
   const pending = regular?.store.runs.find((r) => !r.imported);
   if (pending) regular.store.undo(pending.id);
   quitting = true;
-  void control.close().finally(() => app.quit());
+  return control.close();
+}
+app.on("before-quit", (e) => {
+  if (quitting) return;
+  e.preventDefault();
+  void prepareQuit().finally(() => app.quit());
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
@@ -1354,17 +1381,42 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
+  const smoke = app as { updateRequests?: number };
+  if (hidden) smoke.updateRequests = 0;
+  updates = updater(
+    app.isPackaged ? app.getVersion() : "",
+    !!hidden,
+    regular.store,
+    safeStorage,
+    autoUpdater,
+    hidden
+      ? async () => {
+          smoke.updateRequests = (smoke.updateRequests ?? 0) + 1;
+          throw Error("Updates disabled");
+        }
+      : fetch,
+    updateChanged,
+  );
+  if (updates.state.status !== "unavailable") {
+    const check = () => void updates.check();
+    setTimeout(check, 30_000).unref();
+    setInterval(check, 4 * 60 * 60_000).unref();
+    // Squirrel closes windows before before-quit. Preserve the session while it is still intact.
+    autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
+  }
   void control.start();
   popup = menus(
     (c) => {
       const w = focused();
       if (w) w.run(c);
+      else if (c === "checkUpdates") new Shell().run(c);
       else if (c === "stopAgents") void control.stopAll().catch(() => {});
       else if (["window", "new", "private"].includes(c)) new Shell(c === "private");
     },
     (i) => focused()?.select(i),
     () => updateTakeover()?.send("takeover"),
   );
+  updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
   if (states.length) for (const state of states) new Shell(false, state);
   else new Shell();

@@ -18,6 +18,7 @@ import {
   web,
 } from "./model";
 import type { PasswordReply, PasswordRequest } from "./passwords";
+import type { UpdateState } from "./updater";
 
 export const chromeURL = "browzer://chrome/";
 export const commands = [
@@ -46,6 +47,7 @@ export const commands = [
   "bookmarks",
   "downloads",
   "settings",
+  "checkUpdates",
   "agents",
   "stopAgents",
   "sidebar",
@@ -84,6 +86,7 @@ export type State = WindowState & {
   undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
   agents: AgentState;
+  update: UpdateState;
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -189,7 +192,21 @@ export function canImport(w?: {
 }) {
   return !!w && !w.profile.privateMode && w.tabs.active.url === "browzer://settings/";
 }
+export const updateAction = z.union([
+  z.tuple([z.enum(["restart", "later", "remove"])]),
+  z.tuple([
+    z.literal("token"),
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .regex(/^[!-~]+$/),
+  ]),
+]);
+export type UpdateAction = z.infer<typeof updateAction>;
 export interface Bridge {
+  update: (...args: UpdateAction) => void;
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (
