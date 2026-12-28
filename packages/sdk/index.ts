@@ -235,3 +235,5 @@ export async function connect(options: Options): Promise<Client> {
 
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 export { openSession, type Page, type Session } from "./page.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+export { type ParallelResult, type ParallelTask, runParallel } from "./parallel.ts";
