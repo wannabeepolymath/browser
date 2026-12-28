@@ -1,0 +1,157 @@
+import { constants, createReadStream } from "node:fs";
+import { open } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { z } from "zod";
+import { exportPasswordCsv, importPasswords, parsePasswordCsv } from "./password-csv";
+import type { Login, Vault, VaultCrypto, VaultEntry } from "./vault";
+
+const request = z.union([
+  z.strictObject({ op: z.literal("list"), q: z.string().optional() }),
+  z.strictObject({ op: z.enum(["reveal", "remove"]), id: z.uuid() }),
+  z.strictObject({ op: z.literal("update"), id: z.uuid(), password: z.string().min(1) }),
+  z.strictObject({ op: z.enum(["import", "export"]) }),
+]);
+export type PasswordRequest = z.infer<typeof request>;
+export type PasswordEntry = Omit<VaultEntry, "createdAt">;
+export type PasswordReply =
+  | { entries: PasswordEntry[] }
+  | { password: string }
+  | { ok: true }
+  | { cancelled: true }
+  | { imported: number; duplicates: number; skipped: number }
+  | { imported: number; stopped: true; code: "unavailable" }
+  | {
+      error:
+        | "invalid_request"
+        | "auth_required"
+        | "not_found"
+        | "unavailable"
+        | "invalid_csv"
+        | "file_error";
+    };
+
+type Options = {
+  vault: Vault;
+  auth(reason: string): Promise<boolean>;
+  pickCsv(): Promise<string | undefined>;
+  saveCsv(text: string): Promise<boolean>;
+};
+
+export function passwordsHandler({ vault, auth, pickCsv, saveCsv }: Options) {
+  return async (input: unknown): Promise<PasswordReply> => {
+    const parsed = request.safeParse(input);
+    if (!parsed.success) return { error: "invalid_request" };
+    const action = parsed.data;
+    if (action.op === "reveal" || action.op === "update" || action.op === "export") {
+      const reasons = {
+        reveal: "Show a saved password in Pool",
+        update: "Change a saved password in Pool",
+        export: "Export all saved passwords from Pool",
+      };
+      if (!(await auth(reasons[action.op]).catch(() => false))) return { error: "auth_required" };
+    }
+    try {
+      switch (action.op) {
+        case "list": {
+          const q = action.q?.toLowerCase() ?? "";
+          const entries = (await vault.list())
+            .filter(
+              ({ origin, username }) =>
+                origin.toLowerCase().includes(q) || username.toLowerCase().includes(q),
+            )
+            .map(({ id, origin, username, modifiedAt }) => ({ id, origin, username, modifiedAt }));
+          return { entries };
+        }
+        case "reveal": {
+          const password = await vault.password(action.id);
+          return password === undefined ? { error: "not_found" } : { password };
+        }
+        case "update":
+        case "remove":
+          if (!(await vault.list()).some(({ id }) => id === action.id))
+            return { error: "not_found" };
+          if (action.op === "update") await vault.update(action.id, action.password);
+          else await vault.remove(action.id);
+          return { ok: true };
+        case "import": {
+          const text = await pickCsv().catch(() => null);
+          if (text === null) return { error: "file_error" };
+          if (text === undefined) return { cancelled: true };
+          let rows: ReturnType<typeof parsePasswordCsv>;
+          try {
+            rows = parsePasswordCsv(text);
+          } catch {
+            return { error: "invalid_csv" };
+          }
+          return await importPasswords(vault, rows);
+        }
+        case "export": {
+          const logins: Login[] = [];
+          for (const { id, origin, username } of await vault.list()) {
+            const password = await vault.password(id);
+            if (password === undefined) return { error: "not_found" };
+            logins.push({ origin, username, password });
+          }
+          const saved = await saveCsv(exportPasswordCsv(logins)).catch(() => null);
+          if (saved === null) return { error: "file_error" };
+          return saved ? { ok: true } : { cancelled: true };
+        }
+      }
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        "stopped" in error &&
+        error.stopped === true &&
+        "imported" in error &&
+        typeof error.imported === "number"
+      )
+        return { code: "unavailable", stopped: true, imported: error.imported };
+      return { error: "unavailable" };
+    }
+  };
+}
+
+export function passwordSmoke(hidden: string | undefined, data: string, provider?: VaultCrypto) {
+  if (
+    !hidden ||
+    hidden !== data ||
+    dirname(hidden) !== tmpdir() ||
+    !/^pool-hidden-\w+$/.test(basename(hidden)) ||
+    !provider
+  )
+    return;
+  const path = (name?: string) => name && join(hidden, basename(name));
+  return {
+    provider,
+    approved: process.env.POOL_PASSWORD_AUTH === "yes",
+    input: path(process.env.POOL_PASSWORD_IMPORT),
+    output: path(process.env.POOL_PASSWORD_EXPORT),
+  };
+}
+
+export async function readPasswordFile(path: string) {
+  const limit = 5 * 1024 * 1024;
+  const chunks: Buffer[] = [];
+  // end is inclusive. Read one extra byte to detect oversized or growing files.
+  for await (const chunk of createReadStream(path, { end: limit })) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  if (bytes.length > limit) throw new Error("file_error");
+  return bytes.toString("utf8");
+}
+
+export async function writePasswordFile(path: string, text: string) {
+  const file = await open(
+    path,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    // Opening an existing file ignores the requested creation mode.
+    await file.chmod(0o600);
+    await file.truncate();
+    await file.writeFile(text);
+  } finally {
+    await file.close();
+  }
+}

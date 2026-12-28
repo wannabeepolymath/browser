@@ -11,11 +11,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import { engines, home, internal, pages, type Tab } from "./model";
+import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
 
 export function useHistory(q: string, enabled: boolean) {
@@ -215,6 +216,214 @@ function ImportSection() {
     </section>
   );
 }
+const passwordErrors = {
+  invalid_request: "Open Settings in a regular window.",
+  auth_required: "Touch ID is required. It was cancelled or isn’t available right now.",
+  not_found: "This login is no longer saved.",
+  unavailable: "Pool can’t access saved passwords right now.",
+  invalid_csv: "Choose a CSV file with URL, username and password columns.",
+  file_error: "Pool couldn’t open or save the file. Imports must be 5 MB or smaller.",
+};
+function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
+  return window.pool.passwords(request).catch(() => ({ error: "unavailable" as const }));
+}
+
+function PasswordSection() {
+  const [entries, setEntries] = useState<PasswordEntry[]>();
+  const [q, search] = useState("");
+  const [message, report] = useState("");
+  const [busy, wait] = useState(false);
+  const [edit, select] = useState<{ id: string; op: "update" | "remove" }>();
+  const hide = useRef<() => void>(undefined);
+  // A reveal belongs only to the current render of Settings.
+  useLayoutEffect(() => () => hide.current?.());
+  const load = useCallback(async () => {
+    const result = await passwordRequest({ op: "list" });
+    if ("entries" in result) setEntries(result.entries);
+    if ("error" in result) report(passwordErrors[result.error]);
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  async function run(action: PasswordRequest) {
+    wait(true);
+    report("");
+    select(undefined);
+    const result = await passwordRequest(action);
+    if ("error" in result) report(passwordErrors[result.error]);
+    if ("imported" in result) {
+      search("");
+      report(
+        "stopped" in result
+          ? `Import stopped because encryption is unavailable. ${result.imported} imported.`
+          : `${result.imported} imported · ${result.duplicates} ${result.duplicates === 1 ? "duplicate" : "duplicates"} · ${result.skipped} skipped`,
+      );
+    }
+    if ("ok" in result)
+      report(
+        action.op === "export"
+          ? "Passwords exported."
+          : action.op === "remove"
+            ? "Login deleted."
+            : "Password updated.",
+      );
+    if ("imported" in result || "ok" in result) await load();
+    wait(false);
+  }
+  const term = q.trim().toLowerCase();
+  const matches = entries?.filter(
+    ({ origin, username }) =>
+      origin.toLowerCase().includes(term) || username.toLowerCase().includes(term),
+  );
+  return (
+    <section aria-label="Passwords">
+      <h2>Passwords</h2>
+      <fieldset disabled={busy || !entries}>
+        <div className="flex flex-wrap gap-2">
+          <input
+            className="field min-w-40 flex-1"
+            type="search"
+            aria-label="Search passwords"
+            placeholder="Search sites or usernames"
+            value={q}
+            onChange={(e) => {
+              search(e.target.value);
+              select(undefined);
+              report("");
+            }}
+          />
+          <button className="secondary" type="button" onClick={() => run({ op: "import" })}>
+            Import from CSV…
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            disabled={!entries?.length}
+            onClick={() => run({ op: "export" })}
+          >
+            Export to CSV…
+          </button>
+        </div>
+        <p className="subtle mt-2">
+          Exported CSV files are unencrypted. Anyone with the file can read your passwords.
+        </p>
+        <div aria-live="polite">{message && <p className="mt-3">{message}</p>}</div>
+        {matches?.length === 0 && (
+          <p className="subtle mt-3">{term ? "No matching logins." : "No saved passwords."}</p>
+        )}
+        {matches?.map(({ id, origin, username }) => (
+          <div key={id} className="row flex-wrap">
+            <div className="min-w-0 flex-1">
+              <strong className="block truncate" title={origin}>
+                {new URL(origin).host}
+              </strong>
+              <span className="block truncate subtle" title={username}>
+                {username || "No username"}
+              </span>
+            </div>
+            {edit?.id === id ? (
+              <>
+                {edit.op === "update" ? (
+                  <form
+                    className="flex gap-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void run({
+                        op: "update",
+                        id,
+                        password: String(new FormData(e.currentTarget).get("password")),
+                      });
+                    }}
+                  >
+                    <input
+                      required
+                      name="password"
+                      type="password"
+                      className="field"
+                      autoComplete="new-password"
+                      placeholder="New password"
+                      aria-label="New password"
+                    />
+                    <button type="submit">Save</button>
+                  </form>
+                ) : (
+                  <>
+                    Delete this login?
+                    <button type="button" onClick={() => run({ op: "remove", id })}>
+                      Confirm delete
+                    </button>
+                  </>
+                )}
+                <button type="button" onClick={() => select(undefined)}>
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <RevealPassword id={id} hide={hide} />
+                <button type="button" onClick={() => select({ op: "update", id })}>
+                  Edit password
+                </button>
+                <button type="button" onClick={() => select({ op: "remove", id })}>
+                  Delete
+                </button>
+              </>
+            )}
+          </div>
+        ))}
+      </fieldset>
+    </section>
+  );
+}
+
+function RevealPassword({
+  id,
+  hide,
+}: {
+  id: string;
+  hide: React.RefObject<(() => void) | undefined>;
+}) {
+  const [password, show] = useState<string>();
+  const [error, report] = useState("");
+  async function reveal() {
+    hide.current?.();
+    let timer: number | undefined;
+    function close() {
+      window.clearTimeout(timer);
+      show(undefined);
+      report("");
+      hide.current = undefined;
+    }
+    hide.current = close;
+    const result = await passwordRequest({ op: "reveal", id });
+    if (hide.current !== close) return;
+    if ("error" in result) report(passwordErrors[result.error]);
+    if ("password" in result) {
+      show(result.password);
+      timer = window.setTimeout(close, 30000);
+    }
+  }
+  return password === undefined ? (
+    <>
+      <button type="button" onClick={reveal}>
+        Show
+      </button>
+      {error && (
+        <p className="order-last w-full" role="alert">
+          {error}
+        </p>
+      )}
+    </>
+  ) : (
+    <>
+      <code className="max-w-48 whitespace-pre-wrap break-all">{password}</code>
+      <button type="button" onClick={() => hide.current?.()}>
+        Hide
+      </button>
+    </>
+  );
+}
+
 function Settings({ state: s }: { state: State }) {
   const p = s.prefs;
   return (
@@ -256,6 +465,7 @@ function Settings({ state: s }: { state: State }) {
         </button>
       </div>
       {!s.private && <ImportSection />}
+      {!s.private && <PasswordSection />}
       <h2>Site permissions</h2>
       {!s.grants.length && (
         <p className="subtle">No saved permissions. Sites must ask before they can get access.</p>

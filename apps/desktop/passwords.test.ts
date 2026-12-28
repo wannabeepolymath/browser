@@ -1,0 +1,246 @@
+import { afterEach, expect, test } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
+import { importPasswords, parsePasswordCsv } from "./password-csv";
+import { openVault, type VaultCrypto } from "./vault";
+
+const login = { origin: "https://shop.example", username: "Emi-user", password: "fake-horse" };
+const other = { origin: "https://mail.example", username: "sam", password: 'fake, "moon"\n2' };
+const flip = (value: string | Buffer) => Buffer.from(Buffer.from(value).map((b) => b ^ 0xa5));
+const sensitive = new Error(`${login.username} ${login.password}`);
+let db: DatabaseSync | undefined;
+afterEach(() => {
+  db?.close();
+  db = undefined;
+});
+
+async function fixture() {
+  const { passwordsHandler } = await import("./passwords");
+  const calls: string[] = [];
+  const reasons: string[] = [];
+  const files: string[] = [];
+  const state = {
+    auth: true as boolean | "throw",
+    picked: undefined as string | undefined,
+    save: true as boolean | "throw",
+    available: true,
+    broken: undefined as string | undefined,
+  };
+  const encryption: VaultCrypto = {
+    isAsyncEncryptionAvailable: async () => state.available,
+    async encryptStringAsync(text) {
+      if (text === state.broken) throw sensitive;
+      return flip(text);
+    },
+    async decryptStringAsync(bytes) {
+      calls.push("decrypt");
+      return { result: flip(bytes).toString(), shouldReEncrypt: false };
+    },
+  };
+  db = new DatabaseSync(":memory:");
+  const vault = openVault(db, encryption, () => 1000);
+  const { id } = await vault.save(login);
+  const handle = passwordsHandler({
+    vault: {
+      ...vault,
+      list(page?: string) {
+        calls.push("list");
+        return vault.list(page);
+      },
+      password(key: string) {
+        calls.push("password");
+        return vault.password(key);
+      },
+      update(key: string, password: string) {
+        calls.push("update");
+        return vault.update(key, password);
+      },
+    },
+    async auth(reason: string) {
+      calls.push("auth");
+      reasons.push(reason);
+      if (state.auth === "throw") throw sensitive;
+      await Promise.resolve();
+      if (state.auth) calls.push("approved");
+      return state.auth;
+    },
+    async pickCsv() {
+      calls.push("pick");
+      return state.picked;
+    },
+    async saveCsv(text: string) {
+      calls.push("save");
+      files.push(text);
+      if (state.save === "throw") throw sensitive;
+      return state.save;
+    },
+  });
+  function checked() {
+    expect(reasons).toHaveLength(1);
+    expect(reasons[0]).toMatch(/\S/);
+    expect(calls.slice(0, 2)).toEqual(["auth", "approved"]);
+  }
+  return { vault, handle, state, calls, reasons, files, id, checked, encryption };
+}
+
+test("invalid requests are refused without prompting, opening files or changing logins", async () => {
+  const { handle, calls, vault, id } = await fixture();
+  for (const request of [
+    null,
+    { op: "extra", ...login },
+    { op: "list", q: 42 },
+    { op: "reveal" },
+    { op: "update", id, password: 123 },
+    { op: "remove", id, password: login.password },
+    { op: "import", path: login.username },
+    { op: "export", path: login.password },
+  ]) {
+    expect(await handle(request)).toStrictEqual({ error: "invalid_request" });
+  }
+  expect(calls).toEqual([]);
+  expect(await vault.password(id)).toBe(login.password);
+});
+
+for (const op of ["reveal", "update", "export"]) {
+  test(`${op} refuses failed or throwing owner checks before accessing secrets`, async () => {
+    const { handle, id, state, calls, reasons, vault } = await fixture();
+    const request = op === "export" ? { op } : { op, id };
+    for (const refusal of [false, "throw"] as const) {
+      state.auth = refusal;
+      const input = op === "update" ? { op, id, password: other.password } : request;
+      expect(await handle(input)).toStrictEqual({ error: "auth_required" });
+      expect(calls.splice(0)).toEqual(["auth"]);
+      expect(reasons.shift()).toMatch(/\S/);
+    }
+    expect(await vault.password(id)).toBe(login.password);
+  });
+}
+
+test("reveal returns the exact saved password after one owner check", async () => {
+  const { handle, id, checked } = await fixture();
+  expect(await handle({ op: "reveal", id })).toStrictEqual({ password: login.password });
+  checked();
+});
+
+test("reveal reports an unavailable vault after approval", async () => {
+  const { handle, id, state, checked } = await fixture();
+  state.available = false;
+  expect(await handle({ op: "reveal", id })).toStrictEqual({ error: "unavailable" });
+  checked();
+});
+
+test("update replaces the saved password after one owner check", async () => {
+  const { handle, id, vault, checked, calls } = await fixture();
+  expect(await handle({ op: "update", id, password: other.password })).toStrictEqual({ ok: true });
+  checked();
+  expect(calls).toContain("update");
+  expect(await vault.password(id)).toBe(other.password);
+});
+
+test("remove deletes only the chosen login without an owner check", async () => {
+  const { handle, id, vault, reasons } = await fixture();
+  const keep = await vault.save(other);
+  expect(await handle({ op: "remove", id })).toStrictEqual({ ok: true });
+  expect(reasons).toEqual([]);
+  expect(await vault.password(id)).toBeUndefined();
+  expect(await vault.password(keep.id)).toBe(other.password);
+});
+
+test("reveal, update and remove report a missing login", async () => {
+  const { handle, vault, reasons } = await fixture();
+  const id = crypto.randomUUID();
+  for (const request of [
+    { op: "reveal", id },
+    { op: "update", id, password: login.password },
+    { op: "remove", id },
+  ]) {
+    expect(await handle(request)).toStrictEqual({ error: "not_found" });
+  }
+  expect(reasons).toHaveLength(2);
+  expect(await vault.list()).toHaveLength(1);
+});
+
+test("import reports counts and list filters only safe metadata without prompting", async () => {
+  const { handle, state, vault, id, calls, reasons } = await fixture();
+  state.picked = [
+    "url,username,password",
+    `${login.origin},${login.username},ignored`,
+    `${other.origin},sam,fake-sun`,
+    "http://mail.example,pat,skipped",
+  ].join("\n");
+  expect(await handle({ op: "import" })).toStrictEqual({ imported: 1, duplicates: 1, skipped: 1 });
+  expect(calls[0]).toBe("pick");
+  const [added] = await vault.list(other.origin);
+  if (!added) throw new Error("Missing imported login");
+  expect(await vault.password(added.id)).toBe("fake-sun");
+  const shop = { id, origin: login.origin, username: login.username, modifiedAt: 1000 };
+  const mail = { id: added.id, origin: other.origin, username: "sam", modifiedAt: 1000 };
+  const all = await handle({ op: "list" });
+  if (!("entries" in all) || !all.entries) throw new Error("Missing list");
+  expect(all).toStrictEqual({ entries: all.entries[0]?.id === id ? [shop, mail] : [mail, shop] });
+  expect(await handle({ op: "list", q: "HoP." })).toStrictEqual({ entries: [shop] });
+  expect(await handle({ op: "list", q: "MI-u" })).toStrictEqual({ entries: [shop] });
+  expect(await handle({ op: "list", q: "fake-sun" })).toStrictEqual({ entries: [] });
+  expect(reasons).toEqual([]);
+  expect(calls).not.toContain("password");
+});
+
+test("cancelled import leaves the vault alone", async () => {
+  const { handle, calls, vault } = await fixture();
+  expect(await handle({ op: "import" })).toStrictEqual({ cancelled: true });
+  expect(calls).toEqual(["pick"]);
+  expect(await vault.list()).toHaveLength(1);
+});
+
+test("malformed CSV returns a fixed error without exposing rows", async () => {
+  const { handle, state, calls } = await fixture();
+  state.picked = `url,username,password\n${login.origin},${login.username},"${login.password}`;
+  expect(await handle({ op: "import" })).toStrictEqual({ error: "invalid_csv" });
+  expect(calls).toEqual(["pick"]);
+});
+
+test("interrupted import reports only committed additions", async () => {
+  const { handle, state, reasons, vault } = await fixture();
+  state.picked = `url,username,password\n${other.origin},sam,fake-sun\n${login.origin},pat,broken`;
+  state.broken = "broken";
+  expect(await handle({ op: "import" })).toStrictEqual({
+    code: "unavailable",
+    stopped: true,
+    imported: 1,
+  });
+  expect(reasons).toEqual([]);
+  expect(await vault.list()).toHaveLength(2);
+});
+
+test("approved export saves every login once and re-imports exactly", async () => {
+  const { handle, vault, checked, files, encryption } = await fixture();
+  await vault.save(other);
+  expect(await handle({ op: "export" })).toStrictEqual({ ok: true });
+  checked();
+  expect(files).toHaveLength(1);
+  const copy = new DatabaseSync(":memory:");
+  try {
+    const restored = openVault(copy, encryption, () => 2000);
+    expect(await importPasswords(restored, parsePasswordCsv(files[0] ?? ""))).toEqual({
+      imported: 2,
+      duplicates: 0,
+      skipped: 0,
+    });
+    for (const expected of [login, other]) {
+      const [entry] = await restored.list(expected.origin);
+      expect(entry?.username).toBe(expected.username);
+      expect(await restored.password(entry?.id ?? "")).toBe(expected.password);
+    }
+  } finally {
+    copy.close();
+  }
+});
+
+test("export distinguishes cancellation from a save error without exposing file contents", async () => {
+  const { handle, state, reasons, files } = await fixture();
+  state.save = false;
+  expect(await handle({ op: "export" })).toStrictEqual({ cancelled: true });
+  state.save = "throw";
+  expect(await handle({ op: "export" })).toStrictEqual({ error: "file_error" });
+  expect(reasons).toHaveLength(2);
+  expect(files).toHaveLength(2);
+});
