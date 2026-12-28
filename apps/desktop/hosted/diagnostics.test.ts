@@ -82,7 +82,7 @@ test("diagnostics copy only sanitized messages and matched, completed requests",
   expect(read()?.network).toHaveLength(2);
 });
 
-test("foreign sessions, unmatched events and raw objects do not enter the log", async () => {
+test("foreign sessions, unmatched events and raw object details stay out of the log", async () => {
   const { read, emit, request } = await page();
   emit("Runtime.exceptionThrown", { exceptionDetails: { text: "Uncaught" } });
   emit("Runtime.consoleAPICalled", {
@@ -102,7 +102,27 @@ test("foreign sessions, unmatched events and raw objects do not enter the log", 
   emit("Network.loadingFinished", { requestId: "missing", timestamp: 2 });
   request("not a URL");
   emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
-  expect(read()).toEqual({ console: [], errors: [], network: [] });
+  expect(read()).toEqual({ console: [], errors: ["object"], network: [] });
+});
+
+test("thrown objects expose only their bounded class, subtype or type", async () => {
+  const { read, emit } = await page();
+  const object = {
+    type: "object",
+    description: "private",
+    value: { code: 42 },
+    preview: { properties: [{ name: "code", value: "42" }] },
+  };
+  for (const exception of [
+    { ...object, className: "Object" },
+    { ...object, className: "Array", subtype: "array" },
+    { ...object, subtype: "map" },
+    { ...object, className: "X".repeat(33) },
+    { type: "function", description: "function private() {}" },
+    { type: "object", subtype: "null", value: null },
+  ])
+    emit("Runtime.exceptionThrown", { exceptionDetails: { exception } });
+  expect(read()?.errors).toEqual(["Object", "Array", "map", "X".repeat(32), "function", "null"]);
 });
 
 test("console collection stops at the message cap including spaces", async () => {
