@@ -621,10 +621,8 @@ function LiveView({
                 ? "You’re driving"
                 : "Input paused"}
           </span>
-          {driving && task && (
-            <bdi className="subtle font-normal truncate">
-              {watchLabel(tabId, "Address hidden during takeover", watch?.frame)}
-            </bdi>
+          {driving && task && !watchLabel(tabId, "", watch?.frame) && (
+            <span className="subtle font-normal truncate">Address hidden during takeover</span>
           )}
         </div>
         {watch?.stage && (

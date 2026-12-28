@@ -409,7 +409,7 @@ export function taskSummary(
   const count = (label: string) => groups.filter((g) => g.status === label).length;
   // The service counts held tasks as waiting, and may have a pending review before its card.
   const waiting = Math.max(count("Needs you"), totalWaiting - count("You’re driving"));
-  const summary = statuses.flatMap((label) => {
+  const summary = ["You’re driving", "Working", "Needs you", "Paused"].flatMap((label) => {
     const n =
       label === "Needs you"
         ? waiting
@@ -418,7 +418,7 @@ export function taskSummary(
           : count(label);
     if (label === "You’re driving" && n)
       return [`You’re driving ${n} ${n === 1 ? "task" : "tasks"}`];
-    return n ? [`${n} ${label}`] : [];
+    return n ? [`${n} ${label.toLowerCase()}`] : [];
   });
   return {
     waiting,

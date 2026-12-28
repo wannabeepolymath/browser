@@ -29,7 +29,6 @@ import {
   RotateCw,
   Search,
   Settings2,
-  Shield,
   SquareTerminal,
   Star,
   TriangleAlert,
@@ -64,7 +63,16 @@ import {
   tabTitle,
   web,
 } from "./model";
-import { AddressDisplay, Icon, run, SiteIcon, send, useArming, WatchContext } from "./ui";
+import {
+  AddressDisplay,
+  AddressSecurity,
+  Icon,
+  run,
+  SiteIcon,
+  send,
+  useArming,
+  WatchContext,
+} from "./ui";
 
 const pageIcons = {
   [home]: Waves,
@@ -746,7 +754,6 @@ function Browser() {
   const compactPanel = stage && panel && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
-  const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
   const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
@@ -881,7 +888,6 @@ function Browser() {
       {palette && !limit && <p className="subtle p-3">Press Enter to search or open an address.</p>}
     </div>
   );
-  const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
   const strip = (
     <Strip
@@ -1012,18 +1018,7 @@ function Browser() {
           />
           {s.private && <span className="private">Private</span>}
           <div className="address">
-            <span role="img" className="security" title={label} aria-label={label}>
-              {local ? (
-                <Shield size={14} />
-              ) : secure ? (
-                <LockKeyhole size={13} />
-              ) : (
-                <>
-                  <TriangleAlert size={14} />
-                  Not secure
-                </>
-              )}
-            </span>
+            <AddressSecurity tab={tab} />
             <div className="address-text">
               {mode !== "address" && watched && (
                 <span id="watch-label" className="address-display truncate">

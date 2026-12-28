@@ -120,9 +120,13 @@ export async function exerciseWatchHost(page, agent, capture) {
       await label.getByText(host, { exact: true }).waitFor();
       await capture?.(engine, "watching");
       await preview.getByRole("button", { name: "Take over", exact: true }).click();
-      await preview.locator(".preview-bar").getByText(host, { exact: true }).waitFor();
+      await preview.locator(".preview-bar").getByText("You’re driving", { exact: true }).waitFor();
       await row.getByText("Tab 1", { exact: true }).waitFor();
       assert.equal(await label.locator("bdi").textContent(), host);
+      assert.equal(
+        await preview.locator(".preview-bar [role=status]").textContent(),
+        "You’re driving",
+      );
       await capture?.(engine, "takeover");
       const owner = await agent.control_status({ tabId });
       assert.equal(owner.controller, "human");
@@ -201,11 +205,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     });
     await page
       .locator(".agent-link")
-      .getByText(/1 Working/)
+      .getByText(/1 working/)
       .waitFor();
     const group = page.locator(`[data-agent-task="${sessionId}"]`);
     await group.getByText("Working", { exact: true }).waitFor();
-    await page.locator(".agent-link").getByText("Working").waitFor();
+    await page.locator(".agent-link").getByText("working").waitFor();
     assert.equal(await action("pause", sessionId), false);
     await page.locator(".agent-link").click();
     const card = page.locator(`[data-task="${sessionId}"]`);
@@ -275,7 +279,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const back = button("Hand back to agent", preview);
     await page.getByLabel("Filter tasks").selectOption("Working");
     await agent.handoff_request({ ...other, reason: "Please check the booking." });
-    await page.locator(".agent-link").getByText("1 Needs you").waitFor();
+    await page.locator(".agent-link").getByText("1 needs you").waitFor();
     await shortcut(true);
     await menu("Alt+Shift+T", "Take Over Watched Tab");
     await back.waitFor();
@@ -465,7 +469,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Take over", panel).click();
     await panel.getByText("You’re driving").waitFor();
     await panel.getByText(/Pool masks edited fields/).waitFor();
-    await preview.locator(".preview-bar").getByText(new URL(site).host).waitFor();
+    await watchLabel.getByText(new URL(site).host).waitFor();
+    assert.equal(
+      await preview.locator(".preview-bar [role=status]").textContent(),
+      "You’re driving",
+    );
     assert.equal((await agent.control_status(other)).controller, "human");
     await button("Hand back to agent", panel).click();
     await button("Take over", panel).waitFor();
@@ -575,7 +583,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await approve.waitFor();
     await group.getByText("Needs you").waitFor();
     await row.locator('[data-mark="dot"]').waitFor();
-    await page.locator(".agent-link").getByText("Needs you").waitFor();
+    await page.locator(".agent-link").getByText("needs you").waitFor();
     await row.click();
     await dock.getByText("Needs you").waitFor();
     assert.equal(await dock.getByRole("button", { name: /approve|reject/i }).count(), 0);
