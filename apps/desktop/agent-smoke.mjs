@@ -116,7 +116,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       launchInfo("ww").trim() === `${bun} ${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
-    const { id: sessionId } = await agent.session_create(shop);
+    const { id: sessionId } = await agent.session_create({
+      ...shop,
+      objective: "Check the field supplies",
+    });
     await page
       .locator(".agent-link")
       .getByText(/1 running/)
@@ -316,6 +319,25 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const agentView = JSON.stringify([receipt, fileView, fileHistory]);
     assert.ok(!agentView.includes("survey.txt") && !agentView.includes("fixture note"));
     console.log("PASS service-backed select menu, file cancellation and private file selection");
+    const panel = preview.getByRole("region", { name: "Agent panel" });
+    await group.locator(`[data-watch="${otherTab.id}"]`).click();
+    await panel.getByRole("heading", { name: "Check the field supplies" }).waitFor();
+    await panel
+      .getByRole("list", { name: "Task steps" })
+      .getByText("Opened a tab")
+      .first()
+      .waitFor();
+    await live();
+    await page.keyboard.press("Escape");
+    await panel.waitFor({ state: "detached" });
+    await live();
+    await button("Toggle agent panel").click();
+    await button("Take over", panel).click();
+    await panel.getByText("You’re driving").waitFor();
+    assert.equal((await agent.control_status(other)).controller, "human");
+    await button("Hand back to agent", panel).click();
+    await button("Take over", panel).waitFor();
+    console.log("PASS sidebar opens task panel, goal, timeline, Escape, takeover and handback");
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");
@@ -339,14 +361,27 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const { elements } = await act({ kind: "snapshot" });
       return (name) => elements.find((e) => e.testId === name).ref;
     }
-    async function checkout() {
+    async function checkout(fromPanel = false) {
       const ref = await observe();
       await run({ kind: "click", ref: ref("add-book") });
       const click = () => run({ kind: "click", ref: ref("checkout") });
       await assert.rejects(click(), { code: "approval_required" });
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText("Press “Checkout”").waitFor();
-      await approve.click();
+      if (fromPanel) {
+        await row.click();
+        await button("Review", dock).click();
+        const full = panel.locator(".review");
+        await full.getByText("Review details").waitFor();
+        await full.getByText(`${site}/shop`, { exact: true }).waitFor();
+        await button("Reject", full).waitFor();
+        const decide = button("Approve once", full);
+        await decide.scrollIntoViewIfNeeded();
+        await decide.click({ scroll: "none" });
+        await approvals.waitFor({ state: "detached" });
+        assert.equal((await agent.approval_status(request)).status, "approved");
+        await button("Close preview", card).click();
+      } else await approve.click();
       await approvals.waitFor({ state: "detached" });
       await click();
       assert.equal((await agent.approval_status(request)).status, "consumed");
@@ -383,7 +418,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         assert.equal((await agent.approval_status(request)).status, "consumed");
       }
     }
-    const ref = await checkout();
+    const ref = await checkout(true);
+    console.log("PASS full approval card in task panel authorizes synthetic checkout");
     for (const [name, value] of Object.entries({
       card: "4242424242424242",
       expiry: "12/40",

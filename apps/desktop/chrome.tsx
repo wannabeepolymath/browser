@@ -9,11 +9,11 @@ import {
   Command as Cmd,
   Download,
   Ellipsis,
-  Globe2,
   LoaderCircle,
   LockKeyhole,
   MousePointer2,
   PanelLeft,
+  PanelRight,
   Pin,
   Plus,
   RotateCw,
@@ -33,7 +33,7 @@ import type { SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
 import { colours, home, internal, type Space, web } from "./model";
-import { Icon, run, send, useArming, WatchContext } from "./ui";
+import { AddressDisplay, Icon, run, SiteIcon, send, useArming, WatchContext } from "./ui";
 
 const pageIcons = {
   [home]: Waves,
@@ -45,7 +45,8 @@ const pageIcons = {
 };
 
 function TabIcon({ url }: { url: string }) {
-  const Graphic = internal(url) ? pageIcons[url] : Globe2;
+  if (!internal(url)) return <SiteIcon url={url} />;
+  const Graphic = pageIcons[url];
   return <Graphic size={16} />;
 }
 
@@ -281,7 +282,7 @@ function AgentGroups({
               title={tab.label}
               onClick={() => watch(tab.id)}
             >
-              <Globe2 size={15} />
+              <SiteIcon url={`https://${tab.label}`} />
               <bdi className="truncate">{tab.label}</bdi>
               {tab.driving ? (
                 <MousePointer2 size={13} aria-label="You’re driving" />
@@ -297,7 +298,14 @@ function AgentGroups({
 }
 
 function Browser() {
-  const [selected, select] = useState("");
+  const [selected, setSelected] = useState("");
+  const [expanded, expand] = useState(false);
+  const [panel, setPanel] = useState(true);
+  function select(id: string, full = false) {
+    setSelected(id);
+    expand(full);
+    if (full) setPanel(true);
+  }
   const [, expire] = useState(0);
   const [s, set] = useState<State>();
   const [mode, modeSet] = useState<Signal>();
@@ -341,8 +349,19 @@ function Browser() {
     return () => clearTimeout(timer);
   }, [nextExpiry]);
   useEffect(() => {
-    if (tab?.url !== "pool://agents/") select("");
+    if (tab?.url !== "pool://agents/") {
+      setSelected("");
+      expand(false);
+    }
   }, [tab?.url]);
+  const stage =
+    expanded &&
+    s?.agents.status === "connected" &&
+    !!s.agents.centre?.cards.some((c) => c.tabs.includes(selected));
+  function agents() {
+    if (stage) select("");
+    run("agents");
+  }
   const ready = Boolean(s);
   useLayoutEffect(() => {
     if (!ready) return;
@@ -367,13 +386,19 @@ function Browser() {
   useEffect(() => {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (!mode && stage && panel) {
+          e.stopPropagation();
+          setPanel(false);
+          return;
+        }
         if (!mode) run("stop");
         dismiss();
         send("focusPage");
       }
     }
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
+    const intercept = !mode && stage && panel;
+    window.addEventListener("keydown", onEscape, intercept);
+    return () => window.removeEventListener("keydown", onEscape, intercept);
   });
   if (!s || !space || !tab) return null;
   const { visible, running, status } = s.agents;
@@ -493,7 +518,7 @@ function Browser() {
                 className="icon agent-section"
                 data-active={tab.url === "pool://agents/"}
                 data-waiting={waiting > 0}
-                onClick={() => run("agents")}
+                onClick={agents}
               >
                 <Activity size={16} />
               </button>
@@ -529,20 +554,14 @@ function Browser() {
                 groups={groups}
                 selected={selected}
                 watch={(id) => {
-                  if (selected === id)
-                    document
-                      .querySelector("[data-task] .watch-view")
-                      ?.scrollIntoView({ block: "start" });
-                  else {
-                    select(id);
-                    run("agents");
-                  }
+                  select(id, true);
+                  if (tab.url !== "pool://agents/") run("agents");
                 }}
               />
             )}
           </div>
           {visible && !compact && (
-            <button type="button" className="agent-link" onClick={() => run("agents")}>
+            <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
               {activity && (
                 <span className="task-status" data-status={activity}>
@@ -606,46 +625,53 @@ function Browser() {
                 </>
               )}
             </span>
-            <input
-              ref={address}
-              type="text"
-              aria-label="Address or search"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={8192}
-              placeholder={
-                mode === "palette"
-                  ? "Search tabs, bookmarks, history and commands"
-                  : "Search or enter address"
-              }
-              value={editing ? value : tab.url === home ? "" : tab.url}
-              onFocus={(e) => {
-                if (!editing) {
-                  modeSet("address");
+            <div className="address-text">
+              {!editing && web(tab.url) && !tab.error && !tab.crashed && (
+                <AddressDisplay url={tab.url} />
+              )}
+              <input
+                ref={address}
+                type="text"
+                aria-label="Address or search"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={8192}
+                placeholder={
+                  mode === "palette"
+                    ? "Search tabs, bookmarks, history and commands"
+                    : "Search or enter address"
+                }
+                value={editing ? value : tab.url === home ? "" : tab.url}
+                onFocus={(e) => {
+                  if (!editing) {
+                    modeSet("address");
+                    write(e.target.value);
+                    e.target.select();
+                  }
+                }}
+                onBlur={() => {
+                  if (editing) dismiss();
+                }}
+                onChange={(e) => {
                   write(e.target.value);
-                  e.target.select();
-                }
-              }}
-              onBlur={() => {
-                if (editing) dismiss();
-              }}
-              onChange={(e) => {
-                write(e.target.value);
-                highlight(mode === "palette" ? 0 : -1);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") choose(index);
-                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                  e.preventDefault();
-                  const i = Math.max(
-                    -1,
-                    Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)),
-                  );
-                  highlight(i);
-                  document.getElementById(`suggestion-${i}`)?.scrollIntoView({ block: "nearest" });
-                }
-              }}
-            />
+                  highlight(mode === "palette" ? 0 : -1);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") choose(index);
+                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                    e.preventDefault();
+                    const i = Math.max(
+                      -1,
+                      Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)),
+                    );
+                    highlight(i);
+                    document
+                      .getElementById(`suggestion-${i}`)
+                      ?.scrollIntoView({ block: "nearest" });
+                  }
+                }}
+              />
+            </div>
             {s.zoom !== 1 && (
               <button type="button" onClick={() => run("zoomReset")}>
                 {Math.round(s.zoom * 100)}%
@@ -666,11 +692,19 @@ function Browser() {
               className="agent-badge flex items-center gap-1"
               title={agentLabel}
               aria-label={agentLabel}
-              onClick={() => run("agents")}
+              onClick={agents}
             >
               <Activity size={16} />
               {waiting > 0 && <strong>{waiting}</strong>}
             </button>
+          )}
+          {stage && (
+            <Icon
+              label="Toggle agent panel"
+              icon={PanelRight}
+              active={panel}
+              click={() => setPanel(!panel)}
+            />
           )}
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
@@ -703,7 +737,8 @@ function Browser() {
                 title={b.url}
                 onClick={() => send("navigate", b.url)}
               >
-                {b.title}
+                <TabIcon url={b.url} />
+                <span>{b.title}</span>
               </button>
             ))}
           </nav>
@@ -732,7 +767,9 @@ function Browser() {
           </div>
         )}
         <main ref={content}>
-          <WatchContext.Provider value={s.private ? null : { selected, select }}>
+          <WatchContext.Provider
+            value={s.private ? null : { selected, select, stage, panel, setPanel }}
+          >
             <Library key={tab.id + tab.url} state={s} tab={tab} />
           </WatchContext.Provider>
         </main>

@@ -193,6 +193,26 @@ aside .icon[data-active="true"] {
   padding: 0 4px 0 9px;
   border-radius: var(--tab-radius);
 }
+.site-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 5px;
+  flex: none;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+  color: white;
+}
+.link .site-icon {
+  float: left;
+  margin: 10px 10px 10px 0;
+}
+.bar .site-icon {
+  margin-right: 6px;
+  vertical-align: middle;
+}
 .tab img {
   flex: none;
   border-radius: 3px;
@@ -238,8 +258,9 @@ aside .tab[data-pinned="true"],
   }
 }
 aside .tab[data-pinned="true"] > button > :first-child {
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
+  font-size: 12px;
 }
 .tab:hover,
 aside .tab[data-pinned="true"]:hover {
@@ -385,10 +406,29 @@ header .icon[data-active="true"] .lucide-star {
     0 0 0 3px var(--tint);
   background: var(--paper);
 }
-.address input {
-  height: 100%;
+.address-text {
+  display: grid;
+  align-items: center;
   flex: 1;
+  height: 100%;
   min-width: 0;
+}
+.address-display,
+.address-text input {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.address-text input {
+  height: 100%;
+}
+.address-display {
+  pointer-events: none;
+}
+.address-display + input:not(:focus) {
+  opacity: 0;
+}
+.address-text:focus-within .address-display {
+  visibility: hidden;
 }
 .address input:focus-visible {
   outline: none;
@@ -887,5 +927,163 @@ main:has(.watch-dock) {
 @media (max-height: 640px) {
   .agents:has(.watch-dock) {
     --agent-header: 48px;
+  }
+}
+
+/* A sidebar watch uses the same preview, with its own card for the task. */
+.body:has(.agent-panel) {
+  --panel-width: 324px;
+  overflow: visible;
+  margin-right: calc(var(--panel-width) + 2 * var(--frame));
+}
+main:has(.agent-panel) {
+  margin-bottom: 0;
+  border-radius: 0 0 var(--panel-radius) var(--panel-radius);
+}
+.watch-stage,
+.watch-stage .watch-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  height: 100%;
+  margin: 0;
+}
+.watch-stage .watch-view > :not(.preview-page, .agent-panel, .watch-dock) {
+  padding-inline: 16px;
+  flex-shrink: 0;
+}
+.watch-stage .preview-bar {
+  position: static;
+  padding-block: 10px 5px;
+}
+.watch-stage .preview-bar .agent-status {
+  font-size: var(--body-size);
+}
+.watch-stage .watch-view .preview-page {
+  container-type: size;
+  min-height: 120px;
+  max-height: none;
+  flex: 1;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.watch-stage .preview-page img {
+  width: min(100cqw, 100cqh * var(--ratio));
+}
+.agent-panel {
+  position: absolute;
+  inset: 0 auto 0 calc(100% + var(--frame));
+  width: var(--panel-width);
+  border-radius: var(--panel-radius);
+  background: var(--paper);
+  box-shadow:
+    var(--shadow),
+    0 8px 24px -10px #071c2533;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  user-select: text;
+  z-index: 5;
+}
+.panel-heading {
+  height: 46px;
+  flex: none;
+  padding: 0 9px 0 16px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--edge);
+}
+.panel-content {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 13px;
+}
+.panel-content h2 {
+  margin: 0 3px 14px;
+}
+.task-steps {
+  border-radius: var(--panel-radius);
+  padding: 8px 10px;
+  background: var(--field);
+  color: var(--muted);
+  font-size: var(--detail-size);
+  max-height: 39dvh;
+  overflow: auto;
+}
+.task-steps:empty {
+  display: none;
+}
+.task-steps li {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  padding: 5px 0;
+}
+.task-steps li:last-child {
+  color: var(--ink);
+  font-weight: 550;
+}
+.task-steps :where(svg) {
+  align-self: center;
+}
+.task-steps :where(.truncate) {
+  white-space: normal;
+}
+.step-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.panel-content .review {
+  margin: 12px 0 0;
+  padding: 12px;
+  scroll-margin: 12px;
+}
+.panel-content:has(.review) .task-steps {
+  max-height: 128px;
+}
+.panel-content:has(.review) .step-dot {
+  background: light-dark(#9d4b09, #ffbc6d);
+}
+.agent-panel .watch-dock {
+  position: static;
+  margin: 0;
+  flex-wrap: wrap;
+  border-radius: 0;
+  box-shadow: none;
+  border-top: 1px solid var(--edge);
+  padding: 11px 9px;
+  gap: 4px;
+  justify-content: flex-end;
+}
+.agent-panel .dock-summary {
+  flex: 1 0 auto;
+  margin: 0;
+}
+.agent-panel .dock-summary .group-title {
+  justify-content: space-between;
+}
+.agent-panel .watch-dock .secondary {
+  padding-inline: 6px;
+}
+.agent-panel .watch-dock .primary {
+  margin-left: auto;
+  padding-inline: 8px;
+}
+.watch-stage .preview-bar .link {
+  margin-left: auto;
+}
+@media (max-width: 1050px) {
+  .body:has(.agent-panel) {
+    margin-right: var(--frame);
+  }
+  .agent-panel {
+    inset: 46px 0 0 auto;
+    box-shadow:
+      0 0 0 1px var(--edge),
+      -8px 6px 30px #071c2526;
   }
 }
