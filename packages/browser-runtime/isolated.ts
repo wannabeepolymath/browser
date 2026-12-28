@@ -14,10 +14,17 @@ export function isolated() {
   function* ancestors(el: Element | null) {
     for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) yield el;
   }
+  function blocked(el: Element, target: Element) {
+    // Native :disabled on controls already accounts for a fieldset's first legend.
+    return (
+      el.matches("[inert]") ||
+      (el.matches(":disabled") && (el === target || !(el instanceof HTMLFieldSetElement)))
+    );
+  }
   function enabled(node: Element) {
     let aria: boolean | undefined;
     for (const el of ancestors(node)) {
-      if (el.matches(":disabled,[inert]")) return false;
+      if (blocked(el, node)) return false;
       const value = el.getAttribute("aria-disabled")?.toLowerCase();
       if (value === "true" || value === "false") aria ??= value === "false";
     }
@@ -41,7 +48,7 @@ export function isolated() {
     let found = false;
     for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
       if (el === root) found = true;
-      if (el.matches(":disabled,[inert]")) return null;
+      if (blocked(el, root)) return null;
       if (root instanceof HTMLIFrameElement) {
         const { transform, scale, rotate } = getComputedStyle(el);
         if (el.currentCSSZoom !== 1 || scale !== "none" || rotate !== "none") return null;
@@ -149,9 +156,9 @@ export function isolated() {
       if (sensitive) masked.push(...values.filter(Boolean));
       // Mask echoes from the whole document, but bind only the transaction's fields.
       if (
-        container &&
-        !(container instanceof HTMLFormElement && e.form === container) &&
-        !ancestors(e).some((el) => el === container)
+        container instanceof HTMLFormElement && e.form
+          ? e.form !== container
+          : container && !ancestors(e).some((el) => el === container)
       )
         continue;
       const toggle = e instanceof HTMLInputElement && (e.type === "checkbox" || e.type === "radio");
@@ -354,7 +361,11 @@ export function formatReview(
 ) {
   const { payload, summary, masked = [], ...rest } = target;
   const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
-  const maskedDestination = redact(rest.destination, secrets);
+  // The approval card derives site identity from this URL. Keep the real origin.
+  const url = new URL(rest.destination);
+  url.username = url.password = "";
+  const origin = url.origin === "null" ? "" : url.origin;
+  const maskedDestination = origin + redact(url.href.slice(origin.length), secrets);
   return {
     ...rest,
     ...(maskedDestination !== rest.destination && { maskedDestination }),

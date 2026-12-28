@@ -193,6 +193,43 @@ describe("agent clicks", () => {
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
 
+  for (const owner of ["A", "B"]) {
+    test(`a field nested in form A belongs only to its declared form ${owner}`, async () => {
+      const { page, click, observed } = await visit(
+        `<form id="A"><input name="amount" form="${owner}" value="50">${button}</form><form id="B"></form>`,
+        "approved",
+      );
+      await page.evaluate(() => {
+        const field = document.querySelector("input");
+        if (field) field.value = "500";
+      });
+      if (owner === "A") {
+        await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+        expect(await observed()).toEqual({ events: [], handled: 0 });
+      } else {
+        await click();
+        expect((await observed()).handled).toBe(1);
+      }
+    });
+  }
+
+  for (const first of [true, false]) {
+    test(`a disabled fieldset ${first ? "permits its first" : "blocks its second"} legend button`, async () => {
+      const { page, click, observed } = await visit(
+        `<fieldset disabled>${first ? "" : "<legend>Group</legend>"}<legend>${button}</legend></fieldset>`,
+        "approved",
+      );
+      if (first) {
+        await click();
+        expect((await observed()).handled).toBe(1);
+      } else {
+        if ("setDefaultTimeout" in page) page.setDefaultTimeout(700);
+        await expect(click()).rejects.toBeInstanceOf(Error);
+        expect(await observed()).toEqual({ events: [], handled: 0 });
+      }
+    });
+  }
+
   for (const [name, html, selector] of [
     [
       "submitter",
