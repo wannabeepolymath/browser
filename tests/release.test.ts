@@ -52,18 +52,26 @@ function scenario(kind = "", mode = "yes") {
     if (cmd.startsWith("shasum")) return hash;
     return "";
   }
-  const config =
-    kind === "env" ? {} : kind === "profile" ? { ...env, APPLE_KEYCHAIN_PROFILE: "stored" } : env;
+  const config: NodeJS.ProcessEnv = kind === "env" ? {} : { ...env };
+  if (kind === "profile") config.APPLE_KEYCHAIN_PROFILE = "stored";
+  if (kind === "manual") delete config.APPLE_APP_PASSWORD;
   const write = () => calls.push("write");
-  const start = () => release(mode, run, config, write, () => {});
+  const log = (line: string) => {
+    if (line.startsWith("Notarization")) calls.push(line);
+  };
+  const prompt = async (cmd: string[]) => {
+    calls.push("answer prompt");
+    return run(...cmd);
+  };
+  const start = () => release(mode, run, config, write, log, prompt);
   return { start, calls };
 }
 
-test("refuse unsafe releases before packaging or publishing", () => {
+test("refuse unsafe releases before packaging or publishing", async () => {
   const invalid = "origin dirty branch local remote env identity published reject nonzero mismatch";
   for (const kind of invalid.split(" ")) {
     const { start, calls } = scenario(kind);
-    expect(start).toThrow(
+    await expect(start()).rejects.toThrow(
       ["reject", "nonzero"].includes(kind) ? "notarytool log submission-1" : "FAIL",
     );
     const trace = calls.join("\n");
@@ -74,26 +82,34 @@ test("refuse unsafe releases before packaging or publishing", () => {
   }
 });
 
-test("check ends at signature verification", () => {
-  const { start, calls } = scenario("", "check");
-  start();
-  expect(calls.at(-1)).toContain("codesign --verify --deep --strict");
-  expect(calls.join("\n")).not.toMatch(/submit|git push|release create/);
+test("check ends at signature verification", async () => {
+  for (const [kind, text] of Object.entries({
+    profile: "stored profile",
+    manual: "typed by hand",
+    export: "exported password",
+  })) {
+    const { start, calls } = scenario(kind, "check");
+    await start();
+    expect(calls.join("\n")).toContain(text);
+    expect(calls.at(-1)).toContain("codesign --verify --deep --strict");
+    expect(calls.join("\n")).not.toMatch(/submit|git push|release create/);
+  }
 });
 
-test("resume a digest-matched draft without resubmission or upload", () => {
+test("resume a digest-matched draft without resubmission or upload", async () => {
   const { start, calls } = scenario("resume");
-  start();
+  await start();
   expect(calls.join("\n")).not.toMatch(/submit|git push|release upload/);
   expect(calls.at(-1)).toContain("releases/42 -X PATCH");
 });
 
-test("verify the stapled artifacts and uploaded bytes before publishing", () => {
-  for (const kind of ["", "profile"]) {
+test("verify the stapled artifacts and uploaded bytes before publishing", async () => {
+  for (const kind of ["", "profile", "manual"]) {
     const { start, calls } = scenario(kind);
-    start();
+    await start();
     const trace = calls.join("\n");
     expect(trace).not.toMatch(/secret|--password/);
+    expect(calls.filter((c) => c === "answer prompt")).toHaveLength(kind ? 0 : 2);
     expect(trace).toContain(
       kind === "profile" ? "--keychain-profile stored" : "--apple-id dev@example.test",
     );

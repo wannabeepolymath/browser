@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { version } from "../package.json";
+import { answerPrompt } from "./notary-prompt";
 import { app, out } from "./package-mac";
 import { identity, type Run, run, sign } from "./sign";
 
@@ -20,12 +21,13 @@ type Release = {
   assets: { name: string; digest: string }[];
 };
 
-export function release(
+export async function release(
   mode: string,
   exec: Run,
   env: NodeJS.ProcessEnv,
   write = writeFileSync,
   log = console.log,
+  prompt = answerPrompt,
 ) {
   function step<T>(name: string, action: () => T) {
     try {
@@ -74,6 +76,10 @@ export function release(
     );
   clean();
   step("Export APPLE_ID and APPLE_TEAM_ID", () => Boolean(apple && team));
+  const password = profile ? undefined : env.APPLE_APP_PASSWORD;
+  if (profile) log("Notarization will use a stored profile.");
+  else if (password) log("Notarization will answer Apple's prompt with the exported password.");
+  else log("Notarization requires a password typed by hand at Apple's prompt.");
   const id = step("Check Developer ID", () => identity(team ?? "", exec));
   step("Install Xcode with notarytool", () => exec("xcrun", "notarytool", "--version"));
   step(
@@ -98,30 +104,31 @@ export function release(
   step("Verify signed app", () => verify(app));
   if (mode === "check") return;
 
-  function notarize(file: string) {
+  async function notarize(file: string, name: string) {
     const auth = profile
       ? ["--keychain-profile", profile]
       : ["--apple-id", apple ?? "", "--team-id", team ?? ""];
-    if (!profile) log("Enter the app-specific password at Apple's secure prompt.");
+    if (!profile && !password) log("Enter the app-specific password at Apple's secure prompt.");
     const args = ["submit", file, "--wait", "--output-format", "json", ...auth];
     const logHint = (id: string) =>
       Error(`Fetch submission log with xcrun notarytool log ${id} ${auth.join(" ")}`);
     try {
-      const output = exec("xcrun", "notarytool", ...args);
+      const cmd = ["xcrun", "notarytool", ...args];
+      const output = password ? await prompt(cmd, password, log) : exec(...cmd);
       const result = JSON.parse(output.slice(output.indexOf("{")));
-      if (result.status === "Accepted") return;
+      if (result.status === "Accepted") return log(`PASS ${name}`);
       throw logHint(result.id);
     } catch (error) {
       const id = error instanceof Error && /"id"\s*:\s*"([^"]+)"/.exec(error.message)?.[1];
-      if (id) throw logHint(id);
-      throw error;
+      const reason = id ? logHint(id) : error;
+      throw Error(`FAIL ${name} — ${reason}`);
     }
   }
   const sha = (file: string) => exec("shasum", "-a", "256", file).slice(0, 64);
   const archive = () => exec("ditto", "-c", "-k", "--keepParent", app, zip);
   if (!draft) {
     step("Zip app for Apple", archive);
-    step("Notarize app", () => notarize(zip));
+    await notarize(zip, "Notarize app");
     step("Staple app", () => exec("xcrun", "stapler", "staple", app));
     step("Recreate updater archive", archive);
     step("Create disk image", () => {
@@ -135,7 +142,7 @@ export function release(
       }
     });
     step("Sign disk image", () => sign(dmg, id, exec));
-    step("Notarize disk image", () => notarize(dmg));
+    await notarize(dmg, "Notarize disk image");
     step("Staple disk image", () => exec("xcrun", "stapler", "staple", dmg));
     for (const file of [app, dmg])
       step(`Validate ${basename(file)}`, () => {
@@ -178,7 +185,7 @@ export function release(
 
 if (import.meta.main) {
   try {
-    release(process.argv[2] ?? "", run, process.env);
+    await release(process.argv[2] ?? "", run, process.env);
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
