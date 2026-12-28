@@ -230,3 +230,24 @@ for (const [name, style] of [
     await activate();
   });
 }
+
+for (const parent of ["true", "false"]) {
+  test(`aria-disabled=false enables Send under aria-disabled=${parent}`, async () => {
+    const { page, approve, activate } = await visit(
+      `<div role="group" aria-disabled="${parent}">${send.replace("<button", '<button aria-disabled="false"')}</div>`,
+    );
+    expect(await page.locator("button").isEnabled()).toBe(true);
+    await approve();
+    await activate();
+  });
+}
+
+test("Send inherits aria-disabled without a nearer override", async () => {
+  const { page, approve, click, inputs } = await visit(
+    `<div role="group" aria-disabled="true">${send}</div>`,
+  );
+  expect(await page.locator("button").isEnabled()).toBe(false);
+  await approve();
+  await expect(click()).rejects.toBeInstanceOf(Error);
+  expect(await inputs()).toEqual([]);
+});
