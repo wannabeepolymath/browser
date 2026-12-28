@@ -183,7 +183,9 @@ const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
 startup.close();
+let homepageUserAgent;
 const server = createServer((req, res) => {
+  if (req.url === "/") homepageUserAgent = req.headers["user-agent"];
   if (req.url === "/slow") {
     res.setHeader("Content-Disposition", 'attachment; filename="slow.txt"');
     res.setHeader("Content-Type", "application/octet-stream");
@@ -1001,6 +1003,10 @@ try {
   console.log("PASS navigation, view bounds and page isolation", info);
   const local = app.windows().find((p) => p.url() === url);
   assert.ok(local);
+  const pageUserAgent = await local.evaluate(() => navigator.userAgent);
+  assert.doesNotMatch(pageUserAgent, /Electron\//);
+  assert.match(pageUserAgent, /Chrome\/\d+/);
+  assert.equal(homepageUserAgent, pageUserAgent);
   const nativePage = () =>
     app.evaluate(({ BrowserWindow }) => {
       const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1);
@@ -1481,6 +1487,7 @@ try {
   const newTab = () => app.windows().find((p) => !existing.has(p) && p.url() === "pool://new/");
   for (let i = 0; i < 100 && !newTab(); i++) await delay(50);
   assert.ok(newTab());
+  assert.equal(await newTab().evaluate(() => navigator.userAgent), pageUserAgent);
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length), 2);
   assert.ok(
     await app.evaluate(({ webContents }) =>
