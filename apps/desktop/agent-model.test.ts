@@ -1211,6 +1211,63 @@ test("agent badges distinguish attention, work, completion and owner control", (
     expect(model.agentMark(other)).toBeUndefined();
 });
 
+async function runningWatch(currentOrigin: string | null) {
+  const { control, period } = await connected();
+  const state = control.state(true);
+  await control.close();
+  const data = state.centre;
+  const card = data?.cards[0];
+  if (!data || !card) throw Error("Missing task");
+  const task = { ...card, state: "running" as const, currentOrigin };
+  const active = { ...state, centre: { ...data, cards: [task], held: {} } };
+  const tab = model.sidebarTasks(active)[0]?.tabs[0];
+  if (!tab) throw Error("Missing tab");
+  return { tab, tabId: period.tabId };
+}
+
+test("an agent tab with no current origin starts with its numbered label", async () => {
+  const { tab, tabId } = await runningWatch(null);
+  expect(tab).toEqual({ id: tabId, label: "Tab 1", driving: false });
+});
+
+const watchLabel: (
+  tabId: string,
+  fallback: string,
+  frame?: { tabId: string; host?: string | null | undefined } | null,
+) => string = model.watchLabel;
+
+test("a watched tab follows its latest frame without a task refresh", async () => {
+  const { tab, tabId } = await runningWatch("https://survey.test");
+  expect(tab.label).toBe("survey.test");
+  for (const host of ["first.example", "second.example:8443"]) {
+    expect(watchLabel(tab.id, tab.label, { tabId, host })).toBe(host);
+  }
+  expect(watchLabel(tab.id, tab.label, { tabId: tab.id })).toBe("survey.test");
+  expect(watchLabel(tab.id, tab.label, null)).toBe("survey.test");
+});
+
+test("the held tab’s frame supplies both the watch label and the takeover strip", async () => {
+  const { control, period } = await connected();
+  const tab = model.sidebarTasks(control.state(true))[0]?.tabs[0];
+  await control.close();
+  if (!tab) throw Error("Missing tab");
+  const frame = { tabId: period.tabId, host: "owner.example:8443" };
+  for (const fallback of [tab.label, "Address hidden during takeover"]) {
+    expect(watchLabel(tab.id, fallback, frame)).toBe(frame.host);
+  }
+});
+
+test("missing, unavailable and other-tab frames preserve the original watch labels", () => {
+  for (const fallback of ["survey.test", "Tab 2", "Address hidden during takeover"]) {
+    expect(watchLabel("second", fallback)).toBe(fallback);
+    expect(watchLabel("second", fallback, null)).toBe(fallback);
+    expect(watchLabel("second", fallback, { tabId: "second", host: null })).toBe(fallback);
+    expect(watchLabel("second", fallback, { tabId: "first", host: "other.example" })).toBe(
+      fallback,
+    );
+  }
+});
+
 test("sidebar exposes only the task summary and safe watch labels", async () => {
   const { control, period } = await connected();
   const state = control.state(true);
