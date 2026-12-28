@@ -3,11 +3,13 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { WebContents } from "electron";
 import { Runtime } from "../../packages/browser-runtime";
+import { actionTimeout } from "../../packages/browser-runtime/containment";
 import type { SessionDriver } from "../../packages/browser-runtime/driver";
 import { Scheduler } from "../../packages/core";
 import { until } from "../../tests/client";
 import { driverClient } from "./driver-client";
 import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
+import { actions } from "./hosted/actions";
 import { driverEndpoint } from "./hosted/endpoint";
 import { observations } from "./hosted/observe";
 import { takeover } from "./hosted/takeover";
@@ -149,22 +151,76 @@ for (const state of ["destroyed", "failed", "closed", "alive", "gone"]) {
   });
 }
 
+async function buttonFixture() {
+  const { window, emit } = (await pipe()).prepare();
+  const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "Cart" });
+  const replies: Record<string, object> = {
+    "Page.getFrameTree": { frameTree: { frame: { id: "main" } } },
+    "Page.createIsolatedWorld": { executionContextId: 1 },
+    "Runtime.evaluate": { result: { value: "[]" } },
+    "Accessibility.getFullAXTree": {
+      nodes: [{ backendDOMNodeId: 2, role: { value: "button" }, name: { value: "Keep" } }],
+    },
+    "DOM.resolveNode": { object: { objectId: "button" } },
+    "Runtime.callFunctionOn": { result: { value: '{"tag":"button","testId":"keep"}' } },
+  };
+  Object.assign(wc.debugger, { sendCommand: async (method: string) => replies[method] });
+  const elements = observations(wc as unknown as WebContents);
+  return { window, emit, elements, wc, replies };
+}
+
+for (const phase of ["inspection", "activation"]) {
+  test(`hosted press deadline: stalled target lookup during ${phase}`, async () => {
+    const { window, wc, replies, elements } = await buttonFixture();
+    const driver = actions(wc as unknown as WebContents, elements, async () => true);
+    Object.assign(window, { elements, driver });
+    const page = await hostedDriver("", {}).openPage(() => {});
+    const [button] = (await elements.snapshot()).elements;
+    if (!button) throw Error("missing button");
+    replies["Accessibility.getPartialAXTree"] = replies["Accessibility.getFullAXTree"] ?? {};
+    replies["Runtime.callFunctionOn"] = {
+      result: { value: JSON.stringify({ url, destination: url, testId: "keep", payload: "Keep" }) },
+    };
+    const clock = spyOn(performance, "now").mockReturnValue(0);
+    const intervals = spyOn(globalThis, "setInterval");
+    const timers = spyOn(globalThis, "setTimeout");
+    if (phase === "activation") await page.inspectClick(0, button.ref);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<never>();
+    Object.defineProperty(replies, "Accessibility.getPartialAXTree", {
+      get() {
+        started.resolve();
+        return held.promise;
+      },
+    });
+    const listeners = () => [
+      wc.listenerCount("did-stop-loading"),
+      wc.debugger.listenerCount("message"),
+    ];
+    const baseline = listeners();
+    const pending = (
+      phase === "activation" ? page.activate(0, button.ref) : page.inspectClick(0, button.ref)
+    ).catch((error) => error.code);
+    try {
+      await started.promise;
+      clock.mockReturnValue(actionTimeout + 1);
+      // Fire a one-shot deadline directly, or allow the existing 40 ms poll to see the clock.
+      for (const [fire, ms] of timers.mock.calls) if (ms === actionTimeout) fire();
+      const outcome = await Promise.race([pending, Bun.sleep(100).then(() => "still pending")]);
+      expect(listeners()).toEqual(baseline);
+      for (const result of [...intervals.mock.results, ...timers.mock.results])
+        if (result.type === "return") expect(result.value.hasRef()).toBe(false);
+      expect(outcome).toBe("denied");
+    } finally {
+      held.reject(Error("Renderer closed"));
+      await pending;
+    }
+  });
+}
+
 for (const read of ["diagnostics", "snapshot"]) {
   test(`a ${read} read between inspection and activation after child navigation`, async () => {
-    const { window, emit } = (await pipe()).prepare();
-    const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "Cart" });
-    const replies: Record<string, object> = {
-      "Page.getFrameTree": { frameTree: { frame: { id: "main" } } },
-      "Page.createIsolatedWorld": { executionContextId: 1 },
-      "Runtime.evaluate": { result: { value: "[]" } },
-      "Accessibility.getFullAXTree": {
-        nodes: [{ backendDOMNodeId: 2, role: { value: "button" }, name: { value: "Keep" } }],
-      },
-      "DOM.resolveNode": { object: { objectId: "button" } },
-      "Runtime.callFunctionOn": { result: { value: '{"tag":"button","testId":"keep"}' } },
-    };
-    Object.assign(wc.debugger, { sendCommand: async (method: string) => replies[method] });
-    const elements = observations(wc as unknown as WebContents);
+    const { window, emit, elements } = await buttonFixture();
     const driver = {
       clickTarget: async () => ({ url, details: "Keep" }),
       pointer: () => ({

@@ -1,14 +1,20 @@
 import { expect, spyOn, test } from "bun:test";
 import type { WebContents } from "electron";
+import { actionTimeout } from "../../../packages/browser-runtime/containment";
 import { actions } from "./actions";
 import { observations } from "./observe";
 
-function pointerFixture() {
+function pointerFixture(mouse?: (type: string) => void) {
   const moves: string[] = [];
   const wc = {
+    on() {},
+    off() {},
+    isLoading: () => false,
     debugger: {
       on() {},
-      async sendCommand(name: string) {
+      off() {},
+      async sendCommand(name: string, params: { type: string }) {
+        if (name === "Input.dispatchMouseEvent") mouse?.(params.type);
         if (name === "DOM.getContentQuads") return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
         moves.push(name);
       },
@@ -124,8 +130,7 @@ test("unknown references never dispatch input; valid navigation uses the existin
   expect(sent).toEqual(["http://localhost/"]);
 });
 
-test("image-map activation checks cancellation after resolving the area", async () => {
-  let cancelled = false;
+function areaFixture(resolved: () => void) {
   let clicks = 0;
   const wc = {
     on() {},
@@ -136,7 +141,7 @@ test("image-map activation checks cancellation after resolving the area", async 
       off() {},
       async sendCommand(name: string) {
         if (name === "DOM.resolveNode") {
-          cancelled = true;
+          resolved();
           return { object: { objectId: "area" } };
         }
         if (name === "Runtime.callFunctionOn") clicks++;
@@ -155,12 +160,63 @@ test("image-map activation checks cancellation after resolving the area", async 
   });
   elements.call = (node, fn, value, _ref, check) => call(node, fn, value, undefined, check);
   const area = actions(wc, elements, async () => true).pointer("r", true);
+  return { area, clicks: () => clicks };
+}
+
+test("image-map activation checks cancellation after resolving the area", async () => {
+  let cancelled = false;
+  const { area, clicks } = areaFixture(() => {
+    cancelled = true;
+  });
   await expect(
     area.dispatch(() => {
       if (cancelled) throw Error("cancelled");
     }),
   ).rejects.toThrow("cancelled");
-  expect(clicks).toBe(0);
+  expect(clicks()).toBe(0);
   await area.dispatch();
-  expect(clicks).toBe(1);
+  expect(clicks()).toBe(1);
+});
+
+for (const late of [false, true]) {
+  test(`hosted press deadline: image-map resolution ${late ? "after" : "before"} expiry`, async () => {
+    const clock = spyOn(performance, "now").mockReturnValue(0);
+    try {
+      const { area, clicks } = areaFixture(() =>
+        clock.mockReturnValue(actionTimeout + (late ? 1 : -1)),
+      );
+      let committed = false;
+      const result = await area
+        .dispatch(() => {
+          committed = true;
+        })
+        .catch((error) => error.code);
+      expect({ result, committed, clicks: clicks() }).toEqual({
+        result: late ? "denied" : undefined,
+        committed: !late,
+        clicks: late ? 0 : 1,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+
+test("hosted press deadline: expiry after press still allows release", async () => {
+  const clock = spyOn(performance, "now").mockReturnValue(0);
+  try {
+    const events: string[] = [];
+    const { elements, pointer } = pointerFixture((type) => {
+      events.push(type);
+      if (type === "mousePressed") clock.mockReturnValue(actionTimeout + 1);
+    });
+    elements.call = async () => true;
+    const click = pointer("r", false);
+    await click.hover();
+    await click.inspect();
+    await click.dispatch();
+    expect(events).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+  } finally {
+    clock.mockRestore();
+  }
 });
