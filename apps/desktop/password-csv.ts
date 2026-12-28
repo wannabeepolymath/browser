@@ -71,10 +71,19 @@ export async function importPasswords(
   rows: readonly PasswordRow[],
 ): Promise<{ imported: number; duplicates: number; skipped: number }> {
   const counts = { imported: 0, duplicates: 0, skipped: 0 };
-  for (const row of rows) {
-    if ("skipped" in row) counts.skipped++;
-    else if ((await vault.save(row)).status === "exists") counts.duplicates++;
-    else counts.imported++;
+  try {
+    for (const row of rows) {
+      if ("skipped" in row) counts.skipped++;
+      else if ((await vault.save(row)).status === "exists") counts.duplicates++;
+      else counts.imported++;
+    }
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== "unavailable") throw error;
+    throw Object.assign(new Error("unavailable"), {
+      code: "unavailable",
+      imported: counts.imported,
+      stopped: true,
+    });
   }
   return counts;
 }
