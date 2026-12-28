@@ -192,3 +192,41 @@ for (const where of ["outside", "inside"]) {
     await activate();
   });
 }
+
+function expandingButton(coverLeft: number) {
+  // Initial centre x=70 stays clear. After hover the centre moves to x=220.
+  return `<button type="button" data-testid="go"
+      style="position:fixed;left:20px;top:20px;width:100px;height:44px"
+      onpointermove="this.style.width='400px'">Send</button>
+    <div data-testid="cover" style="position:fixed;left:${coverLeft}px;top:20px;width:80px;height:44px">Help</div>`;
+}
+
+test("hover expansion cannot redirect an approved press to a cover", async () => {
+  const { approve, click, inputs } = await visit(expandingButton(180));
+  await approve();
+  const success = await click().then(
+    () => true,
+    () => false,
+  );
+  expect(await inputs()).toEqual(success ? delivered : []);
+});
+
+test("hover expansion with a clear centre still clicks Send", async () => {
+  const { approve, activate } = await visit(expandingButton(480));
+  await approve();
+  await activate();
+});
+
+for (const [name, style] of [
+  ["translated", "transform:translateX(5px)"],
+  ["centred", "position:fixed;left:50%;top:50%;transform:translate(-50%, -50%)"],
+  ["bordered", "border:4px solid black;padding:6px"],
+]) {
+  test(`an approved button in a ${name} iframe activates once`, async () => {
+    const { approve, activate } = await visit(
+      `<iframe style="${style}" srcdoc='${send}'></iframe>`,
+    );
+    await approve();
+    await activate();
+  });
+}
