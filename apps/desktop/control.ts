@@ -703,6 +703,17 @@ export class Control {
     if (this.status === "connected" || this.status === "external") await this.client?.stop_all();
   }
 
+  async canRestart(): Promise<boolean> {
+    const client = this.client;
+    if (!client || this.status !== "connected") return false;
+    const { sessions } = await client.service_hold({ hold: true });
+    return this.client === client && sessions === 0;
+  }
+
+  async cancelRestart() {
+    if (this.status === "connected") await this.client?.service_hold({ hold: false });
+  }
+
   private async replace(c: Client) {
     // As in "browzer service stop", but verify the PID actually owns our listening
     // socket before signalling it. Never accept a PID from chrome.

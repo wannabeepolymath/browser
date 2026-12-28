@@ -56,7 +56,7 @@ export function codeOf(error: unknown): ErrorCode {
 }
 
 export type Principal = { agent: Agent; human: boolean };
-const limits = { tasks: 5, pages: 20, screenshots: 2 };
+export type AdmissionLimits = { tasks?: number; pages?: number };
 const uuid = () => crypto.randomUUID();
 export function grantableOrigin(frameUrl: string, info: ClickInfo) {
   return !info.ambiguous &&
@@ -98,7 +98,9 @@ export async function createHost(
   track: (work: Promise<void>) => void,
   hosted?: HostedDriver,
   downloads?: string,
+  { tasks = 5, pages = 20 }: AdmissionLimits = {},
 ) {
+  const limits = { tasks, pages, screenshots: 2 };
   const scheduler = new Scheduler(limits);
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
   let engine: Output<"status">["engine"] = "running";
@@ -149,6 +151,8 @@ export async function createHost(
     }
   }
   const live = new Map<string, Live>();
+  const holds = new Set<Principal>();
+  let admitting = 0;
   const permissions = grants(store, notify);
   const late = new WeakSet<AbortSignal>();
   const unmaskedApprovals = new WeakSet<AbortSignal>();
@@ -494,6 +498,10 @@ export async function createHost(
 
   // Runtime takes the slot synchronously before its first await. Reject overload without queuing.
   function admit(slots: Scheduler["tasks"]) {
+    if (holds.size)
+      throw new Fault("busy", {
+        message: "Browzer is restarting for an update. Try again in a minute.",
+      });
     const release = slots.tryAcquire();
     if (!release)
       throw new Fault("busy", {
@@ -534,6 +542,8 @@ export async function createHost(
       if (held(identityId)) throw new Fault("busy");
       opening.add(identityId);
     }
+    // No yield since admit(). Count even while recovering the engine or opening a profile.
+    admitting++;
     try {
       let s: Live;
       owner ??= runtime ?? (await recover());
@@ -609,10 +619,16 @@ export async function createHost(
         throw error;
       }
     } finally {
+      admitting--;
       if (identityId) opening.delete(identityId);
     }
   }
   const handlers = {
+    service_hold({ hold }, { principal }) {
+      if (hold) holds.add(principal);
+      else holds.delete(principal);
+      return { sessions: live.size + admitting };
+    },
     status: () => ({
       healthy: true,
       hostedAvailable: hosted?.available ?? false,
@@ -894,6 +910,7 @@ export async function createHost(
   return {
     handlers,
     late,
+    releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,
     pause(agent: Agent) {
       for (const s of owned(agent)) pause(s);

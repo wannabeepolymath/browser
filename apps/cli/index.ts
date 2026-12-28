@@ -96,7 +96,8 @@ async function execute(c: Client) {
       }
     }
     case "call": {
-      if (!isOperation(command) || command === "approval_decide") invalid();
+      if (!isOperation(command) || command === "approval_decide" || command === "service_hold")
+        invalid();
       const input = operations[command].input.safeParse(JSON.parse(id ?? "{}"));
       if (!input.success) invalid();
       if (command === "events_subscribe") {
@@ -125,8 +126,12 @@ if (import.meta.main) {
     await main();
   } catch (error) {
     const code = error instanceof BrowzerError ? error.code : "invalid_request";
-    if (values.json) console.error(JSON.stringify({ error: { code } }));
-    else console.error(`browzer: ${code}`);
+    const message =
+      error instanceof BrowzerError && code === "busy" && error.message !== code
+        ? error.message
+        : undefined;
+    if (values.json) console.error(JSON.stringify({ error: { code, message } }));
+    else console.error(`browzer: ${message ?? code}`);
     process.exitCode = 1;
   }
 }

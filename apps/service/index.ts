@@ -22,7 +22,7 @@ import { openStore } from "@browzer/storage";
 import { devDependencies } from "../../package.json";
 import { MigrationError, moveData } from "../../packages/storage/rename";
 import { previews } from "./preview";
-import { codeOf, createHost, Fault, type Principal } from "./tasks";
+import { type AdmissionLimits, codeOf, createHost, Fault, type Principal } from "./tasks";
 
 class AlreadyRunning extends Error {}
 class UnsupportedRuntime extends Error {}
@@ -36,6 +36,7 @@ export function checkServiceRuntime(version: string) {
 }
 
 type Options = {
+  limits?: AdmissionLimits;
   socketPath?: string;
   controlToken?: string | undefined;
   graceMs?: number;
@@ -54,6 +55,7 @@ function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault)
 }
 
 export async function startService({
+  limits,
   socketPath = process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock"),
   controlToken,
   graceMs = 30000,
@@ -280,6 +282,7 @@ export async function startService({
       for (const id of subscriptions.keys()) cancel(id);
       for (const id of requests.keys()) cancel(id);
       if (!peer) return;
+      tasks.releaseHold(peer);
       const { agent, token, id } = peer;
       db.connections.close(id);
       notify({
@@ -348,7 +351,17 @@ export async function startService({
     store = openStore(database, previous);
     store.recoverAfterRestart();
     const count = () => sockets.size;
-    host = await createHost(store, dir, approvalMs, notify, count, track, hosted, downloads);
+    host = await createHost(
+      store,
+      dir,
+      approvalMs,
+      notify,
+      count,
+      track,
+      hosted,
+      downloads,
+      limits,
+    );
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);
