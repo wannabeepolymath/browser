@@ -10,6 +10,8 @@ import { activateReviewed } from "../../../packages/browser-runtime/driver.ts";
 import { Refusal } from "../../../packages/core/index.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { paste } from "./clipboard.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { hostedDiagnostics } from "./diagnostics.ts";
 import type { NetworkOptions } from "./network";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { expectNavigation } from "./network.ts";
@@ -23,7 +25,12 @@ type Effect = (dispatch?: boolean) => void;
 
 export type HostedPageDriver = PageDriver & { discardClick?(): void };
 
-function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver {
+async function adapt(
+  page: Page,
+  receive: Receive,
+  logs: ReturnType<typeof hostedDiagnostics>,
+  effect?: Effect,
+): Promise<HostedPageDriver> {
   const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
   wc.once("destroyed", () => {
@@ -97,6 +104,8 @@ function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver 
       })
       .toPNG();
   };
+  // Only the pipe supplies an effect callback. Its diagnostics reply is still empty.
+  const read = effect ? undefined : await logs.watch(wc, control.human);
   return {
     discardClick: elements.discard,
     async execute(generation, action) {
@@ -146,12 +155,12 @@ function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver 
     async humanInput(generation, input) {
       elements.discard();
       check(generation);
-      return (await page.humanInput(input, generation, effect)) ?? undefined;
+      return (await page.humanInput(input, generation, logs.before(input, effect))) ?? undefined;
     },
     async answerFiles(generation, id, paths) {
       elements.discard();
       check(generation);
-      await page.answerFiles(id, generation, async () => paths, effect);
+      await page.answerFiles(id, generation, async () => paths, logs.before(paths, effect));
     },
     preview(options, frame) {
       elements.discard();
@@ -159,7 +168,7 @@ function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver 
     },
     async diagnostics() {
       elements.discard();
-      return undefined;
+      return read?.();
     },
     close: page.destroy,
     async inspectClick(generation, ref) {
@@ -213,10 +222,11 @@ function adapt(page: Page, receive: Receive, effect?: Effect): HostedPageDriver 
 
 export function hostedDriver(directory: string, options: NetworkOptions) {
   const session = createHostedSession(directory, options);
+  const logs = hostedDiagnostics();
   return {
     openPage: async (receive: Receive, effect?: Effect) =>
-      adapt(await session.openPage(), receive, effect),
-    stopDiagnostics: async () => {},
+      adapt(await session.openPage(), receive, logs, effect),
+    stopDiagnostics: async () => logs.stop(),
     close: session.destroy,
   } satisfies SessionDriver;
 }
