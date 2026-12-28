@@ -34,6 +34,7 @@ import {
   statuses,
   taskName,
   taskStatus,
+  watchLabel,
   watchSteps,
 } from "./agent-model";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
@@ -365,6 +366,9 @@ function LiveView({
 }) {
   const watch = useContext(WatchContext);
   const image = useRef<HTMLImageElement>(null);
+  const pendingHost = useRef<string | null>(null);
+  const [host, setHost] = useState<string | null>(null);
+  const setFrame = task && watch?.setFrame;
   const surface = useRef<HTMLButtonElement>(null);
   const viewport = useRef({ width: 0, height: 0 });
   const [generation, control] = useState<number | null>(login ?? null);
@@ -384,6 +388,11 @@ function LiveView({
     return () => window.pool.send("takeoverReady", null);
   }, [ready, tabId]);
   const watching = status === "Connecting…" || status === "Live";
+  useLayoutEffect(() => {
+    if (!setFrame || status !== "Live" || !host) return;
+    setFrame({ tabId, host });
+    return () => setFrame(null);
+  }, [tabId, host, status, setFrame]);
   const released = useCallback(() => {
     control(null);
     say("The agent has this tab now.");
@@ -402,6 +411,7 @@ function LiveView({
         request(frame);
       } else {
         viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
+        pendingHost.current = frame.host ?? null;
         image.current.src = `data:image/jpeg;base64,${frame.base64}`;
       }
     });
@@ -612,7 +622,9 @@ function LiveView({
                 : "Input paused"}
           </span>
           {driving && task && (
-            <span className="subtle font-normal">Address hidden during takeover</span>
+            <bdi className="subtle font-normal truncate">
+              {watchLabel(tabId, "Address hidden during takeover", watch?.frame)}
+            </bdi>
           )}
         </div>
         {watch?.stage && (
@@ -733,7 +745,11 @@ function LiveView({
           draggable={false}
           hidden={status !== "Live"}
           className="max-w-full max-h-full"
-          onLoad={() => watching && setStatus("Live")}
+          onLoad={() => {
+            if (!watching) return;
+            setHost(pendingHost.current);
+            setStatus("Live");
+          }}
           onError={() => watching && setStatus("Preview unavailable")}
         />
       </button>
