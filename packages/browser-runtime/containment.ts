@@ -1,13 +1,15 @@
 import type { BrowserContext, CDPSession, Page } from "playwright-core";
 import type { DestinationPolicy } from "./destinations";
 
+export const actionTimeout = 5000;
+
 export async function contain(
   context: BrowserContext,
   dialogs: "accept" | "dismiss",
   canWrite: (page: Page) => boolean,
   policy: DestinationPolicy,
 ) {
-  context.setDefaultTimeout(5000);
+  context.setDefaultTimeout(actionTimeout);
   context.setDefaultNavigationTimeout(30000);
   await context.grantPermissions([]);
   // Browser-side interception covers routable navigations across the entire context.

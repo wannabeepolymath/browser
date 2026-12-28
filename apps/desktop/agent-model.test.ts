@@ -870,13 +870,15 @@ test("a missed sign-in closure lets the rest of the centre refresh, unlike a bus
   await control.close();
 });
 
-test("a reopened review follows matching live grants, including revocation", async () => {
+test("a reopened review follows the matching task goal and live grants, including revocation", async () => {
   const { control, client, refresh } = await connected(undefined, "/Volumes/Archive");
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("Missing task");
   const origin = "https://survey.test",
     expiresAt = Date.now() + 60000;
   const review = {
-    agentId: "agent",
-    taskId: "task",
+    agentId: task.agent.id,
+    taskId: task.id,
     operation: "submit",
     details: "Notes",
     destination: origin,
@@ -884,7 +886,7 @@ test("a reopened review follows matching live grants, including revocation", asy
   };
   const grant = {
     id: "g",
-    agentId: "agent",
+    agentId: task.agent.id,
     operation: "submit",
     resources: [origin],
     reusable: true,
@@ -903,10 +905,17 @@ test("a reopened review follows matching live grants, including revocation", asy
   expect(html).toContain("From the page");
   expect(html).not.toContain("/Volumes/Archive");
   expect(html).not.toContain("Always allow");
+  expect(html).not.toContain("Agent’s stated goal");
+  Object.assign(task, { objective: "Submit <survey>", state: "waiting_approval" });
+  await refresh();
+  expect(await centreHtml(control)).toContain("Agent’s stated goal · <bdi>Submit &lt;survey&gt;");
+  review.taskId = crypto.randomUUID();
+  await refresh();
+  expect(await centreHtml(control)).not.toContain("Agent’s stated goal");
   expect(await control.act(["always_allow", "r"])).toBeFalse();
   expect(created).toBe(0);
   for (const other of [
-    { agentId: "other" },
+    { agentId: crypto.randomUUID() },
     { operation: "send" },
     { resources: [`${origin}.example`] },
     { expiresAt: Date.now() },

@@ -1,7 +1,10 @@
 import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Action } from "@pool/protocol";
 import type { WebContents } from "electron";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
 import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -230,38 +233,69 @@ export function actions(
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
     let point: Point;
-    async function available(at?: Point) {
-      const action = { kind, ref, point: at };
-      if (!(await elements.call(node, String(interact), action, ref, checkPending)))
-        throw new Refusal("denied", "Target unavailable");
+    const deadline = performance.now() + actionTimeout;
+    const unavailable = () => new Refusal("denied", "Target unavailable");
+    let stopped = false;
+    function check() {
+      if (stopped || performance.now() >= deadline) throw unavailable();
+      checkPending?.();
+    }
+    // CDP replies can stall. Race only preparation, never a press, and stop any
+    // late probe before it can scroll or move the pointer after ownership changes.
+    async function bounded<T>(work: Promise<T>) {
+      const stop = Promise.withResolvers<never>();
+      const timer = setInterval(() => {
+        try {
+          check();
+        } catch (error) {
+          stopped = true;
+          stop.reject(error);
+        }
+      }, 40);
+      try {
+        const result = await Promise.race([work, stop.promise]);
+        check();
+        return result;
+      } finally {
+        clearInterval(timer);
+      }
+    }
+    function available(at?: Point) {
+      return elements.call(node, String(interact), { kind, ref, point: at }, ref, check);
     }
     async function position() {
-      await available();
-      const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
-      const q = quads[0];
-      if (!q) throw new Refusal("stale", "Observe the page again");
-      point = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
-      await available(point);
+      for (;;) {
+        check();
+        if (await available()) {
+          const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
+          const q = quads[0];
+          if (!q) throw new Refusal("stale", "Observe the page again");
+          const candidate = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+          if (await available(candidate)) return candidate;
+        }
+        if (kind !== "click") throw unavailable();
+        await delay(40);
+      }
     }
     return {
       async hover(before?: () => void) {
         if (area) return;
-        await position();
+        point = await bounded(position());
         elements.current(ref);
         before?.();
-        await send(
-          "Input.dispatchMouseEvent",
-          { type: "mouseMoved", x: point.x, y: point.y },
-          session,
+        await bounded(
+          send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y }, session),
         );
       },
       async inspect() {
-        const target = await clickTarget(ref);
-        if (!area) await available(point);
+        const target = await bounded(clickTarget(ref));
+        // After hover there are no retries: check the exact point we will press.
+        if (!area && !(await bounded(available(point)))) throw unavailable();
         return target;
       },
       async dispatch(beforeDispatch?: () => void) {
-        if (!area && !point) await position();
+        if (!area && !point) throw unavailable();
+        check();
         elements.current(ref);
         // Chromium can queue form submission until after the next animation frame.
         // Keep the request guard installed until that navigation finishes.

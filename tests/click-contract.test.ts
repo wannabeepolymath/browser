@@ -84,7 +84,12 @@ describe("agent clicks", () => {
     await runtime?.close();
   });
 
-  async function visit(html: string, mode: "browse" | "granted" | "approved", refuse = false) {
+  async function visit(
+    html: string,
+    mode: "browse" | "granted" | "approved",
+    refuse = false,
+    viewport?: { width: number; height: number },
+  ) {
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -98,6 +103,7 @@ describe("agent clicks", () => {
     const { origin } = server.url;
     const s = await runtime.session(agent, {
       localOrigins: [origin],
+      ...(viewport && { viewport }),
       classifyClick: () => (mode === "approved" ? "send" : mode),
     });
     session = s;
@@ -138,6 +144,19 @@ describe("agent clicks", () => {
     return { s, id, page, click, observed };
   }
 
+  test("custom viewport applies at first script and accepts clicks at its far edge", async () => {
+    const { page, click, observed } = await visit(
+      `<script>sessionStorage.size = [innerWidth, innerHeight]</script>
+       <button style="position:fixed;bottom:0;right:0" ${target}>Send</button>`,
+      "browse",
+      false,
+      { width: 911, height: 611 },
+    );
+    expect(await page.evaluate(() => sessionStorage.size)).toBe("911,611");
+    await click();
+    expect((await observed()).handled).toBe(1);
+  });
+
   for (const mode of ["browse", "granted", "approved"] as const) {
     for (const [name, html] of Object.entries({
       button,
@@ -173,7 +192,66 @@ describe("agent clicks", () => {
   test("a permanently covered button refuses without a press, release or click", async () => {
     const { page, click, observed } = await visit(button + cover, "approved");
     if ("setDefaultTimeout" in page) page.setDefaultTimeout(1000);
-    await expect(click()).rejects.toBeInstanceOf(Error);
+    const start = performance.now();
+    if (hosted) {
+      await expect(click()).rejects.toMatchObject({ code: "permission_denied", dispatched: false });
+      expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+      expect(performance.now() - start).toBeLessThan(7500);
+    } else await expect(click()).rejects.toBeInstanceOf(Error);
+    expect(await observed()).toEqual({ events: [], handled: 0 });
+  });
+
+  const disabled = button.replace("<button", "<button disabled");
+  for (const [state, html] of [
+    ["disabled", disabled],
+    ["covered", button + cover],
+  ] as const) {
+    test(`a ${state} target that becomes ready after 300 ms gets exactly one click`, async () => {
+      const { page, click, observed } = await visit(html, "approved");
+      const running = click().catch((error) => error);
+      await Bun.sleep(300);
+      expect(await observed()).toEqual({ events: [], handled: 0 });
+      await page.evaluate(() => {
+        document.getElementById("cover")?.remove();
+        document.querySelector("button")?.removeAttribute("disabled");
+      });
+      expect(await running).toBeUndefined();
+      const { events, handled } = await observed();
+      expect(events.map((e) => e.type)).toEqual(["pointerdown", "pointerup", "click"]);
+      expect(handled).toBe(1);
+    });
+  }
+  test("takeover cancels a disabled target wait before the target is enabled", async () => {
+    const { s, id, page, click, observed } = await visit(disabled, "approved");
+    let done = false;
+    const running = click()
+      .catch((error) => error)
+      .finally(() => {
+        done = true;
+      });
+    await Bun.sleep(200);
+    expect(done).toBe(false);
+    const start = performance.now();
+    expect((await s.takeover(id)).settled).toBe(true);
+    expect(await running).toBeInstanceOf(Error);
+    expect(performance.now() - start).toBeLessThan(500);
+    await page.evaluate(() => document.querySelector("button")?.removeAttribute("disabled"));
+    await Bun.sleep(300);
+    expect(await observed()).toEqual({ events: [], handled: 0 });
+  });
+  test("a browse target renamed while covered cannot use its old classification", async () => {
+    const { page, click, observed } = await visit(
+      button.replace("Send", "Preview") + cover,
+      "browse",
+    );
+    const running = click().catch((error) => error);
+    await Bun.sleep(300);
+    await page.evaluate(() => {
+      const el = document.querySelector("button");
+      if (el) el.textContent = "Send";
+      document.getElementById("cover")?.remove();
+    });
+    expect(await running).toMatchObject({ code: hosted ? "stale_snapshot" : "stale" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
 
@@ -192,6 +270,43 @@ describe("agent clicks", () => {
     await expect(click()).rejects.toMatchObject({ code: "approval_required" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
+
+  for (const owner of ["A", "B"]) {
+    test(`a field nested in form A belongs only to its declared form ${owner}`, async () => {
+      const { page, click, observed } = await visit(
+        `<form id="A"><input name="amount" form="${owner}" value="50">${button}</form><form id="B"></form>`,
+        "approved",
+      );
+      await page.evaluate(() => {
+        const field = document.querySelector("input");
+        if (field) field.value = "500";
+      });
+      if (owner === "A") {
+        await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+        expect(await observed()).toEqual({ events: [], handled: 0 });
+      } else {
+        await click();
+        expect((await observed()).handled).toBe(1);
+      }
+    });
+  }
+
+  for (const first of [true, false]) {
+    test(`a disabled fieldset ${first ? "permits its first" : "blocks its second"} legend button`, async () => {
+      const { page, click, observed } = await visit(
+        `<fieldset disabled>${first ? "" : "<legend>Group</legend>"}<legend>${button}</legend></fieldset>`,
+        "approved",
+      );
+      if (first) {
+        await click();
+        expect((await observed()).handled).toBe(1);
+      } else {
+        if ("setDefaultTimeout" in page) page.setDefaultTimeout(700);
+        await expect(click()).rejects.toBeInstanceOf(Error);
+        expect(await observed()).toEqual({ events: [], handled: 0 });
+      }
+    });
+  }
 
   for (const [name, html, selector] of [
     [

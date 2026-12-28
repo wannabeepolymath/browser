@@ -102,7 +102,7 @@ export function hostedDiagnostics() {
           if (!error) return;
           const text =
             error.subtype === "error" && typeof error.description === "string"
-              ? error.description.split("\n", 1)[0].replace(/^\w*Error: /, "")
+              ? error.description.split(/\r?\n[ \t]+at[ \t]+/, 1)[0].replace(/^\w*Error: /, "")
               : argumentText(error, true);
           if (text !== undefined) append(log.errors, message(text));
           return;

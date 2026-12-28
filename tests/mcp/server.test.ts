@@ -87,6 +87,8 @@ test("modern tools describe every public operation and its identifiers before co
     });
     const action = tool("action_run");
     expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
+    expect(action?.description).toMatch(/fill.*filtering.*wait.*absent: true/);
+    expect(action?.description).toMatch(/disabled.*result\.text.*without replacing.*refs/);
     expect(action?.inputSchema.properties?.generation).toMatchObject({
       description: expect.stringMatching(/ownership.generation.*control_status/),
     });
@@ -303,7 +305,9 @@ describe("MCP over stdio", () => {
       else await Bun.sleep(new Date(pending.result.expiresAt));
       expect((await status()).structuredContent).toMatchObject({
         result: { status: "denied" },
-        notice: expect.stringMatching(/person.*declined.*timed out.*automatic.*guess/),
+        notice: expect.stringMatching(
+          /Do not retry.*session_close.*person.*declined.*timed out.*automatic.*guess/,
+        ),
       });
     },
   );

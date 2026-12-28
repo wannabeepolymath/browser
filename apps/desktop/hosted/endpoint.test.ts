@@ -31,6 +31,27 @@ async function pipe(create: Parameters<typeof driverEndpoint>[2]) {
   return { session: await client.session([], fail), client, endpoint };
 }
 
+test("the pipe forwards viewport dimensions only for the session that requested them", async () => {
+  const sizes: unknown[] = [];
+  const { client, endpoint } = await pipe((_, options) => {
+    sizes.push(options.viewport);
+    return {
+      async openPage() {
+        throw Error("not needed");
+      },
+      async close() {},
+      async stopDiagnostics() {},
+    };
+  });
+  try {
+    const viewport = { width: 1024, height: 768 };
+    await client.session([], fail, undefined, viewport);
+    expect(sizes).toEqual([undefined, viewport]);
+  } finally {
+    await endpoint.close();
+  }
+});
+
 test("only a terminal event during open prevents page registration", async () => {
   let lost = false;
   const { session, endpoint } = await pipe(() => ({

@@ -16,6 +16,27 @@ const click = {
 };
 const post = { submits: true, method: "post" };
 const get = { submits: true, method: "get" };
+
+test("approval destinations always show the real site and mask private echoes after it", () => {
+  const site = "https://shop.example:8443";
+  for (const [destination, display] of [
+    [`${site}/pay`, `${site}/pay`],
+    [`${site}/shop?order=shop#shop`, `${site}/…?order=…#…`],
+    ["https://user:secret@shop.example:8443/pay", `${site}/pay`],
+  ] as const) {
+    const facts = formatReview(
+      { ...click, destination, url: site, testId: null, area: false, summary: "", payload: "" },
+      click.name,
+      ["https", "shop", "8443"],
+      () => "digest",
+    );
+    expect(facts.destination).toBe(destination);
+    const displayed = facts.maskedDestination ?? facts.destination;
+    expect(displayed).toBe(display);
+    expect(URL.parse(displayed)?.origin).toBe(site);
+  }
+});
+
 for (const [input, expected] of [
   [{ link: true, name: "Book" }, "browse"],
   [{ ...get, name: "Search" }, "browse"],

@@ -14,7 +14,7 @@ import { policyFacts } from "./actions.ts";
 import { paste } from "./clipboard.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDiagnostics } from "./diagnostics.ts";
-import type { NetworkOptions } from "./network";
+import type { HostedOptions } from "./windows";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { expectNavigation } from "./network.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -96,7 +96,8 @@ async function adapt(
       throw new Refusal("denied", "Capture exceeds viewport");
     checkPending();
     const image = await wc.capturePage(box);
-    const { width, height } = image.getSize();
+    // capturePage can return device pixels. Input and preview use CSS pixels.
+    const { width, height } = box ?? { width: v.clientWidth, height: v.clientHeight };
     const scale = Math.min(
       (action.width ?? Infinity) / width,
       (action.height ?? Infinity) / height,
@@ -242,7 +243,7 @@ async function adapt(
   };
 }
 
-export function hostedDriver(directory: string, options: NetworkOptions) {
+export function hostedDriver(directory: string, options: HostedOptions) {
   const session = createHostedSession(directory, options);
   const logs = hostedDiagnostics();
   return {

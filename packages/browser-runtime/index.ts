@@ -37,6 +37,7 @@ export type HostedDriver = {
     localOrigins: readonly string[],
     lost: () => void,
     signal?: AbortSignal,
+    viewport?: Options["viewport"],
   ): Promise<SessionDriver>;
 };
 type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
@@ -238,7 +239,12 @@ export class Runtime {
           options,
         );
       } else {
-        const driver = await source.session(options.localOrigins ?? [], () => onLost(), stop);
+        const driver = await source.session(
+          options.localOrigins ?? [],
+          () => onLost(),
+          stop,
+          viewport,
+        );
         adapter = {
           connect(_dir, _popup, fail) {
             onLost = fail;
