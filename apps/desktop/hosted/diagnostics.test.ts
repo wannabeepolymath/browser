@@ -38,6 +38,23 @@ async function page(session = hostedDiagnostics()) {
 
 const url = "https://user:private@shop.test/cart?token=private#private";
 
+test("exception messages retain sanitized lines up to the cap and omit stack frames", async () => {
+  const { emit, read } = await page();
+  for (const description of [
+    `TypeError: failed\n  retry at ${url}\n    at send (private:1:2)\n    at private`,
+    "Error: one\r\ntwo\r\n    at private",
+    `Error: a\n${"b".repeat(1200)}`,
+  ])
+    emit("Runtime.exceptionThrown", {
+      exceptionDetails: { exception: { subtype: "error", description } },
+    });
+  expect(read()?.errors).toEqual([
+    "failed\n  retry at https://shop.test/cart",
+    "one\r\ntwo",
+    `a\n${"b".repeat(1022)}`,
+  ]);
+});
+
 test("diagnostics copy only sanitized messages and matched, completed requests", async () => {
   const { read, emit, request } = await page();
   emit("Runtime.consoleAPICalled", {
