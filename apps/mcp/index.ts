@@ -61,11 +61,11 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. In-app diagnostics are unavailable. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
+      return "Start an isolated session. Use objective for a short description the owner can read, omitting sensitive details. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. In-app diagnostics are unavailable. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
     case "session_close":
       return "Cancel unfinished work and close the session. This records the task as cancelled. Use task_complete for successful work.";
     case "task_complete":
-      return "Record verified success and close the session and its tabs. Call once as the final step, including for read-only tasks.";
+      return "Record verified success and close the session and its tabs. Use result for a short outcome the owner can read, omitting sensitive details. Call once as the final step, including for read-only tasks.";
     case "task_progress":
       return "Show the user a brief milestone during multi-step work. Omit sensitive details and page content.";
     case "action_run":

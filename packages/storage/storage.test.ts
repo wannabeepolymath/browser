@@ -81,7 +81,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
@@ -101,7 +101,7 @@ test("legacy profiles stay saved and old tasks keep their original classificatio
   {
     using old = new Database(path);
     old.run(
-      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; PRAGMA user_version=1",
+      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; PRAGMA user_version=1",
     );
   }
   const next = open(path);
@@ -403,6 +403,20 @@ test("identity deletes its sessions and tabs, task deletes all task rows", () =>
   expect(db.events.list(task.id)).toEqual([]);
   expect(db.artifacts.list()).toEqual([]);
   expect(db.agents.get(agent.id)?.id).toBe(agent.id);
+});
+
+test("restart retains finished tasks at the cutoff or without a known age", () => {
+  const db = open();
+  seed(db);
+  db.tasks.update(task.id, "completed");
+  db.tasks.create({ ...task, id: "undated", state: "completed" });
+  db.events.append({ type: "state", taskId: task.id, at: 100, state: "completed" });
+  const cutoff = 100 + 30 * 86400000;
+  db.recoverAfterRestart(cutoff);
+  expect(db.tasks.get(task.id)?.state).toBe("completed");
+  db.recoverAfterRestart(cutoff + 1);
+  expect(db.tasks.get(task.id)).toBeNull();
+  expect(db.tasks.get("undated")?.state).toBe("completed");
 });
 
 test("retention deletes only older events and paths, and events filter by task and time", () => {

@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -30,7 +30,7 @@ import {
   siteDuration,
   siteGranted,
 } from "./agent-model";
-import type { AgentAction, Chooser } from "./contract";
+import { type AgentAction, type Chooser, takeoverReady } from "./contract";
 import { run, useArming } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -222,6 +222,13 @@ function LiveView({
   const [notice, say] = useState("");
   const [focused, focus] = useState(true);
   const [status, setStatus] = useState("Connecting…");
+  const take = useRef<HTMLButtonElement>(null);
+  const ready = takeoverReady(status, generation, busy, !!held || login !== undefined);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    window.pool.send("takeoverReady", tabId);
+    return () => window.pool.send("takeoverReady", null);
+  }, [ready, tabId]);
   const watching = status === "Connecting…" || status === "Live";
   const released = useCallback(() => {
     control(null);
@@ -231,6 +238,7 @@ function LiveView({
     if (!watching) return;
     return window.pool.preview(tabId, (frame) => {
       if (!image.current) return;
+      if (frame === "takeover") return take.current?.click();
       if (frame === "released") return released();
       if (typeof frame === "string") {
         control(null);
@@ -423,7 +431,13 @@ function LiveView({
           )}
         </div>
         {status === "Live" && login === undefined && (
-          <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
+          <button
+            ref={ready ? take : undefined}
+            type="button"
+            className="primary ml-auto"
+            disabled={busy}
+            onClick={transfer}
+          >
             {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
           </button>
         )}
@@ -652,6 +666,16 @@ function Task({
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
         {card.engine && ` · ${card.engine === "hosted" ? "In app" : "Headless"}`}
       </p>
+      {card.objective && (
+        <p className="mt-2">
+          <bdi>{card.objective}</bdi>
+        </p>
+      )}
+      {card.result && (
+        <p className="mt-2">
+          Result from agent · <bdi>{card.result}</bdi>
+        </p>
+      )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "outcome_unknown" && (
         <p className="warning">
@@ -922,6 +946,15 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   );
 }
 
+function revokeWarning(data: Centre, grant: Centre["grants"][number]) {
+  const count = data.identities.filter(
+    (i) =>
+      grant.resources.includes(i.id) &&
+      data.cards.some((c) => c.id === i.taskId && c.agent.id === grant.agentId),
+  ).length;
+  return count ? `Revoking will stop ${count} ${count === 1 ? "task" : "tasks"}.` : null;
+}
+
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1022,11 +1055,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <details className="subtle">
               <summary>Agent details</summary>Agent ID · <code>{g.agentId}</code>
             </details>
-            {g.operation === "identity" && (
-              <p className="subtle">
-                Revoking prevents future use. Stop the active task to end its access.
-              </p>
-            )}
+            {g.operation === "identity" && <p className="subtle">{revokeWarning(data, g)}</p>}
           </div>
           <button type="button" onClick={() => act("revoke", g.id)}>
             Revoke

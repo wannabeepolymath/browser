@@ -30,6 +30,7 @@ import {
   type Signal,
   type State,
   sameOrigin,
+  takeoverTarget,
   trusted,
 } from "./contract";
 import { Control } from "./control";
@@ -88,6 +89,14 @@ const control = new Control(
 );
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
+function updateTakeover() {
+  const w = focused();
+  const view = control.preview.current;
+  const item = Menu.getApplicationMenu()?.getMenuItemById("takeover");
+  if (item) item.enabled = takeoverTarget(view, w, w?.takeoverTab);
+  return item?.enabled ? view : undefined;
+}
+app.on("browser-window-focus", updateTakeover);
 function save() {
   const data = [...windows]
     .filter((w) => !w.profile.privateMode)
@@ -121,6 +130,7 @@ class Shell {
   find = "";
   approvalList = "";
   previewKey = "";
+  takeoverTab: string | null = null;
   approveAfter = Infinity;
   ready = false;
   constructor(privateMode = false, state?: WindowState) {
@@ -665,6 +675,10 @@ class Shell {
         this.paint(this.tabs.active.url === home ? "address" : undefined);
         if (!hidden) this.win.show();
         return;
+      case "takeoverReady":
+        this.takeoverTab = a[1];
+        updateTakeover();
+        return;
       case "focusPage":
         if (!hidden) this.visible?.webContents.focus();
         return;
@@ -788,6 +802,7 @@ ipcMain.on("preview", (e, ...args) => {
   void control.preview.stop(w);
   w.previewKey = key;
   control.watch(w, tabId, (update) => {
+    if (update === "paused" || update === "unavailable") updateTakeover();
     if (
       w.previewKey === key &&
       !w.win.isDestroyed() &&
@@ -849,6 +864,7 @@ void app.whenReady().then(() => {
       else if (["window", "new", "private"].includes(c)) new Shell(c === "private");
     },
     (i) => focused()?.select(i),
+    () => updateTakeover()?.send("takeover"),
   );
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
   if (states.length) for (const state of states) new Shell(false, state);

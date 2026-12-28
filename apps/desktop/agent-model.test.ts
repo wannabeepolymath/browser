@@ -4,9 +4,24 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
-import { agentAction, promptDelay, remote } from "./contract";
+import { agentAction, promptDelay, remote, takeoverReady, takeoverTarget } from "./contract";
 import { Control, Preview } from "./control";
 import { resolve } from "./model";
+
+test("takeover shortcut requires the focused window’s ready live agent preview", () => {
+  const owner = {};
+  const view = { owner, tabId: "tab", generation: null };
+  expect(takeoverTarget(view, owner, "tab")).toBeTrue();
+  expect(takeoverTarget(undefined, owner, "tab")).toBeFalse();
+  expect(takeoverTarget(view, {}, "tab")).toBeFalse();
+  expect(takeoverTarget(view, owner, "other")).toBeFalse();
+  expect(takeoverTarget({ ...view, generation: 2 }, owner, "tab")).toBeFalse();
+  expect(takeoverReady("Live", null, false, false)).toBeTrue();
+  expect(takeoverReady("Connecting…", null, false, false)).toBeFalse();
+  expect(takeoverReady("Live", 1, false, false)).toBeFalse();
+  expect(takeoverReady("Live", null, true, false)).toBeFalse();
+  expect(takeoverReady("Live", null, false, true)).toBeFalse();
+});
 
 test("preview input carries its original control period and maps the displayed image", () => {
   const box = { left: 40, top: 20, width: 320, height: 200 };
@@ -640,6 +655,77 @@ async function centreHtml(control: Control) {
     Reflect.deleteProperty(globalThis, "window");
   }
 }
+
+test("revoke warns only about tasks using this agent’s sign-in", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const [task] = await client.tasks_list();
+    if (!task) throw Error("Missing task");
+    const grant = {
+      id: "g",
+      agentId: task.agent.id,
+      operation: "identity",
+      resources: ["work"],
+      expiresAt: Date.now() + 60000,
+    };
+    Object.assign(client, {
+      grants_list: async () => [grant],
+      identity_list: async () => [
+        { id: "work", name: "Office", allowedSites: ["https://survey.test"] },
+      ],
+      session_list: async () => [{ id: task.id, identityId: "work" }],
+    });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Revoking will stop 1 task.");
+    grant.resources = ["other"];
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.resources = ["work"];
+    grant.operation = "upload";
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.operation = "identity";
+    grant.agentId = crypto.randomUUID();
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.agentId = task.agent.id;
+    Object.assign(client, { session_list: async () => [] });
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+  } finally {
+    await control.close();
+  }
+});
+
+test("task cards keep the objective and show the agent result on completion", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const [task] = await client.tasks_list();
+    if (!task) throw Error("Missing task");
+    Object.assign(task, { objective: "Verify <receipt>", state: "running" });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Verify &lt;receipt&gt;");
+    expect(await centreHtml(control)).not.toContain("Result from agent");
+    Object.assign(task, { state: "completed", result: "Received <one>" });
+    Object.assign(client, { session_list: async () => [] });
+    await refresh();
+    const html = await centreHtml(control);
+    expect(html).toContain("Verify &lt;receipt&gt;");
+    expect(html).toContain("Result from agent");
+    expect(html).toContain("Received &lt;one&gt;");
+    expect(
+      activity({
+        type: "state",
+        taskId: task.id,
+        state: "completed",
+        at: 1,
+        message: "Received <one>",
+      }),
+    ).toContain("Result from agent");
+  } finally {
+    await control.close();
+  }
+});
 
 test("task rows show the live session engine and drop it on completion", async () => {
   const { control, client, refresh } = await connected();

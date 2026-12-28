@@ -140,10 +140,19 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       await preview.getByText("Live", { exact: true }).waitFor();
       assert.ok(await preview.getByRole("img").evaluate((img) => img.naturalWidth > 0));
     };
+    async function shortcut(enabled) {
+      const state = () =>
+        app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById("takeover")?.enabled);
+      for (let i = 0; i < 50 && (await state()) !== enabled; i++) await delay(20);
+      assert.equal(await state(), enabled);
+    }
+    await shortcut(false);
     await button("Watch tab 1", card).click();
     await live();
+    await shortcut(true);
     await preview.locator("img").dispatchEvent("error");
     await preview.getByText("Preview unavailable").waitFor();
+    await shortcut(false);
     await button("Try again", preview).click();
     await live();
     assert.ok(
@@ -156,10 +165,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0].emit("hide");
     });
+    await shortcut(false);
     await button("Resume preview", card).click();
     await live();
     await button("Close preview", card).click();
     await preview.waitFor({ state: "detached" });
+    await shortcut(false);
     await button("Watch tab 2", card).click();
     await live();
     const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
@@ -170,8 +181,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("Running");
     await agent.handoff_request({ ...other, reason: "Please check the booking." });
     await page.locator(".agent-link").getByText("0 running · 1 waiting on you").waitFor();
-    await take.click();
+    await shortcut(true);
+    await menu("Alt+Shift+T", "Take Over Watched Tab");
     await back.waitFor();
+    await shortcut(false);
     await card.locator(".agent-status").getByText("You’re in control").waitFor();
     const period = { ...other, generation: (await agent.control_status(other)).generation };
     assert.equal(
@@ -216,6 +229,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.keyboard.press("Enter");
     await back.click();
     await take.waitFor();
+    await shortcut(true);
     let after = (await agent.control_status(other)).generation;
     const actOther = (action) => agent.action_run({ ...other, generation: after, action });
     await assert.rejects(actOther({ kind: "scroll", x: 0, y: 10 }), { code: "stale_snapshot" });
@@ -634,11 +648,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
     await identities.getByText("Task details").click();
     await identities.getByText(new RegExp(signed.id.slice(0, 8))).waitFor();
-    await page.getByText(/prevents future use/i).waitFor();
+    await page.getByText("Revoking will stop 1 task.").waitFor();
     await button("Revoke").click();
     await page.getByText("No active permissions.").waitFor();
-    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
-    await button("Stop", identities).click();
+    await assert.rejects(agent.session_status({ sessionId: signed.id }), {
+      code: "session_not_found",
+    });
+    const revoked = page.locator(`[data-task="${signed.id}"]`);
+    await button("View activity", revoked).click();
+    await revoked
+      .getByRole("list", { name: "Task activity" })
+      .getByText("Stopped because sign-in access was revoked.")
+      .waitFor();
     await identities.getByText(/Only one session/).waitFor({ state: "detached" });
     await assert.rejects(open(), { code: "permission_denied" });
     console.log("PASS sign-in, scoped grant, exclusive hold and revocation");

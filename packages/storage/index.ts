@@ -16,6 +16,8 @@ import type {
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
 
+const finishedTaskRetentionMs = 30 * 24 * 60 * 60 * 1000;
+
 export type Identity = {
   id: string;
   name: string;
@@ -108,17 +110,30 @@ function store(db: Database) {
       JSON.stringify(i.allowedAgents),
       i.lastUsed,
     ] as const;
-  const addTask = write("INSERT INTO tasks VALUES (?, ?, ?, ?)");
+  const insertTask = write(
+    "INSERT INTO tasks(id,agentId,state,humanSignIn,objective) VALUES (?, ?, ?, ?, ?)",
+  );
+  const addTask = (t: Task, humanSignIn = false) =>
+    insertTask(t.id, t.agent.id, t.state, humanSignIn, t.objective ?? null);
   const tasks = read(
     "tasks",
-    ({ id, agentId, state, humanSignIn }: TaskRow & { humanSignIn: number }) => ({
+    ({
+      id,
+      agentId,
+      state,
+      humanSignIn,
+      objective,
+      result,
+    }: TaskRow & { humanSignIn: number; objective: string | null; result: string | null }) => ({
+      ...(objective && { objective }),
+      ...(result && { result }),
       id,
       agent: { id: agentId },
       state,
       humanSignIn: Boolean(humanSignIn),
     }),
   );
-  const updateTask = write("UPDATE tasks SET state=? WHERE id=? AND state=?");
+  const updateTask = write("UPDATE tasks SET state=?, result=? WHERE id=? AND state=?");
   const deleteTask = db.query<{ id: string }, string>("DELETE FROM tasks WHERE id=? RETURNING id");
   const addSession = write("INSERT INTO sessions VALUES (?, ?, ?, ?)");
   const addTab = write("INSERT INTO tabs VALUES (?, ?, ?, ?, ?)");
@@ -166,6 +181,9 @@ function store(db: Database) {
   );
   const unknown = write(`UPDATE tasks SET state='outcome_unknown' WHERE id IN (
     SELECT taskId FROM actions WHERE ${unresolved})`);
+  const pruneFinished = write(`DELETE FROM tasks
+    WHERE state IN ('completed','failed','cancelled')
+    AND id IN (SELECT taskId FROM events GROUP BY taskId HAVING MAX(at) < ?)`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
   const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
@@ -218,18 +236,18 @@ function store(db: Database) {
     },
     tasks: {
       ...tasks,
-      create: (t: Task, humanSignIn = false) => addTask(t.id, t.agent.id, t.state, humanSignIn),
+      create: addTask,
       createWithSession: db.transaction(
         (t: Task, humanSignIn: boolean, identityId: string | null) => {
-          addTask(t.id, t.agent.id, t.state, humanSignIn);
+          addTask(t, humanSignIn);
           addSession(t.id, t.id, identityId, identityId !== null);
         },
       ),
-      update(id: string, state: Task["state"]) {
+      update(id: string, state: Task["state"], result?: string) {
         const task = tasks.get(id);
         if (!task) return false;
         try {
-          return updateTask(transition(task.state, state), id, task.state);
+          return updateTask(transition(task.state, state), result ?? null, id, task.state);
         } catch (error) {
           if (error instanceof Refusal) return false;
           throw error;
@@ -361,8 +379,10 @@ function store(db: Database) {
       create: write<[key: string, value: string]>("INSERT INTO settings VALUES (?,?)"),
       update: write<[key: string, value: string]>("UPDATE settings SET value=?2 WHERE key=?1"),
     },
-    recoverAfterRestart: db.transaction(() => {
+    recoverAfterRestart: db.transaction((now = Date.now()) => {
+      // Resolve interrupted dispatches before considering terminal records for removal.
       unknown();
+      pruneFinished(now - finishedTaskRetentionMs);
       for (const { id: taskId } of abandonSignIns.all()) {
         const at = Date.now();
         append(

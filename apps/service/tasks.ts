@@ -23,6 +23,7 @@ import type {
   TaskEvent,
   TaskState,
 } from "@pool/protocol";
+import { agentText } from "@pool/protocol";
 import type { Store, StoredApproval } from "@pool/storage";
 
 import { grants } from "./grants";
@@ -172,11 +173,11 @@ export async function createHost(
     store.events.append(e);
     notify(e);
   }
-  function change(task: Task, state: TaskState) {
+  function change(task: Task, state: TaskState, message?: string) {
     if (task.state === state) return;
     task.state = transition(task.state, state);
-    store.tasks.update(task.id, state);
-    event(task);
+    store.tasks.update(task.id, state, state === "completed" ? message : undefined);
+    event(task, message ? { message } : {});
   }
   // Recovery belongs to the store. Paused and queued tasks retain their state.
   const inactive = ["paused", "human_controlled", "created", "queued", "recovering"];
@@ -340,7 +341,7 @@ export async function createHost(
   function closeIfExpired(s: Live) {
     if (s.graceExpired && (s.humanOnly || !humanControlled(s.browser.tabs))) return close(s);
   }
-  async function close(s: Live, completed = false) {
+  async function close(s: Live, completed = false, message?: string) {
     if (!live.delete(s.task.id)) return;
     reviewStatus(s, "denied");
     const closing = s.browser.close();
@@ -348,14 +349,8 @@ export async function createHost(
     const result = s.browser.state;
     if (result === "outcome_unknown" && s.task.state === "human_controlled")
       change(s.task, "running");
-    change(
-      s.task,
-      result === "outcome_unknown" || result === "failed"
-        ? result
-        : completed
-          ? "completed"
-          : "cancelled",
-    );
+    if (result === "outcome_unknown" || result === "failed") change(s.task, result);
+    else change(s.task, completed ? "completed" : "cancelled", message);
     try {
       await closing;
     } finally {
@@ -542,6 +537,7 @@ export async function createHost(
         signal,
       );
       const task: Task = { id: browser.id, agent, state: "created" };
+      if (input.objective) task.objective = agentText(input.objective);
       try {
         signal.throwIfAborted();
         if (browser.state === "failed") throw new Fault("engine_unavailable");
@@ -736,12 +732,12 @@ export async function createHost(
     task_progress({ taskId, message }, ctx) {
       event(session(taskId, ctx).task, { operation: "task_progress", message });
     },
-    task_complete({ taskId }, ctx) {
+    task_complete({ taskId, result }, ctx) {
       const s = session(taskId, ctx);
       checkClose(s, ctx);
       running(s);
       if (s.inFlight) throw new Fault("busy");
-      return close(s, true);
+      return close(s, true, result && agentText(result));
     },
     grant_create(input) {
       if (!store.agents.get(input.agentId) || input.expiresAt <= Date.now())
@@ -755,10 +751,19 @@ export async function createHost(
       permissions.create(g);
       return g;
     },
-    grant_revoke({ grantId }) {
+    async grant_revoke({ grantId }) {
       const g = store.grants.get(grantId);
       if (!g) throw new Fault("invalid_request");
+      if (g.expiresAt <= Date.now()) return;
+      // Begin closing before revocation, but never yield while new opens could use this grant.
+      const closing =
+        g.operation === "identity"
+          ? owned({ id: g.agentId })
+              .filter((s) => !s.humanOnly && s.identityId && g.resources.includes(s.identityId))
+              .map((s) => close(s, false, "Stopped because sign-in access was revoked."))
+          : [];
       permissions.revoke(g);
+      await Promise.all(closing);
     },
     grants_list: () => store.grants.list().filter((g) => g.expiresAt > Date.now()),
     identity_create(input) {
