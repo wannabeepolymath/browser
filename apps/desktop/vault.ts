@@ -26,6 +26,7 @@ export type Vault = {
   update(id: string, password: string, expectedPassword?: string): Promise<void>;
   remove(id: string): Promise<void>;
   neverSave(origin: string): Promise<boolean>;
+  neverSaved(): Promise<string[]>;
   setNeverSave(origin: string, enabled: boolean): Promise<void>;
 };
 
@@ -160,6 +161,12 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     remove: (id) => change(id, "remove"),
     async neverSave(page) {
       return !!db.prepare("SELECT 1 FROM never_save WHERE origin=?").get(vaultOrigin(page) ?? null);
+    },
+    async neverSaved() {
+      return db
+        .prepare("SELECT origin FROM never_save ORDER BY origin")
+        .all()
+        .map((row) => String(row.origin));
     },
     async setNeverSave(page, enabled) {
       const origin = vaultOrigin(page);

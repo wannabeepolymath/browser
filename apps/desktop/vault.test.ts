@@ -176,6 +176,26 @@ test("never-save uses the same canonical origins and can be cleared", async () =
   expect(await vault.neverSave(page)).toBe(false);
 });
 
+test("never-save lists distinct canonical origins in order without decrypting logins", async () => {
+  const { vault, encryption } = fixture();
+  const sites = (): Promise<string[]> => vault.neverSaved();
+  expect(await sites()).toStrictEqual([]);
+  await vault.save(login);
+  const decrypt = spyOn(encryption, "decryptStringAsync");
+  for (const url of refused)
+    await expect(vault.setNeverSave(url, true)).rejects.toMatchObject(invalid);
+  expect(await sites()).toStrictEqual([]);
+
+  const mail = "https://mail.example:8443";
+  await vault.setNeverSave(origin, true);
+  await vault.setNeverSave(page, true);
+  await vault.setNeverSave(mail, true);
+  expect(await sites()).toStrictEqual([mail, origin]);
+  await vault.setNeverSave(origin, false);
+  expect(await sites()).toStrictEqual([mail]);
+  expect(decrypt).not.toHaveBeenCalled();
+});
+
 test("vault errors omit secrets even when the provider echoes them", async () => {
   const { vault, state, rows } = fixture();
   const { id } = await vault.save(login);
