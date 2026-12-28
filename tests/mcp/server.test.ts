@@ -59,17 +59,39 @@ test("modern tools describe every public operation and its identifiers before co
     expect(c.getProtocolEra()).toBe("modern");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
+    const annotations = {
+      session_create: "add",
+      session_status: "read",
+      session_list: "read",
+      session_pause: "destructive",
+      session_resume: "add",
+      session_close: "destructive",
+      tab_create: "add",
+      tab_list: "read",
+      tab_close: "destructive",
+      diagnostics: "read",
+      download_export: "add",
+      action_run: "web",
+      approval_request: "read",
+      approval_status: "read",
+      handoff_request: "add",
+      control_status: "read",
+      task_progress: "add",
+      task_complete: "destructive",
+      status: "read",
+    };
+    expect(Object.keys(annotations).sort()).toEqual(expected);
     for (const t of tools) {
-      const op = operations[t.name as Operation];
       expect(t.description).not.toBe(t.name.replaceAll("_", " "));
       expect(t.description?.split(" ").length).toBeGreaterThan(5);
       for (const key of t.inputSchema.required ?? []) {
         if (key.endsWith("Id") || key === "generation") expect(t.description).toContain(key);
       }
+      const effect = annotations[t.name as keyof typeof annotations];
       expect(t.annotations).toMatchObject({
-        readOnlyHint: op.readOnly,
-        destructiveHint: op.consequential,
-        openWorldHint: t.name === "action_run",
+        readOnlyHint: effect === "read",
+        destructiveHint: effect === "destructive" || effect === "web",
+        openWorldHint: effect === "web",
       });
       expect(t.inputSchema.type).toBe("object");
       expect(t.outputSchema?.type).toBe("object");

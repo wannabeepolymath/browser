@@ -8,12 +8,13 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 
 let root: string;
 beforeEach(() => {
-  root = mkdtempSync("/tmp/pool-setup-");
+  root = mkdtempSync(join(tmpdir(), "pool-setup-"));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -41,7 +42,9 @@ test("a global launcher passes arguments and exit status through the project Bun
 });
 
 test("dry run creates nothing, --all installs and removes under the override", () => {
-  expect(setup("--all", "--dry-run").output).toContain("Would add");
+  const dry = setup("--all", "--dry-run");
+  expect(dry.output).toContain("Would add");
+  expect(dry.output).not.toContain("Optional");
   for (const path of Object.values(paths)) expect(existsSync(join(root, path))).toBe(false);
   expect(setup("--all").code).toBe(0);
   for (const path of Object.values(paths))
@@ -62,8 +65,22 @@ for (const [client, path] of Object.entries(paths)) {
     const read = () => readFileSync(file, "utf8");
     const parse = (s: string) => (toml ? Bun.TOML.parse(s) : JSON.parse(s));
     writeFileSync(file, original);
-    expect(setup(client).code).toBe(0);
+    for (let i = 0; i < 2; i++) {
+      const { code, output } = setup(client);
+      expect(code).toBe(0);
+      if (client === "cursor") expect(output).not.toContain("Optional");
+      else {
+        expect(output).toContain(
+          toml
+            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browser]'
+            : '"mcp__browser__*" to permissions.allow',
+        );
+        expect(output).toContain("Pool still asks the owner");
+        if (toml) expect(output).toContain("remove this customized entry by hand");
+      }
+    }
     const installed = read();
+    expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browser__|permissions/);
     const servers = parse(installed)[toml ? "mcp_servers" : "mcpServers"];
     expect(servers.other).toEqual({ command: "other" });
     expect(servers.browser).toEqual({
@@ -71,15 +88,29 @@ for (const [client, path] of Object.entries(paths)) {
       args: ["--no-install", cli, "mcp"],
       ...(!toml && { type: "stdio" }),
     });
-    expect(setup(client).code).toBe(0);
     expect(setup("--dry-run", "--remove", client).output).toContain("Would remove");
     expect(read()).toBe(installed);
-    expect(setup("--remove", client).code).toBe(0);
+    const removed = setup("--remove", client);
+    expect(removed.code).toBe(0);
+    expect(removed.output).not.toContain("Optional");
     expect(parse(read())).toEqual(parse(original));
     if (toml) expect(read()).toBe(original);
+    const custom = toml
+      ? `${installed}default_tools_approval_mode = "approve"\n`
+      : installed.replace('"type": "stdio"', '"type": "stdio", "env": {}');
+    writeFileSync(file, custom);
+    for (const result of [setup(client), setup("--remove", client)]) {
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("your additions");
+      expect(result.output).toContain("by hand");
+    }
+    expect(read()).toBe(custom);
     const conflict = installed.replace(cli, "/another/server");
     writeFileSync(file, conflict);
-    expect(setup(client).code).toBe(1);
+    const refused = setup(client);
+    expect(refused.code).toBe(1);
+    expect(refused.output).not.toContain("Optional");
+    expect(refused.output).not.toContain("your additions");
     expect(setup("--remove", client).code).toBe(1);
     expect(read()).toBe(conflict);
     writeFileSync(file, "[invalid");

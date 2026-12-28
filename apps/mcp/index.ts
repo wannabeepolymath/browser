@@ -191,7 +191,9 @@ function build(getService: typeof open) {
         outputSchema,
         annotations: {
           readOnlyHint: op.readOnly,
-          destructiveHint: op.consequential,
+          // Pausing can cancel pending work. Export only adds a new file and never overwrites.
+          destructiveHint:
+            name === "session_pause" || (op.consequential && name !== "download_export"),
           openWorldHint: name === "action_run",
         },
       },

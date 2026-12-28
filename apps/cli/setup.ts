@@ -23,7 +23,14 @@ function update(client: keyof typeof paths, root: string, remove: boolean, dry: 
   if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw new Error();
   const exists = Object.hasOwn(servers, "browser");
   if (exists && !isDeepStrictEqual(servers.browser, entry)) {
-    console.error(`Pool left the existing browser entry in ${file} unchanged because it differs.`);
+    const customized = Object.entries(entry).every(([key, value]) =>
+      isDeepStrictEqual(servers.browser?.[key], value),
+    );
+    console.error(
+      customized
+        ? `Pool left its browser entry in ${file} unchanged to preserve your additions. Remove it by hand when needed.`
+        : `Pool left the existing browser entry in ${file} unchanged because it differs.`,
+    );
     return false;
   }
   if (exists !== remove) {
@@ -87,6 +94,15 @@ export async function run() {
       : positionals) as (keyof typeof paths)[]) {
       if (!update(client, values["config-root"] ?? homedir(), !!values.remove, !!values["dry-run"]))
         ok = false;
+      else if (!values.remove && !values["dry-run"] && client !== "cursor") {
+        const hint =
+          client === "codex"
+            ? 'For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browser] in config.toml. To uninstall later, remove this customized entry by hand.'
+            : 'For Claude Code, add "mcp__browser__*" to permissions.allow in settings.json.';
+        console.log(
+          `Optional — ${hint} The client skips per-call confirmations, and Pool still asks the owner before consequential actions.`,
+        );
+      }
     }
     return ok ? 0 : 1;
   } catch {
