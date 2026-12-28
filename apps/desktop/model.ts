@@ -35,7 +35,15 @@ export const engines = {
   Google: "https://www.google.com/search?q=",
   Bing: "https://www.bing.com/search?q=",
 };
+export const sleepMinutes = {
+  "15 minutes": 15,
+  "30 minutes": 30,
+  "1 hour": 60,
+  "2 hours": 120,
+  Never: Infinity,
+};
 export const preferences = z.strictObject({
+  sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("30 minutes"),
   engine: z.enum(Object.keys(engines) as (keyof typeof engines)[]),
   theme: z.enum(["system", "light", "dark"]),
   layout: z.enum(["vertical", "horizontal"]),
@@ -45,6 +53,7 @@ export const preferences = z.strictObject({
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
+  sleep: "30 minutes",
   engine: "DuckDuckGo",
   theme: "system",
   layout: "vertical",
@@ -94,12 +103,44 @@ const savedWindow = z.object({
   collapsed: z.boolean(),
 });
 export type Tab = z.infer<typeof savedTab> & {
+  asleep?: boolean;
+  inactiveSince?: number;
   icon?: string;
   loading?: boolean;
   audio?: boolean;
   crashed?: boolean;
   error?: string;
 };
+export function canSleep(
+  t: Tab,
+  activity: {
+    active: boolean;
+    privateMode: boolean;
+    typed: boolean;
+    media: boolean;
+    captured: boolean;
+    downloads: number;
+    devTools: boolean;
+    silentSince: number;
+  },
+  setting: Preferences["sleep"],
+  now: number,
+) {
+  return (
+    !activity.active &&
+    !activity.privateMode &&
+    !t.pinned &&
+    !t.audio &&
+    now - activity.silentSince >= 60_000 &&
+    !activity.typed &&
+    !activity.media &&
+    !activity.captured &&
+    !activity.downloads &&
+    !activity.devTools &&
+    t.url !== "browzer://agents/" &&
+    now - (t.inactiveSince ?? t.lastSelected) >= sleepMinutes[setting] * 60_000
+  );
+}
 export type Space = Omit<z.infer<typeof workspace>, "tabs"> & { tabs: Tab[] };
 export type WindowState = { current: string; collapsed: boolean; spaces: Space[] };
 export const newId = () => crypto.randomUUID();
@@ -217,21 +258,22 @@ export class Tabs {
   addSpace(name: string, colour: Space["colour"]) {
     const s = space(name, colour);
     this.state.spaces.push(s);
-    this.state.current = s.id;
+    this.select(s.active);
     return this.active;
   }
-  select(id: string) {
+  select(id: string, now = Date.now()) {
     const s = this.state.spaces.find((s) => s.tabs.some((t) => t.id === id));
     if (s) {
+      if (this.active) this.active.inactiveSince = now;
       this.state.current = s.id;
       s.active = id;
-      this.active.lastSelected = Date.now();
+      this.active.lastSelected = now;
     }
   }
   open(url = home, background = false) {
     const t = tab(url);
     this.current.tabs.push(t);
-    if (!background) this.current.active = t.id;
+    if (!background) this.select(t.id);
     return t;
   }
   private remember(entry: Closed) {
@@ -292,8 +334,8 @@ export class Tabs {
     if (!item) return;
     delete batch.undo;
     if (!batch.items.length) this.closed.shift();
-    this.state.current = batch.space;
-    this.current.tabs.splice(item.index, 0, item.tab);
+    const space = this.state.spaces.find((s) => s.id === batch.space);
+    space?.tabs.splice(item.index, 0, item.tab);
     this.select(item.tab.id);
     this.sort();
     return item.tab;

@@ -18,6 +18,7 @@ import {
   LockKeyhole,
   type LucideIcon,
   Minus,
+  Moon,
   MousePointer2,
   PanelLeft,
   PanelRight,
@@ -150,9 +151,11 @@ function Strip({
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
       const title = tabTitle(t);
+      const label = t.asleep ? `${title} · Asleep` : title;
       return (
         <fieldset
           data-stale={dimmed}
+          data-asleep={t.asleep}
           className="tab"
           aria-label={title}
           data-tab={t.id}
@@ -170,8 +173,8 @@ function Strip({
         >
           <button
             type="button"
-            title={title}
-            aria-label={title}
+            title={label}
+            aria-label={label}
             aria-current={t.id === space.active ? "page" : undefined}
             className="tab-select flex items-center gap-2 flex-1 min-w-0"
             onClick={() => send("select", t.id)}
@@ -197,6 +200,7 @@ function Strip({
               <TabIcon url={t.url} />
             )}
             {!collapsed && <span className="truncate">{title}</span>}
+            {t.asleep && <Moon size={12} />}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
             {(t.audio || t.muted) &&
               (t.muted ? (

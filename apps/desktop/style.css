@@ -228,7 +228,8 @@ aside .icon[data-active="true"] {
 :where(.horizontal) .tidy button {
   min-height: 22px;
 }
-.tab[data-stale="true"]:not(:hover, :focus-within) {
+.tab[data-stale="true"]:not(:hover, :focus-within),
+.tab[data-asleep="true"]:not(:hover, :focus-within) {
   color: var(--muted);
   & .tab-select > :first-child {
     opacity: 0.6;
@@ -305,7 +306,8 @@ aside .tab[data-pinned="true"],
     border-radius: 4px;
     background: var(--paper);
   }
-  & svg.lucide-pin {
+  & svg.lucide-pin,
+  & svg.lucide-moon:has(+ .lucide-volume-x) {
     left: 2px;
     top: 2px;
     width: 10px;
