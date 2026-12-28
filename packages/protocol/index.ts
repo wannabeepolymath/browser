@@ -116,6 +116,7 @@ export const actionRequest = z.strictObject({
     }),
     z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional().describe(hints.ref) }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
+    z.strictObject({ kind: z.literal("submit"), ref }),
     z.strictObject({
       kind: z.enum(["fill", "select"]),
       ref,
