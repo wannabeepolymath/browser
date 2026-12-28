@@ -77,6 +77,18 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           );
         return page("Browser test sites", `<ul>${links.join("")}</ul>`, false);
       }
+      if (read && path === "/tables")
+        return page("Tables", `
+          <table data-testid="regions"><tr><th>Region<th colspan="2">Area
+          <tr><td rowspan="2">North<td colspan="2">Coast
+          <tr><td>Port<td><table><tr><td>Bay</table></table>
+          <div role="grid"><div role="row"><div role="gridcell">OK<input data-testid="note">
+            <span role="textbox">private</span><textarea>private</textarea><span hidden>hidden</span>
+            <span role="searchbox">private</span><span role="combobox">private</span>
+            <span role="spinbutton">private</span></div></div></div>
+          <div role="table"><div role="row"><span role="cell">One</span></div></div>
+          <table><caption>Log</caption><thead><tr><td>ID<td>Notes</thead>
+          <tbody>${Array.from({ length: 150 }, (_, i) => `<tr><td>${i + 1}<td>${"note ".repeat(36)}`).join("")}</tbody></table>`);
       const site = routes.find((route) => route.path === path);
       if (read && site) {
         return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());

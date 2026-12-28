@@ -150,6 +150,8 @@ function playwrightPage(
         check(expected);
         allowed?.();
         switch (action.kind) {
+          case "table":
+            return await elements.table(node, action.offset);
           case "text": {
             const text = node ? await node.innerText() : await page.innerText("body");
             return redact(text, await elements.privateValues());

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@browzer/core";
-import type { Action, Observation } from "@browzer/protocol";
+import type { Action, Observation, TableResult } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import type { Diagnostics } from "./diagnostics";
 import type { FileRequest, HumanInput, SelectOption } from "./input";
@@ -39,7 +39,12 @@ type ClickScope = {
 // would still allow an unqualified click. Wait stays in the service.
 export type DriverAction = Action & { kind: Exclude<Action["kind"], "click" | "submit" | "wait"> };
 type Result =
-  Observation | Buffer | string | { sourceOrigin: string; targetOrigin: string } | undefined;
+  | Observation
+  | TableResult
+  | Buffer
+  | string
+  | { sourceOrigin: string; targetOrigin: string }
+  | undefined;
 
 export type PageEvent =
   | { type: "navigation"; origin: string }

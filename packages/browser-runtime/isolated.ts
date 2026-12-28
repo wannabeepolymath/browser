@@ -1,4 +1,4 @@
-import type { Consequence, Observation } from "@browzer/protocol";
+import type { Consequence, Observation, TableResult } from "@browzer/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -223,7 +223,112 @@ export function isolated() {
       payload: JSON.stringify([destination, ambiguous, method, target, submitter, terms, fields]),
     };
   }
+  const table = 'table,[role~="table" i],[role~="grid" i]';
+  const row = 'tr,[role~="row" i]';
+  const cell =
+    'th,td,[role~="cell" i],[role~="gridcell" i],[role~="columnheader" i],[role~="rowheader" i]';
+  const fields =
+    'input,textarea,select,[contenteditable]:not([contenteditable=false]),[role~="textbox" i],[role~="searchbox" i],[role~="combobox" i],[role~="spinbutton" i]';
+  function visible(el: Element) {
+    return el.checkVisibility({ visibilityProperty: true }) && !el.closest(fields);
+  }
+  function rendered(el: Element) {
+    if (el instanceof HTMLElement && !el.querySelector(fields) && visible(el))
+      // biome-ignore lint/performance/useDomNodeTextContent: preserve rendered whitespace
+      return el.innerText.trim();
+    const words = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode()) {
+      const { parentElement, textContent } = walker.currentNode;
+      if (parentElement && visible(parentElement)) words.push(textContent);
+    }
+    return words.join(" ").replace(/\s+/g, " ").trim();
+  }
+  function readTable(el: Element, offset: number, listing = false) {
+    const body = [...el.querySelectorAll(row)].filter((r) => r.closest(table) === el && visible(r));
+    const cells = (r: Element) =>
+      [...r.querySelectorAll(cell)].filter((c) => c.closest(row) === r && visible(c));
+    const [first] = body;
+    const head = body.filter((r) => r.closest("thead")?.closest(table) === el);
+    const headers = first && cells(first);
+    if (first && !head.length && headers?.length && headers.every((c) => c.matches("th")))
+      head.push(first);
+    const total = body.length - head.length;
+    const pending: { until: number; text: string }[] = [];
+    function expand(r: Element, index: number) {
+      const values: string[] = [];
+      for (const [i, span] of pending.entries())
+        if (span && span.until > index) values[i] = span.text;
+      let i = 0;
+      for (const cell of cells(r)) {
+        while (values[i] !== undefined) i++;
+        const text = rendered(cell);
+        const width = cell instanceof HTMLTableCellElement ? cell.colSpan : 1;
+        const height = cell instanceof HTMLTableCellElement ? cell.rowSpan || total : 1;
+        for (let j = 0; j < width; j++, i++) {
+          values[i] = text;
+          if (height > 1) pending[i] = { until: index + height, text };
+        }
+      }
+      return Array.from(values, (v) => v ?? "");
+    }
+    let clipped = false;
+    // ponytail: Keep whole cells when a single row overflows. Cell offsets could recover the rest.
+    function fit(values: string[], budget: number) {
+      for (const [i, value] of values.entries()) {
+        budget -= JSON.stringify(value).length + 1;
+        if (budget < 0) {
+          clipped = true;
+          return values.slice(0, i);
+        }
+      }
+      return values;
+    }
+    // ponytail: Last header tier supplies column names. Join tiers for grouped headers later.
+    const columns = fit(head.map(expand).at(-1) ?? [], 7900);
+    pending.length = 0;
+    const rows: string[][] = [];
+    if (listing) return { columns, total, rows, offset, truncated: false };
+    let remaining = 15800 - JSON.stringify(columns).length;
+    for (const [i, r] of body.filter((r) => !head.includes(r)).entries()) {
+      const values = expand(r, i);
+      if (i < offset) continue;
+      const fitted = fit(values, remaining - 2);
+      if (fitted !== values) {
+        if (!rows.length) rows.push(fitted);
+        break;
+      }
+      rows.push(values);
+      remaining -= JSON.stringify(values).length + 1;
+    }
+    const nextOffset = offset + rows.length;
+    const more = nextOffset < total;
+    const truncated = clipped || more;
+    return {
+      columns,
+      total,
+      rows,
+      offset,
+      truncated,
+      ...(more && { nextOffset }),
+    };
+  }
   function query(root: unknown, key: string): Element | null {
+    if (key === "tables") {
+      const tables = [];
+      for (const key of nodes.keys()) if (key.startsWith("xt")) nodes.delete(key);
+      for (const el of document.querySelectorAll(table)) {
+        if (!visible(el)) continue;
+        const ref = `xt${crypto.getRandomValues(new Uint32Array(4)).join("-")}`;
+        nodes.set(ref, el);
+        const { columns, total } = readTable(el, 0, true);
+        const caption = el.querySelector(":scope > caption");
+        tables.push({ ref, caption: caption ? rendered(caption) : columns.join(" "), total });
+        // ponytail: First 20 main-document tables. Page the index for larger directories.
+        if (tables.length === 20) break;
+      }
+      return metadata({ tables });
+    }
     if (key === "mark") {
       if (root instanceof HTMLInputElement && root.type === "file") {
         edited.add(root);
@@ -295,6 +400,8 @@ export function isolated() {
       return el?.isConnected ? el : null;
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key.startsWith("table:"))
+      return metadata(root.matches(table) ? readTable(root, Number(key.slice(6))) : null);
     if (key === "submit") {
       const node = submitTarget(root);
       submission = node ? { source: root, node } : undefined;
@@ -373,6 +480,18 @@ export type Aria = {
 export function redact(text: string, values: string[]) {
   for (const value of values) text = text.replaceAll(value, "…");
   return text;
+}
+
+export function cleanTable(result: TableResult, secrets: string[], refs: Map<string, unknown>) {
+  const clean = (value: string) => redact(value, secrets);
+  if ("tables" in result) {
+    for (const key of refs.keys()) if (key.startsWith("xt")) refs.delete(key);
+    for (const t of result.tables) t.caption = clean(t.caption).slice(0, 100);
+  } else {
+    result.columns = result.columns.map(clean);
+    result.rows = result.rows.map((row) => row.map(clean));
+  }
+  return result;
 }
 
 export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "nameConsequence"> & {

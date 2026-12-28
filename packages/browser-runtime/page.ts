@@ -2,7 +2,8 @@ import { Refusal } from "@browzer/core";
 import type { Action, Consequence, Observation } from "@browzer/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
-import { type Aria, describe, formatReview, isolated, type ReviewTarget, redact } from "./isolated";
+import type { Aria, ReviewTarget } from "./isolated";
+import { cleanTable, describe, formatReview, isolated, redact } from "./isolated";
 
 export { redact } from "./isolated";
 
@@ -88,6 +89,22 @@ export class Elements {
     await Promise.all(info);
     if (refs !== this.#refs) throw stale();
     return observation;
+  }
+  async table(node?: ElementHandle<Element>, offset = 0) {
+    const refs = this.#refs;
+    const data = await (node ?? this.page).$(`browzernode=${node ? `table:${offset}` : "tables"}`);
+    if (!data) throw stale();
+    try {
+      const raw = JSON.parse(String(await data.textContent()));
+      if (!raw) throw new Refusal("invalid_request", "The referenced element is not a table.");
+      const result = cleanTable(raw, await this.privateValues(), refs);
+      if (refs !== this.#refs) throw stale();
+      if ("tables" in result)
+        for (const { ref } of result.tables) refs.set(ref, this.page.locator(`browzernode=${ref}`));
+      return result;
+    } finally {
+      await data.dispose();
+    }
   }
   async get(ref: string, signal?: AbortSignal) {
     const locator = this.#refs.get(ref);

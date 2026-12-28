@@ -121,6 +121,7 @@ async function adapt(
       elements.discard();
       check(generation);
       if (action.kind === "snapshot") return page.snapshot(action.ref);
+      if (action.kind === "table") return control.agent(elements.table, "read")(action.ref, action.offset);
       return control.agent(async () => {
         check(generation);
         if ("ref" in action && action.ref) elements.main(action.ref);
