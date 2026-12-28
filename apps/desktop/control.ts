@@ -700,7 +700,7 @@ export class Control {
   }
 
   async stopAll() {
-    if (this.status === "connected") await this.client?.stop_all();
+    if (this.status === "connected" || this.status === "external") await this.client?.stop_all();
   }
 
   private async replace(c: Client) {

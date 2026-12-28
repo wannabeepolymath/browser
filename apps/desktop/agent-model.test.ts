@@ -9,6 +9,16 @@ import { agentAction, promptDelay, remote, takeoverReady, takeoverTarget } from 
 import { Control, Preview } from "./control";
 import { resolve } from "./model";
 
+for (const status of ["connected", "external", "starting", "disconnected"]) {
+  test(`emergency stop while ${status}`, async () => {
+    let stops = 0;
+    const control = new Control("", () => {}, "/unused");
+    Object.assign(control, { status, client: { stop_all: async () => stops++ } });
+    await control.stopAll();
+    expect(stops).toBe(status === "connected" || status === "external" ? 1 : 0);
+  });
+}
+
 test("takeover shortcut requires the focused window’s ready live agent preview", () => {
   const owner = {};
   const view = { owner, tabId: "tab", generation: null };
