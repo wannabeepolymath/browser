@@ -134,6 +134,23 @@ export function restore(raw: unknown): WindowState[] {
     );
   });
 }
+export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
+  return t.error ? URL.parse(t.url)?.host || t.url : t.title;
+}
+export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
+  if (!t.crashed && t.error === "ERR_UNSAFE_PORT")
+    return {
+      heading: "Pool blocked this port for safety",
+      advice: "Check the address and port number.",
+    };
+  return {
+    heading: t.crashed ? "This tab stopped responding" : "Couldn’t open this page",
+    reload: "Reload",
+  };
+}
+export function olderTabsLabel(count: number) {
+  return `Close ${count} older ${count === 1 ? "tab" : "tabs"}`;
+}
 export const staleAfter = 12 * 60 * 60 * 1000;
 
 // Partition for display only. Selecting a tab brings it back to its saved position.

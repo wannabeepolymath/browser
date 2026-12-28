@@ -13,12 +13,15 @@ import {
   destination,
   external,
   home,
+  loadFailure,
+  olderTabsLabel,
   resolve,
   restore,
   snapshot,
   staleAfter,
   Tabs,
   tabList,
+  tabTitle,
   web,
 } from "./model";
 
@@ -300,4 +303,31 @@ test("only trusted regular settings windows can import", () => {
   expect(canImport(settings("https://example.org/"))).toBeFalse();
   expect(canImport(settings("pool://agents/"))).toBeFalse();
   expect(canImport(undefined)).toBeFalse();
+});
+
+test("older tab action counts only the tabs to close", () => {
+  expect(olderTabsLabel(1)).toBe("Close 1 older tab");
+  expect(olderTabsLabel(12)).toBe("Close 12 older tabs");
+});
+
+test("a failed navigation replaces the previous title only while the error is showing", () => {
+  const page = { title: "Your reading list", url: "https://offline.test:1/notes" };
+  expect(tabTitle({ ...page, error: "ERR_UNSAFE_PORT" })).toBe("offline.test:1");
+  expect(tabTitle({ ...page, error: "ERR_NAME_NOT_RESOLVED" })).toBe("offline.test:1");
+  expect(tabTitle(page)).toBe("Your reading list");
+});
+
+test("only an unsafe port replaces Reload with address guidance", () => {
+  expect(loadFailure({ error: "ERR_UNSAFE_PORT" })).toEqual({
+    heading: "Pool blocked this port for safety",
+    advice: "Check the address and port number.",
+  });
+  expect(loadFailure({ error: "ERR_CONNECTION_REFUSED" })).toEqual({
+    heading: "Couldn’t open this page",
+    reload: "Reload",
+  });
+  expect(loadFailure({ crashed: true })).toEqual({
+    heading: "This tab stopped responding",
+    reload: "Reload",
+  });
 });

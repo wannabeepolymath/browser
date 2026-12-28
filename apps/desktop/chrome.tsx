@@ -47,7 +47,17 @@ import { agentMark, type SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
-import { colours, home, internal, type Space, type Tab, tabList, web } from "./model";
+import {
+  colours,
+  home,
+  internal,
+  olderTabsLabel,
+  type Space,
+  type Tab,
+  tabList,
+  tabTitle,
+  web,
+} from "./model";
 import { AddressDisplay, Icon, run, SiteIcon, send, useArming, WatchContext } from "./ui";
 
 const pageIcons = {
@@ -96,19 +106,36 @@ function Strip({
     e.preventDefault();
     send("move", e.dataTransfer.getData("application/pool-tab"), id);
   }
-  useEffect(() => {
-    document
-      .querySelector(`[data-tab="${space.active}"]`)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [space.active]);
   const { ordered, stale } = list;
+  const nav = useRef<HTMLElement>(null);
+  const order = ordered.map((t) => t.id).join(",");
+  useLayoutEffect(() => {
+    const strip = nav.current;
+    if (!strip || !order) return;
+    const selected = strip.querySelector(`[data-tab="${space.active}"]`);
+    const reveal = () => selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (!strip.closest(".horizontal")) {
+      reveal();
+      return;
+    }
+    const fit = () => {
+      // Reserve an integral number of slots, including the divider when present.
+      strip.style.setProperty("--slots", String(Math.max(1, Math.floor(strip.clientWidth / 150))));
+      reveal();
+    };
+    const observer = new ResizeObserver(fit);
+    fit();
+    observer.observe(strip);
+    return () => observer.disconnect();
+  }, [order, space.active]);
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
+      const title = tabTitle(t);
       return (
         <fieldset
           data-stale={dimmed}
           className="tab"
-          aria-label={t.title}
+          aria-label={title}
           data-tab={t.id}
           data-pinned={t.pinned}
           key={t.id}
@@ -124,8 +151,8 @@ function Strip({
         >
           <button
             type="button"
-            title={t.title}
-            aria-label={t.title}
+            title={title}
+            aria-label={title}
             aria-current={t.id === space.active ? "page" : undefined}
             className="tab-select flex items-center gap-2 flex-1 min-w-0"
             onClick={() => send("select", t.id)}
@@ -150,7 +177,7 @@ function Strip({
             ) : (
               <TabIcon url={t.url} />
             )}
-            {!collapsed && <span className="truncate">{t.title}</span>}
+            {!collapsed && <span className="truncate">{title}</span>}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
             {(t.audio || t.muted) &&
               (t.muted ? (
@@ -164,7 +191,7 @@ function Strip({
               type="button"
               className="close"
               title="Close tab"
-              aria-label={`Close ${t.title}`}
+              aria-label={`Close ${title}`}
               onClick={() => send("close", t.id)}
             >
               <X size={13} />
@@ -178,7 +205,7 @@ function Strip({
   const count = undo?.count;
   const cleared = `Cleared ${count} ${count === 1 ? "tab" : "tabs"}`;
   return (
-    <nav aria-label="Tabs" className="tabs">
+    <nav ref={nav} aria-label="Tabs" className="tabs">
       {rows(ordered.slice(0, ordered.length - stale.length))}
       {(undo || stale.length > 0) && (
         <div className="tidy">
@@ -190,13 +217,24 @@ function Strip({
               </button>
             </>
           ) : (
-            <button
-              type="button"
-              title="Close tabs not selected in 12 hours"
-              onClick={() => send("clearStale", space.id, ids)}
-            >
-              Clear
-            </button>
+            <>
+              <span>{collapsed ? "12h+" : "Older than 12h"}</span>
+              <button
+                type="button"
+                title={`${olderTabsLabel(ids.length)} not selected in 12 hours`}
+                aria-label={olderTabsLabel(ids.length)}
+                onClick={() => send("clearStale", space.id, ids)}
+              >
+                {collapsed ? (
+                  <>
+                    <X size={12} />
+                    {ids.length}
+                  </>
+                ) : (
+                  olderTabsLabel(ids.length)
+                )}
+              </button>
+            </>
           )}
         </div>
       )}
@@ -297,11 +335,11 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
   }
   return (
     <div className="tray login-row" role="alert" {...guard}>
-      <span className="flex-1 break-all">
+      <span className="flex-1">
         {error || (
           <>
             {save ? "Save password for " : "Update the saved password for "}
-            <bdi>{offer.username}</bdi> on <strong>{new URL(offer.origin).host}</strong>?
+            <bdi>{offer.username}</bdi> on <strong>{new URL(offer.origin).host}?</strong>
           </>
         )}
       </span>
@@ -709,13 +747,13 @@ function Browser() {
     const seen = new Set<string>();
     for (const w of s.spaces)
       for (const t of w.tabs)
-        if (t.id !== tab.id && matches(`${t.title} ${t.url}`)) {
+        if (t.id !== tab.id && matches(`${tabTitle(t)} ${t.url}`)) {
           suggestions.push({
             group: "Tabs",
             url: t.url,
             icon: t.icon,
             key: t.id,
-            label: t.title,
+            label: tabTitle(t),
             detail: palette ? w.name : `Tab · ${w.name}`,
             go: () => send("select", t.id),
           });
