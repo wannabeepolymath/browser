@@ -79,7 +79,7 @@ function description(name: Unary) {
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":
-      return 'Read recent console messages, errors, network activity and downloads for tabId. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
+      return 'Read recent console messages, errors and network activity for tabId. Only headless sessions include download records. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
     case "status":
       return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":
@@ -91,7 +91,7 @@ function description(name: Unary) {
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
-        "text reads visible page text without replacing snapshot refs. Omit ref to read the whole page, subject to truncation.",
+        "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content and subject to truncation.",
         approvalAdvice,
       ].join(" ");
     case "download_export":
