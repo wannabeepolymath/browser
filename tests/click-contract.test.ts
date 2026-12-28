@@ -192,7 +192,66 @@ describe("agent clicks", () => {
   test("a permanently covered button refuses without a press, release or click", async () => {
     const { page, click, observed } = await visit(button + cover, "approved");
     if ("setDefaultTimeout" in page) page.setDefaultTimeout(1000);
-    await expect(click()).rejects.toBeInstanceOf(Error);
+    const start = performance.now();
+    if (hosted) {
+      await expect(click()).rejects.toMatchObject({ code: "permission_denied", dispatched: false });
+      expect(performance.now() - start).toBeGreaterThanOrEqual(4900);
+      expect(performance.now() - start).toBeLessThan(7500);
+    } else await expect(click()).rejects.toBeInstanceOf(Error);
+    expect(await observed()).toEqual({ events: [], handled: 0 });
+  });
+
+  const disabled = button.replace("<button", "<button disabled");
+  for (const [state, html] of [
+    ["disabled", disabled],
+    ["covered", button + cover],
+  ] as const) {
+    test(`a ${state} target that becomes ready after 300 ms gets exactly one click`, async () => {
+      const { page, click, observed } = await visit(html, "approved");
+      const running = click().catch((error) => error);
+      await Bun.sleep(300);
+      expect(await observed()).toEqual({ events: [], handled: 0 });
+      await page.evaluate(() => {
+        document.getElementById("cover")?.remove();
+        document.querySelector("button")?.removeAttribute("disabled");
+      });
+      expect(await running).toBeUndefined();
+      const { events, handled } = await observed();
+      expect(events.map((e) => e.type)).toEqual(["pointerdown", "pointerup", "click"]);
+      expect(handled).toBe(1);
+    });
+  }
+  test("takeover cancels a disabled target wait before the target is enabled", async () => {
+    const { s, id, page, click, observed } = await visit(disabled, "approved");
+    let done = false;
+    const running = click()
+      .catch((error) => error)
+      .finally(() => {
+        done = true;
+      });
+    await Bun.sleep(200);
+    expect(done).toBe(false);
+    const start = performance.now();
+    expect((await s.takeover(id)).settled).toBe(true);
+    expect(await running).toBeInstanceOf(Error);
+    expect(performance.now() - start).toBeLessThan(500);
+    await page.evaluate(() => document.querySelector("button")?.removeAttribute("disabled"));
+    await Bun.sleep(300);
+    expect(await observed()).toEqual({ events: [], handled: 0 });
+  });
+  test("a browse target renamed while covered cannot use its old classification", async () => {
+    const { page, click, observed } = await visit(
+      button.replace("Send", "Preview") + cover,
+      "browse",
+    );
+    const running = click().catch((error) => error);
+    await Bun.sleep(300);
+    await page.evaluate(() => {
+      const el = document.querySelector("button");
+      if (el) el.textContent = "Send";
+      document.getElementById("cover")?.remove();
+    });
+    expect(await running).toMatchObject({ code: hosted ? "stale_snapshot" : "stale" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
 
