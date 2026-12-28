@@ -132,6 +132,8 @@ const event = z.object({
   tabId: id.optional(),
   actionId: id.optional(),
   kind: z.string().optional(),
+  host: z.string().min(1).max(253).optional(),
+  controlLabel: z.string().min(1).max(80).optional(),
   outcome: z.union([z.literal("completed"), errorCode]).optional(),
   message: z.string().optional(),
   approvalId: id.optional(),
