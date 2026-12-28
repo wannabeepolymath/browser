@@ -43,7 +43,7 @@ export const sleepMinutes = {
   Never: Infinity,
 };
 export const preferences = z.strictObject({
-  sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("30 minutes"),
+  sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
   engine: z.enum(Object.keys(engines) as (keyof typeof engines)[]),
   theme: z.enum(["system", "light", "dark"]),
   layout: z.enum(["vertical", "horizontal"]),
@@ -53,7 +53,7 @@ export const preferences = z.strictObject({
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
-  sleep: "30 minutes",
+  sleep: "2 hours",
   engine: "DuckDuckGo",
   theme: "system",
   layout: "vertical",

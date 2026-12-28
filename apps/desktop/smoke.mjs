@@ -993,7 +993,7 @@ try {
       }
     }
   }
-  await sleep.selectOption("30 minutes");
+  await sleep.selectOption("2 hours");
   const waking = app.waitForEvent("window", { timeout: 5000 });
   await sleeping.click();
   const awake = await waking;

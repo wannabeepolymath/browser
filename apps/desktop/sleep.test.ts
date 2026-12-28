@@ -18,7 +18,9 @@ const idle = {
 
 test("sleep follows the live preference, including old profiles and Never", () => {
   const prefs = preferences.parse({ ...defaults, sleep: undefined });
-  expect(prefs.sleep).toBe("30 minutes");
+  expect(defaults.sleep).toBe("2 hours");
+  expect(prefs.sleep).toBe("2 hours");
+  expect(preferences.parse({ ...defaults, sleep: "30 minutes" }).sleep).toBe("30 minutes");
   for (const [setting, minutes] of [
     ["15 minutes", 15],
     ["30 minutes", 30],
@@ -62,9 +64,8 @@ test("the clock restarts when a long visit ends, including across workspaces", (
   tabs.select(first.id, 0);
   tabs.select(next.id, now);
   expect(canSleep(first, idle, defaults.sleep, now)).toBeFalse();
-  expect(
-    canSleep(first, { ...idle, silentSince: now + 29 * minute }, defaults.sleep, now + 30 * minute),
-  ).toBeTrue();
+  const due = now + 120 * minute;
+  expect(canSleep(first, { ...idle, silentSince: due - minute }, defaults.sleep, due)).toBeTrue();
 });
 
 test("moving, pinning, closing and reopening preserve the address and discard sleep on restore", () => {
