@@ -604,16 +604,30 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   expect(await c.diagnostics(tab)).toEqual(log("hosted"));
 });
 test("default admission preserves balanced capacity and rejects unknown presets", async () => {
-  await start();
-  expect(await c.status()).toMatchObject({
-    preset: "balanced",
-    limits: { tasks: 5, pages: 20, screenshots: 2 },
-    pressureHolding: false,
-  });
+  const load = spyOn(os, "loadavg").mockReturnValue([100, 100, 100]);
+  try {
+    await start();
+    expect(await c.status()).toMatchObject({
+      preset: "balanced",
+      limits: { tasks: 5, pages: 20, screenshots: 2 },
+      pressureHolding: false,
+    });
+    expect(load).not.toHaveBeenCalled();
+  } finally {
+    load.mockRestore();
+  }
   for (const preset of ["turbo", "constructor", ""])
     await expect(startService({ socketPath: service.socketPath, preset })).rejects.toThrow(
-      "Unknown Browzer preset. Choose battery-saver, balanced or performance.",
+      "BROWZER_PRESET must be battery-saver, balanced or performance.",
     );
+  const child = Bun.spawn([process.execPath, "apps/service/index.ts"], {
+    env: { ...process.env, BROWZER_SOCKET: service.socketPath, BROWZER_PRESET: "turbo" },
+    stderr: "pipe",
+  });
+  expect(await child.exited).toBe(1);
+  expect((await new Response(child.stderr).text()).trim()).toBe(
+    "BROWZER_PRESET must be battery-saver, balanced or performance.",
+  );
 });
 
 test.each([
@@ -642,6 +656,8 @@ test("pressure samples the one-minute load per available core outside tests", as
     load.mockReturnValue([15, 0, 0]);
     expect((await c.status()).pressureHolding).toBe(true);
     expect(load).toHaveBeenCalledTimes(2);
+    load.mockReturnValue([]);
+    expect((await c.status()).pressureHolding).toBe(false);
   } finally {
     load.mockRestore();
     cores.mockRestore();
