@@ -8,7 +8,7 @@ import {
   type HumanInput,
   Runtime,
 } from "@browzer/browser-runtime";
-import { Refusal, Scheduler, transition } from "@browzer/core";
+import { Refusal, type Scheduler, transition } from "@browzer/core";
 import type {
   ActionRequest,
   Agent,
@@ -56,7 +56,6 @@ export function codeOf(error: unknown): ErrorCode {
 }
 
 export type Principal = { agent: Agent; human: boolean };
-export type AdmissionLimits = { tasks?: number; pages?: number };
 const uuid = () => crypto.randomUUID();
 export function grantableOrigin(frameUrl: string, info: ClickInfo) {
   return !info.ambiguous &&
@@ -96,12 +95,11 @@ export async function createHost(
   notify: (e: ServiceEvent) => void,
   connections: () => number,
   track: (work: Promise<void>) => void,
+  scheduler: Scheduler,
   hosted?: HostedDriver,
   downloads?: string,
-  { tasks = 5, pages = 20 }: AdmissionLimits = {},
 ) {
-  const limits = { tasks, pages, screenshots: 2 };
-  const scheduler = new Scheduler(limits);
+  const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
   let engine: Output<"status">["engine"] = "running";
   let retiring = Promise.resolve(true);
@@ -496,11 +494,16 @@ export async function createHost(
     }
   }
 
-  // Runtime takes the slot synchronously before its first await. Reject overload without queuing.
+  // Count opening sessions even before engine recovery or profile reservation takes a slot.
   function admit(slots: Scheduler["tasks"]) {
     if (holds.size)
       throw new Fault("busy", {
         message: "Browzer is restarting for an update. Try again in a minute.",
+      });
+    const occupied = slots === scheduler.tasks ? live.size + admitting > 0 : slots.occupied;
+    if (scheduler.pressureHolding() && occupied)
+      throw new Fault("busy", {
+        message: "Browzer is holding new agent work while this Mac is busy. Try again in a minute.",
       });
     const release = slots.tryAcquire();
     if (!release)
@@ -634,6 +637,8 @@ export async function createHost(
       hostedAvailable: hosted?.available ?? false,
       engine,
       pid: process.pid,
+      preset: scheduler.preset,
+      pressureHolding: scheduler.pressureHolding(),
       limits,
       counts: {
         connections: connections(),

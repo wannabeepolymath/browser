@@ -178,6 +178,8 @@ const status = z.object({
   hostedAvailable: z.boolean().default(false),
   engine,
   pid: z.int().positive(),
+  preset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
+  pressureHolding: z.boolean().default(false),
   limits,
   counts: z.object({ connections: timestamp, sessions: timestamp, tabs: timestamp }),
 });
