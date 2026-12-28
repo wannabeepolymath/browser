@@ -9,8 +9,10 @@ import {
   ipcMain,
   Menu,
   protocol,
+  safeStorage,
   session,
   shell,
+  systemPreferences,
   type WebContents,
   WebContentsView,
 } from "electron";
@@ -54,7 +56,9 @@ import {
   type WindowState,
   web,
 } from "./model";
+import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { openVault, type Vault, type VaultCrypto } from "./vault";
 
 delete process.env.POOL_CONTROL_TOKEN;
 const hidden = process.env.POOL_SMOKE_DIR;
@@ -759,6 +763,64 @@ ipcMain.on("action", (e, ...args) => {
   if (!w || args.length !== 1) return;
   const parsed = action.safeParse(args[0]);
   if (parsed.success) w.act(parsed.data);
+});
+let passwords: Vault | undefined;
+ipcMain.handle("passwords", async (e, ...args) => {
+  const w = sender(e);
+  const refused = { error: "invalid_request" };
+  if (!w || !canImport(w) || args.length !== 1) return refused;
+  const tab = w.tabs.active.id;
+  const active = () => windows.has(w) && w.tabs.active.id === tab && canImport(sender(e));
+  const smoke = passwordSmoke(
+    hidden,
+    app.getPath("userData"),
+    (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
+  );
+  if (hidden && !smoke) return { error: "unavailable" };
+  const filters = [{ name: "CSV", extensions: ["csv"] }];
+  try {
+    passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+    const handle = passwordsHandler({
+      vault: passwords,
+      async auth(reason) {
+        if (smoke) return smoke.approved;
+        if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
+        await systemPreferences.promptTouchID(reason);
+        return active();
+      },
+      async pickCsv() {
+        const path = smoke
+          ? smoke.input
+          : (
+              await dialog.showOpenDialog(w.win, {
+                filters,
+                properties: ["openFile"],
+              })
+            ).filePaths[0];
+        if (!path) return;
+        const text = await readPasswordFile(path);
+        return active() ? text : undefined;
+      },
+      async saveCsv(text) {
+        if (!active()) return false;
+        const path = smoke
+          ? smoke.output
+          : (
+              await dialog.showSaveDialog(w.win, {
+                filters,
+                defaultPath: "Pool passwords.csv",
+              })
+            ).filePath;
+        if (!path || !active()) return false;
+        await writePasswordFile(path, text);
+        return true;
+      },
+    });
+    const result = await handle(args[0]);
+    return active() ? result : refused;
+  } catch {
+    return { error: "unavailable" };
+  }
 });
 let importing: { owner: Shell; cancelled: boolean } | undefined;
 ipcMain.handle("browser-import", async (e, ...args) => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,116 @@ async function importSection(page) {
   await section.getByText("Latest 100,000 visits").waitFor();
   return section;
 }
+async function exercisePasswords(page, captures) {
+  const input = join(dir, "logins.csv");
+  const output = join(dir, "export.csv");
+  const rows = [
+    "https://shop.example,ada@example.test,synthetic-horse",
+    "https://mail.example,lee@example.test,synthetic-sun",
+  ];
+  writeFileSync(
+    input,
+    ["url,username,password", ...rows, rows[0], "http://shop.example,a,b"].join("\n"),
+  );
+  await app.evaluate(
+    ({ app }, [input, output]) => {
+      // Opaque test tokens last only for this process. Never use the system Keychain.
+      const values = new Map();
+      app.smokeCrypto = {
+        async isAsyncEncryptionAvailable() {
+          return true;
+        },
+        async encryptStringAsync(text) {
+          const key = String(values.size);
+          values.set(key, text);
+          return Buffer.from(key);
+        },
+        async decryptStringAsync(bytes) {
+          return { result: values.get(bytes.toString()), shouldReEncrypt: false };
+        },
+      };
+      process.env.POOL_PASSWORD_IMPORT = input;
+      process.env.POOL_PASSWORD_EXPORT = output;
+      process.env.POOL_PASSWORD_AUTH = "no";
+    },
+    [input, output],
+  );
+  const list = (p) => p.evaluate(() => window.pool.passwords({ op: "list" }));
+  assert.ok((await list(page)).error);
+  await page.evaluate(() => window.pool.send("command", "settings"));
+  const section = page.getByRole("region", { name: "Passwords" });
+  const button = (name) => section.getByRole("button", { name, exact: true }).first();
+  const secret = page.getByText("synthetic-horse", { exact: true });
+  async function capture(name) {
+    await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await delay(160);
+    assert.equal(await visible(), false);
+    await page.screenshot({ path: join(captures, `${name}.png`) });
+  }
+  await section.getByText("No saved passwords.").waitFor();
+  assert.deepEqual(await list(page), { entries: [] });
+  for (const theme of ["light", "dark"]) {
+    await page.getByLabel("Appearance").selectOption(theme);
+    await page.locator(`[data-theme="${theme}"]`).waitFor();
+    await button("Import from CSV…").click();
+    await section
+      .getByText(
+        theme === "light"
+          ? "2 imported · 1 duplicate · 1 skipped"
+          : "0 imported · 3 duplicates · 1 skipped",
+      )
+      .waitFor();
+    await section.getByText("lee@example.test").waitFor();
+    await capture(`${theme}-import`);
+    const search = section.getByLabel("Search passwords");
+    await search.fill("ADA");
+    assert.equal(await section.getByText("lee@example.test").count(), 0);
+    await search.clear();
+    await capture(`${theme}-list`);
+    await app.evaluate(() => {
+      process.env.POOL_PASSWORD_AUTH = "no";
+    });
+    await button("Show").click();
+    await section.getByText(/Touch ID is required/).waitFor();
+    assert.equal(await secret.count(), 0);
+    await capture(`${theme}-denied`);
+    await app.evaluate(() => {
+      process.env.POOL_PASSWORD_AUTH = "yes";
+    });
+    await button("Show").click();
+    await secret.waitFor();
+    await capture(`${theme}-reveal`);
+    await button("Hide").click();
+    await secret.waitFor({ state: "detached" });
+  }
+  await button("Export to CSV…").click();
+  await section.getByText("Passwords exported.").waitFor();
+  assert.equal(statSync(output).mode & 0o777, 0o600);
+  const text = readFileSync(output, "utf8");
+  assert.ok(rows.every((row) => text.replaceAll('"', "").includes(row)));
+  await button("Edit password").click();
+  await section.getByLabel("New password").fill("synthetic-new");
+  await button("Save").click();
+  await section.getByText("Password updated.").waitFor();
+  await button("Show").click();
+  await section.getByText("synthetic-new").waitFor();
+  await button("Delete").click();
+  await button("Confirm delete").click();
+  await section.getByText("Login deleted.").waitFor();
+  assert.deepEqual(
+    (await list(page)).entries.map((e) => e.username),
+    ["lee@example.test"],
+  );
+  const opened = app.waitForEvent("window", { timeout: 5000 });
+  await page.evaluate(() => window.pool.send("command", "private"));
+  const privatePage = await opened;
+  await privatePage.getByText("Private window", { exact: true }).waitFor();
+  await privatePage.evaluate(() => window.pool.send("command", "settings"));
+  await privatePage.getByRole("heading", { name: "Settings" }).waitFor();
+  assert.ok((await list(privatePage)).error);
+  assert.equal(await privatePage.getByRole("region", { name: "Passwords" }).count(), 0);
+}
+
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
@@ -157,6 +267,14 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Pool");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.POOL_PASSWORD_CAPTURES) {
+    await exercisePasswords(page, process.env.POOL_PASSWORD_CAPTURES);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS hidden Settings passwords, file round trip, owner and private checks");
+    process.exit(0);
+  }
   if (process.env.POOL_IMPORT_CAPTURES) {
     const list = () => page.evaluate(() => window.pool.browserImport({ op: "list" }));
     assert.ok((await list()).error);
