@@ -27,8 +27,28 @@ import {
   tabTitle,
   web,
 } from "./model";
+import { productName as storageName } from "./package.json";
+
+test("the startup name pins the existing macOS Keychain account", () => {
+  expect(storageName).toBe("Pool");
+});
 
 const url = "https://example.com/";
+test("only a saved session upgrades internal addresses, keeping its web tabs", () => {
+  const tabs = new Tabs();
+  tabs.open(url);
+  const old = "pool://agents/";
+  tabs.open(old);
+  expect(restore([tabs.state])[0]?.spaces[0]?.tabs.map((tab) => tab.url)).toEqual([
+    home,
+    url,
+    "browzer://agents/",
+  ]);
+  expect(destination(old)).toBeFalse();
+  expect(resolve(old, "DuckDuckGo")).toBeNull();
+  tabs.active.url = "pool://chrome/";
+  expect(restore([tabs.state])).toEqual([]);
+});
 test("search and browsing", () => {
   const go = (s: string) => resolve(s, "DuckDuckGo");
   expect(go(" example.com ")).toBe(url);

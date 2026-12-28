@@ -20,6 +20,7 @@ import {
 } from "@browzer/protocol";
 import { openStore } from "@browzer/storage";
 import { devDependencies } from "../../package.json";
+import { MigrationError, moveData } from "../../packages/storage/rename";
 import { previews } from "./preview";
 import { codeOf, createHost, Fault, type Principal } from "./tasks";
 
@@ -62,6 +63,8 @@ export async function startService({
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
   const dir = dirname(socketPath);
+  const previous = dir === join(homedir(), ".browzer") ? join(homedir(), ".pool") : undefined;
+  if (previous) moveData(previous, dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
@@ -340,7 +343,9 @@ export async function startService({
     if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
       throw new Error("Invalid socket path");
     rmSync(socketPath, { force: true });
-    store = openStore(join(dir, "browzer.sqlite"));
+    const database = join(dir, "browzer.sqlite");
+    moveData(join(dir, "pool.sqlite"), database, true);
+    store = openStore(database, previous);
     store.recoverAfterRestart();
     const count = () => sockets.size;
     host = await createHost(store, dir, approvalMs, notify, count, track, hosted, downloads);
@@ -371,7 +376,7 @@ if (import.meta.main) {
   } catch (error) {
     if (!(error instanceof AlreadyRunning)) {
       console.error(
-        error instanceof UnsupportedRuntime
+        error instanceof UnsupportedRuntime || error instanceof MigrationError
           ? error.message
           : "Browzer service startup failed. Check the service lock and directory permissions.",
       );

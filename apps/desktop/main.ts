@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   app,
@@ -16,6 +16,7 @@ import {
   type WebContents,
   WebContentsView,
 } from "electron";
+import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
 import {
   type Action,
@@ -71,6 +72,7 @@ import {
   type WindowState,
   web,
 } from "./model";
+import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -90,6 +92,13 @@ if (hidden) {
     console.error(error);
     app.exit(1);
   });
+} else {
+  const root = app.getPath("appData");
+  const profile = join(root, "Browzer");
+  moveData(join(root, storageName), profile);
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
 }
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
@@ -1321,6 +1330,8 @@ app.on("activate", () => {
   if (regular && !windows.size && !hidden) new Shell();
 });
 void app.whenReady().then(() => {
+  // Keep productName unchanged until Electron captures the existing macOS Keychain name.
+  app.setName("Browzer");
   const ui = session.fromPartition("chrome");
   ui.setPermissionRequestHandler((_, __, done) => done(false));
   ui.setPermissionCheckHandler(() => false);

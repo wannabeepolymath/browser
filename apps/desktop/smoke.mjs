@@ -782,7 +782,14 @@ let checkFocus;
 async function launch() {
   app = await _electron.launch({
     executablePath,
-    args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output", ...flags],
+    args: [
+      ".",
+      `--user-data-dir=${dir}`,
+      "--use-mock-keychain",
+      "--use-fake-device-for-media-stream",
+      "--disable-audio-output",
+      ...flags,
+    ],
     env: {
       ...process.env,
       BROWZER_SMOKE_DIR: dir,
@@ -803,6 +810,7 @@ async function launch() {
     if (m.type() === "error") console.error(m.text());
   });
   assert.equal(await visible(), false);
+  assert.equal(await app.evaluate(({ app }) => app.getName()), "Browzer");
   return page;
 }
 async function exit(kill = false) {

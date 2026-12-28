@@ -274,7 +274,7 @@ export class Control {
     const bun = join(this.root, "../../node_modules/.bin/bun");
     const child = spawn(bun, [join(this.root, "service-child.ts")], {
       env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_DOWNLOADS: this.downloads },
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", "pipe", "inherit"],
     });
     this.child = child;
     const ready = await new Promise<boolean>((resolve) => {

@@ -22,30 +22,36 @@ function update(client: keyof typeof paths, root: string, remove: boolean, dry: 
   const servers = config[key];
   if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw new Error();
   const exists = Object.hasOwn(servers, "browzer");
-  if (exists && !isDeepStrictEqual(servers.browzer, entry)) {
-    const customized = Object.entries(entry).every(([key, value]) =>
-      isDeepStrictEqual(servers.browzer?.[key], value),
-    );
+  const matches = (name: string) =>
+    Object.entries(entry).every(([key, value]) => isDeepStrictEqual(servers[name]?.[key], value));
+  const legacy = ["browser", "pool"].filter(matches);
+  const conflict = [...legacy, ...(exists ? ["browzer"] : [])].find(
+    (name) => !isDeepStrictEqual(servers[name], entry),
+  );
+  if (conflict) {
     console.error(
-      customized
-        ? `Browzer left its browzer entry in ${file} unchanged to preserve your additions. Remove it by hand when needed.`
+      matches(conflict)
+        ? `Browzer left its ${conflict} entry in ${file} unchanged to preserve your additions. Rename or remove it by hand.`
         : `Browzer left the existing browzer entry in ${file} unchanged because it differs.`,
     );
     return false;
   }
-  if (exists !== remove) {
+  if (!legacy.length && exists !== remove) {
     console.log(`Unchanged ${file}`);
     return true;
   }
+  for (const name of legacy) delete servers[name];
   if (remove) delete servers.browzer;
   else servers.browzer = entry;
   // Keep TOML comments, table order and unrelated values byte-for-byte intact.
   const block = `[mcp_servers.browzer]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
   let next = `${JSON.stringify(config, null, 2)}\n`;
   if (toml) {
-    next = remove
-      ? source.replace(block, "")
-      : `${source}${source && !source.endsWith("\n") ? "\n" : ""}${block}`;
+    next = source;
+    for (const name of legacy)
+      next = next.replace(block.replace("mcp_servers.browzer", `mcp_servers.${name}`), "");
+    if (remove) next = next.replace(block, "");
+    else if (!exists) next += `${next && !next.endsWith("\n") ? "\n" : ""}${block}`;
     if (remove && !Object.keys(servers).length && !Object.hasOwn(Bun.TOML.parse(next), key))
       delete config[key];
     if (!isDeepStrictEqual(Bun.TOML.parse(next), config)) throw new Error();

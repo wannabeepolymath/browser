@@ -1,4 +1,5 @@
 import { startService } from "@browzer/service";
+import { MigrationError } from "../../packages/storage/rename";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
@@ -16,7 +17,10 @@ function start(controlToken: string) {
     () => {
       if (!stopping) process.stdout.write("ready\n");
     },
-    () => process.exit(1),
+    (error) => {
+      if (error instanceof MigrationError) console.error(error.message);
+      process.exit(1);
+    },
   );
 }
 let stopping = false;

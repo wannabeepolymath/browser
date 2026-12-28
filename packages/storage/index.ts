@@ -1,5 +1,5 @@
 import { Database, type SQLQueryBindings } from "bun:sqlite";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import type {
   ActionRequest,
   Agent,
@@ -65,10 +65,16 @@ function approval({ id, status, review, expiresAt }: ApprovalRow): StoredApprova
   return { id, status, review: JSON.parse(review), expiresAt };
 }
 
-export function openStore(path: string) {
+export function openStore(path: string, previousDirectory?: string) {
   const db = new Database(path, { create: true, strict: true });
   try {
     migrate(db);
+    // Saved agent identities point to absolute paths, even after the service directory moves.
+    if (previousDirectory)
+      db.run(
+        "UPDATE identities SET profileDir=? || '/profiles/' || id WHERE profileDir=? || '/profiles/' || id",
+        [dirname(path), previousDirectory],
+      );
     return store(db);
   } catch (error) {
     db.close();

@@ -69,7 +69,10 @@ export const colours = ["Sage", "Blue", "Clay", "Iris", "Gold"] as const;
 const id = z.string().uuid();
 const savedTab = z.object({
   id,
-  url: z.string().refine(destination),
+  url: z
+    .string()
+    .transform((url) => url.replace(/^pool:\/\//, "browzer://"))
+    .refine(destination),
   lastSelected: z
     .int()
     .nonnegative()
