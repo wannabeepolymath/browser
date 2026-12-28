@@ -367,15 +367,19 @@ export function formatReview(
   url.username = url.password = "";
   const origin = url.origin === "null" ? "" : url.origin;
   const path = url.href.slice(origin.length);
-  const boundary = destination.length - path.length;
-  const spansOrigin = secrets.some((value) => {
-    const start = destination.lastIndexOf(value, boundary - 1);
-    return start >= 0 && start + value.length > boundary;
-  });
-  // A masked leading slash must never turn path text into part of the authority.
-  const shown = redact(path, secrets);
+  function spansOrigin(address: string) {
+    const boundary = address.length - path.length;
+    return secrets.some((value) => {
+      const start = address.lastIndexOf(value, boundary - 1);
+      return start >= 0 && start + value.length > boundary;
+    });
+  }
+  const privatePath =
+    spansOrigin(url.href) || (destination !== url.href && spansOrigin(destination));
+  // Restore the structural slash when the mask consumed it.
+  const shown = redact(path, secrets).replace(/^…/, "/…");
   const maskedDestination =
-    origin + (origin && (spansOrigin || !shown.startsWith("/")) ? "/…" : shown);
+    origin + (origin && (privatePath || !shown.startsWith("/")) ? "/…" : shown);
   return {
     ...rest,
     ...(maskedDestination !== rest.destination && { maskedDestination }),
