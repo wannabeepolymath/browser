@@ -292,6 +292,35 @@ export function redact(text: string, values: string[]) {
   return text;
 }
 
+export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site"> & {
+  area: boolean;
+  url: string;
+  testId: string | null;
+  summary: string;
+  payload: string;
+  masked?: string[];
+};
+
+const reviewTextLimit = 4096;
+
+export function formatReview(
+  target: ReviewTarget,
+  name: string,
+  privateValues: string[],
+  hash: (data: string) => string,
+) {
+  const { payload, summary, masked = [], ...rest } = target;
+  const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
+  return {
+    ...rest,
+    name: redact(name, secrets),
+    details: JSON.stringify([
+      redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
+      hash(JSON.stringify([payload, name])),
+    ]),
+  };
+}
+
 export function describe(
   tree: Iterable<Aria | string>,
   url: string,

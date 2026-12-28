@@ -2,7 +2,7 @@ import { Refusal } from "@pool/core";
 import type { Action, Observation } from "@pool/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
-import { type Aria, describe, isolated, redact } from "./isolated";
+import { type Aria, describe, formatReview, isolated, type ReviewTarget, redact } from "./isolated";
 
 export { redact } from "./isolated";
 
@@ -20,7 +20,6 @@ export type ClickInfo = {
 };
 
 export const registered = selectors.register("poolnode", isolated, { contentScript: true });
-const reviewTextLimit = 4096;
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
@@ -134,14 +133,7 @@ export class Elements {
     if (refs.get(ref) !== locator) throw stale();
     const result = await node.$(recheck ? "poolnode=recheck" : "poolnode=playwright");
     if (!result) throw new Refusal("stale", "Observe the page again");
-    let target: Omit<ClickInfo, "site" | "name"> & {
-      area: boolean;
-      url: string;
-      testId: string | null;
-      summary: string;
-      payload: string;
-      masked?: string[];
-    };
+    let target: ReviewTarget;
     try {
       target = JSON.parse(String(await result.textContent()));
     } finally {
@@ -152,18 +144,11 @@ export class Elements {
       if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
     }
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
-    const { payload, summary, masked = [], ...rest } = target;
-    const secrets = [...(await this.privateValues()), ...masked].sort(
-      (a, b) => b.length - a.length,
-    );
     return {
-      ...rest,
-      name: redact(name, secrets),
+      ...formatReview(target, name, await this.privateValues(), (data) =>
+        new Bun.CryptoHasher("sha256").update(data).digest("hex"),
+      ),
       site: new URL(this.page.url()).origin,
-      details: JSON.stringify([
-        redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
-        new Bun.CryptoHasher("sha256").update(JSON.stringify([payload, name])).digest("hex"),
-      ]),
     };
   }
 }
