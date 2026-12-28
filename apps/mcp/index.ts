@@ -79,15 +79,21 @@ function description(name: Unary) {
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":
-      return "Read recent console messages, errors, network activity and available download records for tabId. After a download click, check result.downloads for a completed entry with downloadId before calling download_export.";
+      return 'Read recent console messages, errors, network activity and downloads for tabId. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
     case "status":
       return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":
-      return "Record verified success with taskId from session_create (result.task.id). This closes the session and all its tabs. Call once, last, even for read-only work. Keep result brief for the owner and omit sensitive details.";
+      return "Record verified success with taskId from session_create (result.task.id). Success returns null and closes the session and all its tabs. No session_close is needed. Call once, last, even for read-only work. Keep result brief for the owner and omit sensitive details.";
     case "task_progress":
       return "Report a milestone to the owner using taskId from session_create (result.task.id). Omit sensitive details and page content. Continue the task, then call task_complete after verifying success.";
     case "action_run":
-      return `Run one action with tabId and generation. Use snapshot for refs. Await each click and verify the outcome on the site. ${approvalAdvice}`;
+      return [
+        "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
+        "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
+        "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
+        "text reads visible page text without replacing snapshot refs. Omit ref to read the whole page, subject to truncation.",
+        approvalAdvice,
+      ].join(" ");
     case "download_export":
       return "Save a completed headless download in the owner’s Pool folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, pause actions across this session and check approval_status. If approved, repeat the reviewed export exactly once with the same arguments plus approvalId.";
     case "approval_request":
@@ -97,7 +103,7 @@ function description(name: Unary) {
     case "handoff_request":
       return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":
-      return "Read ownership for tabId or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means no change was observed. When result.controller.id matches your task.agent.id, you control the tab. After handback, use result.generation for a fresh action_run snapshot before any other page action.";
+      return 'Read ownership for tabId or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means no change was observed. result.controller is "human" or an agent object {id}. You control the tab when result.controller.id matches your task.agent.id. After handback, use result.generation for a fresh action_run snapshot before any other page action.';
     default:
       return name.replaceAll("_", " ");
   }
@@ -138,7 +144,7 @@ function build(getService: typeof open) {
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
       if (name === "approval_status" && (result as Output<"approval_status">).status === "denied")
         extra.notice =
-          "Stop. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
+          "Stop the reviewed action. Do not retry it. Use session_close if this ends the task. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof PoolError)) return failure("busy", extra);
