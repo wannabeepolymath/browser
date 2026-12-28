@@ -22,7 +22,7 @@ export type Vault = {
   save(login: Login): Promise<{ status: "saved" | "exists"; id: string }>;
   list(page?: string): Promise<VaultEntry[]>;
   password(id: string): Promise<string | undefined>;
-  update(id: string, password: string): Promise<void>;
+  update(id: string, password: string, expectedPassword?: string): Promise<void>;
   remove(id: string): Promise<void>;
   neverSave(origin: string): Promise<boolean>;
   setNeverSave(origin: string, enabled: boolean): Promise<void>;
@@ -92,13 +92,17 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     return entries;
   }
 
-  async function change(id: string, action: "remove" | { password: string }) {
+  async function change(id: string, action: "remove" | { password: string }, expected?: string) {
     await available();
     const row = db.prepare("SELECT username, password FROM passwords WHERE id=?").get(id);
-    if (!row) return;
+    if (!row) {
+      if (expected !== undefined) throw failure("conflict");
+      return;
+    }
     const { username, password } = row as { username: Uint8Array; password: Uint8Array };
     await decrypt(username);
-    await decrypt(password);
+    const current = await decrypt(password);
+    if (expected !== undefined && expected !== current) throw failure("conflict");
     // Only change the exact ciphertext that we verified was readable.
     const where = "WHERE id=? AND username=? AND password=?";
     const result =
@@ -149,7 +153,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
       const row = db.prepare("SELECT password FROM passwords WHERE id=?").get(id);
       return row ? decrypt(row.password as Uint8Array) : undefined;
     },
-    update: (id, password) => change(id, { password }),
+    update: (id, password, expectedPassword) => change(id, { password }, expectedPassword),
     remove: (id) => change(id, "remove"),
     async neverSave(page) {
       return !!db.prepare("SELECT 1 FROM never_save WHERE origin=?").get(vaultOrigin(page) ?? null);

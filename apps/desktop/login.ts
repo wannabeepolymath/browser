@@ -107,7 +107,7 @@ export async function answerLogin(
       if (!(await auth("Update a saved password in Pool").catch(() => false)))
         return { error: "auth_required" };
       if ((await vault.password(account.id)) !== account.previous) return { error: "conflict" };
-      await vault.update(account.id, password);
+      await vault.update(account.id, password, account.previous);
     } else if (choice !== "dismiss") return { error: "not_found" };
     return { ok: true };
   } catch (error) {
