@@ -58,12 +58,14 @@ function Review({
   allowed,
   request,
   name,
+  objective,
   act,
   arming,
 }: {
   allowed: boolean;
   request: Approval;
   name: string;
+  objective: Card["objective"];
   act: Act;
   arming: ReturnType<typeof useArming>;
 }) {
@@ -87,6 +89,11 @@ function Review({
         </strong>
         <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
       </div>
+      {objective && (
+        <p className="subtle mt-2">
+          Agent’s stated goal · <bdi>{objective}</bdi>
+        </p>
+      )}
       <p className="mt-3 text-[15px] font-semibold">
         {destination[review.operation]} <bdi>{URL.parse(review.destination)?.origin}</bdi>
       </p>
@@ -1189,6 +1196,7 @@ export function Agents({ state }: { state: AgentState }) {
                 allowed={siteGranted(a, data.grants)}
                 request={a}
                 name={agentName(data, a.review.agentId)}
+                objective={data.cards.find((card) => card.id === a.review.taskId)?.objective}
                 act={act}
               />
             ))}
