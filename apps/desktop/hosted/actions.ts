@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { Action } from "@pool/protocol";
 import type { WebContents } from "electron";
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
+import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 import type { observations } from "./observe";
@@ -15,6 +16,13 @@ export type HostedAction =
 
 type Point = { x: number; y: number };
 
+// Policy needs the origin. Only the local navigation guard needs the private URL.
+export function policyFacts<T extends ClickFacts>(facts: T) {
+  return facts.maskedDestination === undefined
+    ? facts
+    : { ...facts, destination: new URL(facts.destination).origin };
+}
+
 // Runs in the observation's isolated world with the exact original node as receiver.
 function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
   if (this.ownerDocument !== document || !this.isConnected) return;
@@ -23,7 +31,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     return true;
   }
   if (action.kind === "click") {
-    if (!Reflect.get(globalThis, "pool").ariaEnabled(this)) return false;
+    if (!Reflect.get(globalThis, "pool").enabled(this)) return false;
     if (this instanceof HTMLAreaElement) return true;
   }
   if (

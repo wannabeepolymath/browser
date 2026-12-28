@@ -5,9 +5,11 @@ import type {
   SessionDriver,
 } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { activateReviewed } from "../../../packages/browser-runtime/driver.ts";
+import { activateReviewed, checkClassification } from "../../../packages/browser-runtime/driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { policyFacts } from "./actions.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { paste } from "./clipboard.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -185,14 +187,14 @@ async function adapt(
         elements.main(ref);
         const { area, ...facts } = await page.driver.clickTarget(ref);
         check(generation);
-        elements.retain(ref, facts.url);
-        return facts;
+        elements.retain(ref, facts.url, facts);
+        return policyFacts(facts);
       })();
     },
     async activate(generation, ref, expected, beforeDispatch) {
       check(generation);
       return control.agent(async () => {
-        const expire = elements.consume(ref);
+        const retained = elements.consume(ref);
         try {
           elements.main(ref);
           const target = await page.driver.clickTarget(ref);
@@ -205,10 +207,22 @@ async function adapt(
               beforeDispatch?.();
             });
           if (!expected) {
+            if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
+            await input.hover(checkPending);
+            const { area, ...latest } = await input.inspect();
+            checkClassification(retained.facts, latest);
             await dispatch();
             return null;
           }
-          return await activateReviewed(expected, {
+          // Recover the full URL only from the inspection whose digest was approved.
+          const original = retained?.facts;
+          if (
+            original?.maskedDestination !== undefined &&
+            expected.details === original.details &&
+            expected.destination === policyFacts(original).destination
+          )
+            expected = { ...expected, destination: original.destination };
+          const result = await activateReviewed(expected, {
             dispatch,
             hover: () => input.hover(checkPending),
             mainFrame: true,
@@ -219,8 +233,9 @@ async function adapt(
             check: () => check(generation),
             expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
           });
+          return result && { changed: policyFacts(result.changed) };
         } finally {
-          expire?.();
+          retained?.expire?.();
         }
       })();
     },

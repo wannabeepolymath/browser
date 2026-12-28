@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { WebContents } from "electron";
+import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 import type { HumanInput, SelectOption } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import * as dom from "../../../packages/browser-runtime/isolated.ts";
@@ -65,7 +66,9 @@ export function observations(wc: WebContents) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
   let refs = new Map<string, NodeRef>();
-  let inspected: { ref: string; node: NodeRef; url: string } | undefined;
+  let inspected:
+    | { ref: string; node: NodeRef; url: string; facts?: ClickFacts | undefined }
+    | undefined;
   function discard() {
     inspected = undefined;
   }
@@ -338,20 +341,20 @@ export function observations(wc: WebContents) {
     snapshot,
     main,
     discard,
-    retain(ref: string, url: string) {
+    retain(ref: string, url: string, facts?: ClickFacts) {
       // Only main-frame clicks are supported, so the frame and page URLs must agree.
-      inspected = { ref, node: main(ref), url };
+      inspected = { ref, node: main(ref), url, facts };
     },
     consume(ref: string) {
       const target = inspected;
       discard();
       if (!target || target.ref !== ref) return;
       if (target.url !== wc.getURL() || target.node.frameId !== top) throw stale();
-      if (refs.has(ref)) return;
+      if (refs.has(ref)) return { facts: target.facts };
       // Re-resolve this exact backend node through the usual AX and connected-DOM checks.
       const snapshot = refs;
       snapshot.set(ref, target.node);
-      return () => snapshot.delete(ref);
+      return { facts: target.facts, expire: () => snapshot.delete(ref) };
     },
     secrets: async () => privateValues(await worlds()),
     async text(ref?: string) {

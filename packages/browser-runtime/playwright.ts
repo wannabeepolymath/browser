@@ -1,13 +1,18 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@pool/core";
 import type { Ownership } from "@pool/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
 import { contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
-import { activateReviewed, type PageDriver, type PageEvent, type SessionDriver } from "./driver";
+import {
+  activateReviewed,
+  checkClassification,
+  type PageDriver,
+  type PageEvent,
+  type SessionDriver,
+} from "./driver";
 import type { reserve } from "./identity";
 import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
@@ -190,11 +195,11 @@ function playwrightPage(
     async inspectClick(owner, ref, scope) {
       check(owner);
       if (!scope) throw new Refusal("stale", "Missing click scope");
-      const node = await elements.get(ref);
+      const node = await elements.get(ref, scope.signal);
       scope.defer(() => node.dispose());
       scope.check();
       const stale = () => new Refusal("stale", "Observe the page again");
-      const inspect = elements.inspector(node, ref);
+      const inspect = elements.inspector(node, ref, scope.signal);
       const read = (recheck = false) =>
         inspect(recheck).catch((error) => {
           if (error instanceof Refusal) throw error;
@@ -277,11 +282,10 @@ function playwrightPage(
           if (result && !facts.link && !facts.submits) throw stale();
           return result;
         }
-        // Reclassifying can spend a second grant. Require the same decision inputs.
         await hover();
         const latest = await recheck();
         current();
-        if (!isDeepStrictEqual({ ...latest, details: facts.details }, facts)) throw stale();
+        checkClassification(facts, latest);
         before?.();
         await dispatch();
         return null;
