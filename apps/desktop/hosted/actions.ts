@@ -13,12 +13,26 @@ export type HostedAction =
   | { kind: "type"; ref: string; text: string }
   | { kind: "press"; ref: string; key: string };
 
+type Point = { x: number; y: number };
+
 // Runs in the observation's isolated world with the exact original node as receiver.
-function interact(this: HTMLElement, action: HostedAction) {
+function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
   if (this.ownerDocument !== document || !this.isConnected) return;
   if (action.kind === "scroll") {
     this.scrollBy(action.x, action.y);
     return true;
+  }
+  if (action.kind === "click") {
+    for (
+      let el: Element | null = this;
+      el;
+      el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host
+    ) {
+      const disabled = el.getAttribute("aria-disabled")?.toLowerCase();
+      if (disabled === "true") return false;
+      if (disabled === "false") break;
+    }
+    if (this instanceof HTMLAreaElement) return true;
   }
   if (
     this.matches(":disabled") ||
@@ -27,11 +41,18 @@ function interact(this: HTMLElement, action: HostedAction) {
   )
     return false;
   if (action.kind === "click" || action.kind === "hover") {
-    this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
-    const r = this.getBoundingClientRect();
-    const x = r.left + r.width / 2,
-      y = r.top + r.height / 2;
-    return this.contains(document.elementFromPoint(x, y));
+    if (!action.point) {
+      this.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
+      return true;
+    }
+    const { x, y } = action.point;
+    let hit = document.elementFromPoint(x, y);
+    while (hit && !this.contains(hit)) {
+      const inner = hit.shadowRoot?.elementFromPoint(x, y);
+      if (!inner || inner === hit) return false;
+      hit = inner;
+    }
+    return !!hit;
   }
   const { query } = Reflect.get(globalThis, "pool");
   if (action.kind === "select" && this instanceof HTMLSelectElement) {
@@ -99,6 +120,11 @@ export function actions(
     const { session, frameId, executionContextId, backendNodeId, editable, role, ...info } =
       await elements.resolve(ref);
     if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
+    if (
+      info.area &&
+      !(await elements.call(elements.current(ref), String(interact), { kind: "click", ref }, ref))
+    )
+      throw new Refusal("denied", "Target unavailable");
     return info;
   }
   async function act(action: HostedAction, before?: () => void) {
@@ -143,7 +169,7 @@ export function actions(
     if (action.kind === "click" || action.kind === "hover") {
       const target = action.kind === "click" ? await clickTarget(ref) : undefined;
       if (target) await check(target.destination);
-      const input = pointer(ref, target?.area ?? false);
+      const input = pointer(ref, target?.area ?? false, undefined, action.kind);
       await input.hover(before);
       if (!target) return;
       if (!isDeepStrictEqual(target, await input.inspect()))
@@ -195,22 +221,32 @@ export function actions(
     if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
   }
 
-  function pointer(ref: string, area: boolean, checkPending?: () => void) {
+  function pointer(
+    ref: string,
+    area: boolean,
+    checkPending?: () => void,
+    kind: "click" | "hover" = "click",
+  ) {
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
-    async function position() {
-      if (!(await elements.call(node, String(interact), { kind: "click", ref }, ref, checkPending)))
+    let point: Point;
+    async function available(at?: Point) {
+      const action = { kind, ref, point: at };
+      if (!(await elements.call(node, String(interact), action, ref, checkPending)))
         throw new Refusal("denied", "Target unavailable");
+    }
+    async function position() {
+      await available();
       const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
       const q = quads[0];
       if (!q) throw new Refusal("stale", "Observe the page again");
-      return { quads, x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+      point = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+      await available(point);
     }
-    let point: Awaited<ReturnType<typeof position>>;
     return {
       async hover(before?: () => void) {
         if (area) return;
-        point = await position();
+        await position();
         elements.current(ref);
         before?.();
         await send(
@@ -220,12 +256,12 @@ export function actions(
         );
       },
       async inspect() {
-        if (!area && !isDeepStrictEqual(point.quads, (await position()).quads))
-          throw new Refusal("stale", "Target moved");
-        return clickTarget(ref);
+        const target = await clickTarget(ref);
+        if (!area) await available(point);
+        return target;
       },
       async dispatch(beforeDispatch?: () => void) {
-        if (!area && !point) point = await position();
+        if (!area && !point) await position();
         elements.current(ref);
         // Chromium can queue form submission until after the next animation frame.
         // Keep the request guard installed until that navigation finishes.

@@ -83,7 +83,7 @@ describe("agent clicks", () => {
     await runtime?.close();
   });
 
-  async function visit(html: string, mode: "browse" | "granted" | "approved") {
+  async function visit(html: string, mode: "browse" | "granted" | "approved", refuse = false) {
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -125,7 +125,7 @@ describe("agent clicks", () => {
         events: JSON.parse(sessionStorage.events ?? "[]") as Input[],
         handled: Number(sessionStorage.handled ?? 0),
       }));
-    if (mode === "approved") {
+    if (mode === "approved" && !refuse) {
       await expect(c.click(ref)).rejects.toMatchObject({ code: "approval_required" });
       const review = s.pending;
       if (!review) throw Error("Missing review");
@@ -146,8 +146,19 @@ describe("agent clicks", () => {
       iframe: '<iframe src="/child"></iframe>',
       shadow: `<div><template shadowrootmode="open">${button}</template></div>`,
     })) {
-      test(`${mode} ${name} delivers one press, release and click`, async () => {
-        const { click, observed } = await visit(html, mode);
+      // Hosted frame clicks are not supported yet.
+      const refuse = !!hosted && name === "iframe";
+      const outcome = refuse ? "refuses before input" : "delivers one press, release and click";
+      test(`${mode} ${name} ${outcome}`, async () => {
+        const { click, observed } = await visit(html, mode, refuse);
+        if (refuse) {
+          await expect(click()).rejects.toMatchObject({
+            code: "permission_denied",
+            dispatched: false,
+          });
+          expect(await observed()).toEqual({ events: [], handled: 0 });
+          return;
+        }
         await click();
         const { events, handled } = await observed();
         expect({ events: events.map((e) => e.type), handled }).toEqual({

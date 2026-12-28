@@ -70,6 +70,69 @@ export async function checkDriver(
     assert.equal(wc.getURL(), `${source}/review/final`);
     await review("blocked");
     console.log("PASS hosted reviewed clicks and redirects");
+    async function inspect(html: string) {
+      await go("/article");
+      await wc?.executeJavaScript(`document.body.innerHTML = ${JSON.stringify(html)};
+        window.input = [];
+        for (const type of ["pointerdown","click"])
+          window.addEventListener(type, e => input.push([type, e.clientX]), true);`);
+      const target = await ref("send");
+      const facts = await page.inspectClick(0, target);
+      return { facts, click: () => page.activate(0, target, facts) };
+    }
+    for (const covered of [true, false]) {
+      const { click } = await inspect(`
+        <button data-testid="send" style="position:fixed;top:${covered ? 100 : 200}px;left:100px;margin:0;width:100px;height:40px"
+          onmouseenter="this.style.width='300px';this.nextElementSibling.hidden=false">Send</button>
+        <div hidden style="position:fixed;top:0;bottom:0;left:${covered ? 140 : 240}px;width:20px"></div>`);
+      if (covered) await assert.rejects(click(), denied);
+      else assert.equal(await click(), null);
+      assert.equal(await wc.executeJavaScript("get('send').offsetWidth"), 300);
+      assert.deepEqual(
+        await wc.executeJavaScript("input"),
+        covered
+          ? []
+          : [
+              ["pointerdown", 150],
+              ["click", 150],
+            ],
+      );
+    }
+    console.log("PASS hosted rechecks and presses the original point after hover");
+    for (const [parent, own, disabled] of [
+      ["", 'aria-disabled="true"', true],
+      ['aria-disabled="true"', "", true],
+      ['aria-disabled="true"', 'aria-disabled="false"', false],
+      ["", "onpointermove=\"this.ariaDisabled='true'\"", true],
+      ["", "", false],
+    ] as const) {
+      const { click } = await inspect(
+        `<div ${parent}><button data-testid="send" ${own}>Send</button></div>`,
+      );
+      if (disabled) await assert.rejects(click(), denied);
+      else assert.equal(await click(), null);
+      assert.deepEqual(
+        await wc.executeJavaScript("input.map(e => e[0])"),
+        disabled ? [] : ["pointerdown", "click"],
+      );
+    }
+    const area = (disabled: boolean) =>
+      inspect(`
+      <img width="100" height="100" alt="Map" usemap="#m" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E">
+      <map name="m"><area href="#ok" data-testid="send" shape="rect" coords="0,0,100,100" aria-disabled="${disabled}"></map>`);
+    await assert.rejects(area(true), denied);
+    assert.deepEqual(await wc.executeJavaScript("input"), []);
+    assert.equal(await (await area(false)).click(), null);
+    assert.deepEqual(await wc.executeJavaScript("input.map(e => e[0])"), ["click"]);
+    console.log("PASS hosted respects the nearest explicit aria-disabled");
+    const { facts } = await inspect(`<dialog open>Transfer to Alice, code private123
+      <input name="amount" value="50"><input type="password" value="private123">
+      <button data-testid="send">Send</button></dialog>`);
+    const [text] = JSON.parse(facts.details);
+    assert.match(text, /Transfer to Alice, code …/);
+    assert.match(text, /amount: 50/);
+    assert(!JSON.stringify(facts).includes("private123"));
+    console.log("PASS hosted review includes field values and masks private echoes");
     for (const change of ["submit", "rename", "unchanged"]) {
       await go("/article");
       await wc.executeJavaScript(`document.body.innerHTML =
