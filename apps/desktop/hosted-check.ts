@@ -889,6 +889,15 @@ async function check() {
   });
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
+  if (process.argv.includes("--click-contract")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { checkClicks } = await import("./hosted/pipe-cases.ts");
+    hooks.deregister();
+    await checkClicks(root);
+    assert.deepEqual(readdirSync(root), []);
+    assert.equal(BrowserWindow.getAllWindows().length, 0);
+    return;
+  }
   if (process.argv.includes("--pipe")) {
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { checkPipe } = await import("./hosted/pipe-cases.ts");

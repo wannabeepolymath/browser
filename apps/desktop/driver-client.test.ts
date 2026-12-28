@@ -184,6 +184,7 @@ const facts = {
   ambiguous: false,
   submits: true,
   implicitWrite: false,
+  nameConsequence: "purchase",
   password: false,
   payment: false,
   link: false,
@@ -225,7 +226,14 @@ async function agentPair(grant = false, inspected = facts) {
 }
 
 test("a plain approved button sends its reviewed facts and can require fresh approval", async () => {
-  const button = { ...facts, name: "Send", method: "", submits: false, destination: facts.url };
+  const button = {
+    ...facts,
+    name: "Send",
+    nameConsequence: "send",
+    method: "",
+    submits: false,
+    destination: facts.url,
+  };
   const { task, click, approve, last, reply } = await agentPair(false, button);
   try {
     await approve();
@@ -235,7 +243,7 @@ test("a plain approved button sends its reviewed facts and can require fresh app
       op: "activate",
       expected: { destination: button.destination, method: "", details: button.details },
     });
-    reply({ changed: { ...button, name: "Delete", details: "two" } });
+    reply({ changed: { ...button, name: "Delete", nameConsequence: "delete", details: "two" } });
     expect(await action).toMatchObject({ code: "approval_required" });
     expect(task.pending).toMatchObject({ actionLabel: "Delete" });
   } finally {

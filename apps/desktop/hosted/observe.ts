@@ -8,13 +8,7 @@ import { Refusal } from "../../../packages/core/index.ts";
 
 type Facts = {
   info: { tag: string; testId: string | null };
-  review: Omit<import("../../../packages/browser-runtime/page").ClickInfo, "name" | "site"> & {
-    area: boolean;
-    url: string;
-    testId: string | null;
-    summary: string;
-    payload: string;
-  };
+  playwright: dom.ReviewTarget;
 };
 type Frame = { frameId: string; session: string | undefined; executionContextId: number };
 type NodeRef = Frame & { backendNodeId: number };
@@ -320,7 +314,7 @@ export function observations(wc: WebContents) {
         session,
       );
       const ax: AX | undefined = nodes[0];
-      const { payload, summary, ...target } = await facts(node, "review");
+      const target = await facts(node, "playwright");
       const secrets = await privateValues(await worlds());
       if (!ax || ax.ignored || ax.backendDOMNodeId !== backendNodeId || refs.get(ref) !== node)
         throw stale();
@@ -328,16 +322,11 @@ export function observations(wc: WebContents) {
       const editable = ax.properties?.some((p) => p.name === "editable") ?? false;
       return {
         ...node,
-        ...target,
+        ...dom.formatReview(target, name, secrets, (data) =>
+          createHash("sha256").update(data).digest("hex"),
+        ),
         testId: target.testId === null ? null : dom.redact(target.testId, secrets),
         role: ax.role.value,
-        name: dom.redact(name, secrets),
-        details: JSON.stringify([
-          dom.redact([name, summary].filter(Boolean).join("\n"), secrets),
-          createHash("sha256")
-            .update(JSON.stringify([payload, name]))
-            .digest("hex"),
-        ]),
         editable,
         site: new URL(wc.getURL()).origin,
       };

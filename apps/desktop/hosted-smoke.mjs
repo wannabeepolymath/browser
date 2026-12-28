@@ -177,6 +177,7 @@ const samples = [];
 const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
 const pipe = process.argv.includes("--pipe");
+const clicks = process.argv.includes("--click-contract");
 const children = join(dir, "pids");
 const failure = Promise.withResolvers();
 let stage = "desktop probe";
@@ -211,6 +212,7 @@ try {
     process.env.POOL_BASELINE = results;
     await waitForLoad();
   }
+  if (clicks) await waitForLoad();
   stage = "Electron";
   const child = Bun.spawn(
     [
@@ -220,6 +222,7 @@ try {
       ...(process.argv.includes("--policy") ? ["--policy"] : []),
       ...(process.argv.includes("--driver") ? ["--driver"] : []),
       ...(pipe ? ["--pipe"] : []),
+      ...(clicks ? ["--click-contract"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
@@ -249,7 +252,7 @@ try {
     try {
       const sample = JSON.parse(line);
       samples.push(sample);
-      if (!pipe && !process.argv.includes("--driver") && child.exitCode === null) {
+      if (!pipe && !clicks && !process.argv.includes("--driver") && child.exitCode === null) {
         child.stdin.write(`${sample.clipboard}\n`);
         await child.stdin.flush();
       }
@@ -294,7 +297,7 @@ try {
       assert.equal(Number(readFileSync(join(dir, `${mode}.passed`), "utf8")), ids[i]);
     assert.deepEqual(reviewed, ["GET /review/area", "GET /review/after"]);
     console.log("PASS driver pipe, classification, request counts and desktop death");
-  } else assert.equal(status, 0);
+  } else if (!clicks) assert.equal(status, 0);
   assert.equal(downloadCount(), before);
   if (hint) {
     console.log("Preconnect TCP connections", connections);
@@ -312,10 +315,16 @@ try {
     ])
       expected.push(`GET /policy/${name}`);
     assert.deepEqual(hits.sort(), expected.sort());
-  } else if (pipe || process.argv.includes("--drafts") || process.argv.includes("--driver"))
+  } else if (
+    pipe ||
+    clicks ||
+    process.argv.includes("--drafts") ||
+    process.argv.includes("--driver")
+  )
     assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
   await wait(gone([...pids]));
+  if (clicks) assert.equal(status, 0);
 } catch (error) {
   clearInterval(monitor);
   recordChildren();

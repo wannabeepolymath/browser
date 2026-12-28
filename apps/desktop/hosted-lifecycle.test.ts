@@ -62,6 +62,7 @@ function desktop() {
             link: false,
             method: "post",
             implicitWrite: false,
+            nameConsequence: "purchase",
             payment: false,
             password: false,
           }),

@@ -170,7 +170,8 @@ test("a native destination refusal always follows input, changed facts always pr
   expect(accepts({ ...reply, result: null })).toBe(false);
   const facts = {
     ...call.expected,
-    name: "Submit",
+    name: "…",
+    nameConsequence: "submit",
     site: "https://example.test",
     url: "https://example.test",
     testId: null,
@@ -186,10 +187,14 @@ test("a native destination refusal always follows input, changed facts always pr
   expect(accepts({ ...refresh, dispatched: true })).toBe(false);
   const inspect = { ...reply, dispatched: false, result: facts };
   expect(accepts(inspect)).toBe(true);
+  expect(accepts({ ...inspect, result: { ...facts, nameConsequence: null } })).toBe(true);
   expect(accepts({ ...inspect, result: { ...facts, url: "about:blank" } })).toBe(true);
   for (const extra of [
     { url: "https://example.test/?private" },
     { testId: "submit" },
+    { nameConsequence: "private text" },
+    { nameConsequence: undefined },
+    { maskedName: "…" },
     { area: true },
   ])
     expect(accepts({ ...inspect, result: { ...facts, ...extra } })).toBe(false);

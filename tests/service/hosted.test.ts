@@ -71,6 +71,7 @@ function fake(engine: "hosted" | "headless") {
               link: false,
               method: "post",
               implicitWrite: false,
+              nameConsequence: "purchase",
               payment: false,
               password: false,
             }),

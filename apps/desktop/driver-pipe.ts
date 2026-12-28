@@ -24,6 +24,7 @@ const expected = z.strictObject({ details: text, destination: text, method: text
 const facts = expected.extend({
   site: text,
   name: text,
+  nameConsequence: z.enum(["send", "submit", "purchase", "delete"]).nullable(),
   // Only frame origin affects grants. The exact destination still binds the approval.
   url: text.refine((url) => url === "about:blank" || URL.parse(url)?.origin === url),
   testId: z.null(),

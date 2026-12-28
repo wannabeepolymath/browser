@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
 import { app, BrowserWindow } from "electron";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { fromDesktop, fromService, pipeReader } from "../driver-pipe.ts";
@@ -10,6 +12,52 @@ import { fromDesktop, fromService, pipeReader } from "../driver-pipe.ts";
 import { hostedDriver } from "./driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { driverEndpoint } from "./endpoint.ts";
+
+export async function checkClicks(root: string) {
+  const cwd = join(import.meta.dirname, "../../..");
+  const child = spawn(
+    join(cwd, "node_modules/.bin/bun"),
+    ["test", "--timeout", "30000", "tests/click-contract.test.ts"],
+    {
+      cwd,
+      env: { ...process.env, POOL_HOSTED_CONTRACT: "1" },
+      stdio: ["ignore", "inherit", "inherit", "pipe", "pipe"],
+    },
+  );
+  console.log("Click contract PID", child.pid);
+  const exited = once(child, "exit");
+  const pipe = child.stdio[3] as Duplex;
+  const probe = child.stdio[4] as Duplex;
+  const fail = () => {
+    throw Error("Click contract disconnected");
+  };
+  const endpoint = driverEndpoint(pipe, fail, (path, options) =>
+    hostedDriver(join(root, basename(path)), options),
+  );
+  pipe.on(
+    "data",
+    pipeReader(fromService, (line) => assert.equal(line, "ready"), endpoint.receive, fail),
+  );
+  pipe.write("test\n");
+  // Separate inherited descriptor for independent observations, never a driver operation.
+  createInterface({ input: probe }).on("line", async (line) => {
+    const [win] = BrowserWindow.getAllWindows();
+    assert(win);
+    const { source, init } = JSON.parse(line);
+    const value = init
+      ? await win.webContents.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+          source,
+        })
+      : await win.webContents.executeJavaScript(source);
+    probe.write(`${JSON.stringify(value ?? null)}\n`);
+  });
+  try {
+    const [code] = await exited;
+    assert.equal(code, 0, "Hosted click contract");
+  } finally {
+    await endpoint.close();
+  }
+}
 
 export async function checkPipe(root: string, dir: string) {
   for (const mode of ["normal", "unsolicited", "eof", "killed"]) {

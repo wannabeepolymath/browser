@@ -28,6 +28,7 @@ function playwrightPage(
   const log = collectDiagnostics ? diagnostics(page, () => !human()) : undefined;
   const keys = new Set<string>();
   const buttons = new Set<"left" | "middle" | "right">();
+  let closing = false;
   let pending: { id: string; chooser: FileChooser } | undefined;
   function check(expected: number) {
     if (ownership(driver)?.generation !== expected) throw new Refusal("stale", "Ownership changed");
@@ -116,7 +117,10 @@ function playwrightPage(
     },
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
-    close: () => page.close(),
+    close() {
+      closing = true;
+      return page.close();
+    },
     async execute(expected, action, allowed, acquireCapture, signal) {
       check(expected);
       switch (action.kind) {
@@ -190,8 +194,8 @@ function playwrightPage(
       scope.check();
       const stale = () => new Refusal("stale", "Observe the page again");
       const inspect = elements.inspector(node, ref);
-      const read = () =>
-        inspect().catch((error) => {
+      const read = (recheck = false) =>
+        inspect(recheck).catch((error) => {
           if (error instanceof Refusal) throw error;
           throw stale();
         });
@@ -209,29 +213,56 @@ function playwrightPage(
         current();
         // Abort and takeover must stop pointer movement while waiting. A URL change
         // can still allow hover on an agent-owned tab. Recheck it before clicking.
-        const trial = async () => {
+        const hover = async () => {
           if (facts.area) return;
-          await node.click({ trial: true, signal: scope.signal }).catch(() => {
+          const options = { signal: scope.signal };
+          try {
+            await node.waitForElementState("enabled", options);
+            await node.hover(options);
+          } catch {
             current();
             throw stale();
-          });
+          }
           current();
         };
+        let position: { x: number; y: number };
         const recheck = async () => {
-          const same = await node.$("poolnode=same").catch(() => null);
-          if (!same) throw stale();
-          scope.defer(() => same.dispose());
-          return read();
+          const latest = await read(true);
+          if (facts.area) return latest;
+          const hit = await node.$("poolnode=hit").catch(() => null);
+          if (!hit) throw stale();
+          scope.defer(() => hit.dispose());
+          let point = await hit.textContent();
+          position = JSON.parse(String(point))[2];
+          for (let f = frame; f?.parentFrame(); f = f.parentFrame()) {
+            const owner = await f.frameElement();
+            scope.defer(() => owner.dispose());
+            const parent = await owner.$(`poolnode=frame:${point}`);
+            if (!parent) throw stale();
+            scope.defer(() => parent.dispose());
+            point = await parent.textContent();
+          }
+          return latest;
         };
-        // A cover may return here. Interrupting the real click can lose the
-        // response to an already dispatched submission, so let it settle.
-        const dispatch = () => (facts.area ? node.dispatchEvent("click") : node.click());
+        // A cover arriving after the hit check can still steal the press. Proving
+        // delivery across that gap would require an in-page event witness.
+        const dispatch = async () => {
+          try {
+            if (facts.area) await node.dispatchEvent("click");
+            else await node.click({ position, force: true, scroll: "none" });
+            // A close can end Playwright's navigation wait before the close event.
+            if (!closing && !page.isClosed()) return;
+          } catch {
+            // Even a browse click may have already reached the site.
+          }
+          throw new Refusal("outcome_unknown", "Click result lost");
+        };
         if (expected) {
           const result = await activateReviewed(
             expected,
             {
               mainFrame: frame === page.mainFrame(),
-              hover: trial,
+              hover,
               inspect: recheck,
               check: current,
               expectNavigation: (destination, method) =>
@@ -246,7 +277,7 @@ function playwrightPage(
           return result;
         }
         // Reclassifying can spend a second grant. Require the same decision inputs.
-        await trial();
+        await hover();
         const latest = await recheck();
         current();
         if (!isDeepStrictEqual({ ...latest, details: facts.details }, facts)) throw stale();

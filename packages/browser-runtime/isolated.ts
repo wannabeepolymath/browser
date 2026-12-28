@@ -1,4 +1,4 @@
-import type { Observation } from "@pool/protocol";
+import type { Consequence, Observation } from "@pool/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -7,12 +7,79 @@ export function isolated() {
   // Keep field identities in the isolated document, never a transcript of host input.
   const edited = new Set<HTMLElement>();
   let reviewed: Element | undefined;
+  let point: [number, number] | undefined;
+  function moved(e: PointerEvent) {
+    if (e.isTrusted) point = [e.clientX, e.clientY];
+  }
+  function ariaEnabled(el: Element | null) {
+    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+      const value = el.getAttribute("aria-disabled")?.toLowerCase();
+      if (value === "true" || value === "false") return value === "false";
+    }
+    return true;
+  }
+  function hit(root: Element, at = point) {
+    if (!at || !ariaEnabled(root)) return null;
+    let [x, y] = at;
+    if (root instanceof HTMLIFrameElement) {
+      const box = root.getBoundingClientRect(),
+        css = getComputedStyle(root);
+      x += box.left + root.clientLeft + Number.parseFloat(css.paddingLeft);
+      y += box.top + root.clientTop + Number.parseFloat(css.paddingTop);
+    }
+    let el = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (inner === el) break;
+      el = inner;
+    }
+    let found = false;
+    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+      if (el === root) found = true;
+      if (el.matches(":disabled,[inert]")) return null;
+      if (root instanceof HTMLIFrameElement) {
+        const { transform, scale, rotate } = getComputedStyle(el);
+        if (el.currentCSSZoom !== 1 || scale !== "none" || rotate !== "none") return null;
+        if (transform !== "none") {
+          const m = new DOMMatrixReadOnly(transform);
+          if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return null;
+        }
+      }
+    }
+    if (!found) return null;
+    if (root instanceof HTMLIFrameElement) return metadata([x, y]);
+    // Playwright click positions are relative to the padding box after hover.
+    const box = root.getBoundingClientRect(),
+      css = getComputedStyle(root);
+    return metadata([
+      x,
+      y,
+      {
+        x: x - box.left - Number.parseInt(css.borderLeftWidth, 10),
+        y: y - box.top - Number.parseInt(css.borderTopWidth, 10),
+      },
+    ]);
+  }
   const metadata = (value: unknown) => {
     const result = document.createElement("span");
     result.textContent = JSON.stringify(value);
     return result;
   };
-  function target(node: Element, headless: boolean) {
+  function* documentFields() {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (const root of roots) {
+      for (const el of root.querySelectorAll("*")) {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+        if (
+          el instanceof HTMLInputElement ||
+          el instanceof HTMLTextAreaElement ||
+          el instanceof HTMLSelectElement
+        )
+          yield el;
+      }
+    }
+  }
+  function target(node: Element) {
     const linkSelector = "a[*|href],area[href]";
     const link = node.closest(linkSelector);
     const activation = node.closest(`button,input,label,${linkSelector}`);
@@ -24,12 +91,14 @@ export function isolated() {
     let destination = location.href === "about:srcdoc" ? document.baseURI : location.href;
     let method = "",
       target = "";
+    let submitter: [string, string] | undefined;
     if (
       (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
       control.form &&
       (control.type === "submit" || control.type === "image")
     ) {
       const form = control.form;
+      submitter = [control.name, control.value];
       destination = control.hasAttribute("formaction") ? control.formAction : form.action;
       method = control.hasAttribute("formmethod") ? control.formMethod : form.method;
       target = control.hasAttribute("formtarget") ? control.formTarget : form.target;
@@ -47,17 +116,36 @@ export function isolated() {
         : node.closest("form");
     const controls = Array.from(form?.elements ?? []);
     const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
-    // Plain Playwright buttons can send a draft even without a form. Keep the
-    // editable values in scope, including controls associated by form="...".
-    const plain = headless && !ancestor && !method;
-    const fields = Array.from(document.querySelectorAll<HTMLInputElement>("input,textarea,select"))
-      .filter(
-        (e) =>
-          !plain ||
-          ((!form || e.form === form) &&
-            !["hidden", "button", "submit", "reset", "image"].includes(e.type)),
-      )
-      .map((e) => [e.name, e.value, e.checked]);
+    const container = form ?? node.closest<HTMLElement>('dialog,[role="dialog"]');
+    // biome-ignore lint/performance/useDomNodeTextContent: only rendered terms belong in the review
+    const terms = container ? container.innerText : "";
+    const pairs: string[] = [],
+      masked: string[] = [];
+    const fields = [];
+    for (const e of documentFields()) {
+      if (["hidden", "button", "submit", "reset", "image"].includes(e.type)) continue;
+      const label = e.name || e.getAttribute("aria-label") || e.id || e.type;
+      const values =
+        e instanceof HTMLSelectElement
+          ? Array.from(e.selectedOptions, (o) => o.value)
+          : e instanceof HTMLInputElement && e.files
+            ? Array.from(e.files, (f) => f.name)
+            : [e.value];
+      const sensitive =
+        e.type === "password" ||
+        e.type === "file" ||
+        /(?:^|\s)cc-/i.test(e.autocomplete) ||
+        /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id);
+      if (sensitive) masked.push(...values.filter(Boolean));
+      // Mask echoes from the whole document, but bind only the transaction's fields.
+      if (form ? e.form !== form : container && !container.contains(e)) continue;
+      const toggle = e instanceof HTMLInputElement && (e.type === "checkbox" || e.type === "radio");
+      fields.push([label, values, toggle && e.checked]);
+      if (sensitive) continue;
+      pairs.push(
+        `${label}: ${values.join(", ")}${toggle ? (e.checked ? " (checked)" : " (unchecked)") : ""}`,
+      );
+    }
     return {
       area: node instanceof HTMLAreaElement,
       url: location.href,
@@ -81,23 +169,9 @@ export function isolated() {
           /(?:^|\s)cc-/i.test(e.autocomplete) ||
           (e.inputMode === "numeric" && /^(card|cardnumber|cvv|cvc)$/i.test(e.name || e.id)),
       ),
-      // Keep visible transaction terms, excluding unrelated page updates.
-      // biome-ignore lint/performance/useDomNodeTextContent: include only rendered terms
-      summary: plain ? "" : (form?.innerText ?? ""),
-      payload: JSON.stringify(
-        plain
-          ? [destination, ambiguous, fields]
-          : [
-              location.href,
-              node.outerHTML,
-              destination,
-              ancestor?.outerHTML,
-              control?.outerHTML,
-              method,
-              target,
-              fields,
-            ],
-      ),
+      masked,
+      summary: [terms, ...pairs].filter(Boolean).join("\n"),
+      payload: JSON.stringify([destination, ambiguous, method, target, submitter, terms, fields]),
     };
   }
   function query(root: unknown, key: string): Element | null {
@@ -194,10 +268,20 @@ export function isolated() {
         : null;
     }
     if (key === "same") return root === reviewed ? root : null;
+    if (key === "hit") return root === reviewed ? hit(root) : null;
+    if (key.startsWith("frame:")) return hit(root, JSON.parse(key.slice(6)));
+    if (key === "playwright") {
+      point = undefined;
+      window.addEventListener("pointermove", moved, { capture: true, once: true });
+    }
+    if (key === "recheck" && root !== reviewed) return null;
+    // Image maps have no layout box and skip the normal hit test.
+    if (key === "recheck" && root instanceof HTMLAreaElement && !ariaEnabled(root)) return null;
     reviewed = root;
-    return metadata(target(root, key === "playwright"));
+    return metadata(target(root));
   }
   return {
+    ariaEnabled,
     query,
     queryAll(root: unknown, key: string) {
       const result = query(root, key);
@@ -225,6 +309,45 @@ export type Aria = {
 export function redact(text: string, values: string[]) {
   for (const value of values) text = text.replaceAll(value, "…");
   return text;
+}
+
+export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "nameConsequence"> & {
+  area: boolean;
+  url: string;
+  testId: string | null;
+  summary: string;
+  payload: string;
+  masked?: string[];
+};
+
+// Both engines classify the original accessible name before it leaves the driver.
+function classifyName(name: string): Consequence | null {
+  if (/\b(buy|pay|purchase|order|checkout|subscribe|book)\b/i.test(name)) return "purchase";
+  if (/\b(send|post|publish|transfer)\b/i.test(name)) return "send";
+  if (/\b(delete|remove)\b/i.test(name)) return "delete";
+  if (/\b(confirm|submit)\b/i.test(name)) return "submit";
+  return null;
+}
+
+const reviewTextLimit = 4096;
+
+export function formatReview(
+  target: ReviewTarget,
+  name: string,
+  privateValues: string[],
+  hash: (data: string) => string,
+) {
+  const { payload, summary, masked = [], ...rest } = target;
+  const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
+  return {
+    ...rest,
+    name: redact(name, secrets),
+    nameConsequence: classifyName(name),
+    details: JSON.stringify([
+      redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
+      hash(JSON.stringify([payload, name])),
+    ]),
+  };
 }
 
 export function describe(

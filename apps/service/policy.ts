@@ -7,16 +7,9 @@ import type { Consequence } from "@pool/protocol";
 export function classifyClick(info: ClickInfo): "browse" | Consequence {
   if (info.ambiguous) return "submit";
   if (info.link) return "browse";
-  const name = info.name;
-  if (
-    (info.submits && info.payment) ||
-    /\b(buy|pay|purchase|order|checkout|subscribe|book)\b/i.test(name)
-  )
-    return "purchase";
-  if (/\b(send|post|publish|transfer)\b/i.test(name)) return "send";
-  if (/\b(delete|remove)\b/i.test(name)) return "delete";
+  if (info.submits && info.payment) return "purchase";
+  if (info.nameConsequence) return info.nameConsequence;
   // A form can default to GET even when its submit handler writes via JavaScript.
-  if (/\b(confirm|submit)\b/i.test(name)) return "submit";
   return info.submits && (info.method !== "get" || info.implicitWrite || info.password)
     ? "submit"
     : "browse";
