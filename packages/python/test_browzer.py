@@ -1,0 +1,175 @@
+import json
+import os
+import socket
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from unittest.mock import patch
+
+from browzer import BrowzerError, connect
+
+
+def frame(request_id, **fields):
+    message = {"jsonrpc": "2.0", "id": request_id, **fields}
+    return json.dumps(message, ensure_ascii=False).encode() + b"\n"
+
+
+def welcome(n):
+    return frame(1, result={"agentId": "a", "connectionId": f"c{n}", "resumeToken": f"r{n}"})
+
+
+@contextmanager
+def service(*connections):
+    requests = []
+    with (
+        tempfile.TemporaryDirectory(dir="/tmp") as directory,
+        socket.socket(socket.AF_UNIX) as listener,
+    ):
+        path = os.path.join(directory, "service.sock")
+        listener.bind(path)
+        listener.listen()
+        listener.settimeout(5)
+
+        def serve():
+            for replies in connections:
+                peer, _ = listener.accept()
+                peer.settimeout(5)
+                with peer, peer.makefile("rb") as reader:
+                    for reply in replies:
+                        requests.append(json.loads(reader.readline()))
+                        parts = reply if isinstance(reply, tuple) else (reply,)
+                        for part in parts:
+                            peer.sendall(part)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            done = pool.submit(serve)
+            yield path, requests
+            done.result()
+
+
+class ClientTests(unittest.TestCase):
+    def test_agent_hello_and_call(self):
+        session = {
+            "id": "s",
+            "task": {"id": "t", "agent": {"id": "a"}, "state": "running"},
+            "identityId": None,
+        }
+        params = {"objective": "Read the coast survey", "localOrigins": ["http://127.0.0.1:8080"]}
+        with service([welcome(1), frame(2, result=session)]) as (path, requests):
+            with patch.dict(os.environ, BROWZER_SOCKET=path, BROWZER_CONTROL_TOKEN="unused"):
+                with connect("reader") as client:
+                    self.assertEqual(client.session_create(**params), session)
+            client.close()
+            with self.assertRaises(BrowzerError) as raised:
+                client.status()
+            self.assertEqual(raised.exception.code, "cancelled")
+        self.assertEqual(requests, [
+            {"jsonrpc": "2.0", "id": 1, "method": "hello", "params": {"name": "reader"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "session_create", "params": params},
+        ])
+
+    def test_agent_surface(self):
+        with service([welcome(1)]) as (path, _), connect("reader", path) as client:
+            for name in (
+                "approval_decide", "service_hold", "service_shutdown", "takeover",
+                "grant_create", "events_subscribe", "call",
+            ):
+                self.assertFalse(hasattr(client, name), name)
+            for name, allowed in json.loads(os.getenv("BROWZER_TEST_METHODS", "{}")).items():
+                self.assertEqual(callable(getattr(client, name, None)), allowed, name)
+        with self.assertRaises(TypeError):
+            connect("reader", path, controlToken="unused")
+
+    def test_error_details_and_next_request(self):
+        data = {"code": "approval_required", "approvalId": "p", "message": "Confirm purchase"}
+        error = {"code": -32000, "message": "approval_required", "data": data}
+        pending = {"id": "p", "status": "pending", "expiresAt": 123}
+        with service([welcome(1), frame(2, error=error), frame(3, result=pending)]) as (path, _):
+            with connect("reader", path) as client:
+                with self.assertRaises(BrowzerError) as raised:
+                    client.action_run(tabId="t", generation=0, action={"kind": "click", "ref": "r1"})
+                self.assertEqual(raised.exception.code, data["code"])
+                self.assertEqual(raised.exception.message, data["message"])
+                self.assertEqual(client.approval_status(approvalId=raised.exception.approvalId), pending)
+
+    def test_error_without_custom_message(self):
+        data = {"code": "busy", "capacity": {"resource": "sessions", "limit": 4}}
+        error = {"code": -32000, "message": "busy", "data": data}
+        with service([welcome(1), frame(2, error=error)]) as (path, _):
+            with connect("reader", path) as client, self.assertRaises(BrowzerError) as raised:
+                client.session_create()
+        self.assertEqual(raised.exception.code, "busy")
+        self.assertEqual(raised.exception.message, "busy")
+        self.assertEqual(raised.exception.capacity, data["capacity"])
+
+    def test_split_text_and_manual_handback(self):
+        tab = {"id": "t", "ownership": {"generation": 2}}
+        text = "Terns · " + "a" * 300_000
+        reply = frame(2, result=text)
+        cut = reply.index("·".encode()) + 1
+        ownership = {"generation": 4, "controller": {"id": "a"}, "observers": []}
+        replies = [
+            welcome(1), (reply[:cut], reply[cut:]),
+            frame(3, result=ownership), frame(4, result="Findings"),
+        ]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.act(tab, "text"), text)
+            tab["ownership"] = client.control_status(tabId="t")
+            self.assertEqual(client.act(tab, "text", ref="r1"), "Findings")
+        self.assertEqual(requests[1]["params"]["generation"], 2)
+        self.assertEqual(requests[3]["method"], "action_run")
+        self.assertEqual(requests[3]["params"], {
+            "tabId": "t", "generation": 4, "action": {"kind": "text", "ref": "r1"},
+        })
+
+    def test_two_replies_in_one_write(self):
+        # A duplicate hello reply must not satisfy the pending session_list request.
+        pair = welcome(1) + frame(2, result=[])
+        with service([welcome(1), pair]) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.session_list(), [])
+        self.assertEqual(requests[1]["params"], {})
+
+    def test_disconnect_before_newline(self):
+        partial = frame(2, result=None).rstrip(b"\n")
+        tab = {"tabId": "t", "generation": 0}
+        cases = [
+            ("status", {}, "cancelled"),
+            ("tab_create", {"sessionId": "s"}, "action_failed"),
+            ("action_run", {**tab, "action": {"kind": "text"}}, "action_failed"),
+            ("action_run", {**tab, "action": {"kind": "click", "ref": "r1"}}, "outcome_unknown"),
+        ]
+        for method, params, code in cases:
+            with self.subTest(code=code, method=method), service([welcome(1), partial]) as (path, _):
+                with connect("reader", path) as client, self.assertRaises(BrowzerError) as raised:
+                    getattr(client, method)(**params)
+                self.assertEqual(raised.exception.code, code)
+
+    def test_reconnect_rotates_token_and_restarts_ids(self):
+        with service([welcome(1)], [welcome(2)], [welcome(3)]) as (path, requests):
+            first = connect("reader", path)
+            first.close()
+            with first.reconnect() as second, second.reconnect() as third:
+                self.assertEqual(third.agentId, first.agentId)
+                self.assertEqual(third.connectionId, "c3")
+                self.assertEqual(third.resumeToken, "r3")
+        for n, request in enumerate(requests[1:], 1):
+            self.assertEqual(request, {
+                "jsonrpc": "2.0", "id": 1, "method": "hello",
+                "params": {"name": "reader", "resumeToken": f"r{n}"},
+            })
+
+
+@unittest.skipUnless(
+    os.getenv("BROWZER_SOCKET") and os.getenv("BROWZER_TEST_ORIGIN"),
+    "requires BROWZER_SOCKET and BROWZER_TEST_ORIGIN",
+)
+class IntegrationTests(unittest.TestCase):
+    def test_article(self):
+        origin = os.environ["BROWZER_TEST_ORIGIN"]
+        with connect("reader") as client:
+            session = client.session_create(objective="Read the coast survey", localOrigins=[origin])
+            tab = client.tab_create(sessionId=session["id"])
+            client.act(tab, "goto", url=origin + "/article")
+            self.assertIn("Where the terns went at low tide", client.act(tab, "text"))
+            client.task_complete(taskId=session["task"]["id"], result="Read the coast survey")
