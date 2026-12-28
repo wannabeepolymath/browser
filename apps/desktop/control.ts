@@ -710,9 +710,9 @@ export class Control {
     if (this.status === "connected" || this.status === "external") await this.client?.stop_all();
   }
 
-  async canRestart(): Promise<boolean> {
+  async canRestart({ allowDisconnected = false } = {}): Promise<boolean> {
     const client = this.client;
-    if (!client || this.status !== "connected") return false;
+    if (!client || this.status !== "connected") return allowDisconnected;
     const { sessions } = await client.service_hold({ hold: true });
     return this.client === client && sessions === 0;
   }
