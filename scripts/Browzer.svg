@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Browzer</title>
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#21445b"/><stop offset="1" stop-color="#0a192b"/>
+    </linearGradient>
+  </defs>
+  <rect x="92" y="92" width="840" height="840" rx="190" fill="url(#ink)"/>
+  <path d="M328 266v485h213a133 133 0 0 0 0-266H440" fill="none" stroke="#faf9ee" stroke-width="94" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M440 484V270h214a214 214 0 0 1-214 214" fill="#52e4b6"/>
+</svg>

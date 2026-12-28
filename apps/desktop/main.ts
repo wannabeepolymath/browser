@@ -76,6 +76,7 @@ import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
+import { desktopVersion } from "./version";
 
 delete process.env.BROWZER_CONTROL_TOKEN;
 const hidden = process.env.BROWZER_SMOKE_DIR;
@@ -120,6 +121,7 @@ const control = new Control(
   refresh,
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
+  app.isPackaged ? process.resourcesPath : undefined,
 );
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
@@ -1332,6 +1334,7 @@ app.on("activate", () => {
 void app.whenReady().then(() => {
   // Keep productName unchanged until Electron captures the existing macOS Keychain name.
   app.setName("Browzer");
+  app.setAboutPanelOptions({ applicationVersion: desktopVersion(app) });
   const ui = session.fromPartition("chrome");
   ui.setPermissionRequestHandler((_, __, done) => done(false));
   ui.setPermissionCheckHandler(() => false);

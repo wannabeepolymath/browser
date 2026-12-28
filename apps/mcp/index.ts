@@ -9,6 +9,7 @@ import {
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
+import { version } from "../../package.json";
 import { actionOutput, actionResult, approvalAdvice, failure, reply } from "./result";
 
 async function open(info?: Implementation, resumeToken?: string) {
@@ -97,7 +98,7 @@ function description(name: Unary) {
 
 function build(getService: typeof open) {
   const server = new McpServer(
-    { name: "browzer", version: "1.0.0" },
+    { name: "browzer", version },
     {
       logger: {},
       capabilities: { tools: { listChanged: false } },

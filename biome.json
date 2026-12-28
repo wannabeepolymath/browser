@@ -2,6 +2,7 @@
   "files": {
     "includes": [
       "packages/**",
+      "scripts/**",
       "tests/**",
       "apps/service/**",
       "apps/cli/**",
