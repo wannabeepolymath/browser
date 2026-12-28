@@ -1,13 +1,59 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { reviewText } from "../apps/desktop/agent-model";
+import { driverClient } from "../apps/desktop/driver-client";
+import { fromDesktop, pipeReader } from "../apps/desktop/driver-pipe";
 import { startService } from "../apps/service";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
+import { Scheduler } from "../packages/core";
 import type { Action, Observation } from "../packages/protocol";
 import { type Client, connect } from "../packages/sdk";
-import { client } from "./client";
+import { client, until } from "./client";
+
+// Run via bun apps/desktop/hosted-smoke.mjs --click-contract.
+function hostedContract() {
+  const pipe = new Socket({ fd: 3, readable: true, writable: true });
+  const probe = new Socket({ fd: 4, readable: true, writable: true });
+  const driver = driverClient(pipe);
+  pipe.on(
+    "data",
+    pipeReader(
+      fromDesktop,
+      (line) => assert.equal(line, "test"),
+      driver.receive,
+      () => driver.close(),
+    ),
+  );
+  pipe.write("ready\n");
+  afterAll(() => {
+    driver.close();
+    pipe.destroy();
+    probe.destroy();
+  });
+  const replies = createInterface({ input: probe })[Symbol.asyncIterator]();
+  async function read(source: string, init = false) {
+    probe.write(`${JSON.stringify({ source, init })}\n`);
+    const reply = await replies.next();
+    if (reply.done) throw Error("Page observation channel closed");
+    return JSON.parse(reply.value);
+  }
+  type Page = ReturnType<AgentSession["context"]["pages"]>[number];
+  const evaluate: Page["evaluate"] = (fn: unknown, arg?: unknown) =>
+    read(`(${fn})(${JSON.stringify(arg)})`);
+  return {
+    driver,
+    page: {
+      addInitScript: (fn: () => void) => read(`(${fn})()`, true),
+      evaluate,
+    },
+  };
+}
+const hosted = process.env.POOL_HOSTED_CONTRACT === "1" ? hostedContract() : undefined;
 
 const agent = { id: "owner" };
 const target =
@@ -17,12 +63,17 @@ const cover = '<div id="cover" style="position:fixed;inset:0"></div>';
 type Input = { type: string; time: number };
 
 describe("agent clicks", () => {
-  let runtime: Runtime;
+  let runtime: Pick<Runtime, "session" | "close">;
   let session: AgentSession | undefined;
   let server: ReturnType<typeof Bun.serve>;
 
   beforeAll(async () => {
-    runtime = await Runtime.launch();
+    runtime = hosted
+      ? {
+          session: Runtime.createSession.bind(Runtime, new Scheduler(), hosted.driver),
+          async close() {},
+        }
+      : await Runtime.launch();
   });
   afterEach(async () => {
     await session?.close();
@@ -52,7 +103,7 @@ describe("agent clicks", () => {
     const id = await s.open();
     const c = client(s, id, agent);
     // biome-ignore lint/complexity/useLiteralKeys: independent browser observations in tests
-    const [page] = s["context"].pages();
+    const page = hosted?.page ?? s["context"].pages()[0];
     if (!page) throw Error("Missing page");
     // Listen before page scripts in every frame. Same-origin session storage survives navigation.
     await page.addInitScript(() => {
@@ -109,7 +160,7 @@ describe("agent clicks", () => {
 
   test("a permanently covered button refuses without a press, release or click", async () => {
     const { page, click, observed } = await visit(button + cover, "approved");
-    page.setDefaultTimeout(1000);
+    if ("setDefaultTimeout" in page) page.setDefaultTimeout(1000);
     await expect(click()).rejects.toBeInstanceOf(Error);
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
@@ -119,7 +170,13 @@ describe("agent clicks", () => {
       `<textarea>Hello</textarea>${button}`,
       "approved",
     );
-    await page.locator("textarea").fill("Different message");
+    if ("locator" in page) await page.locator("textarea").fill("Different message");
+    else
+      await page.evaluate(() => {
+        const field = document.querySelector("textarea");
+        if (!field) throw Error("Missing draft");
+        field.value = "Different message";
+      });
     await expect(click()).rejects.toMatchObject({ code: "approval_required" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
@@ -149,7 +206,8 @@ describe("agent clicks", () => {
         else cancel.abort();
         const resolved = await page.evaluate(() => performance.now());
         const result = await running;
-        await page.locator("#cover").waitFor({ state: "detached" });
+        if ("locator" in page) await page.locator("#cover").waitFor({ state: "detached" });
+        else await until(() => page.evaluate(() => !document.getElementById("cover")));
         // Observe past the next retry even if the caller already saw a refusal.
         await Bun.sleep(600);
         const { events, handled } = await observed();
@@ -177,7 +235,22 @@ describe("transaction approval", () => {
     directory = mkdtempSync(join(tmpdir(), "click-"));
     const socketPath = join(directory, "pool.sock");
     const controlToken = crypto.randomUUID();
-    service = await startService({ socketPath, controlToken });
+    // The service eagerly starts its unused default engine. Keep Electron the only browser.
+    const stub =
+      hosted &&
+      spyOn(Runtime, "start").mockResolvedValue({
+        onDisconnect() {},
+        async close() {},
+      } as unknown as Runtime);
+    try {
+      service = await startService({
+        socketPath,
+        controlToken,
+        ...(hosted && { hosted: hosted.driver }),
+      });
+    } finally {
+      stub?.mockRestore();
+    }
     human = await connect({ name: "owner", socketPath, controlToken });
     caller = await connect({ name: "sender", socketPath });
   });
@@ -241,7 +314,10 @@ describe("transaction approval", () => {
         });
         try {
           const { origin } = server.url;
-          const { id: sessionId } = await caller.session_create({ localOrigins: [origin] });
+          const { id: sessionId } = await caller.session_create({
+            localOrigins: [origin],
+            engine: hosted ? "hosted" : "headless",
+          });
           const { id: tabId } = await caller.tab_create({ sessionId });
           const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
           await run({ kind: "goto", url: origin });
