@@ -71,6 +71,7 @@ export type Transfer = {
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
+  paletteStill?: string;
   private: boolean;
   agents: AgentState;
   prefs: Preferences;

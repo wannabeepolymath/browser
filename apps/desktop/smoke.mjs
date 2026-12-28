@@ -376,6 +376,30 @@ try {
   console.log("PASS navigation, view bounds and page isolation", info);
   const local = app.windows().find((p) => p.url() === url);
   assert.ok(local);
+  const nativePage = () =>
+    app.evaluate(({ BrowserWindow }) => {
+      const view = BrowserWindow.getAllWindows()[0].contentView.children.at(-1);
+      return [view.getVisible(), view.getBounds()];
+    });
+  await menu("K", "Command Palette…");
+  const still = page.locator("main .palette-still");
+  await still.waitFor();
+  await still.evaluate((img) => img.decode());
+  assert.deepEqual(await nativePage(), [false, info[2]]);
+  await page.keyboard.press("Escape");
+  await still.waitFor({ state: "detached" });
+  const retained = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const stop = window.pool.subscribe((state) => {
+          stop();
+          resolve("paletteStill" in state);
+        });
+      }),
+  );
+  assert.equal(retained, false);
+  assert.deepEqual(await nativePage(), [true, info[2]]);
+  console.log("PASS palette still, one-shot delivery and restoration of native view");
   const tray = page.getByRole("alert");
   const allow = tray.getByRole("button", { name: "Allow" });
   const openPopup = () =>
@@ -780,7 +804,15 @@ try {
   await page.locator("article select").nth(3).selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
   await menu("K", "Command Palette…");
-  await page.waitForFunction(() => document.querySelector(".results"));
+  const palette = page.locator(".palette");
+  await palette.getByText("Tabs", { exact: true }).waitFor();
+  await palette.getByText("Commands", { exact: true }).waitFor();
+  await palette.getByText("⌘T", { exact: true }).waitFor();
+  await address.fill("new workspace");
+  await palette.getByText("New workspace", { exact: true }).waitFor();
+  await address.press("Enter");
+  await page.getByLabel("Workspace name").waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
   console.log("PASS history, settings, horizontal strip and command palette");
   const existing = new Set(app.windows());
   await cmd("private");
