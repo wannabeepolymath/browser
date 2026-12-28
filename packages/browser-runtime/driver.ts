@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@pool/core";
 import type { Action, Observation } from "@pool/protocol";
 import { DestinationChanged } from "./destinations";
@@ -6,14 +7,21 @@ import type { FileRequest, HumanInput, SelectOption } from "./input";
 import type { ClickInfo } from "./page";
 import type { FrameHandler, PreviewOptions } from "./preview";
 
-// Private service policy input. Preserve raw URLs for human review. Never forward
+// Private service policy input. Never forward
 // these facts to agent results, errors, events or logs, even on failed activation.
 // The agent gets null, an error code, or approval id/status/expiry via the protocol.
 export type ClickFacts = ClickInfo & {
+  maskedDestination?: string | undefined;
   url: string;
   testId: string | null;
   details: string;
 };
+
+// Reclassifying could spend a second grant. Ignore unrelated draft edits.
+export function checkClassification(original: ClickFacts, latest: ClickFacts) {
+  if (!isDeepStrictEqual({ ...latest, details: original.details }, original))
+    throw new Refusal("stale", "Observe the page again");
+}
 type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
 type Activation = { changed: ClickFacts } | null;
 // Local to one action. Handles never cross a driver pipe.

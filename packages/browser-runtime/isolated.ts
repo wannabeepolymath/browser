@@ -11,15 +11,20 @@ export function isolated() {
   function moved(e: PointerEvent) {
     if (e.isTrusted) point = [e.clientX, e.clientY];
   }
-  function ariaEnabled(el: Element | null) {
-    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+  function* ancestors(el: Element | null) {
+    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) yield el;
+  }
+  function enabled(node: Element) {
+    let aria: boolean | undefined;
+    for (const el of ancestors(node)) {
+      if (el.matches(":disabled,[inert]")) return false;
       const value = el.getAttribute("aria-disabled")?.toLowerCase();
-      if (value === "true" || value === "false") return value === "false";
+      if (value === "true" || value === "false") aria ??= value === "false";
     }
-    return true;
+    return aria ?? true;
   }
   function hit(root: Element, at = point) {
-    if (!at || !ariaEnabled(root)) return null;
+    if (!at || !enabled(root)) return null;
     let [x, y] = at;
     if (root instanceof HTMLIFrameElement) {
       const box = root.getBoundingClientRect(),
@@ -116,7 +121,12 @@ export function isolated() {
         : node.closest("form");
     const controls = Array.from(form?.elements ?? []);
     const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
-    const container = form ?? node.closest<HTMLElement>('dialog,[role="dialog"]');
+    const container =
+      form ??
+      ancestors(node).find(
+        (el): el is HTMLElement =>
+          el instanceof HTMLElement && el.matches('form,dialog,[role="dialog"]'),
+      );
     // biome-ignore lint/performance/useDomNodeTextContent: only rendered terms belong in the review
     const terms = container ? container.innerText : "";
     const pairs: string[] = [],
@@ -138,7 +148,12 @@ export function isolated() {
         /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id);
       if (sensitive) masked.push(...values.filter(Boolean));
       // Mask echoes from the whole document, but bind only the transaction's fields.
-      if (form ? e.form !== form : container && !container.contains(e)) continue;
+      if (
+        container &&
+        !(container instanceof HTMLFormElement && e.form === container) &&
+        !ancestors(e).some((el) => el === container)
+      )
+        continue;
       const toggle = e instanceof HTMLInputElement && (e.type === "checkbox" || e.type === "radio");
       fields.push([label, values, toggle && e.checked]);
       if (sensitive) continue;
@@ -276,12 +291,12 @@ export function isolated() {
     }
     if (key === "recheck" && root !== reviewed) return null;
     // Image maps have no layout box and skip the normal hit test.
-    if (key === "recheck" && root instanceof HTMLAreaElement && !ariaEnabled(root)) return null;
+    if (key === "recheck" && root instanceof HTMLAreaElement && !enabled(root)) return null;
     reviewed = root;
     return metadata(target(root));
   }
   return {
-    ariaEnabled,
+    enabled,
     query,
     queryAll(root: unknown, key: string) {
       const result = query(root, key);
@@ -339,8 +354,10 @@ export function formatReview(
 ) {
   const { payload, summary, masked = [], ...rest } = target;
   const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
+  const maskedDestination = redact(rest.destination, secrets);
   return {
     ...rest,
+    ...(maskedDestination !== rest.destination && { maskedDestination }),
     name: redact(name, secrets),
     nameConsequence: classifyName(name),
     details: JSON.stringify([

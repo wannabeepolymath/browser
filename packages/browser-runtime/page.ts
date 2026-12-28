@@ -89,9 +89,9 @@ export class Elements {
     if (refs !== this.#refs) throw stale();
     return observation;
   }
-  async get(ref: string) {
+  async get(ref: string, signal?: AbortSignal) {
     const locator = this.#refs.get(ref);
-    const node = locator && (await locator.elementHandle().catch(() => null));
+    const node = locator && (await locator.elementHandle(signal && { signal }).catch(() => null));
     if (!node) throw stale();
     if (this.#refs.get(ref) !== locator) {
       await node.dispose().catch(() => {});
@@ -112,25 +112,30 @@ export class Elements {
       await result.dispose();
     }
   }
-  inspector(node: ElementHandle<Element>, ref: string) {
+  inspector(node: ElementHandle<Element>, ref: string, signal: AbortSignal) {
     // A sibling navigation expires agent refs, but this click still owns its node.
     const refs = this.#refs;
-    return (recheck = false) => this.#clickTarget(node, ref, refs, recheck);
+    return (recheck = false) => this.#clickTarget(node, ref, refs, recheck, signal);
   }
   async #clickTarget(
     node: ElementHandle<Element>,
     ref: string,
     refs: Map<string, Locator>,
     recheck: boolean,
+    signal: AbortSignal,
   ) {
     const locator = refs.get(ref);
     if (!locator) throw stale();
     // Recompute the accessible name in Playwright's isolated world on every retry.
-    const [accessible] = (await locator.ariaSnapshotJSON({ mode: "ai", depth: 1 })) as Aria[];
+    const [accessible] = (await locator.ariaSnapshotJSON({
+      mode: "ai",
+      depth: 1,
+      signal,
+    })) as Aria[];
     const name = accessible?.name ?? "";
     // A scoped tree replaces Playwright's ref table. Restore siblings without issuing
     // any new agent refs. A renamed element may receive a new Playwright id.
-    await this.page.ariaSnapshotJSON({ mode: "ai" });
+    await this.page.ariaSnapshotJSON({ mode: "ai", signal });
     if (refs.get(ref) !== locator) throw stale();
     const result = await node.$(recheck ? "poolnode=recheck" : "poolnode=playwright");
     if (!result) throw new Refusal("stale", "Observe the page again");

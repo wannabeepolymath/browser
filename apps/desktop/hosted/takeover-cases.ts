@@ -109,6 +109,11 @@ export async function checkTakeover(
   assert.equal(button?.label, "l".repeat(94) + "…01234");
   assert(button);
   assert.doesNotMatch(JSON.stringify(await page.clickTarget(button.ref)), /humana|Orchid/);
+  await run("document.querySelector('form').action = '/order?name=' + get('name').value");
+  const destination = await page.clickTarget(button.ref);
+  assert.equal(destination.destination, new URL(wc.getURL()).origin);
+  assert.equal(destination.maskedDestination, destination.destination + "/order?name=…");
+  assert.doesNotMatch(JSON.stringify(destination), /humana|Orchid/);
   assert.equal(await run("get('name').value"), "humanaOrchidWinter");
   const email = masked.elements.find((el) => el.testId === "email");
   assert(email);
