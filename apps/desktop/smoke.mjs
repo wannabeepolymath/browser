@@ -449,6 +449,15 @@ async function exerciseLogins(page, cmd) {
     await page.getByRole("button", { name: "Back", exact: true }).waitFor();
     await page.waitForFunction(() => !document.querySelector(".login-row .primary")?.disabled);
     await capture("save");
+    assert.ok(
+      await tray.locator("bdi, strong").evaluateAll((words) =>
+        words.every((word) => {
+          const range = document.createRange();
+          range.selectNodeContents(word);
+          return range.getClientRects().length === 1;
+        }),
+      ),
+    );
     await button("Save").click();
     await tray.waitFor({ state: "detached" });
     await cmd("settings");
@@ -865,6 +874,13 @@ try {
     await cmd("bookmarks");
     await page.getByLabel("Folder for Research").waitFor();
     await page.getByLabel("Folder for Reading").waitFor();
+    assert.ok(
+      await page
+        .locator('input[placeholder="Add folder"]')
+        .evaluateAll((fields) =>
+          fields.every((field) => getComputedStyle(field).backgroundColor !== "rgba(0, 0, 0, 0)"),
+        ),
+    );
     await cmd("close");
     await button("Undo").click();
     await button("Undo").waitFor({ state: "detached" });
@@ -1371,6 +1387,15 @@ try {
   await menu("Y", "History");
   await page.locator("article .link").first().waitFor();
   await page.getByLabel("Search history").fill("libr");
+  assert.ok(
+    await page
+      .getByLabel("Search history")
+      .evaluate(
+        (input) =>
+          getComputedStyle(input).outlineStyle === "none" &&
+          getComputedStyle(input.parentElement).outlineStyle === "solid",
+      ),
+  );
   await page.waitForFunction(() =>
     document.querySelector("article .link")?.textContent.includes("Local library"),
   );
@@ -1383,6 +1408,12 @@ try {
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
   await page.locator("article select").nth(2).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();
+  await page.waitForFunction(() => {
+    const strip = document.querySelector(".horizontal .tabs");
+    const bounds = strip.getBoundingClientRect();
+    const active = strip.querySelector('[data-active="true"]').getBoundingClientRect();
+    return active.left >= bounds.left && active.right <= bounds.right;
+  });
   await page.locator("article select").nth(3).selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
   await menu("K", "Command Palette…");
@@ -1457,7 +1488,8 @@ try {
     await ids(stale),
     aged.map((t) => t.id),
   );
-  await restored.locator(".tidy").getByText("Clear", { exact: true }).click();
+  await restored.locator(".tidy").getByText("Idle for 12h+").waitFor();
+  await restored.getByRole("button", { name: "Close 2 older tabs", exact: true }).click();
   await restored.getByText("Cleared 2 tabs").waitFor();
   assert.deepEqual(
     await ids(restored.locator(".tab")),
