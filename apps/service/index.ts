@@ -11,6 +11,7 @@ import {
   type ErrorCode,
   hello,
   type Input,
+  inputMessage,
   isOperation,
   lines,
   maxRequestBytes,
@@ -205,7 +206,10 @@ export async function startService({
           throw new Fault("busy");
         const parsed = op.input.safeParse(params);
         if (!parsed.success) {
-          write(failure(id, "invalid_request", -32602));
+          const fault = new Fault("invalid_request", {
+            message: inputMessage(parsed.error.issues),
+          });
+          write(failure(id, fault.code, -32602, fault));
           return;
         }
         if (method === "events_subscribe") {

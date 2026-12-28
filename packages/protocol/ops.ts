@@ -33,6 +33,67 @@ export const rpcError = z.object({
   message: z.string().min(1).max(512).optional(),
 });
 export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
+
+// Only schema metadata and field names are safe to send back. An issue's
+// message, input or nested error can contain submitted text.
+export function inputMessage(issues: z.core.$ZodIssue[]) {
+  const problems: string[] = [];
+  const field = (key: PropertyKey) =>
+    String(key)
+      .slice(0, 40)
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+  function describe(list: z.core.$ZodIssue[], prefix = "") {
+    for (const issue of list) {
+      if (problems.length >= 3) return;
+      const path = [prefix, ...issue.path.map(field)].filter(Boolean).join(".") || "params";
+      const add = (rule: string) => problems.push(`${path}: ${rule}`);
+      switch (issue.code) {
+        case "invalid_union": {
+          // Ignore unrelated action kinds. Only wait has two shapes with the same kind.
+          const matches = issue.errors.filter(
+            (branch) => !branch.some((i) => i.path[0] === "kind"),
+          );
+          if (matches.length === 2)
+            add("use ms for a delay or text with optional timeoutMs and absent");
+          else if (matches[0]) describe(matches[0], path);
+          else if (path === "action") problems.push("action.kind: expected a supported action");
+          else add("expected a supported kind");
+          break;
+        }
+        case "unrecognized_keys":
+          for (const key of issue.keys.slice(0, 3 - problems.length))
+            add(`unknown field ${JSON.stringify(field(key))}`);
+          break;
+        case "too_big":
+        case "too_small": {
+          const limit =
+            issue.code === "too_big" ? `at most ${issue.maximum}` : `at least ${issue.minimum}`;
+          const unit =
+            issue.origin === "string" ? " characters" : issue.origin === "array" ? " items" : "";
+          add(limit + unit);
+          break;
+        }
+        case "invalid_type":
+          add(`expected ${issue.expected}`);
+          break;
+        case "invalid_format":
+          add(`expected ${issue.format === "url" ? "an HTTP or HTTPS URL" : issue.format}`);
+          break;
+        case "invalid_value":
+          add(`expected one of ${issue.values.join(", ")}`);
+          break;
+        case "custom":
+          add("expected nonblank text");
+          break;
+        default:
+          add("invalid format");
+      }
+    }
+  }
+  describe(issues);
+  return problems.join(". ").slice(0, 300);
+}
+
 const timestamp = z.int().nonnegative();
 const empty = z.strictObject({});
 const ok = z.null();

@@ -21,6 +21,14 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  s.save(a);s.visit(a)
  const b={...a,url:"browzer://settings/"}
  s.save(b);s.visit(b)
+ assert.equal(s.historyRevision,1)
+ const empty={rows:[],skipped:0}, visits={rows:[{...a,time:1}],skipped:0}
+ await s.importData(empty,visits,undefined,true)
+ assert.equal(s.historyRevision,1)
+ await s.importData(empty,visits)
+ assert.equal(s.historyRevision,2)
+ s.undo(s.runs[0].id)
+ assert.equal(s.historyRevision,3)
  s.grant("https://example.com","camera","allow")
  s.grant("file:///tmp","camera","allow")
  s.set("session",["test"])
@@ -36,6 +44,7 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  reopened.grant("https://example.com","camera")
  assert.equal(reopened.grants.length,0)
  reopened.clear()
+ assert.equal(reopened.historyRevision,1)
  assert.equal(reopened.search("").length,0)
  assert.equal(reopened.downloads.length,0)
  assert.equal(reopened.get("session"),undefined)
