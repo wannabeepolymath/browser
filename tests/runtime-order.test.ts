@@ -530,6 +530,40 @@ test("a tooltip and a rotating hidden token leave a formless Send approval valid
   expect(await page.title()).toBe("1");
 });
 
+test("a rejected Send overrides a grant only at the reviewed destination", async () => {
+  let granted = false;
+  const { c, s, page, url } = await visit(button, {
+    classifyClick: () => (granted ? "granted" : "send"),
+  });
+  const go = (await c.observe())("go");
+  for (const active of [false, true]) {
+    granted = active;
+    await expect(c.click(go)).rejects.toMatchObject({ code: "approval_required" });
+    const review = s.pending;
+    if (!review) throw Error("Missing review");
+    s.reject(review);
+    expect(await page.title()).toBe("");
+  }
+  await c.goto(url + "/other");
+  await c.click((await c.observe())("go"));
+  expect(await page.title()).toBe("1");
+});
+
+test("a Send control gaining a nested link changes its classification despite the same label", async () => {
+  const { approve, page, clickAfterChange } = await visit(
+    '<div role="button" aria-label="Send" data-testid="go" onclick="document.title=1">Send</div>',
+    { classifyClick: (_url, _id, info) => classifyClick(info) },
+  );
+  const { go } = await approve();
+  const result = await clickAfterChange(go, () =>
+    page.getByTestId("go").evaluate((el) => {
+      el.insertAdjacentHTML("beforeend", '<a href="#details">Details</a>');
+    }),
+  );
+  expect(result).toMatchObject({ code: "stale" });
+  expect(await page.title()).toBe("");
+});
+
 for (const scope of ["no form", "own form", "other form"]) {
   test(`Send checks the edited message according to its owner (${scope})`, async () => {
     const form = scope === "no form" ? "" : 'form="compose" type="button"';
