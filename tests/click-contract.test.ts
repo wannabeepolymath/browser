@@ -1,5 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reviewText } from "../apps/desktop/agent-model";
+import { startService } from "../apps/service";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
+import type { Action, Observation } from "../packages/protocol";
+import { type Client, connect } from "../packages/sdk";
 import { client } from "./client";
 
 const agent = { id: "owner" };
@@ -116,4 +123,124 @@ describe("agent clicks", () => {
     await expect(click()).rejects.toMatchObject({ code: "approval_required" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
+});
+
+describe("transaction approval", () => {
+  let directory: string;
+  let service: Awaited<ReturnType<typeof startService>>;
+  let human: Client, caller: Client;
+
+  beforeAll(async () => {
+    directory = mkdtempSync(join(tmpdir(), "click-"));
+    const socketPath = join(directory, "pool.sock");
+    const controlToken = crypto.randomUUID();
+    service = await startService({ socketPath, controlToken });
+    human = await connect({ name: "owner", socketPath, controlToken });
+    caller = await connect({ name: "sender", socketPath });
+  });
+  afterAll(async () => {
+    try {
+      await caller?.close();
+      await human?.close();
+      await service?.close();
+    } finally {
+      if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  for (const [container, open, close] of [
+    ["dialog", "<dialog open>", "</dialog>"],
+    ["role=dialog", '<div role="dialog">', "</div>"],
+    ["form in dialog", "<dialog open><form>", "</form></dialog>"],
+  ] as const) {
+    for (const terms of ["visible text", "editable fields"]) {
+      test(`${container} requires a new approval for changed ${terms}`, async () => {
+        const text = terms === "visible text";
+        const initial = "Transfer 50 to Alice";
+        const replacement = "Transfer 5000 to Bob";
+        const content = text
+          ? `<span id="terms">${initial}</span>`
+          : 'Transfer <input name="amount" value="50"> to <input name="recipient" value="Alice">';
+        const change = Promise.withResolvers<void>();
+        const changed = Promise.withResolvers<void>();
+        let handled = 0;
+        // The page changes its own transaction after approval, without a new observation.
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          async fetch(req) {
+            const path = new URL(req.url).pathname;
+            if (path === "/change") await change.promise;
+            if (path === "/changed") changed.resolve();
+            if (path === "/confirmed") handled++;
+            if (path !== "/") return new Response("OK");
+            return new Response(
+              `${open}${content} <button type="button">Confirm</button>${close}
+              <script>
+                document.querySelector("button").onclick = () => {
+                  const xhr = new XMLHttpRequest();
+                  xhr.open("POST", "/confirmed", false);
+                  xhr.send();
+                };
+                fetch("/change").then(() => {
+                  const terms = document.querySelector("#terms");
+                  if (terms) terms.textContent = "${replacement}";
+                  else {
+                    document.querySelector("[name=amount]").value = "5000";
+                    document.querySelector("[name=recipient]").value = "Bob";
+                  }
+                  fetch("/changed");
+                });
+              </script>`,
+              { headers: { "Content-Type": "text/html" } },
+            );
+          },
+        });
+        try {
+          const { origin } = server.url;
+          const { id: sessionId } = await caller.session_create({ localOrigins: [origin] });
+          const { id: tabId } = await caller.tab_create({ sessionId });
+          const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+          await run({ kind: "goto", url: origin });
+          const snapshot = (await run({ kind: "snapshot" })) as Observation;
+          const ref = snapshot.elements.find((e) => e.label === "Confirm")?.ref;
+          if (!ref) throw Error("Missing Confirm");
+          const click = () => run({ kind: "click", ref });
+          await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+          const [original] = await human.approvals_list();
+          if (!original) throw Error("Missing approval");
+          const approvalId = original.id;
+          await human.approval_decide({ approvalId, decision: "approve_once" });
+          change.resolve();
+          await changed.promise;
+          const retry = await click().catch((e) => e);
+          const [next] = await human.approvals_list();
+          const old = await caller.approval_status({ approvalId });
+          expect({
+            result: retry?.code,
+            handled,
+            originalUsable: old.status === "approved" || old.status === "pending",
+            ...(text && {
+              before: reviewText(original.review.details).text,
+              after: next && reviewText(next.review.details).text,
+            }),
+          }).toEqual({
+            result: "approval_required",
+            handled: 0,
+            originalUsable: false,
+            ...(text && {
+              before: expect.stringContaining(initial),
+              after: expect.stringContaining(replacement),
+            }),
+          });
+          expect(next).toMatchObject({ id: retry.approvalId, status: "pending" });
+          expect(next?.id).not.toBe(approvalId);
+        } finally {
+          change.resolve();
+          await human.stop_all();
+          await server.stop(true);
+        }
+      });
+    }
+  }
 });

@@ -688,12 +688,7 @@ for (const mode of ["browse", "granted", "approved"] as const) {
 const compose = `<form><textarea name="message">Hello</textarea>
   <span id="counter">1 online</span>${button.replace("<button", '<button type="button"')}</form>`;
 
-for (const change of [
-  "becomes enabled",
-  "gains a CSS class",
-  "sees an unrelated token rotate",
-  "sees a form counter increment",
-]) {
+for (const change of ["becomes enabled", "gains a CSS class", "sees an unrelated token rotate"]) {
   test(`one approval suffices when Send ${change}`, async () => {
     const html =
       change === "becomes enabled" ? compose.replace("<button", "<button disabled") : compose;
@@ -711,11 +706,6 @@ for (const change of [
           const token = document.querySelector("input");
           if (!token) throw Error("Missing token");
           token.value = "two";
-        }
-        if (change === "sees a form counter increment") {
-          const counter = document.getElementById("counter");
-          if (!counter) throw Error("Missing counter");
-          counter.textContent = "2 online";
         }
       }, change),
     );
