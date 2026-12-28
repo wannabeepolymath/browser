@@ -4,6 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import type { HostedDriver } from "@pool/browser-runtime";
 import {
   type ActionRequest,
   type Agent,
@@ -38,6 +39,7 @@ type Options = {
   controlToken?: string | undefined;
   graceMs?: number;
   approvalMs?: number;
+  hosted?: HostedDriver;
 };
 type Peer = Principal & { id: string; token: string };
 type Id = number | string;
@@ -45,7 +47,7 @@ function validId(id: unknown): id is Id {
   return Number.isSafeInteger(id) || (typeof id === "string" && id.length <= 256);
 }
 function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault) {
-  const data = { code, approvalId: fault?.approvalId, capacity: fault?.capacity };
+  const data = { code, ...fault?.details };
   return { jsonrpc: "2.0", id, error: { code: number, message: code, data } };
 }
 
@@ -54,15 +56,16 @@ export async function startService({
   controlToken,
   graceMs = 30000,
   approvalMs = 60000,
+  hosted,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
-  const directory = dirname(socketPath);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(directory);
+  const dir = dirname(socketPath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
     throw new Error("Service requires a private directory");
   // A kernel-backed SQLite lock is released even on SIGKILL, without a PID reuse race.
-  const lock = new Database(join(directory, "service.lock"));
+  const lock = new Database(join(dir, "service.lock"));
   const sockets = new Set<Socket>();
   const work = new Set<Promise<void>>();
   const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
@@ -335,9 +338,9 @@ export async function startService({
     if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
       throw new Error("Invalid socket path");
     rmSync(socketPath, { force: true });
-    store = openStore(join(directory, "pool.sqlite"));
+    store = openStore(join(dir, "pool.sqlite"));
     store.recoverAfterRestart();
-    host = await createHost(store, directory, approvalMs, notify, () => sockets.size, track);
+    host = await createHost(store, dir, approvalMs, notify, () => sockets.size, track, hosted);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);

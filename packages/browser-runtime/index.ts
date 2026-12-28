@@ -31,6 +31,15 @@ export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export { DestinationChanged };
+export type HostedDriver = {
+  readonly available: boolean;
+  session(
+    localOrigins: readonly string[],
+    lost: () => void,
+    signal?: AbortSignal,
+  ): Promise<SessionDriver>;
+};
+type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
   localOrigins?: readonly string[];
   identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
@@ -173,11 +182,24 @@ export class Runtime {
 
   async session(agent: Agent, options: Options = {}, signal?: AbortSignal) {
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
+    return Runtime.createSession(this.scheduler, this, agent, options, stop);
+  }
+
+  static async createSession(
+    scheduler: Scheduler,
+    source: Runtime | HostedDriver,
+    agent: Agent,
+    options: Options = {},
+    stop = new AbortController().signal,
+  ) {
+    const headless = source instanceof Runtime;
     const start = performance.now();
     stop.throwIfAborted();
     const policy = destinations(options.localOrigins, options.identity?.allowedSites);
     const identity =
-      options.identity && (await reserve(options.identity.profileDir, this.#identities));
+      headless && options.identity
+        ? await reserve(options.identity.profileDir, source.#identities)
+        : undefined;
     let slot: (() => void) | undefined;
     let released = false;
     const release = async () => {
@@ -186,9 +208,16 @@ export class Runtime {
       await identity?.release();
       slot?.();
     };
-    let adapter: Awaited<ReturnType<typeof playwrightSession>> | undefined;
+    let adapter:
+      | (Pick<Adapter, "connect" | "close"> & { testContext?: Adapter["testContext"] })
+      | undefined;
+    // The hosted pipe can close while the task directory is being created.
+    let lost = false;
+    let onLost = () => {
+      lost = true;
+    };
     try {
-      slot = await this.scheduler.tasks.acquire(stop);
+      slot = await scheduler.tasks.acquire(stop);
       const waited = performance.now() - start;
       stop.throwIfAborted();
       const viewport = options.viewport;
@@ -197,28 +226,39 @@ export class Runtime {
         ![viewport.width, viewport.height].every((n) => Number.isInteger(n) && n > 0 && n <= 4096)
       )
         throw new Refusal("invalid_request", "Invalid viewport");
-      adapter = await playwrightSession(
-        this.browser,
-        this.cdp,
-        this.#previews,
-        this.attach,
-        policy,
-        identity,
-        options,
-      );
+      if (headless) {
+        adapter = await playwrightSession(
+          source.browser,
+          source.cdp,
+          source.#previews,
+          source.attach,
+          policy,
+          identity,
+          options,
+        );
+      } else {
+        const driver = await source.session(options.localOrigins ?? [], () => onLost(), stop);
+        adapter = {
+          connect(_dir, _popup, fail) {
+            onLost = fail;
+            return driver;
+          },
+          close: () => driver.close(),
+        };
+      }
       stop.throwIfAborted();
       const dir = await mkdtemp(join(tmpdir(), "agent-task-"));
       const session = new AgentSession(
         adapter.connect,
         adapter.testContext,
         { ...agent },
-        this.scheduler,
+        scheduler,
         policy,
         options,
         dir,
         waited,
         () => {
-          this.#sessions.delete(session);
+          if (headless) source.#sessions.delete(session);
           return release();
         },
       );
@@ -226,7 +266,8 @@ export class Runtime {
         await session.close();
         stop.throwIfAborted();
       }
-      this.#sessions.add(session);
+      if (headless) source.#sessions.add(session);
+      if (lost) onLost();
       return session;
     } catch (error) {
       try {
@@ -285,8 +326,8 @@ export class AgentSession {
   #reserved: (() => void) | undefined;
   private driver: SessionDriver;
   constructor(
-    connect: Awaited<ReturnType<typeof playwrightSession>>["connect"],
-    private testContext: () => BrowserContext,
+    connect: Adapter["connect"],
+    private testContext: (() => BrowserContext) | undefined,
     private agent: Agent,
     private scheduler: Scheduler,
     private allows: DestinationPolicy,
@@ -306,6 +347,7 @@ export class AgentSession {
 
   // biome-ignore lint/correctness/noUnusedPrivateClassMembers: tests only, for independent browser observations.
   private get context() {
+    if (!this.testContext) throw Error("No Playwright context");
     return this.testContext();
   }
   get queueWaitMs() {
@@ -464,7 +506,10 @@ export class AgentSession {
     const drain = tab.page.releaseInputs;
     const returning = previous === "human" && owner !== "human";
     // Local ownership changes immediately. Only held inputs need the queue.
-    if (drain || (!tab.releasing && !returning)) void update().catch(() => this.#fail());
+    const failed = () => {
+      if (!tab.closed.signal.aborted) this.#fail();
+    };
+    if (drain || (!tab.releasing && !returning)) void update().catch(failed);
     if (tab.releasing || returning) {
       tab.releasing = !drain;
       void tab.queue.acquire(this.#stop.signal, true).then(
@@ -473,7 +518,7 @@ export class AgentSession {
             await (drain ?? update)();
             if (tab.control.ownership.generation === generation) tab.releasing = false;
           } catch {
-            this.#fail();
+            failed();
           } finally {
             release();
           }
@@ -531,6 +576,8 @@ export class AgentSession {
       signal.throwIfAborted();
       return await act(tab);
     } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "outcome_unknown")
+        throw error;
       if (signal.aborted) throw new Refusal("stale", "Ownership changed");
       throw error;
     } finally {

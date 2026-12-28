@@ -7,15 +7,16 @@ import { PassThrough } from "node:stream";
 import { AgentSession } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import { Scheduler } from "../../packages/core";
+import { Control } from "./control";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
-async function pair() {
+async function pair(lifecycleMs?: number) {
   const output = new PassThrough();
   const sent: Record<string, unknown>[] = [];
   output.on("data", (line) => sent.push(JSON.parse(line)));
   let losses = 0;
-  const client = driverClient(output);
+  const client = driverClient(output, lifecycleMs);
   const read = pipeReader(
     fromDesktop,
     () => {},
@@ -306,6 +307,47 @@ for (const op of ["activate", "answerFiles", "humanInput", "setControl"] as cons
   });
 }
 
+for (const phase of ["review", "approved dispatch"]) {
+  for (const op of ["humanInput", "answerFiles", "setControl"]) {
+    test(`sibling ${phase} leaves the human's pending ${op} alone`, async () => {
+      const { task, agent, click, approve, last, sent, send, reply } = await agentPair();
+      try {
+        const tab = await task.open();
+        const { generation } = await task.takeover(tab);
+        expect(last()).toMatchObject({ op: "setControl", human: true });
+        reply();
+        if (phase === "approved dispatch") await approve();
+        const human =
+          op === "humanInput"
+            ? task.humanInput(tab, { kind: "text", text: "current" }, generation)
+            : op === "answerFiles"
+              ? task.answerFiles(tab, "upload", ["/tmp/photo.png"], generation)
+              : task.handback(tab, generation);
+        await Bun.sleep(0);
+        expect(last().op).toBe(op);
+        const { id } = last();
+        if (phase === "review") {
+          await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+        } else {
+          const action = click();
+          await Bun.sleep(0);
+          expect(last().op).toBe("activate");
+          reply(null, true);
+          await action;
+        }
+        expect(sent).not.toContainEqual({ v: 1, op: "cancel", id });
+        send({ id, dispatched: op !== "setControl", result: null });
+        expect(await human).toBe(op === "setControl" ? generation + 1 : undefined);
+        expect(task.tabs.find((t) => t.id === tab)?.ownership.controller).toEqual(
+          op === "setControl" ? agent : "human",
+        );
+      } finally {
+        await task.close();
+      }
+    });
+  }
+}
+
 test("pending agent fill is cancelled on abort, review, approved or granted dispatch and close", async () => {
   for (const reason of ["abort", "approval", "approved", "granted", "close"]) {
     const { task, agent, click, approve, last, sent, send } = await agentPair(reason === "granted");
@@ -384,4 +426,302 @@ test("loss in the same turn as a creation reply closes owned pages and rejects t
   expect(losses()).toBe(1);
   expect(lost).toBe(1);
   expect(client.available).toBe(false);
+});
+
+test("session loss settles its calls and releases all 64 slots before late replies", async () => {
+  const { client, sessionId, open, reply, send, last, sent } = await pair();
+  const other = client.session([], () => {});
+  reply();
+  const opening = (await other).openPage(() => {});
+  reply();
+  const sibling = await opening;
+  const page = await open();
+  const { signal } = new AbortController();
+  const first = sent.length;
+  const failures: string[] = [];
+  void page
+    .execute(0, { kind: "reload" }, undefined, undefined, signal)
+    .catch((e) => failures.push(e.code));
+  for (let i = 1; i < 64; i++)
+    void page.execute(0, { kind: "text" }).catch((e) => failures.push(e.code));
+  const late = sent.slice(first);
+  expect(late).toHaveLength(64);
+  expect(getEventListeners(signal, "abort")).toHaveLength(1);
+  await expect(sibling.execute(0, { kind: "text" })).rejects.toMatchObject({ code: "busy" });
+  send({ event: "sessionLost", sessionId, sequence: 1 });
+  await Bun.sleep(0);
+  expect(failures.filter((code) => code === "outcome_unknown")).toHaveLength(1);
+  expect(failures.filter((code) => code === "engine_unavailable")).toHaveLength(63);
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  const read = sibling.execute(0, { kind: "text" });
+  const { id } = last();
+  for (const msg of late) send({ id: msg.id, dispatched: false, error: "cancelled" });
+  send({ id, dispatched: false, result: "ok" });
+  expect(await read).toBe("ok");
+  expect(client.available).toBe(true);
+  client.close();
+});
+
+test("aborted setControl keeps the last written chooser generation", async () => {
+  const { session, reply, last, send, sent } = await pair();
+  const events: string[] = [];
+  const opening = session.openPage((e) => events.push(e.type));
+  const chooser = {
+    pageId: last().pageId,
+    event: "chooser",
+    requestId: "f",
+    multiple: false,
+    extensions: [],
+  };
+  reply();
+  const page = await opening;
+  const control = page.setControl(1, true);
+  reply();
+  await control;
+  await expect(page.setControl(2, false, AbortSignal.abort())).rejects.toMatchObject({
+    name: "AbortError",
+  });
+  expect(sent.filter((m) => m.op === "setControl")).toHaveLength(1);
+  send({ ...chooser, generation: 1, sequence: 1 });
+  expect(events).toEqual(["chooser"]);
+  const handback = page.setControl(2, false);
+  reply();
+  await handback;
+  send({ ...chooser, generation: 1, sequence: 2 });
+  expect(events).toEqual(["chooser"]);
+});
+
+test("a lost session leaves an already pending sibling read intact", async () => {
+  const { client, open, reply, send, last } = await pair();
+  const page = await open();
+  const other = client.session([], () => {});
+  const { sessionId } = last();
+  reply();
+  await other;
+  const read = page.execute(0, { kind: "text" });
+  send({ event: "sessionLost", sessionId, sequence: 1 });
+  reply("sibling");
+  expect(await read).toBe("sibling");
+  client.close();
+});
+
+test("cancelled hosted opens release pipe capacity without waiting for either reply", async () => {
+  const { client, open, send, last, sent } = await pair();
+  const page = await open();
+  const stop = new AbortController();
+  const opening = client.session([], () => {}, stop.signal);
+  const { sessionId, id } = last();
+  stop.abort();
+  await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+  expect(last()).toMatchObject({ op: "closeSession", sessionId });
+  const cleanup = last().id;
+  const first = sent.length;
+  const calls = Array.from({ length: 64 }, () => page.execute(0, { kind: "text" }));
+  const results = Promise.all(calls);
+  send({ id, dispatched: false, result: null });
+  send({ id: cleanup, dispatched: false, result: null });
+  for (const msg of sent.slice(first)) send({ id: msg.id, dispatched: false, result: "ok" });
+  expect(await results).toEqual(Array(64).fill("ok"));
+  expect(client.available).toBe(true);
+  client.close();
+});
+
+for (const op of ["openSession", "openPage", "closePage", "closeSession"]) {
+  test(`an unanswered ${op} only retires its session and accepts one late reply`, async () => {
+    const { client, open, session, last, reply, send, losses } = await pair(25);
+    const sibling = client.session([], () => {
+      throw Error("lost sibling");
+    });
+    reply();
+    const healthy = await sibling;
+    const page = await open();
+    const work =
+      op === "openSession"
+        ? client.session([], () => {})
+        : op === "openPage"
+          ? session.openPage(() => {})
+          : op === "closePage"
+            ? page.close()
+            : session.close();
+    const { id, sessionId } = last();
+    const result = await Promise.race([
+      work.catch((e) => e.code),
+      Bun.sleep(500).then(() => "pending"),
+    ]);
+    expect(result).toBe(op === "closeSession" ? undefined : "timeout");
+    expect(losses()).toBe(op === "openSession" ? 0 : 1);
+    expect(last()).toMatchObject({ op: "closeSession", sessionId });
+    send({ id, result: null, dispatched: false });
+    if (op !== "closeSession") reply();
+    const read = healthy.stopDiagnostics();
+    reply();
+    await read;
+    expect(client.available).toBe(true);
+    client.close(true);
+  });
+}
+
+test("a full pipe still admits a page close and rejects another read", async () => {
+  const { client, open, reply, last } = await pair();
+  const page = await open();
+  const requests = Array.from({ length: 64 }, () =>
+    page.execute(0, { kind: "text" }).catch(() => {}),
+  );
+  await expect(page.execute(0, { kind: "text" })).rejects.toMatchObject({ code: "busy" });
+  const closing = page.close().catch((e) => e.code);
+  expect(last().op).toBe("closePage");
+  reply();
+  expect(await closing).toBeUndefined();
+  client.close();
+  await Promise.all(requests);
+});
+
+test("1024 retired IDs still allow a live session to read", async () => {
+  const { client, open, reply } = await pair();
+  const page = await open();
+  for (let i = 0; i < 512; i++) {
+    const stop = new AbortController();
+    const opening = client.session([], () => {}, stop.signal);
+    stop.abort();
+    await opening.catch(() => {});
+  }
+  expect(client.available).toBe(true);
+  const read = page.execute(0, { kind: "text" });
+  reply("live");
+  expect(await read).toBe("live");
+  client.close();
+});
+
+test("granted dispatch leaves a human edit on the other tab pending", async () => {
+  const { task, click, reply, last, sent, send } = await agentPair(true);
+  try {
+    const tab = await task.open();
+    const { generation } = await task.takeover(tab);
+    reply();
+    const edit = task.humanInput(tab, { kind: "text", text: "name" }, generation);
+    await Bun.sleep(0);
+    expect(last().op).toBe("humanInput");
+    const { id } = last();
+    const approved = click();
+    await Bun.sleep(0);
+    expect(last().op).toBe("activate");
+    reply(null, true);
+    await approved;
+    expect(sent).not.toContainEqual({ v: 1, op: "cancel", id });
+    send({ id, dispatched: true, result: null });
+    await edit;
+  } finally {
+    await task.close();
+  }
+});
+
+test("a rejected live takeover still fails the session", async () => {
+  const { task, send, last } = await agentPair();
+  try {
+    const tab = await task.open();
+    await task.takeover(tab);
+    expect(last().op).toBe("setControl");
+    send({ id: last().id, dispatched: false, error: "action_failed" });
+    await Bun.sleep(0);
+    expect(task.state).toBe("failed");
+  } finally {
+    await task.close();
+  }
+});
+
+for (const wrong of ["reply", "event"]) {
+  test(`lost pages drop buffered frames but reject mismatched ${wrong} IDs`, async () => {
+    const { open, sessionId, client, last, send, reply } = await pair();
+    const page = await open();
+    const { pageId } = last();
+    const preview = page.preview({ width: 640, height: 480, quality: 60 }, () => {});
+    const { subscriptionId } = last();
+    reply();
+    await preview;
+    const scroll = page.execute(0, { kind: "scroll", x: 0, y: 40 }).catch((e) => e.code);
+    const { id } = last();
+    send({ event: "sessionLost", sessionId, sequence: 1 });
+    send({
+      event: "frame",
+      sequence: 2,
+      frame: {
+        tabId: pageId,
+        subscriptionId,
+        base64: "",
+        timestamp: 1,
+        viewportWidth: 640,
+        viewportHeight: 480,
+      },
+    });
+    send({ event: "closed", sequence: 3, pageId });
+    expect(client.available).toBe(true);
+    expect(await scroll).toBe("outcome_unknown");
+    if (wrong === "reply") send({ id: pageId, dispatched: false, result: null });
+    else send({ event: "closed", sequence: 4, pageId: id });
+    expect(client.available).toBe(false);
+  });
+}
+
+for (const lost of [false, true]) {
+  test(`cancellation replies after ${lost ? "loss" : "close"} are consumed once`, async () => {
+    const { open, session, sessionId, client, last, send, reply } = await pair();
+    const page = await open();
+    const edit = () =>
+      page.execute(0, { kind: "fill", ref: "field", value: "one" }).catch((e) => e.code);
+    const first = edit();
+    const { id } = last();
+    const second = edit();
+    session.cancelEffects?.();
+    if (lost) send({ event: "sessionLost", sessionId, sequence: 1 });
+    else {
+      const closing = session.close();
+      reply();
+      await closing;
+    }
+    const ack = { id, dispatched: false, error: "cancelled" };
+    send(ack);
+    expect(await first).toBe(lost ? "outcome_unknown" : "cancelled");
+    expect(await second).toBe("outcome_unknown");
+    expect(client.available).toBe(true);
+    send(ack);
+    expect(client.available).toBe(false);
+  });
+}
+
+test("ordinary close does not accumulate lost-page IDs", async () => {
+  const { open, session, client, last, send, reply } = await pair();
+  await open();
+  const { pageId } = last();
+  const closing = session.close();
+  reply();
+  await closing;
+  expect(client.available).toBe(true);
+  send({ event: "closed", pageId, sequence: 1 });
+  expect(client.available).toBe(false);
+});
+
+test("restart waits for cleanup and quit propagates a prompt cleanup error", async () => {
+  const control = new Control(import.meta.dir, () => {});
+  const gate = Promise.withResolvers<void>();
+  const endpoint = { close: () => gate.promise };
+  Object.assign(control, {
+    status: "connected",
+    data: { engine: "failed" },
+    cleanupMs: 10,
+    endpoint,
+  });
+  control.start = async () => {};
+  const restart = control.act(["restart"]);
+  await Bun.sleep(40);
+  expect(Bun.peek.status(restart)).toBe("pending");
+  gate.resolve();
+  expect(await restart).toBe(true);
+  Object.assign(control, {
+    endpoint: {
+      close: async () => {
+        throw Error("cleanup failed");
+      },
+    },
+  });
+  await expect(control.close()).rejects.toThrow("cleanup failed");
 });

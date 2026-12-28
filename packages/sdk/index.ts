@@ -2,8 +2,8 @@ import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
-  type Capacity,
   type ErrorCode,
+  type ErrorDetails,
   type Input,
   lines,
   maxRequestBytes,
@@ -25,12 +25,12 @@ export function defaultSocketPath() {
 export class PoolError extends Error {
   readonly code: ErrorCode;
   readonly approvalId: string | undefined;
-  readonly capacity: Capacity | undefined;
-  constructor(code: ErrorCode, approvalId?: string, capacity?: Capacity) {
+  readonly capacity?: ErrorDetails["capacity"];
+  readonly reason?: ErrorDetails["reason"];
+  constructor(code: ErrorCode, approvalId?: string) {
     super(code);
     this.code = code;
     this.approvalId = approvalId;
-    this.capacity = capacity;
   }
 }
 
@@ -109,8 +109,8 @@ export async function connect(options: Options): Promise<Client> {
           const item = pending.get(msg.id);
           if (!item) return;
           if (msg.error) {
-            const { code, approvalId, capacity } = rpcError.parse(msg.error.data);
-            item.reject(new PoolError(code, approvalId, capacity));
+            const { code, ...details } = rpcError.parse(msg.error.data);
+            item.reject(Object.assign(new PoolError(code), details));
           } else {
             item.resolve(msg.result);
             if (msg.cancelTooLate) onCancelTooLate?.(msg.cancelTooLate);

@@ -185,6 +185,7 @@ export class Preview {
 
 export class Control {
   readonly preview = new Preview();
+  private cleanupMs = 5000;
   private client: Client | undefined;
   private monitor: Socket | undefined;
   private child: ChildProcess | undefined;
@@ -238,13 +239,20 @@ export class Control {
     this.signIn = null;
     this.dirty.clear();
     void client?.close();
+    let childExit: Promise<unknown> | undefined;
     if (child?.pid && child.exitCode === null && !child.signalCode) {
       const exited = once(child, "exit");
-      child.stdin?.end();
-      const timer = setTimeout(() => child.kill("SIGKILL"), 5000);
-      await exited.finally(() => clearTimeout(timer));
+      if (this.closed) child.kill("SIGTERM");
+      else child.stdin?.end();
+      const timer = setTimeout(() => child.kill("SIGKILL"), this.cleanupMs);
+      childExit = exited.finally(() => clearTimeout(timer));
     }
-    await closing;
+    const cleanup =
+      closing && this.closed
+        ? Promise.race([closing, delay(this.cleanupMs, undefined, { ref: false })])
+        : closing;
+    for (const result of await Promise.allSettled([childExit, cleanup]))
+      if (result.status === "rejected") throw result.reason;
   }
 
   async close() {
