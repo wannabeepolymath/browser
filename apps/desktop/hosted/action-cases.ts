@@ -41,6 +41,7 @@ export async function exercise(
     ambiguous: false,
     implicitWrite: false,
     nameConsequence: null,
+    nameMasked: false,
     password: false,
     payment: false,
   };
