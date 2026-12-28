@@ -86,6 +86,8 @@ export type State = WindowState & {
   zoom: number;
   prompt: Prompt | null;
   login?: LoginOffer;
+  canFill?: boolean;
+  fill?: { id: string; username: string }[] | "stale" | "none" | "unavailable";
 };
 export const id = z.string().uuid();
 export const loginMessage = z.strictObject({
@@ -128,6 +130,7 @@ export const action = z.union([
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
   z.tuple([z.literal("remove"), text.refine(web)]),
   z.tuple([z.literal("download"), id, z.enum(["cancel", "pause", "resume", "show"])]),
+  z.tuple([z.literal("fill"), z.union([id, z.enum(["open", "dismiss"])])]),
   z.tuple([z.literal("answer"), id, z.enum(["allow", "block", "dismiss"])]),
   z.tuple([z.literal("revoke"), text.refine(web), z.enum(rights)]),
   z.tuple([z.literal("find"), z.string().max(1024), z.enum(["start", "next", "previous", "stop"])]),

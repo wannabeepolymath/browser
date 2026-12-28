@@ -19,6 +19,7 @@ export type VaultEntry = Omit<Login, "password"> & {
 };
 
 export type Vault = {
+  has(page: string): boolean;
   save(login: Login): Promise<{ status: "saved" | "exists"; id: string }>;
   list(page?: string): Promise<VaultEntry[]>;
   password(id: string): Promise<string | undefined>;
@@ -67,6 +68,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
   `),
   );
 
+  const exists = db.prepare("SELECT 1 FROM passwords WHERE origin=? LIMIT 1");
   async function available() {
     if (!(await protect(() => provider.isAsyncEncryptionAvailable()))) throw failure("unavailable");
   }
@@ -147,6 +149,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
         if (inserted) return { status: "saved", id };
       }
     },
+    has: (page) => !!exists.get(vaultOrigin(page) ?? null),
     list: entries,
     async password(id) {
       await available();

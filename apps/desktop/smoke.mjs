@@ -240,7 +240,11 @@ async function exerciseLogins(page, cmd) {
     const check = (text) => {
       if (text.includes("fake-canary-")) window.leaked = true;
     };
-    window.pool.subscribe((state) => check(JSON.stringify(state)));
+    window.pool.subscribe((state) => {
+      check(JSON.stringify(state));
+      if (Array.isArray(state.fill))
+        window.pick = state.fill.find((a) => a.username === "ada@example.test")?.id;
+    });
     new MutationObserver(() => check(document.body.innerHTML)).observe(document.body, {
       subtree: true,
       childList: true,
@@ -248,7 +252,7 @@ async function exerciseLogins(page, cmd) {
       attributes: true,
     });
   });
-  const tray = page.locator(".tray.permission");
+  const tray = page.locator(".tray.login-row");
   const button = (name) => tray.getByRole("button", { name, exact: true });
   const owner = (value) =>
     app.evaluate((_, value) => {
@@ -262,12 +266,31 @@ async function exerciseLogins(page, cmd) {
     await chrome
       .getByRole("button", { name: "Example sign in", exact: true })
       .waitFor({ timeout: 5000 });
+    for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === address); i++)
+      await delay(30);
     const site = app.windows().find((p) => p.url() === address);
     assert.ok(site);
     site.setDefaultTimeout(5000);
     return site;
   }
   let site = await visit(page, origins[0]);
+  const key = (chrome) => chrome.getByRole("button", { name: "Fill password", exact: true });
+  const picker = page.getByRole("region", { name: "Saved logins" });
+  const changed = picker.getByText("This page changed. Try again.");
+  const closed = () => picker.waitFor({ state: "detached" });
+  const empty = () =>
+    site.evaluate(() => [...document.querySelectorAll("input")].every((field) => !field.value));
+  const open = async () => {
+    await key(page).click();
+    await picker.getByText("ada@example.test").waitFor();
+    return page.evaluate(() => window.pick);
+  };
+  const replay = async (id) => {
+    await page.evaluate((id) => window.pool.send("fill", id), id);
+    await delay(120);
+    assert.ok(await empty());
+  };
+
   let username;
   let count = 0;
   async function submit(value, how = "click", chrome = page) {
@@ -279,7 +302,7 @@ async function exerciseLogins(page, cmd) {
     await site.waitForURL(`**/?done=${++count}`);
     if (how === "silent") {
       await delay(180);
-      assert.equal(await chrome.locator(".tray.permission").count(), 0);
+      assert.equal(await chrome.locator(".tray.login-row").count(), 0);
     }
   }
   for (const theme of ["light", "dark"]) {
@@ -297,34 +320,141 @@ async function exerciseLogins(page, cmd) {
     await submit("first");
     await button("Save").waitFor();
     assert.ok((await tray.innerText()).includes(username));
+    await page.getByLabel("Address or search").waitFor();
+    await page.getByRole("button", { name: "Back", exact: true }).waitFor();
+    await page.waitForFunction(() => !document.querySelector(".login-row .primary")?.disabled);
     await capture("save");
     await button("Save").click();
     await tray.waitFor({ state: "detached" });
     await cmd("settings");
     await page.getByRole("region", { name: "Passwords" }).getByText(username).waitFor();
     await cmd("close");
+    if (theme === "light") {
+      await open();
+      assert.equal(await picker.locator("bdi").count(), 1);
+      assert.ok(await empty());
+      await button("Dismiss").click();
+      await closed();
+    }
     await submit("first", "silent");
-    await submit("second", "enter");
+    await submit(`second-${theme}`, "enter");
     await button("Update").waitFor();
-    await capture("update");
+
     await owner("no");
     await button("Update").click();
     await tray.getByText(/Touch ID is required/).waitFor();
-    await capture("denied");
+
     await button("Dismiss").click();
     await tray.waitFor({ state: "detached" });
     await submit("first", "silent");
     await owner("yes");
-    await submit("second");
+    await submit(`second-${theme}`);
     await button("Update").click();
     await tray.waitFor({ state: "detached" });
-    await submit("second", "silent");
+    await submit(`second-${theme}`, "silent");
     console.log(
       "PASS",
       theme,
       "same-origin redirect, Save, Settings, unchanged, denied and allowed Update",
     );
   }
+  for (const theme of ["light", "dark"]) {
+    await cmd("settings");
+    await page.getByLabel("Appearance").selectOption(theme);
+    await page.locator(`[data-theme="${theme}"]`).waitFor();
+    await cmd("close");
+    await key(page).waitFor();
+    const capture = async (name, target = page) => {
+      assert.equal(await visible(), false);
+      await target.screenshot({ path: join(captures, `${theme}-${name}.png`) });
+    };
+    await capture("key");
+    await site.evaluate(() => {
+      window.observed = [];
+      const record = () => {
+        const inputs = [...document.querySelectorAll("input")].map((el) => el.value);
+        if (inputs.some(Boolean) || document.body.innerHTML.includes("@example.test"))
+          window.observed.push("read");
+      };
+      window.watch = setInterval(record, 10);
+      addEventListener("message", () => window.observed.push("message"));
+      new MutationObserver(record).observe(document.body, {
+        attributes: true,
+        subtree: true,
+        childList: true,
+      });
+      for (const event of ["input", "change", "submit"])
+        document.addEventListener(event, (e) => window.observed.push(e.target.type + event));
+    });
+    const id = await open();
+    assert.ok(id);
+    await picker.getByText("lee@example.test").waitFor();
+    assert.equal(await picker.locator("bdi").count(), 2);
+    await capture("accounts");
+    assert.deepEqual(
+      await site.evaluate(() => {
+        clearInterval(window.watch);
+        return window.observed;
+      }),
+      [],
+    );
+    await picker.getByText("ada@example.test").click();
+    await closed();
+    assert.ok(
+      await site.evaluate(() => {
+        const [user, pass] = document.querySelectorAll("input");
+        return (
+          user.value === "ada@example.test" &&
+          pass.value === "fake-canary-second-light" &&
+          !document.body.innerHTML.includes("lee@example.test")
+        );
+      }),
+    );
+    assert.deepEqual(await site.evaluate(() => window.observed), [
+      "emailinput",
+      "emailchange",
+      "passwordinput",
+      "passwordchange",
+    ]);
+    await capture("filled", site);
+    await site.evaluate(() => document.forms[0].reset());
+    await replay(id);
+    await open();
+    await site.evaluate(() => {
+      const field = document.querySelector("input[type=password]");
+      field.replaceWith(field.cloneNode());
+    });
+    await picker.getByText("lee@example.test").click();
+    await changed.waitFor();
+    assert.ok(await empty());
+    await capture("changed");
+    await button("Dismiss").click();
+    await closed();
+    await site.reload();
+    console.log("PASS", theme, "key, explicit selection, form events, replay and replaced field");
+  }
+  const stale = await open();
+  await site.reload();
+  await changed.waitFor();
+  await replay(stale);
+  await button("Dismiss").click();
+  const inactive = await open();
+  await cmd("new");
+  await changed.waitFor();
+  await replay(inactive);
+  await button("Dismiss").click();
+  await cmd("close");
+  await open();
+  await page.keyboard.press("Escape");
+  await closed();
+  await open();
+  await site.locator("input[type=email]").click();
+  await closed();
+  await site.evaluate(() => (document.forms[0].method = "get"));
+  await key(page).click();
+  await picker.getByText("No sign-in form found on this page.").waitFor();
+  await button("Dismiss").click();
+  await site.reload();
   username = "other@example.test";
   await site.evaluate(() => {
     document.querySelector("input[type=email]").value = "script@example.test";
@@ -340,18 +470,23 @@ async function exerciseLogins(page, cmd) {
   await submit("registration", "silent");
   await submit("discard");
   await button("Save").waitFor();
-  await site.goto(origins[1]);
+  site = await visit(page, origins[1]);
   await tray.waitFor({ state: "detached" });
+  assert.equal(await key(page).count(), 0);
   await submit("never");
   await button("Never for this site").click();
   await tray.waitFor({ state: "detached" });
   await submit("never", "silent");
+  await site.goto(url);
+  await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
+  assert.equal(await key(page).count(), 0);
   assert.ok(!(await page.evaluate(() => window.leaked)));
   const opened = app.waitForEvent("window", { timeout: 5000 });
   await cmd("private");
   const priv = await opened;
   await priv.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
   site = await visit(priv, origins[0]);
+  assert.equal(await key(priv).count(), 0);
   await submit("private", "silent", priv);
   console.log(
     "PASS scripted submit, registration, cross-origin discard, Never, canary and private window",

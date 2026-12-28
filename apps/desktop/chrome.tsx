@@ -13,6 +13,7 @@ import {
   Download,
   Ellipsis,
   FileCode,
+  KeyRound,
   LoaderCircle,
   LockKeyhole,
   type LucideIcon,
@@ -295,7 +296,7 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
     }
   }
   return (
-    <div className="tray permission" role="alert" {...guard}>
+    <div className="tray login-row" role="alert" {...guard}>
       <span className="flex-1 break-all">
         {error || (
           <>
@@ -321,6 +322,46 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
       )}
       <Icon disabled={disabled} label="Dismiss" icon={X} click={() => answer("dismiss")} />
     </div>
+  );
+}
+function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
+  useEffect(() => {
+    function outside(event: PointerEvent) {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest(
+          '.fill-row, [aria-label="Fill password"], .tab:not([data-active="true"])',
+        )
+      )
+        send("fill", "dismiss");
+    }
+    window.addEventListener("pointerdown", outside, true);
+    return () => window.removeEventListener("pointerdown", outside, true);
+  }, []);
+  return (
+    <section className="tray login-row fill-row" aria-label="Saved logins">
+      {Array.isArray(row) ? (
+        <>
+          <span className="subtle shrink-0">Fill password for</span>
+          <div className="flex flex-1 overflow-x-auto">
+            {row.map(({ id, username }) => (
+              <button type="button" key={id} onClick={() => send("fill", id)}>
+                <bdi>{username || "Saved login"}</bdi>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <span className="flex-1" role="status">
+          {row === "none"
+            ? "No sign-in form found on this page."
+            : row === "stale"
+              ? "This page changed. Try again."
+              : "Pool can’t access saved passwords right now."}
+        </span>
+      )}
+      <Icon label="Dismiss" icon={X} click={() => send("fill", "dismiss")} />
+    </section>
   );
 }
 function PromptTray({ prompt }: { prompt: Prompt }) {
@@ -611,6 +652,10 @@ function Browser() {
   useEffect(() => {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (s?.fill) {
+          send("fill", "dismiss");
+          return;
+        }
         if (!mode && stage && panel) {
           e.stopPropagation();
           setPanel(false);
@@ -957,6 +1002,14 @@ function Browser() {
                 {Math.round(s.zoom * 100)}%
               </button>
             )}
+            {secure && !s.private && s.canFill && (
+              <Icon
+                label="Fill password"
+                icon={KeyRound}
+                active={!!s.fill}
+                click={() => send("fill", s.fill ? "dismiss" : "open")}
+              />
+            )}
             {web(tab.url) && (
               <Icon
                 label={saved ? "Remove bookmark" : "Bookmark page"}
@@ -989,8 +1042,13 @@ function Browser() {
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
-          {!prompt && !editing && s.login && <LoginTray key={s.login.id} offer={s.login} />}
         </header>
+        {!prompt &&
+          (s.fill ? (
+            <FillTray row={s.fill} />
+          ) : (
+            s.login && <LoginTray key={s.login.id} offer={s.login} />
+          ))}
         {palette ? (
           <div className="palette-shade" data-native={web(tab.url) && !tab.crashed && !tab.error}>
             <section className="palette" aria-label="Command palette">
