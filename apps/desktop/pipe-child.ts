@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ClickInfo, Runtime } from "../../packages/browser-runtime";
-import type { PageDriver } from "../../packages/browser-runtime/driver";
-import { client } from "../../tests/client";
+import type { PageDriver, SessionDriver } from "../../packages/browser-runtime/driver";
+import { client, until } from "../../tests/client";
 import { classifyClick } from "../service/policy";
 import { grantableOrigin } from "../service/tasks";
 import { driverClient } from "./driver-client";
@@ -104,6 +104,38 @@ async function exercise(page: PageDriver, site: string, source: string, dir: str
   assert.equal(await interrupt(link, 4), null);
   await page.setControl(1, false);
   assert(await page.execute(1, { kind: "snapshot" }));
+}
+
+async function diagnostics(session: SessionDriver, page: PageDriver, source: string, dir: string) {
+  const url = `${source}/diagnostics`;
+  const visit = { kind: "goto", url: `${url}?token=private` } as const;
+  await page.execute(1, visit);
+  const agent = await page.diagnostics();
+  assert(agent?.console.some((line) => line.text === `ready ${url}`));
+  assert(agent.network.some((r) => r.url === url && r.status === 200));
+  assert(!JSON.stringify(agent).includes("private"));
+
+  await page.setControl(2, true);
+  await page.humanInput(2, { kind: "move", x: 50, y: 60 });
+  assert.equal(await page.diagnostics(), undefined);
+  await page.setControl(3, false);
+  const view = await page.execute(3, { kind: "snapshot" });
+  assert(view && typeof view === "object" && "title" in view && view.title === "moved");
+  assert.deepEqual((await page.diagnostics())?.console, agent.console);
+
+  const sibling = await session.openPage(() => {});
+  await sibling.execute(0, visit);
+  await page.setControl(4, true);
+  assert((await sibling.diagnostics())?.console.length);
+  const edit = page.humanInput(4, { kind: "text", text: "private" });
+  await until(() => existsSync(join(dir, "editing")));
+  assert.equal(await sibling.diagnostics(), undefined);
+  await sibling.close(); // Releases the held Input.insertText.
+  await edit;
+  await page.setControl(5, false);
+  assert.equal(await page.diagnostics(), undefined);
+  const later = await session.openPage(() => {});
+  assert.equal(await later.diagnostics(), undefined);
   await page.close();
 }
 
@@ -127,6 +159,7 @@ async function check() {
   });
   if (mode === "normal") {
     await exercise(page, site, source, dir);
+    await diagnostics(session, page, source, dir);
     await session.close();
     assert.equal(losses, 0);
   } else {

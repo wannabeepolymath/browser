@@ -47,6 +47,15 @@ function networkFixtures() {
     ...local,
     fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname === "/diagnostics")
+        return new Response(
+          `<!doctype html><link rel="icon" href="data:,"><input autofocus>
+          <script>
+            console.log("ready", location.href);
+            onpointermove = () => { console.log("private"); document.title = "moved"; };
+          </script>`,
+          { headers: { "Content-Type": "text/html" } },
+        );
       if (pathname === "/pipe")
         return new Response(
           `<!doctype html><link rel="icon" href="data:,">

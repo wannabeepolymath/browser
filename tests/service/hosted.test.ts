@@ -10,6 +10,11 @@ import { type Client, connect } from "../../packages/sdk";
 import { until } from "../client";
 
 const url = "http://127.0.0.1:9000";
+const log = {
+  console: [{ type: "log", text: "Visit ready" }],
+  errors: [],
+  network: [{ url: `${url}/visit`, method: "GET", status: 200, durationMs: 25, failure: null }],
+};
 const hosted = { engine: "hosted" } as const;
 function fake() {
   const sessions = new Set<() => void>();
@@ -73,7 +78,7 @@ function fake() {
             humanInput: async () => undefined,
             answerFiles: async () => {},
             preview: async () => async () => {},
-            diagnostics: async () => ({ console: [], errors: [], network: [] }),
+            diagnostics: async () => log,
           };
         },
       };
@@ -161,10 +166,12 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   expect((await c.session_list()).map((s) => s.engine)).toEqual(["hosted"]);
   expect(await c.status()).toMatchObject({ engine: "stopped", hostedAvailable: true });
   const t = await c.tab_create({ sessionId: s.id });
-  await expect(c.diagnostics({ tabId: t.id })).rejects.toMatchObject({
-    code: "permission_denied",
-    reason: "hosted_diagnostics",
-  });
+  const tab = { tabId: t.id };
+  expect(await c.diagnostics(tab)).toEqual(log);
+  const { generation } = await human.takeover(tab);
+  await expect(c.diagnostics(tab)).rejects.toMatchObject({ code: "not_owner" });
+  await human.handback({ ...tab, generation });
+  expect(await c.diagnostics(tab)).toEqual(log);
 });
 test("mixed engines share admission and release slots after hosted loss", async () => {
   await start();
@@ -242,7 +249,7 @@ test("loss while opening never publishes a failed session", async () => {
   await c.session_create();
 });
 
-test("CLI and MCP select hosted and explain unavailable in-app diagnostics", async () => {
+test("CLI and MCP select hosted and MCP returns diagnostics for both engines", async () => {
   await start();
   const env = { POOL_SOCKET: `${dir}/pool.sock` };
   const proc = Bun.spawn(
@@ -265,9 +272,9 @@ test("CLI and MCP select hosted and explain unavailable in-app diagnostics", asy
       new StdioClientTransport({ command: process.execPath, args: [cli, "mcp"], env }),
     );
     const tools = (await client.listTools()).tools;
-    expect(tools.find((t) => t.name === "session_create")?.description).toMatch(
-      /headless.*hostedAvailable.*dismiss.*identity.*viewport/,
-    );
+    const description = tools.find((t) => t.name === "session_create")?.description;
+    expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/);
+    expect(description).not.toContain("In-app diagnostics are unavailable");
     for (const engine of ["hosted", "headless"]) {
       const {
         result: { id: sessionId },
@@ -276,12 +283,7 @@ test("CLI and MCP select hosted and explain unavailable in-app diagnostics", asy
         result: { id: tabId },
       } = await call("tab_create", { sessionId });
       const response = await call("diagnostics", { tabId });
-      if (engine === "hosted")
-        expect(response).toMatchObject({
-          code: "permission_denied",
-          message: expect.stringContaining("not available for in-app sessions"),
-        });
-      else expect(response).toMatchObject({ result: { network: [] } });
+      expect(response).toMatchObject({ result: log });
     }
   } finally {
     await client.close();
