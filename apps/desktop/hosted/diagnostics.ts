@@ -7,6 +7,25 @@ import type { HumanInput } from "../../../packages/browser-runtime/input";
 import { editsPage } from "../../../packages/browser-runtime/input.ts";
 
 type Pending = { started: number; entry: Diagnostics["network"][number] };
+const maxLabel = 32;
+
+type Argument = {
+  type: string;
+  subtype?: string;
+  value?: unknown;
+  description?: string;
+  unserializableValue?: string;
+};
+
+function primitive(arg: Argument, thrown = false) {
+  if (arg.subtype === "null") return "null";
+  if (arg.type === "symbol") return arg.description;
+  // Playwright stringifies parsed console values, but uses descriptions for exceptions.
+  if (arg.type === "bigint") return thrown ? arg.description : "undefined";
+  if (arg.type === "number" && arg.unserializableValue)
+    return thrown ? arg.unserializableValue : String(Number(arg.unserializableValue));
+  if (["string", "number", "boolean", "undefined"].includes(arg.type)) return String(arg.value);
+}
 
 export function hostedDiagnostics() {
   let pages: Set<() => void> | undefined = new Set();
@@ -23,9 +42,11 @@ export function hostedDiagnostics() {
       };
     },
     async watch(wc: WebContents, human: () => boolean) {
-      if (!pages) return () => undefined;
+      if (!pages) return;
       let log: Diagnostics | undefined = { console: [], errors: [], network: [] };
       const pending = new Map<string, Pending>();
+      let paused = 0;
+      let resumeAt = 0;
       function clear() {
         if (!log) return;
         pages?.delete(clear);
@@ -37,27 +58,45 @@ export function hostedDiagnostics() {
       wc.once("destroyed", clear);
       // OOPIFs need per-target request tracking. Downloads need attribution to the initiating page.
       wc.debugger.on("message", (_, method, data, session) => {
-        if (!log || session) return;
+        if (!log || session || paused) return;
         const { requestId, timestamp } = data;
         if (human()) {
           pending.delete(requestId);
           return;
         }
+        if (
+          resumeAt &&
+          method.startsWith("Runtime.") &&
+          (!Number.isFinite(timestamp) || timestamp < resumeAt)
+        )
+          return;
+        if (
+          resumeAt &&
+          method === "Network.requestWillBeSent" &&
+          (!Number.isFinite(data.wallTime) || data.wallTime < resumeAt / 1000)
+        )
+          return;
         if (method === "Runtime.consoleAPICalled") {
           const args: string[] = [];
-          for (const { value } of data.args) {
-            if (["string", "number", "boolean"].includes(typeof value)) args.push(String(value));
+          for (const arg of data.args) {
+            const value = primitive(arg);
+            if (value !== undefined) args.push(value);
           }
-          if (args.length) append(log.console, { type: data.type, text: message(args.join(" ")) });
+          if (args.length)
+            append(log.console, {
+              type: data.type.slice(0, maxLabel),
+              text: message(args.join(" ")),
+            });
           return;
         }
         if (method === "Runtime.exceptionThrown") {
           const error = data.exceptionDetails.exception;
-          if (error?.subtype === "error" && typeof error.description === "string")
-            append(
-              log.errors,
-              message(error.description.split("\n", 1)[0].replace(/^\w*Error: /, "")),
-            );
+          if (!error) return;
+          const text =
+            error.subtype === "error" && typeof error.description === "string"
+              ? error.description.split("\n", 1)[0].replace(/^\w*Error: /, "")
+              : primitive(error, true);
+          if (text !== undefined) append(log.errors, message(text));
           return;
         }
         if (!requestId || typeof requestId !== "string") return;
@@ -83,7 +122,13 @@ export function hostedDiagnostics() {
           if (pending.size >= 100 && !oldest.done) pending.delete(oldest.value);
           pending.set(requestId, {
             started: timestamp,
-            entry: { url: sanitized(url), method, status: null, durationMs: 0, failure: null },
+            entry: {
+              url: sanitized(url),
+              method: method.slice(0, maxLabel),
+              status: null,
+              durationMs: 0,
+              failure: null,
+            },
           });
         }
       });
@@ -94,7 +139,19 @@ export function hostedDiagnostics() {
           maxResourceBufferSize: 0,
         })
         .catch(clear);
-      return () => (log && !human() ? structuredClone(log) : undefined);
+      return {
+        read: () => (log && !paused && !human() ? structuredClone(log) : undefined),
+        pause(generation: number) {
+          paused = Math.max(paused, generation);
+          pending.clear();
+        },
+        resume(generation: number) {
+          if (generation <= paused) return;
+          // Drop the entire handback millisecond. Wall-clock jumps can skew CDP timestamps.
+          resumeAt = Date.now() + 1;
+          paused = 0;
+        },
+      };
     },
   };
 }

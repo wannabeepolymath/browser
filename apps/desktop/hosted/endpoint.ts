@@ -176,8 +176,10 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
       call.op === "setControl" &&
       call.sessionId === page.sessionId &&
       call.generation === page.generation + 1
-    )
+    ) {
       page.generation++;
+      if (call.human) page.driver.pauseDiagnostics?.(call.generation);
+    }
     let dispatched = false;
     function check(mark = true) {
       if (closed || cancelled.has(id)) throw new Refusal("closed", "Cancelled");

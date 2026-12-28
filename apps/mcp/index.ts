@@ -115,11 +115,6 @@ function build(getService: typeof open) {
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof PoolError)) return failure("busy", extra);
-      if (error.reason === "hosted_diagnostics")
-        return failure(error.code, {
-          ...extra,
-          message: "Diagnostics are not available for in-app sessions yet.",
-        });
       if (error.approvalId) extra.approvalId = error.approvalId;
       return failure(error.code, extra, error.capacity);
     }

@@ -30,7 +30,6 @@ export const rpcError = z.object({
   code: errorCode,
   approvalId: id.optional(),
   capacity: capacity.optional(),
-  reason: z.literal("hosted_diagnostics").optional(),
 });
 export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
 const timestamp = z.int().nonnegative();
