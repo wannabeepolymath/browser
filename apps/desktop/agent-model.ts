@@ -351,11 +351,25 @@ export function taskStatus(card: Card, data: Centre) {
   }
 }
 
+const activeStatuses = ["Needs you", "You’re driving", "Working", "Paused", "Recovering"] as const;
+export const statuses = [...activeStatuses, "Done", "Stopped"] as const;
+
+export function orderedTasks(data: Centre) {
+  const groups = Map.groupBy(data.cards, (card) => {
+    const status = taskStatus(card, data);
+    return status === "Stopped" || status === "Done" ? "history" : status;
+  });
+  return [
+    ...activeStatuses.flatMap((status) => groups.get(status) ?? []),
+    ...(groups.get("history") ?? []).sort((a, b) => b.lastAt - a.lastAt),
+  ];
+}
+
 // The sidebar gets no review details, grants, sign-ins, generations or event history.
 export function sidebarTasks(state: AgentState, now = Date.now()) {
   const data = state.centre;
   if (!data || state.status !== "connected") return [];
-  return data.cards.flatMap((card) => {
+  return orderedTasks(data).flatMap((card) => {
     const expires = card.live ? null : card.lastAt + 8000;
     const status = taskStatus(card, data);
     if (expires !== null && (expires <= now || (status !== "Done" && status !== "Stopped")))
@@ -390,16 +404,6 @@ export type WatchFrame = Pick<PreviewFrame, "tabId" | "host">;
 export function watchLabel(tabId: string, fallback: string, frame?: WatchFrame | null) {
   return frame?.tabId === tabId && frame.host ? frame.host : fallback;
 }
-
-export const statuses = [
-  "Needs you",
-  "You’re driving",
-  "Working",
-  "Paused",
-  "Recovering",
-  "Done",
-  "Stopped",
-] as const;
 
 export function taskSummary(
   groups: Pick<SidebarTask, "status">[],
