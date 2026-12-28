@@ -76,7 +76,7 @@ function description(name: Unary) {
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
-        "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content and subject to truncation.",
+        "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content. If truncated, repeat with offset set to nextOffset.",
         approvalAdvice,
       ].join(" ");
     case "download_export":
@@ -119,7 +119,11 @@ function build(getService: typeof open) {
       signal.throwIfAborted();
       // registerTool validates with the same operation's input schema before dispatch.
       const result = await client[name](args as never, signal);
-      if (name === "action_run") return await actionResult(result as Output<"action_run">, extra);
+      if (name === "action_run" && "action" in args)
+        return await actionResult(
+          result as Output<"action_run">,
+          args.action.kind === "text" ? args.action.offset : undefined,
+        );
       if (name === "handoff_request" && "tabId" in args)
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
       if (name === "approval_status" && (result as Output<"approval_status">).status === "denied")
@@ -180,7 +184,10 @@ function build(getService: typeof open) {
     const outputSchema = z.object({
       result: name === "action_run" ? actionOutput : op.output,
       notice: z.string().optional(),
-      ...(name === "action_run" && { truncated: z.boolean().optional() }),
+      ...(name === "action_run" && {
+        truncated: z.boolean().optional(),
+        nextOffset: z.int().nonnegative().optional(),
+      }),
       ...(name === "handoff_request" && { pending: z.literal(true), tabId: z.string() }),
     });
     server.registerTool(

@@ -79,22 +79,33 @@ function snapshot(value: Observation) {
     if (remaining < 0) break;
     result.elements.push(el);
   }
+  result.truncated ||=
+    result.url !== value.url ||
+    result.title !== value.title ||
+    result.elements.length !== value.elements.length;
   return {
     result,
-    truncated:
-      result.truncated ||
-      result.url !== value.url ||
-      result.title !== value.title ||
-      result.elements.length !== value.elements.length,
+    truncated: result.truncated,
+    ...(result.truncated && {
+      notice: "Snapshot truncated. Take another snapshot with a narrower ref.",
+    }),
   };
 }
 
-export async function actionResult(value: Output<"action_run">, extra = {}) {
-  if (value === null) return reply({ result: null, ...extra });
-  if (typeof value === "string")
-    return reply({ result: value.slice(0, limit), truncated: value.length > limit, ...extra });
-  if ("sourceOrigin" in value || "met" in value) return reply({ result: value, ...extra });
-  if (!("base64" in value)) return reply({ ...snapshot(value), ...extra });
+export async function actionResult(value: Output<"action_run">, offset = 0) {
+  if (value === null) return reply({ result: null });
+  if (typeof value === "string") {
+    // Never split a surrogate pair across two JSON results.
+    const end = (value.codePointAt(limit - 1) ?? 0) > 0xffff ? limit - 1 : limit;
+    const truncated = value.length > end;
+    return reply({
+      result: value.slice(0, end),
+      truncated,
+      ...(truncated && { nextOffset: offset + end }),
+    });
+  }
+  if ("sourceOrigin" in value || "met" in value) return reply({ result: value });
+  if (!("base64" in value)) return reply(snapshot(value));
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();
   for (const size of [4096, 2048, 1024, 512]) {
@@ -107,7 +118,7 @@ export async function actionResult(value: Output<"action_run">, extra = {}) {
     const { width, height } = info;
     const reduced = size !== 4096 || width !== original.width || height !== original.height;
     return reply(
-      { result: { width, height, reduced }, ...extra },
+      { result: { width, height, reduced } },
       {
         type: "image",
         mimeType: "image/jpeg",
@@ -115,5 +126,5 @@ export async function actionResult(value: Output<"action_run">, extra = {}) {
       },
     );
   }
-  return failure("invalid_request", extra);
+  return failure("invalid_request");
 }

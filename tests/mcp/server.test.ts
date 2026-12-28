@@ -119,7 +119,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(action?.inputSchema.properties?.generation).toMatchObject({
       description: expect.stringMatching(/ownership.generation.*control_status/),
     });
+    expect(action?.outputSchema?.properties).toHaveProperty("nextOffset");
     const schema = JSON.stringify(action?.inputSchema);
+    expect(schema).toContain("nextOffset");
     for (const phrase of [
       "case-sensitive",
       "immediately",
@@ -235,9 +237,9 @@ describe("MCP over stdio", () => {
     }
   });
 
-  async function page(client: Client, path: string) {
+  async function page(client: Client, path: string, origin = site.url) {
     const { id: sessionId, task } = await ok(client, "session_create", {
-      localOrigins: [site.url],
+      localOrigins: [origin],
     });
     const {
       id: tabId,
@@ -245,7 +247,7 @@ describe("MCP over stdio", () => {
     } = await ok(client, "tab_create", { sessionId });
     const run = (action: Action) => ok(client, "action_run", { tabId, generation, action });
     const raw = (action: Action) => call(client, "action_run", { tabId, generation, action });
-    await run({ kind: "goto", url: site.url + path });
+    await run({ kind: "goto", url: origin + path });
     async function snapshot() {
       const value = (await run({ kind: "snapshot" })) as Observation;
       return (id: string) => {
@@ -256,6 +258,34 @@ describe("MCP over stdio", () => {
     }
     return { task, tabId, sessionId, generation, run, raw, snapshot };
   }
+
+  test("text continues through a long page and a cut snapshot explains how to narrow it", async () => {
+    const text = Array.from({ length: 5000 }, (_, i) => `row-${i}`).join(" ");
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(`<main>${text}</main>`, { headers: { "Content-Type": "text/html" } }),
+    });
+    try {
+      const p = await page(c, "/", server.url.origin);
+      for (const offset of [0, 16000, 32000, text.length + 1]) {
+        const response = await p.raw({ kind: "text", ...(offset && { offset }) });
+        const truncated = offset + 16000 < text.length;
+        expect(response.structuredContent).toEqual({
+          result: text.slice(offset, offset + 16000),
+          truncated,
+          ...(truncated && { nextOffset: offset + 16000 }),
+        });
+      }
+      expect((await p.raw({ kind: "snapshot" })).structuredContent).toMatchObject({
+        truncated: true,
+        notice: expect.stringMatching(/narrower ref/i),
+      });
+    } finally {
+      await server.stop(true);
+    }
+  });
 
   test("same labels have different principals and explicit ids isolate interleaved calls", async () => {
     const other = await modern(socketPath);

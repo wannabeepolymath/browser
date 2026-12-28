@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { actionResult, failure } from "../../apps/mcp/result";
 import { sharp } from "../../apps/mcp/test-client";
-import { errorCode, rpcError } from "../../packages/protocol";
+import { actionRequest, errorCode, rpcError } from "../../packages/protocol";
 import { PoolError } from "../../packages/sdk";
 
 test("RPC errors accept service refusals and MCP advice within the message limit", () => {
@@ -31,12 +31,28 @@ test("startup busy without a capacity detail keeps generic advice", () => {
   });
 });
 
+test("only text accepts non-negative integer offsets", () => {
+  const valid = (action: object) =>
+    actionRequest.safeParse({ tabId: "tab", generation: 0, action }).success;
+  for (const offset of [0, 16000]) expect(valid({ kind: "text", ref: "r1", offset })).toBeTrue();
+  for (const offset of [-1, 0.5, "1"]) expect(valid({ kind: "text", offset })).toBeFalse();
+  expect(valid({ kind: "snapshot", offset: 0 })).toBeFalse();
+  expect(valid({ kind: "snapshot", ref: "r1" })).toBeTrue();
+});
+
 test("text and snapshots retain usable data and flag truncation", async () => {
   const text = "x".repeat(16000);
   expect((await actionResult(text)).structuredContent).toEqual({ result: text, truncated: false });
   expect((await actionResult(`${text}!`)).structuredContent).toEqual({
     result: text,
     truncated: true,
+    nextOffset: 16000,
+  });
+  const prefix = text.slice(1);
+  expect((await actionResult(`${prefix}🌿`, 16000)).structuredContent).toEqual({
+    result: prefix,
+    truncated: true,
+    nextOffset: 31999,
   });
   const el = { ref: "r1", label: "Example", tag: "p", testId: null };
   const page = {
@@ -48,8 +64,30 @@ test("text and snapshots retain usable data and flag truncation", async () => {
   };
   expect((await actionResult(page)).structuredContent).toEqual({ result: page, truncated: false });
   const big = await actionResult({ ...page, elements: [el, { ...el, label: text }] });
-  expect(big.structuredContent).toEqual({ result: page, truncated: true });
+  for (const cut of [big, await actionResult({ ...page, truncated: true })]) {
+    expect(cut.structuredContent).toEqual({
+      result: { ...page, truncated: true },
+      truncated: true,
+      notice: expect.stringMatching(/snapshot.*narrower ref/i),
+    });
+  }
   expect(JSON.stringify(big.content)).not.toContain(text);
+  for (const [key, size] of [
+    ["url", 1024],
+    ["title", 512],
+    ["text", 6000],
+  ] as const) {
+    const view = { ...page, [key]: text.slice(0, size) };
+    expect((await actionResult(view)).structuredContent).toEqual({
+      result: view,
+      truncated: false,
+    });
+    expect((await actionResult({ ...view, [key]: text })).structuredContent).toMatchObject({
+      result: { ...view, truncated: true },
+      truncated: true,
+      notice: expect.any(String),
+    });
+  }
 });
 
 test("large screenshots reduce detail to stay below the image and envelope budgets", async () => {
