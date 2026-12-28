@@ -101,7 +101,13 @@ function Review({
     if (!(await act(choice, id))) setBusy(false);
   }
   return (
-    <section aria-label="Approval" className="agent-card review" id={`review-${id}`} tabIndex={-1}>
+    <section
+      aria-label="Approval"
+      className="agent-card review"
+      data-review-task={review.taskId}
+      id={`review-${id}`}
+      tabIndex={-1}
+    >
       <div className="agent-row">
         <ShieldCheck className="review-icon" size={17} />
         <strong>
@@ -1416,6 +1422,21 @@ export function Agents({ state }: { state: AgentState }) {
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
   const { selected, select } = watch ?? { selected: local, select: setLocal };
+  const revealed = useRef("");
+  useLayoutEffect(() => {
+    if (!state.reveal || state.reveal.token === revealed.current) return;
+    revealed.current = state.reveal.token;
+    select("");
+    setFilter("All tasks");
+    const id = state.reveal.taskId;
+    requestAnimationFrame(() => {
+      const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
+      document.querySelector(target)?.scrollIntoView({ block: id ? "center" : "start" });
+    });
+  }, [state.reveal, select]);
+  useLayoutEffect(() => {
+    window.browzer.send("watchingTask", focused?.id ?? null);
+  }, [focused?.id]);
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState<AgentAction[0] | null>(null);

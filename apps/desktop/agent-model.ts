@@ -323,6 +323,7 @@ export type AgentState = {
   waiting: number;
   centre: Centre | null;
   groups?: SidebarTask[];
+  reveal?: { taskId: string | null; token: string };
 };
 
 export const taskName = (card: Card, data: Centre) =>
