@@ -31,6 +31,26 @@ async function pipe(create: Parameters<typeof driverEndpoint>[2]) {
   return { session: await client.session([], fail), client, endpoint };
 }
 
+test("only a terminal event during open prevents page registration", async () => {
+  let lost = false;
+  const { session, endpoint } = await pipe(() => ({
+    async openPage(receive) {
+      receive({ type: "navigation", origin: "null" });
+      if (lost) receive({ type: "lost" });
+      return {} as PageDriver;
+    },
+    async close() {},
+    async stopDiagnostics() {},
+  }));
+  try {
+    await session.openPage(() => {});
+    lost = true;
+    await expect(session.openPage(() => {})).rejects.toMatchObject(cancelled);
+  } finally {
+    await endpoint.close();
+  }
+});
+
 test("parallel pages serialize locally and cancellation and control overtake queued input", async () => {
   const held = Promise.withResolvers<void>();
   let hits = 0,

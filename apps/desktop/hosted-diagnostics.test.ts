@@ -101,7 +101,8 @@ async function pipe() {
   const session = () => client.session([], fail);
   const first = await session();
   function prepare() {
-    return (next = simulatedPage());
+    next = simulatedPage();
+    return next;
   }
   async function open(owner: SessionDriver = first) {
     return { ...prepare(), page: await owner.openPage(() => {}) };

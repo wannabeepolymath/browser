@@ -108,6 +108,7 @@ async function adapt(
       .toPNG();
   };
   const diagnostics = await logs.watch(wc, control.human);
+  if (wc.isDestroyed() || page.failure) throw new Refusal("closed", "Page closed");
   return {
     pauseDiagnostics: (generation) => diagnostics?.pause(generation),
     discardClick: elements.discard,

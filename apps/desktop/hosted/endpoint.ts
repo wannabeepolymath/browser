@@ -79,8 +79,10 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
     const { pageId, generation } = call;
     if (call.op === "openPage") {
       if (page || generation !== 0) throw new Refusal("invalid_request", "Invalid page");
+      let ended = false;
       const driver = await session.openPage(
         (event) => {
+          if (event.type === "lost" || event.type === "closed") ended = true;
           const current = pages.get(pageId);
           if (!current) return;
           const base = { v: 1, pageId, sequence: ++sequence } as const;
@@ -106,6 +108,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
           active(dispatch);
         },
       );
+      if (ended) throw new Refusal("closed", "Page closed");
       if (!sessions.has(sessionId)) {
         await driver.close();
         throw new Refusal("closed", "Session closed");
