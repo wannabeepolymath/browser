@@ -1,76 +1,9 @@
-import { vaultOrigin } from "./vault";
+import type { Vault } from "./vault";
 
-type Context = {
-  privateMode: boolean;
-  kind: "owner" | "agent" | "takeover";
-  isMainFrame: boolean;
-  pageUrl: string;
-  frameOrigin: string;
-  destination?: string;
-};
-
-function submissionOrigin(pageUrl: string, ...destinations: (string | undefined)[]) {
-  const origin = vaultOrigin(pageUrl);
-  if (!origin) return;
-  for (const destination of destinations) {
-    if (destination === undefined) continue;
-    const url = URL.parse(destination, pageUrl);
-    if (!url || vaultOrigin(url.href) !== origin) return;
-  }
-  return origin;
-}
-
-export function loginOrigin(context: Context) {
-  if (context.privateMode || context.kind !== "owner" || !context.isMainFrame) return;
-  const origin = submissionOrigin(context.pageUrl, context.destination);
-  if (origin === context.frameOrigin) return origin;
-}
-
-type Form = {
-  method: string;
-  target: string;
-  action: string;
-  formAction?: string;
-  fields: readonly {
-    type: string;
-    autocomplete: string;
-    visible: boolean;
-    editable: boolean;
-    ownerEdited: boolean;
-  }[];
-};
-
-export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill") {
-  if (
-    form.method.toLowerCase() !== "post" ||
-    (form.target && form.target.toLowerCase() !== "_self")
-  )
-    return;
-  if (!submissionOrigin(pageUrl, form.action, form.formAction)) return;
-
-  let username: number | undefined;
-  let password: number | undefined;
-  for (const [index, field] of form.fields.entries()) {
-    if (field.type === "password") {
-      if (password !== undefined || !field.visible || !field.editable) return;
-      if (field.autocomplete.toLowerCase().split(/\s+/).includes("new-password")) return;
-      if (mode === "capture" && !field.ownerEdited) return;
-      password = index;
-    } else if (
-      password === undefined &&
-      field.visible &&
-      field.editable &&
-      (field.type === "email" || field.type === "text")
-    ) {
-      if (username !== undefined) return;
-      username = index;
-    }
-  }
-  if (username !== undefined && password !== undefined) return { username, password };
-}
+export { loginFields, loginOrigin, vaultOrigin } from "./login-fields";
 
 type Tab = { windowId: number; tabId: string };
-type Binding = Tab & { origin: string; generation: number };
+export type Binding = Tab & { origin: string; generation: number };
 const tabKey = ({ windowId, tabId }: Tab) => `${windowId}:${tabId}`;
 
 export function pendingLogins<T>(now: () => number) {
@@ -102,4 +35,84 @@ export function pendingLogins<T>(now: () => number) {
       pending.delete(tabKey(tab));
     },
   };
+}
+
+export type LoginOffer = { id: string; origin: string; username: string; op: "save" | "update" };
+export type LoginChoice = LoginOffer["op"] | "dismiss" | "never";
+export type LoginReply =
+  { ok: true } | { error: "not_found" | "auth_required" | "conflict" | "unavailable" };
+export type PendingLogin = {
+  username: string;
+  password: string;
+  account?: { id: string; previous: string };
+};
+type LoginDeps = {
+  vault: Vault;
+  pending: ReturnType<typeof pendingLogins<PendingLogin>>;
+  auth(reason: string): Promise<boolean>;
+};
+
+export async function offerLogin(
+  { vault, pending }: LoginDeps,
+  binding: Binding,
+  submitted: unknown,
+): Promise<LoginOffer | undefined> {
+  if (
+    !submitted ||
+    typeof submitted !== "object" ||
+    !("username" in submitted) ||
+    !("password" in submitted)
+  )
+    return;
+  const { username, password } = submitted;
+  if (
+    typeof username !== "string" ||
+    !username ||
+    username.length > 256 ||
+    typeof password !== "string" ||
+    !password ||
+    password.length > 1024
+  )
+    return;
+  const { origin } = binding;
+  try {
+    if (await vault.neverSave(origin)) return;
+    const match = (await vault.list(origin)).find((entry) => entry.username === username);
+    const value: PendingLogin = { username, password };
+    if (match) {
+      const previous = await vault.password(match.id);
+      if (previous === undefined || previous === password) return;
+      value.account = { id: match.id, previous };
+    }
+    return { id: pending.put(binding, value), origin, username, op: match ? "update" : "save" };
+  } catch {
+    return;
+  }
+}
+
+export async function answerLogin(
+  { vault, pending, auth }: LoginDeps,
+  id: string,
+  binding: Binding,
+  choice: LoginChoice,
+): Promise<LoginReply> {
+  const item = pending.take(id, binding);
+  if (!item) return { error: "not_found" };
+  const { username, password, account } = item;
+  const { origin } = binding;
+  try {
+    if (choice === "never") await vault.setNeverSave(origin, true);
+    else if (choice === "save" && !account) await vault.save({ origin, username, password });
+    else if (choice === "update" && account) {
+      if (!(await auth("Update a saved password in Pool").catch(() => false)))
+        return { error: "auth_required" };
+      if ((await vault.password(account.id)) !== account.previous) return { error: "conflict" };
+      await vault.update(account.id, password);
+    } else if (choice !== "dismiss") return { error: "not_found" };
+    return { ok: true };
+  } catch (error) {
+    return {
+      error: (error as { code?: unknown } | null)?.code === "conflict" ? "conflict" : "unavailable",
+    };
+  }
 }

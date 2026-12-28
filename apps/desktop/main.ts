@@ -26,6 +26,8 @@ import {
   chromeURL,
   decision,
   id,
+  loginAnswer,
+  loginMessage,
   type Prompt,
   promptDelay,
   query,
@@ -39,6 +41,15 @@ import {
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
+import {
+  answerLogin,
+  type Binding,
+  type LoginOffer,
+  loginOrigin,
+  offerLogin,
+  type PendingLogin,
+  pendingLogins,
+} from "./login";
 import { menus } from "./menus";
 import {
   destination,
@@ -58,7 +69,7 @@ import {
 } from "./model";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
-import { openVault, type Vault, type VaultCrypto } from "./vault";
+import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 
 delete process.env.POOL_CONTROL_TOKEN;
 const hidden = process.env.POOL_SMOKE_DIR;
@@ -137,6 +148,20 @@ class Shell {
     wc: WebContents;
     done: (ok: boolean) => void;
   } | null = null;
+  login:
+    | {
+        binding: Binding;
+        pending: ReturnType<typeof pendingLogins<PendingLogin>>;
+        offer?: LoginOffer;
+        timer: NodeJS.Timeout;
+      }
+    | undefined;
+  clearLogin() {
+    if (!this.login) return;
+    clearTimeout(this.login.timer);
+    this.login.pending.discard(this.login.binding);
+    this.login = undefined;
+  }
   find = "";
   approvalList = "";
   previewKey = "";
@@ -181,6 +206,7 @@ class Shell {
     win.on("resize", () => this.layout());
     win.on("closed", () => {
       windows.delete(this);
+      this.clearLogin();
       this.cancel();
       for (const v of this.views.values()) v.webContents.close();
       this.views.clear();
@@ -251,12 +277,14 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
     this.paint();
     if (!this.profile.privateMode && !quitting) save();
@@ -308,6 +336,7 @@ class Shell {
       webPreferences: {
         ...secure,
         session: this.profile.session,
+        additionalArguments: this.profile.privateMode ? [] : ["--pool-owner"],
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
@@ -322,6 +351,48 @@ class Shell {
     wc.ipc.on("page-click", (event, href) => {
       if (event.senderFrame === wc.mainFrame) clicked = typeof href === "string" ? href : undefined;
     });
+    let generation = 0;
+    if (!this.profile.privateMode)
+      wc.ipc.on("login", async (event, ...args) => {
+        if (this.page !== wc || event.senderFrame !== wc.mainFrame || args.length !== 1) return;
+        const parsed = loginMessage.safeParse(args[0]);
+        if (!parsed.success) return;
+        const origin = loginOrigin({
+          kind: "owner",
+          privateMode: this.profile.privateMode,
+          isMainFrame: true,
+          pageUrl: wc.getURL(),
+          frameOrigin: wc.mainFrame.origin,
+          destination: parsed.data.destination,
+        });
+        if (!origin) return;
+        this.clearLogin();
+        const binding = { windowId: this.win.id, tabId: t.id, origin, generation: ++generation };
+        const pending = pendingLogins<PendingLogin>(Date.now);
+        const timer = setTimeout(() => {
+          this.clearLogin();
+          this.paint();
+        }, 30_000);
+        this.login = { binding, pending, timer };
+        this.paint();
+        try {
+          const access = passwordAccess(this, () => this.login?.binding === binding);
+          const offer = await offerLogin({ ...access, pending }, binding, parsed.data);
+          if (this.login?.binding !== binding) return;
+          if (!offer) return this.clearLogin();
+          this.login.offer = offer;
+          this.paint();
+        } catch {
+          if (this.login?.binding === binding) this.clearLogin();
+        }
+      });
+    const leave = (url?: string) => {
+      const current = this.login?.binding;
+      if (current?.tabId === t.id && (!url || vaultOrigin(url) !== current.origin)) {
+        this.clearLogin();
+        this.paint();
+      }
+    };
     wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
       const link = clicked;
       clicked = undefined;
@@ -350,10 +421,12 @@ class Shell {
       }
     });
     wc.on("will-redirect", (e) => {
+      if (e.isMainFrame) leave(e.url);
       if (!web(e.url)) e.preventDefault();
     });
     wc.on("did-start-navigation", (e) => {
       if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
+      if (e.isMainFrame) leave(e.url);
       if (e.isMainFrame) clicked = undefined;
       if (e.isMainFrame && this.pending?.wc === wc) {
         this.cancel();
@@ -369,6 +442,7 @@ class Shell {
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      leave(url);
       if (!destination(url)) return;
       t.url = url;
       t.title = internal(url) ? pages[url] : url;
@@ -437,6 +511,7 @@ class Shell {
       }
     });
     wc.on("render-process-gone", () => {
+      leave();
       t.crashed = true;
       t.loading = false;
       this.paint();
@@ -797,29 +872,60 @@ ipcMain.on("action", (e, ...args) => {
   if (parsed.success) w.act(parsed.data);
 });
 let passwords: Vault | undefined;
+function passwordAccess(w: Shell, active: () => boolean) {
+  const smoke = passwordSmoke(
+    hidden,
+    app.getPath("userData"),
+    (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
+  );
+  if (hidden && !smoke) throw new Error("unavailable");
+  passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+  async function auth(reason: string) {
+    if (smoke) return smoke.approved && active();
+    if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
+    await systemPreferences.promptTouchID(reason);
+    return active();
+  }
+  return { vault: passwords, auth, smoke };
+}
+
+ipcMain.handle("login-answer", async (e, ...args) => {
+  const w = sender(e);
+  const current = w?.login;
+  const parsed = loginAnswer.safeParse(args);
+  const missing = { error: "not_found" };
+  if (!w || !current?.offer || !parsed.success || w.pending) return missing;
+  const [id, choice] = parsed.data;
+  const { binding, pending, offer } = current;
+  const active = () =>
+    w.login === current &&
+    w.tabs.active.id === binding.tabId &&
+    w.page?.mainFrame.origin === binding.origin;
+  if (id !== offer.id || !active()) return missing;
+  try {
+    const access = passwordAccess(w, active);
+    const result = await answerLogin({ ...access, pending }, id, binding, choice);
+    if (w.login === current && ("ok" in result || choice === "dismiss")) {
+      w.clearLogin();
+      w.paint();
+    }
+    return result;
+  } catch {
+    return { error: "unavailable" };
+  }
+});
 ipcMain.handle("passwords", async (e, ...args) => {
   const w = sender(e);
   const refused = { error: "invalid_request" };
   if (!w || !canImport(w) || args.length !== 1) return refused;
   const tab = w.tabs.active.id;
   const active = () => windows.has(w) && w.tabs.active.id === tab && canImport(sender(e));
-  const smoke = passwordSmoke(
-    hidden,
-    app.getPath("userData"),
-    (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
-  );
-  if (hidden && !smoke) return { error: "unavailable" };
   const filters = [{ name: "CSV", extensions: ["csv"] }];
   try {
-    passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+    const { vault, auth, smoke } = passwordAccess(w, active);
     const handle = passwordsHandler({
-      vault: passwords,
-      async auth(reason) {
-        if (smoke) return smoke.approved;
-        if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
-        await systemPreferences.promptTouchID(reason);
-        return active();
-      },
+      vault,
+      auth,
       async pickCsv() {
         const path = smoke
           ? smoke.input

@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { SafeStorage } from "electron";
+import { vaultOrigin } from "./login-fields";
+
+export { vaultOrigin };
 
 export type Login = { origin: string; username: string; password: string };
 
@@ -24,11 +27,6 @@ export type Vault = {
   neverSave(origin: string): Promise<boolean>;
   setNeverSave(origin: string, enabled: boolean): Promise<void>;
 };
-
-export function vaultOrigin(page: string) {
-  const url = URL.parse(page);
-  return url?.protocol === "https:" && !url.username && !url.password ? url.origin : undefined;
-}
 
 function failure(code: string) {
   return Object.assign(new Error(code), { code });
