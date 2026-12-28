@@ -7,6 +7,7 @@ import { type Preferences, web } from "./model.ts";
 
 export class Store {
   db: DatabaseSync;
+  historyRevision = 0;
   constructor(path: string) {
     this.db = new DatabaseSync(path);
     this.db.exec(`
@@ -41,7 +42,9 @@ export class Store {
     this.set("prefs", prefs);
   }
   visit({ url, title }: Entry) {
-    if (web(url)) this.db.prepare("INSERT INTO history VALUES(?,?,?)").run(url, title, Date.now());
+    if (!web(url)) return;
+    this.db.prepare("INSERT INTO history VALUES(?,?,?)").run(url, title, Date.now());
+    this.historyRevision++;
   }
   runs: (ImportRun & {
     bookmarkUrls: string[];
@@ -66,6 +69,7 @@ export class Store {
       const visit = this.db.prepare("DELETE FROM history WHERE rowid=?");
       for (const row of run.historyRowIds) visit.run(row);
     });
+    if (run.historyRowIds.length) this.historyRevision++;
     this.runs.splice(this.runs.indexOf(run), 1);
   }
   async importData(
@@ -119,6 +123,7 @@ export class Store {
         throw error;
       }
     }
+    if (historyRowIds.length) this.historyRevision++;
     run.imported = bookmarkUrls.length + (preview ? visits.length : historyRowIds.length);
     run.skipped = total - run.imported;
     if (!preview && !run.imported) this.runs.pop();
@@ -173,5 +178,6 @@ export class Store {
     this.db.exec(
       "DELETE FROM history; DELETE FROM grants; DELETE FROM downloads WHERE state NOT IN ('progressing','paused'); DELETE FROM kv WHERE key LIKE 'zoom:%' OR key='session'",
     );
+    this.historyRevision++;
   }
 }
