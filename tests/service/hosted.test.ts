@@ -604,18 +604,12 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   expect(await c.diagnostics(tab)).toEqual(log("hosted"));
 });
 test("default admission preserves balanced capacity and rejects unknown presets", async () => {
-  const load = spyOn(os, "loadavg").mockReturnValue([100, 100, 100]);
-  try {
-    await start();
-    expect(await c.status()).toMatchObject({
-      preset: "balanced",
-      limits: { tasks: 5, pages: 20, screenshots: 2 },
-      pressureHolding: false,
-    });
-    expect(load).not.toHaveBeenCalled();
-  } finally {
-    load.mockRestore();
-  }
+  await start();
+  expect(await c.status()).toMatchObject({
+    preset: "balanced",
+    limits: { tasks: 5, pages: 20, screenshots: 2 },
+    pressureHolding: false,
+  });
   for (const preset of ["turbo", "constructor", ""])
     await expect(startService({ socketPath: service.socketPath, preset })).rejects.toThrow(
       "BROWZER_PRESET must be battery-saver, balanced or performance.",
@@ -631,38 +625,57 @@ test("default admission preserves balanced capacity and rejects unknown presets"
 });
 
 test.each([
-  { preset: "battery-saver", tasks: 2, pages: 8 },
+  { preset: "balanced", tasks: 5, pages: 20 },
   { preset: "performance", tasks: 8, pages: 32 },
-])("admission picks $preset from the environment", async ({ preset, tasks, pages }) => {
-  const previous = process.env.BROWZER_PRESET;
+])("admission picks $preset without sampling Mac load", async ({ preset, tasks, pages }) => {
+  const previous = process.env.NODE_ENV;
+  const load = spyOn(os, "loadavg").mockReturnValue([150, 150, 150]);
   try {
-    process.env.BROWZER_PRESET = preset;
-    await start();
-    expect(await c.status()).toMatchObject({ preset, limits: { tasks, pages } });
+    process.env.NODE_ENV = "production";
+    await start(true, false, 60000, { preset });
+    const { id: sessionId } = await c.session_create();
+    for (let i = 1; i < tasks; i++) await c.session_create();
+    for (let i = 0; i < pages; i++) await c.tab_create({ sessionId });
+    expect(await c.status()).toMatchObject({
+      preset,
+      limits: { tasks, pages },
+      counts: { sessions: tasks, tabs: pages },
+      pressureHolding: false,
+    });
+    expect(load).not.toHaveBeenCalled();
   } finally {
-    if (previous === undefined) delete process.env.BROWZER_PRESET;
-    else process.env.BROWZER_PRESET = previous;
+    load.mockRestore();
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
   }
 });
 
-test("pressure samples the one-minute load per available core outside tests", async () => {
-  const previous = process.env.NODE_ENV;
+test("battery-saver pressure samples one-minute load per available core by default", async () => {
+  const previous = process.env.BROWZER_PRESET;
   const load = spyOn(os, "loadavg").mockReturnValue([14, 50, 60]);
   const cores = spyOn(os, "availableParallelism").mockReturnValue(10);
   try {
-    process.env.NODE_ENV = "production";
+    process.env.BROWZER_PRESET = "battery-saver";
     await start();
-    expect((await c.status()).pressureHolding).toBe(false);
+    expect(await c.status()).toMatchObject({
+      preset: "battery-saver",
+      limits: { tasks: 2, pages: 8 },
+      pressureHolding: false,
+    });
     load.mockReturnValue([15, 0, 0]);
     expect((await c.status()).pressureHolding).toBe(true);
     expect(load).toHaveBeenCalledTimes(2);
+    const { id: sessionId } = await c.session_create();
+    await c.tab_create({ sessionId });
+    await expect(c.session_create()).rejects.toMatchObject(pressure);
+    await expect(c.tab_create({ sessionId })).rejects.toMatchObject(pressure);
     load.mockReturnValue([]);
     expect((await c.status()).pressureHolding).toBe(false);
   } finally {
     load.mockRestore();
     cores.mockRestore();
-    if (previous === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previous;
+    if (previous === undefined) delete process.env.BROWZER_PRESET;
+    else process.env.BROWZER_PRESET = previous;
   }
 });
 
@@ -718,22 +731,28 @@ test("pressure holds only new work until load clears, with update holds taking p
   expect((await c.status()).pressureHolding).toBe(false);
 });
 
-test("pressure preserves one session and one page, counting concurrent opens", async () => {
-  await start(true, false, 60000, { sampleLoad: () => 3 });
-  const [first, second] = await Promise.allSettled([c.session_create(), c.session_create()]);
-  expect(second).toMatchObject({ status: "rejected", reason: pressure });
-  if (first.status === "rejected") throw first.reason;
-  const sessionId = first.value.id;
-  const page = () => c.tab_create({ sessionId });
-  const [opened, refused] = await Promise.allSettled([page(), page()]);
-  expect(refused).toMatchObject({ status: "rejected", reason: pressure });
-  if (opened.status === "rejected") throw opened.reason;
-  await c.tab_close({ tabId: opened.value.id });
-  await page();
-  await c.session_close({ sessionId });
-  const next = await c.session_create(hosted);
-  await c.tab_create({ sessionId: next.id });
-});
+test.each(["battery-saver", "balanced", "performance"])(
+  "injected pressure preserves one session and page with concurrent opens on %s",
+  async (preset) => {
+    const sampleLoad = mock(() => 3);
+    await start(true, false, 60000, { preset, sampleLoad });
+    expect((await c.status()).pressureHolding).toBe(true);
+    expect(sampleLoad).toHaveBeenCalledTimes(1);
+    const [first, second] = await Promise.allSettled([c.session_create(), c.session_create()]);
+    expect(second).toMatchObject({ status: "rejected", reason: pressure });
+    if (first.status === "rejected") throw first.reason;
+    const sessionId = first.value.id;
+    const page = () => c.tab_create({ sessionId });
+    const [opened, refused] = await Promise.allSettled([page(), page()]);
+    expect(refused).toMatchObject({ status: "rejected", reason: pressure });
+    if (opened.status === "rejected") throw opened.reason;
+    await c.tab_close({ tabId: opened.value.id });
+    await page();
+    await c.session_close({ sessionId });
+    const next = await c.session_create(hosted);
+    await c.tab_create({ sessionId: next.id });
+  },
+);
 
 test("mixed engines share admission and release slots after hosted loss", async () => {
   await start();

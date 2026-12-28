@@ -64,7 +64,9 @@ const loadPerCore = () => (os.loadavg()[0] ?? 0) / os.availableParallelism();
 export async function startService({
   limits,
   preset = process.env.BROWZER_PRESET ?? "balanced",
-  sampleLoad = process.env.NODE_ENV === "test" ? undefined : loadPerCore,
+  // ponytail: background jobs can keep load high indefinitely. Measure foreground
+  // latency before using this signal to limit parallel work in the other presets.
+  sampleLoad = preset === "battery-saver" ? loadPerCore : undefined,
   socketPath = process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock"),
   controlToken,
   graceMs = 30000,
