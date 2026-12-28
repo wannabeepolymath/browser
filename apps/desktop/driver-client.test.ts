@@ -51,6 +51,22 @@ async function pair(lifecycleMs?: number) {
   };
 }
 
+test("diagnostics distinguish an empty log, stopped collection and a mismatched reply", async () => {
+  const { open, reply, losses } = await pair();
+  const page = await open();
+  const log = { console: [], errors: [], network: [] };
+  const read = page.diagnostics();
+  reply(log);
+  expect(await read).toEqual(log);
+  const stopped = page.diagnostics();
+  reply(null);
+  expect(await stopped).toBeUndefined();
+  const wrong = page.diagnostics();
+  reply({ base64: "YWJj" });
+  await expect(wrong).rejects.toMatchObject({ code: "engine_unavailable" });
+  expect(losses()).toBe(1);
+});
+
 test("the dispatch callback precedes writing, refusal and blocked navigation remain distinct", async () => {
   const { open, sent, last, send, reply } = await pair();
   const page = await open();

@@ -12,7 +12,7 @@ async function page(session = hostedDiagnostics()) {
     },
   });
   const wc = Object.assign(new EventEmitter(), { debugger: client, isDestroyed: () => false });
-  const read = await session.watch(wc as unknown as WebContents, () => human);
+  const logs = await session.watch(wc as unknown as WebContents, () => human);
   const emit = (method: string, data: object, target = "") =>
     client.emit("message", {}, method, data, target);
   const log = (value: string) =>
@@ -25,7 +25,8 @@ async function page(session = hostedDiagnostics()) {
     });
   return {
     commands,
-    read,
+    logs,
+    read: () => logs?.read(),
     log,
     emit,
     request,
@@ -81,8 +82,9 @@ test("diagnostics copy only sanitized messages and matched, completed requests",
   expect(read()?.network).toHaveLength(2);
 });
 
-test("foreign sessions, unmatched events and raw objects do not enter the log", async () => {
+test("foreign sessions, unmatched events and raw object details stay out of the log", async () => {
   const { read, emit, request } = await page();
+  emit("Runtime.exceptionThrown", { exceptionDetails: { text: "Uncaught" } });
   emit("Runtime.consoleAPICalled", {
     type: "log",
     args: [{ type: "object", value: { secret: "private" } }],
@@ -100,7 +102,54 @@ test("foreign sessions, unmatched events and raw objects do not enter the log", 
   emit("Network.loadingFinished", { requestId: "missing", timestamp: 2 });
   request("not a URL");
   emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
-  expect(read()).toEqual({ console: [], errors: [], network: [] });
+  expect(read()).toEqual({ console: [], errors: ["object"], network: [] });
+});
+
+test("thrown objects expose only their bounded class, subtype or type", async () => {
+  const { read, emit } = await page();
+  const object = {
+    type: "object",
+    description: "private",
+    value: { code: 42 },
+    preview: { properties: [{ name: "code", value: "42" }] },
+  };
+  for (const exception of [
+    { ...object, className: "Object" },
+    { ...object, className: "Array", subtype: "array" },
+    { ...object, subtype: "map" },
+    { ...object, className: "X".repeat(33) },
+    { type: "function", description: "function private() {}" },
+    { type: "object", subtype: "null", value: null },
+  ])
+    emit("Runtime.exceptionThrown", { exceptionDetails: { exception } });
+  expect(read()?.errors).toEqual(["Object", "Array", "map", "X".repeat(32), "function", "null"]);
+});
+
+test("console collection stops at the message cap including spaces", async () => {
+  const { emit, read } = await page();
+  const text = "x".repeat(1018);
+  const args = [
+    { type: "string", value: "order" },
+    { type: "string", value: text },
+    {
+      type: "string",
+      get value() {
+        throw Error("read beyond cap");
+      },
+    },
+  ];
+  emit("Runtime.consoleAPICalled", { type: "info", args });
+  expect(read()?.console).toEqual([{ type: "info", text: `order ${text}` }]);
+});
+
+test("oversized console arguments are clipped before URL cleanup without exposing credentials", async () => {
+  const { log, read } = await page();
+  log(`${url} ${"x".repeat(2000)}`);
+  log(`open https://${"private".repeat(200)}@shop.test/cart`);
+  expect(read()?.console.map((row) => row.text)).toEqual([
+    `https://shop.test/cart ${"x".repeat(1024 - url.length - 1)}`,
+    "open [url]",
+  ]);
 });
 
 test("requests are bounded even if the server never finishes them", async () => {
@@ -144,6 +193,61 @@ test("each list retains the last 100 entries and caps URLs and messages", async 
   expect(copy.console[0]?.text).toBe("1" + "x".repeat(1023));
   expect(copy.errors[0]).toBe(copy.console[0]?.text);
   expect(copy.network[0]?.url).toBe(("https://shop.test/1" + "x".repeat(2100)).slice(0, 2048));
+});
+
+test("a queued handback cannot reopen a newer takeover or complete a pre-takeover request", async () => {
+  const { logs, read, emit, log, request } = await page();
+  log("agent");
+  request(url);
+  logs?.pause(3);
+  logs?.pause(1);
+  logs?.resume(2);
+  expect(read()).toBeUndefined();
+  emit("Runtime.consoleAPICalled", {
+    timestamp: Date.now() + 5,
+    type: "log",
+    args: [{ type: "string", value: "private" }],
+  });
+  logs?.resume(4);
+  emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
+  expect(read()).toEqual({ console: [{ type: "log", text: "agent" }], errors: [], network: [] });
+});
+
+test("handback excludes fractional timestamps in the cutoff millisecond and invalid times", async () => {
+  const { logs, emit, read } = await page();
+  logs?.pause(1);
+  const during = Date.now() + 0.75;
+  logs?.resume(2);
+  for (const timestamp of [during, Infinity, undefined, Date.now() + 1]) {
+    emit("Runtime.exceptionThrown", {
+      timestamp,
+      exceptionDetails: { exception: { type: "boolean", value: false } },
+    });
+    emit("Network.requestWillBeSent", {
+      requestId: "a",
+      timestamp: 1,
+      wallTime: timestamp && timestamp / 1000,
+      request: { url, method: "GET" },
+    });
+    emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
+  }
+  expect(read()?.errors).toEqual(["false"]);
+  expect(read()?.network).toHaveLength(1);
+});
+
+test("special primitives match Playwright's console previews and thrown values", async () => {
+  const { emit, read } = await page();
+  const args = [
+    { type: "number", unserializableValue: "-0" },
+    { type: "number", unserializableValue: "Infinity" },
+    { type: "bigint", unserializableValue: "52n", description: "52n" },
+    { type: "symbol", description: "Symbol(probe)" },
+  ];
+  emit("Runtime.consoleAPICalled", { type: "log", args });
+  for (const exception of args)
+    emit("Runtime.exceptionThrown", { exceptionDetails: { exception } });
+  expect(read()?.console[0]?.text).toBe("0 Infinity undefined Symbol(probe)");
+  expect(read()?.errors).toEqual(["-0", "Infinity", "52n", "Symbol(probe)"]);
 });
 
 test("pointer-only control hides reads and events until handback", async () => {

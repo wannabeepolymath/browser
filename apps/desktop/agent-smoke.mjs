@@ -506,7 +506,14 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         await checkout();
         assert.equal((await call("approval_status", request)).status, "consumed");
         assert.ok((await observe(run))("card"));
-        // Add hosted diagnostics coverage here before human takeover.
+        await app.evaluate(({ BrowserWindow }, url) => {
+          const shop = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL() === url);
+          return shop.webContents.executeJavaScript('console.log("Checkout ready")');
+        }, `${site}/shop`);
+        const log = await call("diagnostics", { tabId });
+        assert.ok(
+          log.console.some((entry) => entry.type === "log" && entry.text === "Checkout ready"),
+        );
         await button("Watch tab 1", card).click();
         const preview = card.getByRole("region", { name: "Page preview" });
         await preview.getByText("Live", { exact: true }).waitFor();

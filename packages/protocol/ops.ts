@@ -30,7 +30,6 @@ export const rpcError = z.object({
   code: errorCode,
   approvalId: id.optional(),
   capacity: capacity.optional(),
-  reason: z.literal("hosted_diagnostics").optional(),
 });
 export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
 const timestamp = z.int().nonnegative();
@@ -232,14 +231,15 @@ const download = z.object({
   bytes: z.int().nonnegative(),
 });
 export type DownloadEvidence = z.infer<typeof download>;
+export const maxDiagnosticLabel = 32;
 const diagnostics = z.object({
   downloads: download.array().max(maxDownloads).optional(),
-  console: z.array(z.object({ type: z.string(), text: z.string() })),
+  console: z.array(z.object({ type: z.string().max(maxDiagnosticLabel), text: z.string() })),
   errors: z.array(z.string()),
   network: z.array(
     z.object({
       url: z.string(),
-      method: z.string(),
+      method: z.string().max(maxDiagnosticLabel),
       status: z.number().nullable(),
       durationMs: z.number(),
       failure: z.string().nullable(),

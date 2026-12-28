@@ -675,8 +675,6 @@ export async function createHost(
     diagnostics({ tabId }, ctx) {
       const { s, t } = tab(tabId, ctx);
       if (t.ownership.controller === "human") throw new Fault("not_owner");
-      if (s.engine === "hosted")
-        throw new Fault("permission_denied", { reason: "hosted_diagnostics" });
       return s.browser.diagnostics(tabId);
     },
     async human_input({ tabId, input, generation }) {
