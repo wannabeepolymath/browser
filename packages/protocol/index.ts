@@ -87,10 +87,15 @@ const size = z.int().min(1).max(4096);
 export const actionRequest = z.strictObject({
   tabId: ref,
   generation: z.int().nonnegative(),
-  action: z.discriminatedUnion("kind", [
+  action: z.union([
     z.strictObject({ kind: z.literal("goto"), url: z.url({ protocol: /^https?$/ }) }),
     z.strictObject({ kind: z.enum(["back", "forward", "reload"]) }),
     z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000) }),
+    z.strictObject({
+      kind: z.literal("wait"),
+      text: z.string().min(1).max(1024),
+      timeoutMs: z.int().min(1).max(30000).optional(),
+    }),
     z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional() }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
     z.strictObject({ kind: z.enum(["fill", "select"]), ref, value: z.string() }),
