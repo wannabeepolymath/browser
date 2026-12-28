@@ -363,9 +363,19 @@ export function formatReview(
   const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
   // The approval card derives site identity from this URL. Keep the real origin.
   const url = new URL(rest.destination);
+  const destination = url.href;
   url.username = url.password = "";
   const origin = url.origin === "null" ? "" : url.origin;
-  const maskedDestination = origin + redact(url.href.slice(origin.length), secrets);
+  const path = url.href.slice(origin.length);
+  const boundary = destination.length - path.length;
+  const spansOrigin = secrets.some((value) => {
+    const start = destination.lastIndexOf(value, boundary - 1);
+    return start >= 0 && start + value.length > boundary;
+  });
+  // A masked leading slash must never turn path text into part of the authority.
+  const shown = redact(path, secrets);
+  const maskedDestination =
+    origin + (origin && (spansOrigin || !shown.startsWith("/")) ? "/…" : shown);
   return {
     ...rest,
     ...(maskedDestination !== rest.destination && { maskedDestination }),

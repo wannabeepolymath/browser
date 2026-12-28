@@ -119,7 +119,10 @@ export function actions(
   async function check(url: string) {
     if (!(await allows(new URL(url), true))) throw new Refusal("denied", "Destination blocked");
   }
-  async function clickTarget(ref: string) {
+  function clickTarget(ref: string, checkPending?: () => void, deadline?: number) {
+    return preparation(checkPending, deadline).bounded(readTarget(ref));
+  }
+  async function readTarget(ref: string) {
     const { session, frameId, executionContextId, backendNodeId, editable, role, ...info } =
       await elements.resolve(ref);
     if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
@@ -170,9 +173,10 @@ export function actions(
     const node = elements.current(ref);
     const { session } = node;
     if (action.kind === "click" || action.kind === "hover") {
-      const target = action.kind === "click" ? await clickTarget(ref) : undefined;
-      if (target) await check(target.destination);
-      const input = pointer(ref, target?.area ?? false, undefined, action.kind);
+      const deadline = performance.now() + actionTimeout;
+      const target = action.kind === "click" ? await clickTarget(ref, undefined, deadline) : undefined;
+      if (target) await preparation(undefined, deadline).bounded(check(target.destination));
+      const input = pointer(ref, target?.area ?? false, undefined, action.kind, deadline);
       await input.hover(before);
       if (!target) return;
       if (!isDeepStrictEqual(target, await input.inspect()))
@@ -224,17 +228,10 @@ export function actions(
     if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
   }
 
-  function pointer(
-    ref: string,
-    area: boolean,
-    checkPending?: () => void,
-    kind: "click" | "hover" = "click",
-  ) {
-    const node = elements.current(ref);
-    const { session, backendNodeId } = node;
-    let point: Point;
-    const deadline = performance.now() + actionTimeout;
-    const unavailable = () => new Refusal("denied", "Target unavailable");
+  const unavailable = () => new Refusal("denied", "Target unavailable");
+  function preparation(checkPending?: () => void, deadline = performance.now() + actionTimeout) {
+    let committed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     function check() {
       if (stopped || performance.now() >= deadline) throw unavailable();
@@ -244,22 +241,44 @@ export function actions(
     // late probe before it can scroll or move the pointer after ownership changes.
     async function bounded<T>(work: Promise<T>) {
       const stop = Promise.withResolvers<never>();
-      const timer = setInterval(() => {
+      function poll() {
         try {
           check();
+          timer = setTimeout(poll, Math.min(40, deadline - performance.now()));
         } catch (error) {
           stopped = true;
           stop.reject(error);
         }
-      }, 40);
+      }
+      poll();
       try {
         const result = await Promise.race([work, stop.promise]);
-        check();
+        if (!committed) check();
         return result;
       } finally {
-        clearInterval(timer);
+        clearTimeout(timer);
       }
     }
+    function commit(before?: () => void) {
+      check();
+      before?.();
+      committed = true;
+      clearTimeout(timer);
+    }
+    return { check, bounded, commit };
+  }
+
+  function pointer(
+    ref: string,
+    area: boolean,
+    checkPending?: () => void,
+    kind: "click" | "hover" = "click",
+    deadline?: number,
+  ) {
+    const node = elements.current(ref);
+    const { session, backendNodeId } = node;
+    let point: Point;
+    const { check, bounded, commit } = preparation(checkPending, deadline);
     function available(at?: Point) {
       return elements.call(node, String(interact), { kind, ref, point: at }, ref, check);
     }
@@ -288,7 +307,7 @@ export function actions(
         );
       },
       async inspect() {
-        const target = await bounded(clickTarget(ref));
+        const target = await bounded(readTarget(ref));
         // After hover there are no retries: check the exact point we will press.
         if (!area && !(await bounded(available(point)))) throw unavailable();
         return target;
@@ -319,12 +338,10 @@ export function actions(
         wc.on("did-stop-loading", stopped);
         try {
           if (area)
-            await elements.call(
-              node,
-              "function(){this.click();return true}",
-              null,
-              ref,
-              beforeDispatch,
+            await bounded(
+              elements.call(node, "function(){this.click();return true}", null, ref, () => {
+                commit(beforeDispatch);
+              }),
             );
           else {
             beforeDispatch?.();
