@@ -232,3 +232,6 @@ export async function connect(options: Options): Promise<Client> {
     throw error;
   }
 }
+
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+export { openSession, type Page, type Session } from "./page.ts";
