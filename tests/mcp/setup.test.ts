@@ -14,7 +14,7 @@ import { cli } from "../../apps/cli/setup";
 
 let root: string;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "pool-setup-"));
+  root = mkdtempSync(join(tmpdir(), "browzer-setup-"));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -72,18 +72,18 @@ for (const [client, path] of Object.entries(paths)) {
       else {
         expect(output).toContain(
           toml
-            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browser]'
-            : '"mcp__browser__*" to permissions.allow',
+            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browzer]'
+            : '"mcp__browzer__*" to permissions.allow',
         );
-        expect(output).toContain("Pool still asks the owner");
+        expect(output).toContain("Browzer still asks the owner");
         if (toml) expect(output).toContain("remove this customized entry by hand");
       }
     }
     const installed = read();
-    expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browser__|permissions/);
+    expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browzer__|permissions/);
     const servers = parse(installed)[toml ? "mcp_servers" : "mcpServers"];
     expect(servers.other).toEqual({ command: "other" });
-    expect(servers.browser).toEqual({
+    expect(servers.browzer).toEqual({
       command: join(import.meta.dir, "../../node_modules/.bin/bun"),
       args: ["--no-install", cli, "mcp"],
       ...(!toml && { type: "stdio" }),

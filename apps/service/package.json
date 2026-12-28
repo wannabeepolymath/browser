@@ -1,11 +1,11 @@
 {
-  "name": "@pool/service",
+  "name": "@browzer/service",
   "private": true,
   "exports": "./index.ts",
   "dependencies": {
-    "@pool/browser-runtime": "workspace:*",
-    "@pool/core": "workspace:*",
-    "@pool/protocol": "workspace:*",
-    "@pool/storage": "workspace:*"
+    "@browzer/browser-runtime": "workspace:*",
+    "@browzer/core": "workspace:*",
+    "@browzer/protocol": "workspace:*",
+    "@browzer/storage": "workspace:*"
   }
 }

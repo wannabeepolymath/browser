@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { operations } from "@pool/protocol";
+import { operations } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import { activateReviewed, type ClickFacts, clickResult, type DriverAction } from "./driver";
 

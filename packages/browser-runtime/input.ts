@@ -1,4 +1,4 @@
-import { Refusal } from "@pool/core";
+import { Refusal } from "@browzer/core";
 import type { ElementHandle, Page } from "playwright-core";
 
 type Point = { x: number; y: number };
@@ -46,13 +46,13 @@ export async function sendInput(page: Page, input: HumanInput, onEdit: () => voi
       if (!Number.isFinite(input.x) || !Number.isFinite(input.y))
         throw new Refusal("invalid_request", "Invalid point");
       if (input.kind === "options") clearMenu(page);
-      const node = await page.$(`poolnode=select:${input.x},${input.y}`);
+      const node = await page.$(`browzernode=select:${input.x},${input.y}`);
       if (!node) {
         if (input.kind === "select") throw stale();
         return [];
       }
       try {
-        const data = await node.$("poolnode=options");
+        const data = await node.$("browzernode=options");
         if (!data) throw stale();
         const choices: Choice[] = JSON.parse(String(await data.textContent()));
         await data.dispose();

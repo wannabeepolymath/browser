@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@pool/core";
+import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@browzer/core";
 import {
   type Agent,
   actionRequest,
@@ -11,7 +11,7 @@ import {
   type Ownership,
   type Review,
   type TaskState,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 import { type Browser, type BrowserContext, type CDPSession, chromium } from "playwright-core";
 import {
   DestinationChanged,
@@ -160,7 +160,7 @@ export class Runtime {
     const limit = attempts === 1 ? 8000 : 2300;
     for (let attempt = 0; attempt < attempts; attempt++) {
       if (attempt) await Bun.sleep(200);
-      const tag = `--pool-launch-id=${crypto.randomUUID()}`;
+      const tag = `--browzer-launch-id=${crypto.randomUUID()}`;
       const pending = Runtime.launch(scheduler, tag, limit - 300);
       const ready = await bounded(
         pending.catch(() => null),

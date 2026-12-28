@@ -12,7 +12,7 @@ import type {
   Session,
   Tab,
   Task,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
 

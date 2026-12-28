@@ -1,4 +1,4 @@
-import { startService } from "@pool/service";
+import { startService } from "@browzer/service";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
 
@@ -8,8 +8,8 @@ function start(controlToken: string) {
   const options = {
     controlToken,
     hosted: desktop,
-    downloads: process.env.POOL_DOWNLOADS,
-    ...(process.env.POOL_SMOKE_DIR ? { approvalMs: 5000 } : {}),
+    downloads: process.env.BROWZER_DOWNLOADS,
+    ...(process.env.BROWZER_SMOKE_DIR ? { approvalMs: 5000 } : {}),
   };
   service = startService(options);
   void service.then(

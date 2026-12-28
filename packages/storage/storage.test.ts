@@ -3,13 +3,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Review, Tab, Task } from "@pool/protocol";
+import type { Review, Tab, Task } from "@browzer/protocol";
 import { type Identity, openStore, type Store, type StoredGrant } from ".";
 
 const dirs: string[] = [];
 const stores = new Set<Store>();
 function file() {
-  const dir = mkdtempSync(join(tmpdir(), "pool-storage-"));
+  const dir = mkdtempSync(join(tmpdir(), "browzer-storage-"));
   dirs.push(dir);
   return join(dir, "agents.sqlite");
 }
@@ -127,7 +127,7 @@ test("a future database is refused before changing its schema, data or journal m
 
 test("restart cancels interrupted sign-ins without reclassifying ordinary human takeovers", () => {
   const db = open();
-  db.agents.create(agent, "Pool desktop");
+  db.agents.create(agent, "Browzer desktop");
   const human = { ...task, state: "human_controlled" as const };
   db.tasks.create(human);
   db.tasks.create({ ...human, id: "signin" }, true);

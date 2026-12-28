@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
-import { Refusal } from "@pool/core";
+import { Refusal } from "@browzer/core";
 import type { CDPSession, Page } from "playwright-core";
 
 const privateIPs = new BlockList();

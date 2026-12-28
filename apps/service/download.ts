@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { Refusal } from "@pool/core";
+import { Refusal } from "@browzer/core";
 
 function deny(): never {
   throw new Refusal("denied", "Ineligible download");
@@ -46,7 +46,7 @@ export async function publish(
   signal: AbortSignal,
   check: () => void,
 ) {
-  const folder = join(root, "Pool");
+  const folder = join(root, "Browzer");
   const current = fs.lstatSync(folder, { throwIfNoEntry: false });
   if (!current) fs.mkdirSync(folder, { mode: 0o700 });
   else if (!current.isDirectory()) deny();

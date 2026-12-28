@@ -110,7 +110,7 @@ export async function answerLogin(
         return { error: "conflict" };
     } else if (choice === "update" && account) {
       if (canAuth?.() === false) return { error: "auth_unavailable" };
-      if (!(await auth("Update a saved password in Pool").catch(() => false)))
+      if (!(await auth("Update a saved password in Browzer").catch(() => false)))
         return { error: "auth_required" };
       if ((await vault.password(account.id)) !== account.previous) return { error: "conflict" };
       await vault.update(account.id, password, account.previous);

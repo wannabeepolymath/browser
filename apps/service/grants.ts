@@ -1,5 +1,5 @@
-import type { Permission, ServiceEvent } from "@pool/protocol";
-import type { Store, StoredGrant } from "@pool/storage";
+import type { Permission, ServiceEvent } from "@browzer/protocol";
+import type { Store, StoredGrant } from "@browzer/storage";
 
 export function grants(store: Store, notify: (e: ServiceEvent) => void) {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();

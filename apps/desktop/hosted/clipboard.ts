@@ -87,7 +87,7 @@ export async function paste(
   const { frameTree } = await send("Page.getFrameTree");
   const { executionContextId } = await send("Page.createIsolatedWorld", {
     frameId: frameTree.frame.id,
-    worldName: "pool-paste",
+    worldName: "browzer-paste",
   });
   const { object } = await send("DOM.resolveNode", { backendNodeId, executionContextId });
   try {

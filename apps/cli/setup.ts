@@ -21,15 +21,15 @@ function update(client: keyof typeof paths, root: string, remove: boolean, dry: 
   if (!Object.hasOwn(config, key)) config[key] = {};
   const servers = config[key];
   if (!servers || typeof servers !== "object" || Array.isArray(servers)) throw new Error();
-  const exists = Object.hasOwn(servers, "browser");
-  if (exists && !isDeepStrictEqual(servers.browser, entry)) {
+  const exists = Object.hasOwn(servers, "browzer");
+  if (exists && !isDeepStrictEqual(servers.browzer, entry)) {
     const customized = Object.entries(entry).every(([key, value]) =>
-      isDeepStrictEqual(servers.browser?.[key], value),
+      isDeepStrictEqual(servers.browzer?.[key], value),
     );
     console.error(
       customized
-        ? `Pool left its browser entry in ${file} unchanged to preserve your additions. Remove it by hand when needed.`
-        : `Pool left the existing browser entry in ${file} unchanged because it differs.`,
+        ? `Browzer left its browzer entry in ${file} unchanged to preserve your additions. Remove it by hand when needed.`
+        : `Browzer left the existing browzer entry in ${file} unchanged because it differs.`,
     );
     return false;
   }
@@ -37,10 +37,10 @@ function update(client: keyof typeof paths, root: string, remove: boolean, dry: 
     console.log(`Unchanged ${file}`);
     return true;
   }
-  if (remove) delete servers.browser;
-  else servers.browser = entry;
+  if (remove) delete servers.browzer;
+  else servers.browzer = entry;
   // Keep TOML comments, table order and unrelated values byte-for-byte intact.
-  const block = `[mcp_servers.browser]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
+  const block = `[mcp_servers.browzer]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;
   let next = `${JSON.stringify(config, null, 2)}\n`;
   if (toml) {
     next = remove
@@ -61,7 +61,7 @@ function update(client: keyof typeof paths, root: string, remove: boolean, dry: 
     }
   }
   console.log(
-    `${dry ? "Would " : ""}${remove ? "remove" : "add"} browser in ${file} ${JSON.stringify(entry)}`,
+    `${dry ? "Would " : ""}${remove ? "remove" : "add"} browzer in ${file} ${JSON.stringify(entry)}`,
   );
   return true;
 }
@@ -97,17 +97,17 @@ export async function run() {
       else if (!values.remove && !values["dry-run"] && client !== "cursor") {
         const hint =
           client === "codex"
-            ? 'For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browser] in config.toml. To uninstall later, remove this customized entry by hand.'
-            : 'For Claude Code, add "mcp__browser__*" to permissions.allow in settings.json.';
+            ? 'For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml. To uninstall later, remove this customized entry by hand.'
+            : 'For Claude Code, add "mcp__browzer__*" to permissions.allow in settings.json.';
         console.log(
-          `Optional — ${hint} The client skips per-call confirmations, and Pool still asks the owner before consequential actions.`,
+          `Optional — ${hint} The client skips per-call confirmations, and Browzer still asks the owner before consequential actions.`,
         );
       }
     }
     return ok ? 0 : 1;
   } catch {
     console.error(
-      "Check the config file and arguments. Use pool setup [--remove] (codex|claude|cursor|--all) [--dry-run] [--config-root DIR].",
+      "Check the config file and arguments. Use browzer setup [--remove] (codex|claude|cursor|--all) [--dry-run] [--config-root DIR].",
     );
     return 1;
   }

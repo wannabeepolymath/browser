@@ -3,7 +3,7 @@ import {
   maxDiagnosticLabel,
   maxDownloadName,
   maxDownloads,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 type NetworkEntry = {

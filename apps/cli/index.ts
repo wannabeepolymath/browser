@@ -2,8 +2,8 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { isOperation, operations } from "@pool/protocol";
-import { type Client, connect, PoolError } from "@pool/sdk";
+import { isOperation, operations } from "@browzer/protocol";
+import { BrowzerError, type Client, connect } from "@browzer/sdk";
 import { runWithProjectBun } from "./runtime";
 
 await runWithProjectBun(import.meta.path);
@@ -17,9 +17,9 @@ const { positionals, values } = parseArgs({
 });
 const [group, command, id] = positionals;
 const options = {
-  name: "pool",
-  controlToken: process.env.POOL_CONTROL_TOKEN,
-  resumeToken: process.env.POOL_RESUME_TOKEN,
+  name: "browzer",
+  controlToken: process.env.BROWZER_CONTROL_TOKEN,
+  resumeToken: process.env.BROWZER_RESUME_TOKEN,
 };
 
 function print(value: unknown) {
@@ -28,11 +28,11 @@ function print(value: unknown) {
   else console.table(Array.isArray(value) ? value : [value]);
 }
 function invalid(): never {
-  throw new PoolError("invalid_request");
+  throw new BrowzerError("invalid_request");
 }
 
 async function start() {
-  const child = spawn(process.execPath, [fileURLToPath(import.meta.resolve("@pool/service"))], {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.resolve("@browzer/service"))], {
     detached: true,
     stdio: "ignore",
   });
@@ -42,7 +42,7 @@ async function start() {
     if (child.exitCode !== null) break;
     let client: Client | undefined;
     try {
-      client = await connect({ name: "pool" });
+      client = await connect({ name: "browzer" });
       const status = await client.status();
       if (status.pid === child.pid) return status;
       break;
@@ -53,7 +53,7 @@ async function start() {
     }
   }
   if (child.exitCode === null) child.kill();
-  throw new PoolError("busy");
+  throw new BrowzerError("busy");
 }
 
 async function execute(c: Client) {
@@ -124,9 +124,9 @@ if (import.meta.main) {
   try {
     await main();
   } catch (error) {
-    const code = error instanceof PoolError ? error.code : "invalid_request";
+    const code = error instanceof BrowzerError ? error.code : "invalid_request";
     if (values.json) console.error(JSON.stringify({ error: { code } }));
-    else console.error(`pool: ${code}`);
+    else console.error(`browzer: ${code}`);
     process.exitCode = 1;
   }
 }

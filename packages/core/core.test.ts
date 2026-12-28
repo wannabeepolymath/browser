@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Permission, Review, TaskState } from "@pool/protocol";
+import type { Permission, Review, TaskState } from "@browzer/protocol";
 import { Approvals, Control, Grants, policy, Scheduler, Slots, transition } from ".";
 
 const a = { id: "writer" },

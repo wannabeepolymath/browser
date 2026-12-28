@@ -1,4 +1,4 @@
-import type { Action } from "@pool/protocol";
+import type { Action } from "@browzer/protocol";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type {

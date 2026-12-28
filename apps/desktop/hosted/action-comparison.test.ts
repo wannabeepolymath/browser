@@ -26,7 +26,7 @@ test("headless action results and effects match the hosted fixtures", async () =
     const run = (action: unknown) => s.run(agent, { tabId, generation: 0, action });
     await exercise(
       site.url,
-      () => run({ kind: "snapshot" }) as Promise<import("@pool/protocol").Observation>,
+      () => run({ kind: "snapshot" }) as Promise<import("@browzer/protocol").Observation>,
       async (action) => {
         if (action.kind === "type")
           return sendInput(page, { kind: "text", text: action.text }, () => {});

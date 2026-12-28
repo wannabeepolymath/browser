@@ -41,7 +41,7 @@
     print: () => window.print(),
     pip: () => window.video.requestPictureInPicture(),
     bluetooth: () => navigator.bluetooth.requestDevice({acceptAllDevices:true}),
-    protocol: () => navigator.registerProtocolHandler("web+pooltest", location.origin + "/open?url=%s"),
+    protocol: () => navigator.registerProtocolHandler("web+browzertest", location.origin + "/open?url=%s"),
     move: () => window.moveTo(24, 32),
     resize: () => window.resizeTo(710, 510),
     focus: () => window.focus(),

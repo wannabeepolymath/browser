@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect } from "@pool/sdk";
+import { connect } from "@browzer/sdk";
 import executablePath from "electron";
 import { _electron } from "playwright-core";
 import { exerciseAgents, external, gone, tree } from "./agent-smoke.mjs";
@@ -19,8 +19,8 @@ assert.doesNotMatch(
   "The sandboxed page preload must not include Node or password vault code",
 );
 delete process.env.ELECTRON_RUN_AS_NODE;
-const dir = mkdtempSync(join(tmpdir(), "pool-hidden-"));
-const socketPath = join(dir, "agents", "pool.sock");
+const dir = mkdtempSync(join(tmpdir(), "browzer-hidden-"));
+const socketPath = join(dir, "agents", "browzer.sock");
 const folder = mkdtempSync(join(dir, "downloads-"));
 const fixture = join(dir, "Google", "Chrome", "Default");
 mkdirSync(fixture, { recursive: true });
@@ -69,9 +69,9 @@ async function smokePasswords(input = "", output = "") {
           return { result, shouldReEncrypt: false };
         },
       };
-      process.env.POOL_PASSWORD_IMPORT = input;
-      process.env.POOL_PASSWORD_EXPORT = output;
-      process.env.POOL_PASSWORD_AUTH = "no";
+      process.env.BROWZER_PASSWORD_IMPORT = input;
+      process.env.BROWZER_PASSWORD_EXPORT = output;
+      process.env.BROWZER_PASSWORD_AUTH = "no";
     },
     [input, output],
   );
@@ -88,9 +88,9 @@ async function exercisePasswords(page, captures) {
     ["url,username,password", ...rows, rows[0], "http://shop.example,a,b"].join("\n"),
   );
   await smokePasswords(input, output);
-  const list = (p) => p.evaluate(() => window.pool.passwords({ op: "list" }));
+  const list = (p) => p.evaluate(() => window.browzer.passwords({ op: "list" }));
   assert.ok((await list(page)).error);
-  await page.evaluate(() => window.pool.send("command", "settings"));
+  await page.evaluate(() => window.browzer.send("command", "settings"));
   const section = page.getByRole("region", { name: "Passwords" });
   const button = (name) => section.getByRole("button", { name, exact: true }).first();
   const secret = page.getByText("synthetic-horse", { exact: true });
@@ -122,14 +122,14 @@ async function exercisePasswords(page, captures) {
     await search.clear();
     await capture(`${theme}-list`);
     await app.evaluate(() => {
-      process.env.POOL_PASSWORD_AUTH = "no";
+      process.env.BROWZER_PASSWORD_AUTH = "no";
     });
     await button("Show").click();
     await section.getByText(/Touch ID is required/).waitFor();
     assert.equal(await secret.count(), 0);
     await capture(`${theme}-denied`);
     await app.evaluate(() => {
-      process.env.POOL_PASSWORD_AUTH = "yes";
+      process.env.BROWZER_PASSWORD_AUTH = "yes";
     });
     await button("Show").click();
     await secret.waitFor();
@@ -170,10 +170,10 @@ async function exercisePasswords(page, captures) {
     ["lee@example.test"],
   );
   const opened = app.waitForEvent("window", { timeout: 5000 });
-  await page.evaluate(() => window.pool.send("command", "private"));
+  await page.evaluate(() => window.browzer.send("command", "private"));
   const privatePage = await opened;
   await privatePage.getByText("Private window", { exact: true }).waitFor();
-  await privatePage.evaluate(() => window.pool.send("command", "settings"));
+  await privatePage.evaluate(() => window.browzer.send("command", "settings"));
   await privatePage.getByRole("heading", { name: "Settings" }).waitFor();
   assert.ok((await list(privatePage)).error);
   assert.equal(await privatePage.getByRole("region", { name: "Passwords" }).count(), 0);
@@ -207,8 +207,8 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
-const captures = process.env.POOL_LOGIN_CAPTURES;
-const headless = captures && process.env.POOL_LOGIN_HEADLESS;
+const captures = process.env.BROWZER_LOGIN_CAPTURES;
+const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
 let posts = 0;
 const origins = [];
@@ -248,8 +248,8 @@ if (captures) {
     writeFileSync(
       wrapper,
       `#!/bin/sh
-echo "$$" > "$POOL_SMOKE_DIR/headless.pid"
-exec "$POOL_LOGIN_HEADLESS" "$@" "${flags[0]}"
+echo "$$" > "$BROWZER_SMOKE_DIR/headless.pid"
+exec "$BROWZER_LOGIN_HEADLESS" "$@" "${flags[0]}"
 `,
       { mode: 0o700 },
     );
@@ -264,7 +264,7 @@ exec "$POOL_LOGIN_HEADLESS" "$@" "${flags[0]}"
         <p id="status"></p><script>
           function check() {
             document.getElementById("status").textContent =
-              !window.pool && [...document.querySelectorAll("input")].every(input=>!input.value) ? "Empty fields" : "Populated";
+              !window.browzer && [...document.querySelectorAll("input")].every(input=>!input.value) ? "Empty fields" : "Populated";
           }
           check(); if (${!!headless}) addEventListener("input",check);
         </script>`);
@@ -280,7 +280,7 @@ function watchLogins() {
   const check = (text) => {
     if (text.includes("fake-canary-")) window.leaked = true;
   };
-  window.pool.subscribe((state) => {
+  window.browzer.subscribe((state) => {
     const text = JSON.stringify(state);
     check(text);
     window.canaryHits += text.split("fake-canary-owner-vault-4").length - 1;
@@ -303,7 +303,7 @@ async function exerciseLogins(page, cmd) {
   const button = (name) => tray.getByRole("button", { name, exact: true });
   const owner = (value) =>
     app.evaluate((_, value) => {
-      process.env.POOL_PASSWORD_AUTH = value;
+      process.env.BROWZER_PASSWORD_AUTH = value;
     }, value);
   async function visit(chrome, address) {
     const bar = chrome.getByLabel("Address or search");
@@ -338,7 +338,7 @@ async function exerciseLogins(page, cmd) {
     return page.evaluate(() => window.pick);
   };
   const replay = async (id) => {
-    await page.evaluate((id) => window.pool.send("fill", id), id);
+    await page.evaluate((id) => window.browzer.send("fill", id), id);
     await delay(120);
     assert.ok(await empty());
   };
@@ -390,7 +390,7 @@ async function exerciseLogins(page, cmd) {
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       const section = page.getByRole("region", { name: "Passwords" });
       const heading = section.getByRole("heading", {
-        name: "Sites where Pool never offers to save",
+        name: "Sites where Browzer never offers to save",
       });
       const capture = async (state) => {
         await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -415,7 +415,7 @@ async function exerciseLogins(page, cmd) {
       console.log("PASS", theme, "Never suppresses offers, filling works, Remove restores offers");
     }
     async function excluded(chrome) {
-      await chrome.evaluate(() => window.pool.send("fill", "open"));
+      await chrome.evaluate(() => window.browzer.send("fill", "open"));
       await delay(200);
       assert.equal(await key(chrome).count(), 0);
       assert.equal(await chrome.locator(".login-row").count(), 0);
@@ -611,7 +611,7 @@ async function exerciseLogins(page, cmd) {
   await closed();
   await site.evaluate(() => (document.forms[0].method = "get"));
   await key(page).click();
-  await picker.getByText("Pool can't fill this sign-in form.").waitFor();
+  await picker.getByText("Browzer can't fill this sign-in form.").waitFor();
   await button("Dismiss").click();
   await site.reload();
   username = "other@example.test";
@@ -722,7 +722,7 @@ async function agentLogins(page, origin, excluded) {
         assert.ok(points.every((p) => p.empty));
         const input = async (input) =>
           assert.notEqual(
-            await page.evaluate((args) => window.pool.remote("human_input", args), {
+            await page.evaluate((args) => window.browzer.remote("human_input", args), {
               tabId,
               generation: human.generation,
               input,
@@ -747,7 +747,7 @@ async function agentLogins(page, origin, excluded) {
         );
       }
       await agent.session_close({ sessionId });
-      const events = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+      const events = await page.evaluate((id) => window.browzer.timeline(id), sessionId);
       assert.ok(events.length);
       reports.events.push(...events);
     }
@@ -785,7 +785,7 @@ async function launch() {
     args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output", ...flags],
     env: {
       ...process.env,
-      POOL_SMOKE_DIR: dir,
+      BROWZER_SMOKE_DIR: dir,
       ...(headless && { PLAYWRIGHT_BROWSERS_PATH: join(dir, "engines") }),
     },
     timeout: 15000,
@@ -793,9 +793,9 @@ async function launch() {
   console.log("PID", app.process().pid, dir);
   checkFocus = watchFocus(app.process().pid);
   await app.firstWindow({ timeout: 7000 });
-  for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === "pool://chrome/"); i++)
+  for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === "browzer://chrome/"); i++)
     await delay(50);
-  const page = app.windows().find((p) => p.url() === "pool://chrome/");
+  const page = app.windows().find((p) => p.url() === "browzer://chrome/");
   assert.ok(page);
   page.setDefaultTimeout(5000);
   page.on("pageerror", console.error);
@@ -821,7 +821,7 @@ const visible = () =>
   app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().some((w) => w.isVisible()));
 try {
   const page = await launch();
-  const send = (...a) => page.evaluate((a) => window.pool.send(...a), a);
+  const send = (...a) => page.evaluate((a) => window.browzer.send(...a), a);
   const cmd = (c) => send("command", c);
   const menu = (accelerator, label) =>
     app.evaluate(
@@ -852,7 +852,7 @@ try {
     assert.deepEqual(await Promise.race([received, delay(2000)]), expected);
   }
   await page.locator("main h1").waitFor();
-  assert.equal(await page.locator("main h1").textContent(), "Pool");
+  assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
   if (captures) {
@@ -862,16 +862,16 @@ try {
     rmSync(dir, { recursive: true, force: true });
     process.exit(0);
   }
-  if (process.env.POOL_PASSWORD_CAPTURES) {
-    await exercisePasswords(page, process.env.POOL_PASSWORD_CAPTURES);
+  if (process.env.BROWZER_PASSWORD_CAPTURES) {
+    await exercisePasswords(page, process.env.BROWZER_PASSWORD_CAPTURES);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
     console.log("PASS hidden Settings passwords, file round trip, owner and private checks");
     process.exit(0);
   }
-  if (process.env.POOL_IMPORT_CAPTURES) {
-    const list = () => page.evaluate(() => window.pool.browserImport({ op: "list" }));
+  if (process.env.BROWZER_IMPORT_CAPTURES) {
+    const list = () => page.evaluate(() => window.browzer.browserImport({ op: "list" }));
     assert.ok((await list()).error);
     await cmd("settings");
     const section = await importSection(page);
@@ -880,7 +880,7 @@ try {
       await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await delay(150);
       assert.equal(await visible(), false);
-      await page.screenshot({ path: join(process.env.POOL_IMPORT_CAPTURES, `${name}.png`) });
+      await page.screenshot({ path: join(process.env.BROWZER_IMPORT_CAPTURES, `${name}.png`) });
     };
     const button = (name) => section.getByRole("button", { name, exact: true });
     await capture("settings");
@@ -913,15 +913,17 @@ try {
     await cmd("private");
     for (
       let i = 0;
-      i < 100 && !app.windows().some((p) => p !== page && p.url() === "pool://chrome/");
+      i < 100 && !app.windows().some((p) => p !== page && p.url() === "browzer://chrome/");
       i++
     )
       await delay(50);
-    const privatePage = app.windows().find((p) => p !== page && p.url() === "pool://chrome/");
+    const privatePage = app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
     await privatePage.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
-    await privatePage.evaluate(() => window.pool.send("command", "settings"));
+    await privatePage.evaluate(() => window.browzer.send("command", "settings"));
     await privatePage.getByRole("heading", { name: "Settings" }).waitFor();
-    assert.ok((await privatePage.evaluate(() => window.pool.browserImport({ op: "list" }))).error);
+    assert.ok(
+      (await privatePage.evaluate(() => window.browzer.browserImport({ op: "list" }))).error,
+    );
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -946,7 +948,7 @@ try {
   await hint(`Dismiss ${bring}`).click();
   await hint(bring).waitFor({ state: "detached" });
   await hint(connect).click();
-  await page.getByText("pool setup", { exact: true }).waitFor({ timeout: 12000 });
+  await page.getByText("browzer setup", { exact: true }).waitFor({ timeout: 12000 });
   await cmd("close");
   await hint(`Dismiss ${connect}`).click();
   await page.locator(".hints").waitFor({ state: "detached" });
@@ -991,7 +993,7 @@ try {
     const wc = view.webContents;
     return [
       wc.getURL(),
-      await wc.executeJavaScript("[typeof window.pool,typeof require,typeof process]"),
+      await wc.executeJavaScript("[typeof window.browzer,typeof require,typeof process]"),
       view.getBounds(),
       wc.session.isPersistent(),
     ];
@@ -1022,7 +1024,7 @@ try {
   const retained = await page.evaluate(
     () =>
       new Promise((resolve) => {
-        const stop = window.pool.subscribe((state) => {
+        const stop = window.browzer.subscribe((state) => {
           stop();
           resolve("paletteStill" in state);
         });
@@ -1040,10 +1042,10 @@ try {
   const tabCount = (n) =>
     page.waitForFunction((n) => document.querySelectorAll(".tab").length === n, n);
   await page.evaluate(() => {
-    const stop = window.pool.subscribe(({ prompt }) => {
+    const stop = window.browzer.subscribe(({ prompt }) => {
       if (!prompt) return;
       stop();
-      window.pool.send("answer", prompt.id, "allow");
+      window.browzer.send("answer", prompt.id, "allow");
     });
   });
   await page.keyboard.down("Enter");
@@ -1214,14 +1216,14 @@ try {
   await tray.waitFor();
   assert.ok(await tray.getByRole("button", { name: "Open" }).isDisabled());
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
-  await send("navigate", "pool://chrome/");
+  await send("navigate", "browzer://chrome/");
   await send("command", "unknown");
   await local.evaluate(() => {
-    location.href = "pool://chrome/";
+    location.href = "browzer://chrome/";
   });
   await delay(150);
   assert.equal(local.url(), url);
-  assert.equal(page.url(), "pool://chrome/");
+  assert.equal(page.url(), "browzer://chrome/");
   console.log(
     "PASS blocked popup, stale response, remembered decision, external prompt and navigation policies",
   );
@@ -1477,14 +1479,14 @@ try {
   await cmd("private");
   for (
     let i = 0;
-    i < 100 && app.windows().filter((p) => p.url() === "pool://chrome/").length < 2;
+    i < 100 && app.windows().filter((p) => p.url() === "browzer://chrome/").length < 2;
     i++
   )
     await delay(50);
-  const privateChrome = app.windows().find((p) => p.url() === "pool://chrome/" && p !== page);
+  const privateChrome = app.windows().find((p) => p.url() === "browzer://chrome/" && p !== page);
   assert.ok(privateChrome);
   await privateChrome.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
-  const newTab = () => app.windows().find((p) => !existing.has(p) && p.url() === "pool://new/");
+  const newTab = () => app.windows().find((p) => !existing.has(p) && p.url() === "browzer://new/");
   for (let i = 0; i < 100 && !newTab(); i++) await delay(50);
   assert.ok(newTab());
   assert.equal(await newTab().evaluate(() => navigator.userAgent), pageUserAgent);
@@ -1493,7 +1495,7 @@ try {
     await app.evaluate(({ webContents }) =>
       webContents
         .getAllWebContents()
-        .some((w) => w.getURL() === "pool://new/" && !w.session.isPersistent()),
+        .some((w) => w.getURL() === "browzer://new/" && !w.session.isPersistent()),
     ),
   );
   assert.equal(await visible(), false);
@@ -1507,7 +1509,7 @@ try {
   assert.equal(saved[0].spaces[0].tabs[0].muted, true);
   assert.ok(
     saved[0].spaces[0].tabs.some(
-      (t) => t.id === saved[0].spaces[0].active && t.url === "pool://settings/",
+      (t) => t.id === saved[0].spaces[0].active && t.url === "browzer://settings/",
     ),
   );
   console.log("PASS session checkpoint excludes private windows");
@@ -1515,7 +1517,7 @@ try {
     location.href = url;
   }, url);
   await delay(150);
-  assert.equal(page.url(), "pool://chrome/");
+  assert.equal(page.url(), "browzer://chrome/");
 
   await exit();
   // Age two inactive tabs in the isolated checkpoint, with a pinned tab just as old.
@@ -1560,7 +1562,7 @@ try {
   const added = await restored.locator(".tab:last-child").getAttribute("data-tab");
   await exit(true);
   const recovered = await external(socketPath, launch);
-  await recovered.evaluate(() => window.pool.send("command", "close"));
+  await recovered.evaluate(() => window.browzer.send("command", "close"));
   await recovered.locator(`[data-tab="${added}"][data-active=true]`).waitFor();
   assert.equal(
     await recovered.getByLabel("Workspace", { exact: true }).inputValue(),

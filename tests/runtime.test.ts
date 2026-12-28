@@ -859,7 +859,7 @@ test("rejecting a review denies that action and prevents approval", async () => 
 });
 
 test("closing a signed-in provisional identity never writes browser state", async () => {
-  const profileDir = await mkdtemp(join(tmpdir(), "pool-draft-"));
+  const profileDir = await mkdtemp(join(tmpdir(), "browzer-draft-"));
   try {
     const s = await runtime.session(a, {
       localOrigins: [server.url],
@@ -882,7 +882,7 @@ test("closing a signed-in provisional identity never writes browser state", asyn
 });
 
 test("identity state survives restart only for the reserved directory and allowed sites", async () => {
-  const profileDir = await mkdtemp(join(tmpdir(), "pool-identity-"));
+  const profileDir = await mkdtemp(join(tmpdir(), "browzer-identity-"));
   const identity = { profileDir, allowedSites: [server.url] };
   const open = async () => {
     const s = await runtime.session(a, {

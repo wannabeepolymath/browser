@@ -6,7 +6,7 @@ import { internal, type Tab } from "./model";
 
 declare global {
   interface Window {
-    pool: Bridge;
+    browzer: Bridge;
   }
 }
 export const WatchContext = createContext<{
@@ -21,7 +21,7 @@ export const WatchContext = createContext<{
   select: (tabId: string, full?: boolean) => void;
 } | null>(null);
 
-export const { send } = window.pool;
+export const { send } = window.browzer;
 export const run = (c: Command) => send("command", c);
 const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
 

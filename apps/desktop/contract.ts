@@ -4,7 +4,7 @@ import {
   operations,
   type PreviewFrame,
   type ServiceEvent,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
@@ -19,7 +19,7 @@ import {
 } from "./model";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 
-export const chromeURL = "pool://chrome/";
+export const chromeURL = "browzer://chrome/";
 export const commands = [
   "new",
   "close",
@@ -187,7 +187,7 @@ export function canImport(w?: {
   profile: { privateMode: boolean };
   tabs: { active: { url: string } };
 }) {
-  return !!w && !w.profile.privateMode && w.tabs.active.url === "pool://settings/";
+  return !!w && !w.profile.privateMode && w.tabs.active.url === "browzer://settings/";
 }
 export interface Bridge {
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;

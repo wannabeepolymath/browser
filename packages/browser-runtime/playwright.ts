@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { Refusal } from "@pool/core";
-import type { Ownership } from "@pool/protocol";
+import { Refusal } from "@browzer/core";
+import type { Ownership } from "@browzer/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
 import { actionTimeout, contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
@@ -197,7 +197,7 @@ function playwrightPage(
       if (!scope) throw new Refusal("stale", "Missing click scope");
       const source = await elements.get(ref, scope.signal);
       scope.defer(() => source.dispose());
-      const node = submit ? await source.$("poolnode=submit") : source;
+      const node = submit ? await source.$("browzernode=submit") : source;
       if (!node) throw new Refusal("denied", "No available submit target");
       if (submit) scope.defer(() => node.dispose());
       scope.check();
@@ -238,7 +238,7 @@ function playwrightPage(
         const recheck = async () => {
           const latest = await read(true);
           if (facts.area || facts.implicit) return latest;
-          const hit = await node.$("poolnode=hit").catch(() => null);
+          const hit = await node.$("browzernode=hit").catch(() => null);
           if (!hit) throw stale();
           scope.defer(() => hit.dispose());
           let point = await hit.textContent();
@@ -246,7 +246,7 @@ function playwrightPage(
           for (let f = frame; f?.parentFrame(); f = f.parentFrame()) {
             const owner = await f.frameElement();
             scope.defer(() => owner.dispose());
-            const parent = await owner.$(`poolnode=frame:${point}`);
+            const parent = await owner.$(`browzernode=frame:${point}`);
             if (!parent) throw stale();
             scope.defer(() => parent.dispose());
             point = await parent.textContent();

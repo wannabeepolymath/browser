@@ -55,9 +55,9 @@ export function passwordsHandler({ vault, canAuth, auth, pickCsv, saveCsv }: Opt
     if (action.op === "reveal" || action.op === "update" || action.op === "export") {
       if (canAuth?.() === false) return { error: "auth_unavailable" };
       const reasons = {
-        reveal: "Show a saved password in Pool",
-        update: "Change a saved password in Pool",
-        export: "Export all saved passwords from Pool",
+        reveal: "Show a saved password in Browzer",
+        update: "Change a saved password in Browzer",
+        export: "Export all saved passwords from Browzer",
       };
       if (!(await auth(reasons[action.op]).catch(() => false))) return { error: "auth_required" };
     }
@@ -142,16 +142,16 @@ export function passwordSmoke(hidden: string | undefined, data: string, provider
     !hidden ||
     hidden !== data ||
     dirname(hidden) !== tmpdir() ||
-    !/^pool-hidden-\w+$/.test(basename(hidden)) ||
+    !/^browzer-hidden-\w+$/.test(basename(hidden)) ||
     !provider
   )
     return;
   const path = (name?: string) => name && join(hidden, basename(name));
   return {
     provider,
-    approved: process.env.POOL_PASSWORD_AUTH === "yes",
-    input: path(process.env.POOL_PASSWORD_IMPORT),
-    output: path(process.env.POOL_PASSWORD_EXPORT),
+    approved: process.env.BROWZER_PASSWORD_AUTH === "yes",
+    input: path(process.env.BROWZER_PASSWORD_IMPORT),
+    output: path(process.env.BROWZER_PASSWORD_EXPORT),
   };
 }
 

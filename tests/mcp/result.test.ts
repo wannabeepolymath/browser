@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { actionResult, failure } from "../../apps/mcp/result";
 import { sharp } from "../../apps/mcp/test-client";
 import { actionRequest, errorCode, rpcError } from "../../packages/protocol";
-import { PoolError } from "../../packages/sdk";
+import { BrowzerError } from "../../packages/sdk";
 
 test("RPC errors accept service refusals and MCP advice within the message limit", () => {
   const hosted = {
@@ -24,7 +24,7 @@ test("RPC errors accept service refusals and MCP advice within the message limit
 });
 
 test("startup busy without a capacity detail keeps generic advice", () => {
-  const error = new PoolError("busy");
+  const error = new BrowzerError("busy");
   expect(failure(error.code, {}, error.capacity).structuredContent).toEqual({
     code: "busy",
     message: "Check service status and available capacity before retrying.",
