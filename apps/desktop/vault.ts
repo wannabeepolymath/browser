@@ -21,7 +21,7 @@ export type VaultEntry = Omit<Login, "password"> & {
 export type Vault = {
   has(page: string): boolean;
   save(login: Login): Promise<{ status: "saved" | "exists"; id: string }>;
-  list(page?: string): Promise<VaultEntry[]>;
+  list(page?: string, onUnreadable?: () => void): Promise<VaultEntry[]>;
   password(id: string): Promise<string | undefined>;
   update(id: string, password: string, expectedPassword?: string): Promise<void>;
   remove(id: string): Promise<void>;
@@ -80,7 +80,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
       "undecryptable",
     );
 
-  async function entries(page?: string) {
+  async function entries(page?: string, onUnreadable?: () => void) {
     await available();
     const columns = "SELECT id, origin, username, createdAt, modifiedAt FROM passwords";
     const rows =
@@ -91,6 +91,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     for (const row of rows as EntryRow[]) {
       const username = await decrypt(row.username).catch(() => undefined);
       if (username !== undefined) entries.push({ ...row, username });
+      else onUnreadable?.();
     }
     return entries;
   }

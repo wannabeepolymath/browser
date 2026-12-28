@@ -1081,13 +1081,14 @@ function passwordAccess(w: Shell, active: () => boolean) {
   );
   if (hidden && !smoke) throw new Error("unavailable");
   passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+  const canAuth = () =>
+    !!smoke || (process.platform === "darwin" && systemPreferences.canPromptTouchID());
   async function auth(reason: string) {
     if (smoke) return smoke.approved && active();
-    if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
     await systemPreferences.promptTouchID(reason);
     return active();
   }
-  return { vault: passwords, auth, smoke };
+  return { vault: passwords, canAuth, auth, smoke };
 }
 
 ipcMain.handle("login-answer", async (e, ...args) => {
@@ -1123,9 +1124,11 @@ ipcMain.handle("passwords", async (e, ...args) => {
   const active = () => windows.has(w) && w.tabs.active.id === tab && canImport(sender(e));
   const filters = [{ name: "CSV", extensions: ["csv"] }];
   try {
-    const { vault, auth, smoke } = passwordAccess(w, active);
+    const { vault, canAuth, auth, smoke } = passwordAccess(w, active);
+    let exported = 0;
     const handle = passwordsHandler({
       vault,
+      canAuth,
       auth,
       async pickCsv() {
         const path = smoke
@@ -1140,7 +1143,7 @@ ipcMain.handle("passwords", async (e, ...args) => {
         const text = await readPasswordFile(path);
         return active() ? text : undefined;
       },
-      async saveCsv(text) {
+      async saveCsv(text, count) {
         if (!active()) return false;
         const path = smoke
           ? smoke.output
@@ -1152,12 +1155,14 @@ ipcMain.handle("passwords", async (e, ...args) => {
             ).filePath;
         if (!path || !active()) return false;
         await writePasswordFile(path, text);
+        exported = count;
         return true;
       },
     });
     const result = await handle(args[0]);
     if (["import", "remove"].includes(args[0]?.op)) refresh();
-    return active() ? result : refused;
+    if (!active()) return refused;
+    return "omitted" in result ? { ...result, exported } : result;
   } catch {
     return { error: "unavailable" };
   }
