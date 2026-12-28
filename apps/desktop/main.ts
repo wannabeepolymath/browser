@@ -1361,6 +1361,8 @@ app.on("activate", () => {
 void app.whenReady().then(() => {
   // Keep productName unchanged until Electron captures the existing macOS Keychain name.
   app.setName("Browzer");
+  if (!app.isPackaged && !hidden)
+    app.dock?.setIcon(join(app.getAppPath(), "../../scripts/Browzer.png"));
   app.setAboutPanelOptions({ applicationVersion: desktopVersion(app) });
   const ui = session.fromPartition("chrome");
   ui.setPermissionRequestHandler((_, __, done) => done(false));
