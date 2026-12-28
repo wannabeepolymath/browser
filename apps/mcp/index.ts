@@ -61,7 +61,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session (headless by default). Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Use objective to tell the owner your goal without sensitive details. Set localOrigins for localhost or 127.0.0.1. Hosted requires result.hostedAvailable from status. For hosted sessions use dialogs=dismiss and omit identity, identityId and viewport.";
+      return "Start an isolated session (headless by default). Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity, identityId and viewport. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
     case "session_list":
       return "List your live sessions and task states. Use each result[].id as sessionId for tab_list or session_status.";
     case "session_status":

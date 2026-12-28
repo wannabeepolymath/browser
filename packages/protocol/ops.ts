@@ -30,7 +30,7 @@ export const rpcError = z.object({
   code: errorCode,
   approvalId: id.optional(),
   capacity: capacity.optional(),
-  message: z.literal("Download export requires a headless session.").optional(),
+  message: z.string().min(1).max(512).optional(),
 });
 export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
 const timestamp = z.int().nonnegative();

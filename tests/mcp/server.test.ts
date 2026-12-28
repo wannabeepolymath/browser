@@ -71,8 +71,11 @@ test("modern tools describe every public operation and its identifiers before co
       expect(t.outputSchema?.type).toBe("object");
     }
     const tool = (name: string) => tools.find((t) => t.name === name);
-    expect(tool("session_create")?.description).toMatch(
-      /result.id.*sessionId.*result.task.id.*taskId/,
+    const create = tool("session_create")?.description;
+    expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
+    expect(create?.split(/\s+/).length).toBeLessThan(80);
+    expect(create).toMatch(
+      /headless.*clicks and fills.*frames.*saved sign-ins.*download export.*popup tabs.*automatic dialog acceptance.*viewport/i,
     );
     expect(tool("tab_create")?.description).toMatch(
       /result.id.*tabId.*result.ownership.generation/,
