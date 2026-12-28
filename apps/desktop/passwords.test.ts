@@ -14,7 +14,7 @@ afterEach(() => {
   db = undefined;
 });
 
-async function fixture() {
+async function fixture(options: { canAuth?: () => boolean } = {}) {
   const { passwordsHandler } = await import("./passwords");
   const calls: string[] = [];
   const reasons: string[] = [];
@@ -25,6 +25,7 @@ async function fixture() {
     save: true as boolean | "throw",
     available: true,
     broken: undefined as string | undefined,
+    unreadable: new Set<string>(),
   };
   const encryption: VaultCrypto = {
     isAsyncEncryptionAvailable: async () => state.available,
@@ -34,18 +35,21 @@ async function fixture() {
     },
     async decryptStringAsync(bytes) {
       calls.push("decrypt");
-      return { result: flip(bytes).toString(), shouldReEncrypt: false };
+      const result = flip(bytes).toString();
+      if (state.unreadable.has(result)) throw sensitive;
+      return { result, shouldReEncrypt: false };
     },
   };
   db = new DatabaseSync(":memory:");
   const vault = openVault(db, encryption, () => 1000);
   const { id } = await vault.save(login);
   const handle = passwordsHandler({
+    ...options,
     vault: {
       ...vault,
-      list(page?: string) {
+      list(...args: Parameters<typeof vault.list>) {
         calls.push("list");
-        return vault.list(page);
+        return vault.list(...args);
       },
       password(key: string) {
         calls.push("password");
@@ -120,6 +124,35 @@ test("reveal returns the exact saved password after one owner check", async () =
   const { handle, id, checked } = await fixture();
   expect(await handle({ op: "reveal", id })).toStrictEqual({ password: login.password });
   checked();
+});
+
+for (const op of ["reveal", "update", "export"]) {
+  test(`${op} reports an unavailable owner check without prompting or accessing passwords`, async () => {
+    const { handle, id, calls, state, vault } = await fixture({ canAuth: () => false });
+    state.auth = false;
+    const input =
+      op === "export"
+        ? { op }
+        : op === "update"
+          ? { op, id, password: other.password }
+          : { op, id };
+    const reply = await handle(input);
+    expect({ reply, calls }).toStrictEqual({ reply: { error: "auth_unavailable" }, calls: [] });
+    expect(await vault.password(id)).toBe(login.password);
+  });
+}
+
+test("an available owner check allows Reveal only after approval", async () => {
+  const { handle, id, checked } = await fixture({ canAuth: () => true });
+  expect(await handle({ op: "reveal", id })).toStrictEqual({ password: login.password });
+  checked();
+});
+
+test("a declined available prompt still reports auth_required", async () => {
+  const { handle, id, calls, state } = await fixture({ canAuth: () => true });
+  state.auth = false;
+  expect(await handle({ op: "reveal", id })).toStrictEqual({ error: "auth_required" });
+  expect(calls).toEqual(["auth"]);
 });
 
 test("Settings lists never-save sites without decrypting or prompting and still protects Reveal", async () => {
@@ -289,6 +322,57 @@ test("interrupted import reports only committed additions", async () => {
   expect(reasons).toEqual([]);
   expect(await vault.list()).toHaveLength(2);
 });
+
+for (const [scenario, expected, saved] of [
+  ["clean", { imported: 5, duplicates: 0, skipped: 0 }, ["ada", "bea", "cam", "dan", "eve"]],
+  ["unreadable username", { imported: 4, duplicates: 0, skipped: 1 }, ["ada", "bea", "dan", "eve"]],
+  ["encryption unavailable", { code: "unavailable", imported: 2, stopped: true }, ["ada", "bea"]],
+] as const) {
+  test(`five-row import reports what was saved with row three ${scenario}`, async () => {
+    const { handle, state, vault, id } = await fixture();
+    state.picked = [
+      "url,username,password",
+      "https://books.example,ada,fake-books",
+      "https://mail.example,bea,fake-mail",
+      `${login.origin},cam,fake-shop`,
+      "https://news.example,dan,fake-news",
+      "https://music.example,eve,fake-music",
+    ].join("\n");
+    // Only the third row shares an origin with the pre-existing login.
+    if (scenario === "unreadable username") state.unreadable.add(login.username);
+    if (scenario === "encryption unavailable") state.broken = "fake-shop";
+    const reply = await handle({ op: "import" });
+    state.unreadable.clear();
+    const names = (await vault.list()).map((entry) => entry.username).sort();
+    expect(await vault.password(id)).toBe(login.password);
+    expect({ reply, names }).toStrictEqual({
+      reply: expected,
+      names: [login.username, ...saved].sort(),
+    });
+  });
+}
+
+for (const omitted of [0, 1, 2]) {
+  test(`export writes only readable logins and reports the correct omission count (${omitted})`, async () => {
+    const { handle, state, files, vault, checked, calls } = await fixture();
+    const third = { origin: "https://books.example", username: "ada", password: "fake-books" };
+    await vault.save(other);
+    await vault.save(third);
+    if (omitted >= 1) state.unreadable.add(other.username);
+    if (omitted === 2) state.unreadable.add(login.username);
+    const reply = await handle({ op: "export" });
+    checked();
+    expect(files).toHaveLength(1);
+    const exported = parsePasswordCsv(files[0] ?? "").map(({ row, ...entry }) => entry);
+    const expected = [other, login, third].slice(omitted);
+    expect(exported).toHaveLength(expected.length);
+    for (const entry of expected) expect(exported).toContainEqual(entry);
+    // Count omissions without decrypting any login twice.
+    expect(calls.filter((call) => call === "decrypt")).toHaveLength(3 + expected.length);
+    if (omitted) expect(reply).toStrictEqual({ ok: true, omitted });
+    else expect(reply).toStrictEqual({ ok: true });
+  });
+}
 
 test("approved export saves every login once and re-imports exactly", async () => {
   const { handle, vault, checked, files, encryption } = await fixture();
