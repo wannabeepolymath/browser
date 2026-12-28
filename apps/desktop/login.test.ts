@@ -50,6 +50,16 @@ test("relative and absolute destinations resolve to the same origin or are refus
   }
 });
 
+test("URL parsing accepts padded same-origin destinations but never credentials or other hosts", async () => {
+  const { loginOrigin } = await rules();
+  const check = (destination: string) => loginOrigin({ ...owner, destination });
+  for (const padding of ["", "  ", "\t\r\n"]) {
+    expect(check(`${padding}${origin}/login${padding}`)).toBe(origin);
+    expect(check(`${padding}https://user:pw@shop.example/login${padding}`)).toBeUndefined();
+    expect(check(`${padding}https://id.shop.example/login${padding}`)).toBeUndefined();
+  }
+});
+
 const email = { type: "email", autocomplete: "", visible: true, editable: true, ownerEdited: true };
 const text = { ...email, type: "text" };
 const password = { ...email, type: "password", autocomplete: "current-password" };
@@ -141,6 +151,44 @@ test("only same-tab POST forms with same-origin actions and submitter overrides 
       expect(loginFields(pageUrl, { ...form, ...change }, mode)).toBeUndefined();
     }
   }
+});
+
+test("only text and email fields can supply the username and a password must be present", async () => {
+  const { loginFields } = await rules();
+  const identify = (type: string) =>
+    loginFields(pageUrl, { ...form, fields: [{ ...email, type }, password] }, "capture");
+  expect(identify("email")).toStrictEqual(pair);
+  expect(identify("text")).toStrictEqual(pair);
+  for (const type of ["number", "search", "tel", "url"]) {
+    expect(identify(type)).toBeUndefined();
+  }
+  expect(loginFields(pageUrl, { ...form, fields: [email] }, "capture")).toBeUndefined();
+});
+
+test("the same relative login action requires an HTTPS page for capture and fill", async () => {
+  const { loginFields } = await rules();
+  for (const mode of ["capture", "fill"] as const) {
+    expect(loginFields("https://shop.example/login", form, mode)).toStrictEqual(pair);
+    expect(loginFields("http://shop.example/login", form, mode)).toBeUndefined();
+  }
+});
+
+test("method and target ignore case and autocomplete uses case-insensitive whitespace tokens", async () => {
+  const { loginFields } = await rules();
+  const upper = { ...form, method: "POST", target: "_SELF" };
+  const identify = (autocomplete: string) =>
+    loginFields(pageUrl, { ...upper, fields: [email, { ...password, autocomplete }] }, "capture");
+  expect(identify("  section-a Current-Password  ")).toStrictEqual(pair);
+  for (const token of [
+    "New-Password",
+    " new-password ",
+    "section-a new-password",
+    "\tNEW-PASSWORD\n",
+  ]) {
+    expect(identify(token)).toBeUndefined();
+  }
+  expect(loginFields(pageUrl, { ...upper, method: "GET" }, "capture")).toBeUndefined();
+  expect(loginFields(pageUrl, { ...upper, target: "_BLANK" }, "capture")).toBeUndefined();
 });
 
 const binding = {
