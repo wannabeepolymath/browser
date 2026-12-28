@@ -175,7 +175,6 @@ async function adapt(
       return page.preview(options, frame);
     },
     async diagnostics() {
-      elements.discard();
       return diagnostics?.read();
     },
     close: page.destroy,
