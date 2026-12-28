@@ -12,12 +12,13 @@ type Pending = { started: number; entry: Diagnostics["network"][number] };
 type Argument = {
   type: string;
   subtype?: string;
+  className?: string;
   value?: unknown;
   description?: string;
   unserializableValue?: string;
 };
 
-function primitive(arg: Argument, thrown = false) {
+function argumentText(arg: Argument, thrown = false) {
   if (arg.subtype === "null") return "null";
   if (arg.type === "symbol") return arg.description;
   // Playwright stringifies parsed console values, but uses descriptions for exceptions.
@@ -25,6 +26,7 @@ function primitive(arg: Argument, thrown = false) {
   if (arg.type === "number" && arg.unserializableValue)
     return thrown ? arg.unserializableValue : String(Number(arg.unserializableValue));
   if (["string", "number", "boolean", "undefined"].includes(arg.type)) return String(arg.value);
+  if (thrown) return (arg.className || arg.subtype || arg.type)?.slice(0, maxLabel);
 }
 
 export function hostedDiagnostics() {
@@ -80,7 +82,7 @@ export function hostedDiagnostics() {
           const args: string[] = [];
           let length = 0;
           for (const arg of data.args) {
-            const value = primitive(arg);
+            const value = argumentText(arg);
             if (value === undefined) continue;
             length += value.length + (args.length ? 1 : 0);
             // A truncated URL could turn its credentials into an apparent hostname.
@@ -101,7 +103,7 @@ export function hostedDiagnostics() {
           const text =
             error.subtype === "error" && typeof error.description === "string"
               ? error.description.split("\n", 1)[0].replace(/^\w*Error: /, "")
-              : primitive(error, true);
+              : argumentText(error, true);
           if (text !== undefined) append(log.errors, message(text));
           return;
         }
