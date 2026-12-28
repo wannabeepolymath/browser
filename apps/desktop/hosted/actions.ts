@@ -23,15 +23,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     return true;
   }
   if (action.kind === "click") {
-    for (
-      let el: Element | null = this;
-      el;
-      el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host
-    ) {
-      const disabled = el.getAttribute("aria-disabled")?.toLowerCase();
-      if (disabled === "true") return false;
-      if (disabled === "false") break;
-    }
+    if (!Reflect.get(globalThis, "pool").ariaEnabled(this)) return false;
     if (this instanceof HTMLAreaElement) return true;
   }
   if (

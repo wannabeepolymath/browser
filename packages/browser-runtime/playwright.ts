@@ -225,19 +225,23 @@ function playwrightPage(
           }
           current();
         };
+        let position: { x: number; y: number };
         const recheck = async () => {
           const latest = await read(true);
           if (facts.area) return latest;
-          let hit = await node.$("poolnode=hit").catch(() => null);
-          for (let f = frame; hit && f?.parentFrame(); f = f.parentFrame()) {
-            const child = hit;
-            scope.defer(() => child.dispose());
-            const owner = await f.frameElement();
-            scope.defer(() => owner.dispose());
-            hit = await owner.$(`poolnode=frame:${await child.textContent()}`);
-          }
+          const hit = await node.$("poolnode=hit").catch(() => null);
           if (!hit) throw stale();
           scope.defer(() => hit.dispose());
+          let point = await hit.textContent();
+          position = JSON.parse(String(point))[2];
+          for (let f = frame; f?.parentFrame(); f = f.parentFrame()) {
+            const owner = await f.frameElement();
+            scope.defer(() => owner.dispose());
+            const parent = await owner.$(`poolnode=frame:${point}`);
+            if (!parent) throw stale();
+            scope.defer(() => parent.dispose());
+            point = await parent.textContent();
+          }
           return latest;
         };
         // A cover arriving after the hit check can still steal the press. Proving
@@ -245,7 +249,7 @@ function playwrightPage(
         const dispatch = async () => {
           try {
             if (facts.area) await node.dispatchEvent("click");
-            else await node.click({ force: true, scroll: "none" });
+            else await node.click({ position, force: true, scroll: "none" });
             // A close can end Playwright's navigation wait before the close event.
             if (!closing && !page.isClosed()) return;
           } catch {

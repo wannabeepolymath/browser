@@ -99,14 +99,25 @@ test("a page cannot supply its own hover coordinates when the real move is hidde
   expect(await inputs()).toEqual([]);
 });
 
-test("a transformed frame refuses when the parent point cannot be verified", async () => {
+test("a translated frame keeps the verified press point", async () => {
   const { approve, click, inputs } = await visit(
     `<iframe style="transform: translateX(5px)" srcdoc='${button}'></iframe>`,
   );
   await approve();
-  await expect(click()).rejects.toMatchObject({ code: "stale" });
-  expect(await inputs()).toEqual([]);
+  await click();
+  expect(await inputs()).toHaveLength(3);
 });
+
+for (const transform of ["rotate(5deg)", "scale(1.1)", "skewX(5deg)"]) {
+  test(`a frame with ${transform} refuses before input`, async () => {
+    const { approve, click, inputs } = await visit(
+      `<iframe style="transform:${transform}" srcdoc='${button}'></iframe>`,
+    );
+    await approve();
+    await expect(click()).rejects.toMatchObject({ code: "stale" });
+    expect(await inputs()).toEqual([]);
+  });
+}
 
 test("takeover bounds input from the request even if a cover disappears during transfer", async () => {
   const { page, id, approve, inputs, click } = await visit(button + cover);
@@ -139,6 +150,19 @@ for (const attr of ["disabled", "aria-disabled", "inert"]) {
     await approve();
     await expect(click()).rejects.toMatchObject({ code: "stale" });
     expect(await inputs()).toEqual([]);
+  });
+}
+
+for (const disabled of [true, false]) {
+  test(`an image-map link with aria-disabled=${disabled} respects its enabled state`, async () => {
+    const { approve, click, inputs } = await visit(`
+      <map name="map"><area data-testid="go" aria-disabled="${disabled}" shape="default"
+        href="#ok" onclick="event.preventDefault()"></map>
+      <img alt="map" usemap="#map" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">`);
+    await approve();
+    if (disabled) await expect(click()).rejects.toMatchObject({ code: "stale" });
+    else await click();
+    expect(await inputs()).toHaveLength(disabled ? 0 : 1);
   });
 }
 

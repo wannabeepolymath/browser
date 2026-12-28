@@ -11,8 +11,15 @@ export function isolated() {
   function moved(e: PointerEvent) {
     if (e.isTrusted) point = [e.clientX, e.clientY];
   }
+  function ariaEnabled(el: Element | null) {
+    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+      const value = el.getAttribute("aria-disabled")?.toLowerCase();
+      if (value === "true" || value === "false") return value === "false";
+    }
+    return true;
+  }
   function hit(root: Element, at = point) {
-    if (!at) return null;
+    if (!at || !ariaEnabled(root)) return null;
     let [x, y] = at;
     if (root instanceof HTMLIFrameElement) {
       const box = root.getBoundingClientRect(),
@@ -29,21 +36,50 @@ export function isolated() {
     let found = false;
     for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
       if (el === root) found = true;
-      if (el.matches(':disabled,[aria-disabled="true" i],[inert]')) return null;
+      if (el.matches(":disabled,[inert]")) return null;
       if (root instanceof HTMLIFrameElement) {
         const { transform, scale, rotate } = getComputedStyle(el);
-        if (el.currentCSSZoom !== 1 || [transform, scale, rotate].some((v) => v !== "none"))
-          return null;
+        if (el.currentCSSZoom !== 1 || scale !== "none" || rotate !== "none") return null;
+        if (transform !== "none") {
+          const m = new DOMMatrixReadOnly(transform);
+          if (!m.is2D || m.a !== 1 || m.b !== 0 || m.c !== 0 || m.d !== 1) return null;
+        }
       }
     }
-    return found ? metadata([x, y]) : null;
+    if (!found) return null;
+    if (root instanceof HTMLIFrameElement) return metadata([x, y]);
+    // Playwright click positions are relative to the padding box after hover.
+    const box = root.getBoundingClientRect(),
+      css = getComputedStyle(root);
+    return metadata([
+      x,
+      y,
+      {
+        x: x - box.left - Number.parseInt(css.borderLeftWidth, 10),
+        y: y - box.top - Number.parseInt(css.borderTopWidth, 10),
+      },
+    ]);
   }
   const metadata = (value: unknown) => {
     const result = document.createElement("span");
     result.textContent = JSON.stringify(value);
     return result;
   };
-  function target(node: Element, headless: boolean) {
+  function* documentFields() {
+    const roots: (Document | ShadowRoot)[] = [document];
+    for (const root of roots) {
+      for (const el of root.querySelectorAll("*")) {
+        if (el.shadowRoot) roots.push(el.shadowRoot);
+        if (
+          el instanceof HTMLInputElement ||
+          el instanceof HTMLTextAreaElement ||
+          el instanceof HTMLSelectElement
+        )
+          yield el;
+      }
+    }
+  }
+  function target(node: Element) {
     const linkSelector = "a[*|href],area[href]";
     const link = node.closest(linkSelector);
     const activation = node.closest(`button,input,label,${linkSelector}`);
@@ -55,12 +91,14 @@ export function isolated() {
     let destination = location.href === "about:srcdoc" ? document.baseURI : location.href;
     let method = "",
       target = "";
+    let submitter: [string, string] | undefined;
     if (
       (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
       control.form &&
       (control.type === "submit" || control.type === "image")
     ) {
       const form = control.form;
+      submitter = [control.name, control.value];
       destination = control.hasAttribute("formaction") ? control.formAction : form.action;
       method = control.hasAttribute("formmethod") ? control.formMethod : form.method;
       target = control.hasAttribute("formtarget") ? control.formTarget : form.target;
@@ -78,41 +116,32 @@ export function isolated() {
         : node.closest("form");
     const controls = Array.from(form?.elements ?? []);
     const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
-    const transaction = headless && (!ancestor || !!method);
-    const container = form ?? (transaction && node.closest<HTMLElement>('dialog,[role="dialog"]'));
+    const container = form ?? node.closest<HTMLElement>('dialog,[role="dialog"]');
     // biome-ignore lint/performance/useDomNodeTextContent: only rendered terms belong in the review
     const terms = container ? container.innerText : "";
     const pairs: string[] = [],
       masked: string[] = [];
     const fields = [];
-    const scope = transaction ? (node.getRootNode() as Document | ShadowRoot) : document;
-    for (const e of scope.querySelectorAll<HTMLInputElement>("input,textarea,select")) {
-      if (!transaction) {
-        fields.push([e.name, e.value, e.checked]);
-        continue;
-      }
-      // Form ownership includes external controls. Without a form or dialog,
-      // a script can send any of the document's editable fields.
-      if (form ? e.form !== form : container && !container.contains(e)) continue;
+    for (const e of documentFields()) {
       if (["hidden", "button", "submit", "reset", "image"].includes(e.type)) continue;
       const label = e.name || e.getAttribute("aria-label") || e.id || e.type;
       const values =
         e instanceof HTMLSelectElement
           ? Array.from(e.selectedOptions, (o) => o.value)
-          : e.files
+          : e instanceof HTMLInputElement && e.files
             ? Array.from(e.files, (f) => f.name)
             : [e.value];
-      const toggle = e.type === "checkbox" || e.type === "radio";
-      fields.push([label, values, toggle && e.checked]);
-      if (
+      const sensitive =
         e.type === "password" ||
         e.type === "file" ||
         /(?:^|\s)cc-/i.test(e.autocomplete) ||
-        /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id)
-      ) {
-        masked.push(...values.filter(Boolean));
-        continue;
-      }
+        /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id);
+      if (sensitive) masked.push(...values.filter(Boolean));
+      // Mask echoes from the whole document, but bind only the transaction's fields.
+      if (form ? e.form !== form : container && !container.contains(e)) continue;
+      const toggle = e instanceof HTMLInputElement && (e.type === "checkbox" || e.type === "radio");
+      fields.push([label, values, toggle && e.checked]);
+      if (sensitive) continue;
       pairs.push(
         `${label}: ${values.join(", ")}${toggle ? (e.checked ? " (checked)" : " (unchecked)") : ""}`,
       );
@@ -140,22 +169,9 @@ export function isolated() {
           /(?:^|\s)cc-/i.test(e.autocomplete) ||
           (e.inputMode === "numeric" && /^(card|cardnumber|cvv|cvc)$/i.test(e.name || e.id)),
       ),
-      ...(transaction && { masked }),
+      masked,
       summary: [terms, ...pairs].filter(Boolean).join("\n"),
-      payload: JSON.stringify(
-        transaction
-          ? [destination, ambiguous, method, target, terms, fields]
-          : [
-              location.href,
-              node.outerHTML,
-              destination,
-              ancestor?.outerHTML,
-              control?.outerHTML,
-              method,
-              target,
-              fields,
-            ],
-      ),
+      payload: JSON.stringify([destination, ambiguous, method, target, submitter, terms, fields]),
     };
   }
   function query(root: unknown, key: string): Element | null {
@@ -259,10 +275,13 @@ export function isolated() {
       window.addEventListener("pointermove", moved, { capture: true, once: true });
     }
     if (key === "recheck" && root !== reviewed) return null;
+    // Image maps have no layout box and skip the normal hit test.
+    if (key === "recheck" && root instanceof HTMLAreaElement && !ariaEnabled(root)) return null;
     reviewed = root;
-    return metadata(target(root, key === "playwright" || key === "recheck"));
+    return metadata(target(root));
   }
   return {
+    ariaEnabled,
     query,
     queryAll(root: unknown, key: string) {
       const result = query(root, key);
@@ -311,9 +330,11 @@ export function formatReview(
 ) {
   const { payload, summary, masked = [], ...rest } = target;
   const secrets = [...privateValues, ...masked].sort((a, b) => b.length - a.length);
+  const maskedName = redact(name, secrets);
   return {
     ...rest,
-    name: redact(name, secrets),
+    name,
+    ...(maskedName !== name && { maskedName }),
     details: JSON.stringify([
       redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
       hash(JSON.stringify([payload, name])),

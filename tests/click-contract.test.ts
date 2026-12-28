@@ -13,6 +13,7 @@ import { type AgentSession, Runtime } from "../packages/browser-runtime";
 import { Scheduler } from "../packages/core";
 import type { Action, Observation } from "../packages/protocol";
 import { type Client, connect } from "../packages/sdk";
+import { openStore } from "../packages/storage";
 import { client, until } from "./client";
 
 // Run via bun apps/desktop/hosted-smoke.mjs --click-contract.
@@ -192,6 +193,39 @@ describe("agent clicks", () => {
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
 
+  for (const [name, html, selector] of [
+    [
+      "submitter",
+      `<form method="post" onsubmit="return false"><button ${target} name="decision" value="yes">Confirm</button></form>`,
+      "button",
+    ],
+    [
+      "shadow draft",
+      `<textarea>Draft</textarea><div><template shadowrootmode="open">${button}</template></div>`,
+      "textarea",
+    ],
+    [
+      "link terms",
+      `<dialog open><p>Send to Alice</p><a href="#ok" ${target}>Send</a></dialog>`,
+      "p",
+    ],
+  ] as const) {
+    test(`changed ${name} requires fresh approval before a single click`, async () => {
+      const { s, page, click, observed } = await visit(html, "approved");
+      await page.evaluate((selector) => {
+        const el = document.querySelector(selector);
+        if (el instanceof HTMLButtonElement || el instanceof HTMLTextAreaElement) el.value = "no";
+        else if (el) el.textContent = "Send to Bob";
+      }, selector);
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      expect(await observed()).toEqual({ events: [], handled: 0 });
+      assert(s.pending);
+      s.approve(s.pending, Date.now() + 15000);
+      await click();
+      expect((await observed()).handled).toBe(1);
+    });
+  }
+
   for (const interruption of ["takeover", "abort"]) {
     for (const delay of [null, 0, 10, 30, 60, 100, 200]) {
       const when = delay === null ? "initially covered" : `covered after ${delay} ms`;
@@ -272,6 +306,60 @@ describe("transaction approval", () => {
       await service?.close();
     } finally {
       if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("classifies a private Send label without storing it in approval, action or activity", async () => {
+    const name = "Send private-493";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `<input type="password" value="${name}"><dialog open>Order for Alice
+          <button type="button" data-testid="go">${name}</button></dialog>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    try {
+      const { origin } = server.url;
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [origin],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const { id: tabId } = await caller.tab_create({ sessionId });
+      const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+      await run({ kind: "goto", url: origin });
+      const snapshot = (await run({ kind: "snapshot" })) as Observation;
+      const ref = snapshot.elements.find((e) => e.testId === "go")?.ref;
+      assert(ref);
+      const click = () => run({ kind: "click", ref });
+      const error = await click().catch((e) => e);
+      expect(error).toMatchObject({ code: "approval_required" });
+      const [pending] = await human.approvals_list();
+      assert(pending);
+      expect(pending.review).toMatchObject({ operation: "send", actionLabel: "…" });
+      await human.approval_decide({ approvalId: pending.id, decision: "approve_once" });
+      await click();
+      const store = openStore(join(directory, "pool.sqlite"));
+      try {
+        const approval = store.approvals.get(pending.id);
+        const actions = store.actions
+          .list()
+          .filter((a) => a.taskId === sessionId && a.consequential);
+        const activity = store.events.list(sessionId);
+        expect(approval?.status).toBe("consumed");
+        expect(actions).toHaveLength(2);
+        expect(activity.some((e) => "kind" in e && e.kind === "click")).toBe(true);
+        expect(JSON.stringify([error, pending, approval, actions, activity])).not.toContain(
+          "private-493",
+        );
+      } finally {
+        store.close();
+      }
+    } finally {
+      await human.stop_all();
+      await server.stop(true);
     }
   });
 
