@@ -1391,10 +1391,10 @@ test("simultaneous downloads land exclusively in the initiating session director
     expect(JSON.stringify(await s.diagnostics(id))).not.toContain(s.directory);
   }
   expect((await first.s.diagnostics(first.id)).downloads).toEqual([
-    { state: "completed", name: "attachment.txt", bytes: 15 },
+    { state: "completed", name: "attachment.txt", bytes: 15, downloadId: expect.any(String) },
   ]);
   expect((await second.s.diagnostics(second.id)).downloads).toEqual([
-    { state: "completed", name: "large.bin", bytes: 2 ** 20 },
+    { state: "completed", name: "large.bin", bytes: 2 ** 20, downloadId: expect.any(String) },
   ]);
 });
 

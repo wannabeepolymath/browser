@@ -57,11 +57,16 @@ export type Grant = {
 export type Review = {
   taskId: string;
   agentId: string;
-  request: ActionRequest;
-  operation: Consequence;
   destination: string;
   details: string;
-};
+} & (
+  | { operation: Consequence; request: ActionRequest }
+  | {
+      operation: "download_export";
+      request: { tabId: string; generation: number; downloadId: string };
+      actionLabel: string;
+    }
+);
 export type Approval = { review: Review; expiresAt: number };
 export type ElementInfo = { ref: string; tag: string; label: string; testId: string | null };
 export type Observation = {
@@ -82,23 +87,40 @@ export type Event = { taskId: string; at: number } & (
 );
 
 // The connection supplies identity. The client cannot declare an action safe or approved.
+const hints = {
+  generation:
+    "Start with tab_create result.ownership.generation. Transfers increment it. After handback, use control_status result.generation for a fresh snapshot.",
+  ms: "Wait a fixed number of milliseconds. Use text instead to wait for page content.",
+  text: "Wait for a case-sensitive substring of visible page text. A match already present succeeds immediately.",
+  absent: "Set true to wait until the text disappears. Succeeds immediately if already absent.",
+  timeoutMs:
+    "Text wait limit in milliseconds (default 5000, maximum 30000). Check result.met. False means the wait timed out.",
+  ref: "Use this tab’s latest snapshot refs. Each new snapshot replaces all refs. Snapshot again after navigation or element replacement.",
+  value:
+    "A fill alone preserves refs. The page can still change or replace elements afterward. Verify the result before reporting success.",
+};
 const ref = z.string().min(1);
 const size = z.int().min(1).max(4096);
 export const actionRequest = z.strictObject({
   tabId: ref,
-  generation: z.int().nonnegative(),
+  generation: z.int().nonnegative().describe(hints.generation),
   action: z.union([
     z.strictObject({ kind: z.literal("goto"), url: z.url({ protocol: /^https?$/ }) }),
     z.strictObject({ kind: z.enum(["back", "forward", "reload"]) }),
-    z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000) }),
+    z.strictObject({ kind: z.literal("wait"), ms: z.int().min(0).max(30000).describe(hints.ms) }),
     z.strictObject({
       kind: z.literal("wait"),
-      text: z.string().min(1).max(1024),
-      timeoutMs: z.int().min(1).max(30000).optional(),
+      text: z.string().min(1).max(1024).describe(hints.text),
+      absent: z.boolean().optional().describe(hints.absent),
+      timeoutMs: z.int().min(1).max(30000).optional().describe(hints.timeoutMs),
     }),
-    z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional() }),
+    z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional().describe(hints.ref) }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
-    z.strictObject({ kind: z.enum(["fill", "select"]), ref, value: z.string() }),
+    z.strictObject({
+      kind: z.enum(["fill", "select"]),
+      ref,
+      value: z.string().describe(hints.value),
+    }),
     z.strictObject({ kind: z.literal("scroll"), ref: ref.optional(), x: z.int(), y: z.int() }),
     z.strictObject({
       kind: z.literal("screenshot"),

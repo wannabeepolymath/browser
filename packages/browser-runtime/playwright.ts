@@ -115,6 +115,7 @@ function playwrightPage(
         await elements.markInput(chooser.element()).catch(() => {});
       }
     },
+    download: (id) => log?.download(id),
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close() {

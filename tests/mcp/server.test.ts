@@ -49,6 +49,62 @@ async function ok<K extends Operation>(c: Client, name: K, args: Record<string, 
   return (resp.structuredContent as { result: Output<K> }).result;
 }
 
+test("modern tools describe every public operation and its identifiers before connecting", async () => {
+  const c = await modern("/unused");
+  try {
+    expect(c.getProtocolEra()).toBe("modern");
+    const { tools } = await c.listTools();
+    expect(tools.map((t) => t.name)).toEqual(expected);
+    for (const t of tools) {
+      const op = operations[t.name as Operation];
+      expect(t.description).not.toBe(t.name.replaceAll("_", " "));
+      expect(t.description?.split(" ").length).toBeGreaterThan(5);
+      for (const key of t.inputSchema.required ?? []) {
+        if (key.endsWith("Id") || key === "generation") expect(t.description).toContain(key);
+      }
+      expect(t.annotations).toMatchObject({
+        readOnlyHint: op.readOnly,
+        destructiveHint: op.consequential,
+        openWorldHint: t.name === "action_run",
+      });
+      expect(t.inputSchema.type).toBe("object");
+      expect(t.outputSchema?.type).toBe("object");
+    }
+    const tool = (name: string) => tools.find((t) => t.name === name);
+    const create = tool("session_create")?.description;
+    expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
+    expect(create?.split(/\s+/).length).toBeLessThan(80);
+    expect(create).toMatch(
+      /headless.*clicks and fills.*frames.*saved sign-ins.*download export.*popup tabs.*automatic dialog acceptance.*viewport/i,
+    );
+    expect(tool("tab_create")?.description).toMatch(
+      /result.id.*tabId.*result.ownership.generation/,
+    );
+    expect(tool("approval_status")?.description).toMatch(/waitMs.*Unix.*milliseconds/);
+    expect(tool("control_status")?.description).toMatch(/controller.id.*task.agent.id/);
+    expect(tool("session_create")?.inputSchema.properties?.localOrigins).toMatchObject({
+      description: expect.stringMatching(/localhost.*127.0.0.1.*headless.*port.*no path/i),
+    });
+    const action = tool("action_run");
+    expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
+    expect(action?.inputSchema.properties?.generation).toMatchObject({
+      description: expect.stringMatching(/ownership.generation.*control_status/),
+    });
+    const schema = JSON.stringify(action?.inputSchema);
+    for (const phrase of [
+      "case-sensitive",
+      "immediately",
+      "absent",
+      "new snapshot",
+      "fill",
+      "verify",
+    ])
+      expect(schema.toLowerCase()).toContain(phrase);
+  } finally {
+    await c.close();
+  }
+});
+
 describe("MCP over stdio", () => {
   let dir: string;
   let socketPath: string;
@@ -75,20 +131,7 @@ describe("MCP over stdio", () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  test("modern tools reflect exactly the public operations and reject malformed input", async () => {
-    expect(c.getProtocolEra()).toBe("modern");
-    const { tools } = await c.listTools();
-    expect(tools.map((t) => t.name)).toEqual(expected);
-    for (const t of tools) {
-      const op = operations[t.name as Operation];
-      expect(t.annotations).toMatchObject({
-        readOnlyHint: op.readOnly,
-        destructiveHint: op.consequential,
-        openWorldHint: t.name === "action_run",
-      });
-      expect(t.inputSchema.type).toBe("object");
-      expect(t.outputSchema?.type).toBe("object");
-    }
+  test("modern tools reject malformed input and hide privileged operations", async () => {
     expect((await ok(c, "status")).healthy).toBe(true);
     expect((await call(c, "session_create", { controlToken })).isError).toBe(true);
     expect(

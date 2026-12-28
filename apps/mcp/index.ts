@@ -61,23 +61,43 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session. Use objective for a short description the owner can read, omitting sensitive details. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
+      return "Start an isolated session (headless by default). Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity, identityId and viewport. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
+    case "session_list":
+      return "List your live sessions and task states. Use each result[].id as sessionId for tab_list or session_status.";
+    case "session_status":
+      return "Check one session by sessionId. Read result.task.state before resuming work. For waiting_approval, use approval_status or recover the ID with approval_request.";
+    case "session_pause":
+      return "Pause page actions across the session identified by sessionId. Use session_resume to continue, then check tab_list for updated ownership.";
+    case "session_resume":
+      return "Resume a session you paused using sessionId. Only the owner can lift an owner pause. Check result.task.state and refresh tab IDs and generations with tab_list.";
     case "session_close":
-      return "Cancel unfinished work and close the session. This records the task as cancelled. Use task_complete for successful work.";
+      return "Cancel unfinished work and close all tabs in sessionId. Use task_complete instead for verified success.";
+    case "tab_create":
+      return "Open a blank tab in sessionId. Pass result.id as tabId and result.ownership.generation as generation to action_run. Start with goto.";
+    case "tab_list":
+      return "Find open tabs by sessionId. For each tab you control, pass its id as tabId and ownership.generation as generation to action_run.";
+    case "tab_close":
+      return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
+    case "diagnostics":
+      return "Read recent console messages, errors, network activity and available download records for tabId. After a download click, check result.downloads for a completed entry with downloadId before calling download_export.";
+    case "status":
+      return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":
-      return "Record verified success and close the session and its tabs. Use result for a short outcome the owner can read, omitting sensitive details. Call once as the final step, including for read-only tasks.";
+      return "Record verified success with taskId from session_create (result.task.id). This closes the session and all its tabs. Call once, last, even for read-only work. Keep result brief for the owner and omit sensitive details.";
     case "task_progress":
-      return "Show the user a brief milestone during multi-step work. Omit sensitive details and page content.";
+      return "Report a milestone to the owner using taskId from session_create (result.task.id). Omit sensitive details and page content. Continue the task, then call task_complete after verifying success.";
     case "action_run":
-      return `Run one action. Use snapshot for refs. For kind=wait, supply ms for a fixed delay or text for a case-sensitive visible substring with optional timeoutMs (default 5000, max 30000). Text waits return {met:false} on timeout. Wait for each click result before sending another action. ${approvalAdvice} Verify success on the site. A click alone cannot confirm a download.`;
+      return `Run one action with tabId and generation. Use snapshot for refs. Await each click and verify the outcome on the site. ${approvalAdvice}`;
+    case "download_export":
+      return "Save a completed headless download in the owner’s Pool folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, pause actions across this session and check approval_status. If approved, repeat the reviewed export exactly once with the same arguments plus approvalId.";
     case "approval_request":
-      return "Recover a pending approval ID by sessionId only if the original response was lost. If you have an approvalId, use approval_status.";
+      return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":
-      return "Check the approvalId from approval_required. Only approved permits the original action once. Stop on denied or consumed. Denied can include expiry and gives no reason.";
+      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. Only approved permits the reviewed action once. Stop on denied or consumed. Denied can include expiry and gives no reason.";
     case "handoff_request":
-      return "Ask the human to take control once, for example to sign in. Call control_status with afterGeneration set to your last generation and waitMs 30000. While the human has control, repeat that wait with their generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
+      return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":
-      return "Read tab ownership immediately or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means the wait expired. After handback take a fresh snapshot with the returned generation before any other action.";
+      return "Read ownership for tabId or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means no change was observed. When result.controller.id matches your task.agent.id, you control the tab. After handback, use result.generation for a fresh action_run snapshot before any other page action.";
     default:
       return name.replaceAll("_", " ");
   }
@@ -122,6 +142,17 @@ function build(getService: typeof open) {
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof PoolError)) return failure("busy", extra);
+      if (name === "download_export" && error.code === "approval_required")
+        return failure(error.code, { approvalId: error.approvalId, message: description(name) });
+      if (error.message !== error.code) return failure(error.code, { message: error.message });
+      if (error.code === "permission_denied") {
+        const step = "action" in args ? args.action.kind : name;
+        const next =
+          step === "goto"
+            ? "Check session access to the destination, including the exact localOrigins entry for a loopback site."
+            : "Stop and tell the owner which step was blocked.";
+        return failure(error.code, { ...extra, message: `Pool refused ${step}. ${next}` });
+      }
       if (error.approvalId) extra.approvalId = error.approvalId;
       return failure(error.code, extra, error.capacity);
     }

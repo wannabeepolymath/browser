@@ -1,12 +1,24 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
-import { Runtime } from "../../packages/browser-runtime";
+import * as downloads from "../../apps/service/download";
+import { type AgentSession, Runtime } from "../../packages/browser-runtime";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import { type Client, connect } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
@@ -24,6 +36,7 @@ function fake(engine: "hosted" | "headless") {
   return {
     available: true,
     origins: [] as readonly string[],
+    files: new Map<string, { guid: string; bytes: number; origin: string; name: string }>(),
     clicks: 0,
     read: async () => "Visit",
     loseOnClick: false,
@@ -85,6 +98,7 @@ function fake(engine: "hosted" | "headless") {
             humanInput: async () => undefined,
             answerFiles: async () => {},
             preview: async () => async () => {},
+            download: (id) => this.files.get(id),
             diagnostics: async () => log(engine),
           };
         },
@@ -96,7 +110,8 @@ function fake(engine: "hosted" | "headless") {
 let desktop: ReturnType<typeof fake>, headless: ReturnType<typeof fake>;
 let c: Client, human: Client, service: Awaited<ReturnType<typeof startService>>, dir: string;
 let stopHeadless: () => void, restore: () => void;
-async function start(withDesktop = true) {
+let browser: AgentSession;
+async function start(withDesktop = true, exports = false, approvalMs = 60000) {
   desktop = fake("hosted");
   headless = fake("headless");
   dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
@@ -110,11 +125,19 @@ async function start(withDesktop = true) {
         retire: async () => {},
         close: async () => {},
         session: (...args: Parameters<Runtime["session"]>) =>
-          Runtime.createSession(scheduler, headless, ...args),
+          Runtime.createSession(scheduler, headless, ...args).then((s) => {
+            browser = s;
+            return s;
+          }),
       }) as unknown as Runtime,
   );
   restore = () => launch.mockRestore();
-  service = await startService({ ...options, ...(withDesktop && { hosted: desktop }) });
+  service = await startService({
+    ...options,
+    approvalMs,
+    ...(exports && { downloads: dir }),
+    ...(withDesktop && { hosted: desktop }),
+  });
   human = await connect({ ...options, name: "human" });
   c = await connect({ socketPath: options.socketPath, name: "agent" });
 }
@@ -159,6 +182,32 @@ test.each(["headless", "hosted"] as const)(
   },
 );
 
+test.each(["headless", "hosted"] as const)("text wait for absence on %s", async (engine) => {
+  await start();
+  const { id: sessionId } = await c.session_create({ engine });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const read = spyOn(engine === "headless" ? headless : desktop, "read");
+  const text = "Loading…";
+  const wait = (timeoutMs: number, absent = true) =>
+    c.action_run({ tabId, generation: 0, action: { kind: "wait", text, timeoutMs, absent } });
+  expect(await wait(1000)).toEqual({ met: true });
+  expect(read).toHaveBeenCalledTimes(1);
+  read.mockResolvedValueOnce("Still Loading…");
+  expect(await wait(2000)).toEqual({ met: true });
+  expect(read).toHaveBeenCalledTimes(3);
+  read.mockResolvedValue(text);
+  expect(await wait(60)).toEqual({ met: false });
+  expect(await wait(1000, false)).toEqual({ met: true });
+  read.mockClear();
+  const waiting = wait(30000).catch((e) => e.code);
+  await until(() => read.mock.calls.length > 0);
+  await human.takeover({ tabId });
+  expect(await waiting).toBe("cancelled");
+  using db = new Database(join(dir, "pool.sqlite"));
+  expect(JSON.stringify(db.query("SELECT * FROM actions").all())).not.toContain(text);
+  expect(JSON.stringify(await human.events_list({ taskId: sessionId }))).not.toContain(text);
+});
+
 test("text wait validates mutually exclusive inputs and bounds", async () => {
   await start();
   const { id: sessionId } = await c.session_create();
@@ -172,6 +221,8 @@ test("text wait validates mutually exclusive inputs and bounds", async () => {
     { text: "" },
     { text: `${text}x` },
     { text, ms: 0 },
+    { ms: 50, absent: true },
+    { text, absent: "yes" },
     { text, ms: -1 },
     { ms: 0, timeoutMs: 1 },
     { text, timeoutMs: 0 },
@@ -636,10 +687,464 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       expect(
         await call("action_run", { tabId, generation: 0, action: { kind: "wait", text: "Visit" } }),
       ).toMatchObject({ result: { met: true } });
+      const run = (action: object) => call("action_run", { tabId, generation: 0, action });
+      expect(await run({ kind: "wait", text: "Loading", absent: true })).toMatchObject({
+        result: { met: true },
+      });
+      const denied = await run({ kind: "goto", url: `${url}/secret?key=private` });
+      expect(denied).toMatchObject({
+        code: "permission_denied",
+        message: expect.stringMatching(/refused goto.*localOrigins/),
+      });
+      expect(JSON.stringify(denied)).not.toMatch(/127.0.0.1|secret|private/);
       const response = await call("diagnostics", { tabId });
       expect(response).toMatchObject({ result: log(engine) });
     }
   } finally {
     await client.close();
   }
+});
+
+async function sample(name = "invoice.pdf", configured = true) {
+  await start(true, configured);
+  const { id: sessionId } = await c.session_create({ localOrigins: [url] });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const downloadId = crypto.randomUUID();
+  const request = { tabId, generation: 0, downloadId };
+  const file = { guid: crypto.randomUUID(), origin: "https://store.example", name, bytes: 8 };
+  headless.files.set(downloadId, file);
+  const path = join(browser.directory, file.guid);
+  writeFileSync(path, "invoice\n");
+  const pool = join(dir, "Pool");
+  const send = (approvalId?: string) => c.download_export({ ...request, approvalId });
+  const ask = async () => {
+    await expect(send()).rejects.toMatchObject({ code: "approval_required" });
+    return (await c.approval_request({ sessionId })).approvalId;
+  };
+  const approve = async () => {
+    const approvalId = await ask();
+    await human.approval_decide({ approvalId, decision: "approve_once" });
+    return approvalId;
+  };
+  return { send, ask, approve, request, file, path, pool, sessionId, tabId };
+}
+
+test("download export binds one approved PDF, preserves collisions and records only ids", async () => {
+  const { send, ask, request, file, pool, path, sessionId } = await sample();
+  const approvalId = await ask();
+  expect(existsSync(pool)).toBeFalse();
+  const [a] = await human.approvals_list();
+  expect(a?.review).toMatchObject({
+    operation: "download_export",
+    request,
+    actionLabel: file.name,
+    details: "8 bytes",
+    destination: file.origin,
+    grantableOrigin: null,
+  });
+  expect(JSON.stringify(a)).not.toContain(file.guid);
+  await expect(c.approval_decide({ approvalId, decision: "approve_once" })).rejects.toMatchObject({
+    code: "unauthorized",
+  });
+  await human.approval_decide({ approvalId, decision: "approve_once" });
+  await expect(send(crypto.randomUUID())).rejects.toMatchObject({ code: "permission_denied" });
+  mkdirSync(pool);
+  writeFileSync(join(pool, file.name), "existing");
+  const result = await send(approvalId);
+  expect(result).toEqual({
+    path: join(pool, "invoice (2).pdf"),
+    name: "invoice (2).pdf",
+    bytes: 8,
+  });
+  expect(readFileSync(result.path, "utf8")).toBe("invoice\n");
+  expect(statSync(result.path).mode & 0o777).toBe(0o600);
+  expect(readFileSync(join(pool, file.name), "utf8")).toBe("existing");
+  expect((await c.approval_status({ approvalId })).status).toBe("consumed");
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  const events = await human.events_list({ taskId: sessionId });
+  expect(events.filter((e) => e.operation === "download_export")).toMatchObject([
+    { approvalId, outcome: "completed" },
+  ]);
+  expect(JSON.stringify(events)).not.toMatch(/invoice|agent-task-|Pool\//);
+  await c.session_close({ sessionId });
+  expect(existsSync(path)).toBeFalse();
+  expect(existsSync(result.path)).toBeTrue();
+});
+
+test.each([
+  ["../x\\ .CoM1.CSV ", "download.csv"],
+  ["..\\.\u202eRe\u0000sume\u0301.€?:<|>*\u2028.PDF", "Resumé_€______.pdf"],
+  [`${"📑".repeat(50)}.pdf`, `${"📑".repeat(39)}.pdf`],
+  ["sales.csv", "sales.csv"],
+  ["../sub/final.v2.csv", "final_v2.csv"],
+  [".pdf", "download.pdf"],
+])("download export safe name %s", async (raw, expected) => {
+  const { send, approve, pool } = await sample(raw);
+  expect((await send(await approve())).name).toBe(expected);
+  expect(readdirSync(pool)).toEqual([expected]);
+  expect(statSync(pool).mode & 0o777).toBe(0o700);
+});
+
+test("download export refuses missing, unsupported, empty, oversize, linked or changed files", async () => {
+  const { file, path, request, send, approve, pool } = await sample();
+  headless.files.delete(request.downloadId);
+  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  headless.files.set(request.downloadId, file);
+  for (const name of ["invoice.pdf.command", "payload.dmg", "unnamed"]) {
+    file.name = name;
+    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  }
+  file.name = "invoice.pdf";
+  for (const bytes of [0, 100 * 1024 ** 2 + 1]) {
+    file.bytes = bytes;
+    truncateSync(path, bytes);
+    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  }
+  file.bytes = 8;
+  truncateSync(path, 8);
+  const approvalId = await approve();
+  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  file.name = "else.pdf";
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  file.name = "invoice.pdf";
+  truncateSync(path, 9);
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  rmSync(path);
+  const target = join(dir, "private");
+  writeFileSync(target, "invoice\n");
+  symlinkSync(target, path);
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  expect(existsSync(pool)).toBeFalse();
+});
+
+test("download export requires desktop destination, headless engine, owned tab and exact generation", async () => {
+  const { request, send } = await sample("sales.csv", false);
+  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(human.download_export(request)).rejects.toMatchObject({ code: "tab_not_found" });
+  const other = await c.session_create(hosted);
+  const { id: tabId } = await c.tab_create({ sessionId: other.id });
+  await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
+    code: "permission_denied",
+    message: expect.stringContaining("headless"),
+  });
+  await expect(c.download_export({ ...request, generation: 1 })).rejects.toMatchObject({
+    code: "stale_snapshot",
+  });
+});
+
+test.each(["symlink", "file", "full"])(
+  "download export refuses unsafe or full Pool folder %s",
+  async (kind) => {
+    const { send, approve, pool } = await sample();
+    const approvalId = await approve();
+    if (kind === "symlink") symlinkSync(dir, pool);
+    else if (kind === "file") writeFileSync(pool, "keep");
+    else {
+      mkdirSync(pool);
+      for (let i = 1; i <= 100; i++)
+        writeFileSync(join(pool, i === 1 ? "invoice.pdf" : `invoice (${i}).pdf`), "keep");
+    }
+    await expect(send(approvalId)).rejects.toMatchObject({
+      code: kind === "full" ? "action_failed" : "permission_denied",
+    });
+    if (kind === "full") expect(readdirSync(pool)).toHaveLength(100);
+    expect(existsSync(join(dir, "invoice.pdf"))).toBeFalse();
+  },
+);
+
+test.each(["takeover", "pause", "close", "stop", "session", "reject", "expire", "pending pause"])(
+  "download export invalidation on %s",
+  async (method) => {
+    const { send, ask, approve, tabId, sessionId, pool } = await sample();
+    const approvalId =
+      method === "reject" || method === "pending pause" ? await ask() : await approve();
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(
+      () => now + (method === "expire" ? 60001 : 0),
+    );
+    try {
+      if (method === "takeover") {
+        const { generation } = await human.takeover({ tabId });
+        await expect(send(approvalId)).rejects.toMatchObject({ code: "not_owner" });
+        await human.handback({ tabId, generation });
+      } else if (method.endsWith("pause")) {
+        await c.session_pause({ sessionId });
+        await expect(send(approvalId)).rejects.toMatchObject({ code: "session_paused" });
+        await c.session_resume({ sessionId });
+      } else if (method === "stop") await c.stop_task({ taskId: sessionId });
+      else if (method === "close") await c.tab_close({ tabId });
+      else if (method === "session") await c.session_close({ sessionId });
+      else if (method === "reject") await human.approval_decide({ approvalId, decision: "reject" });
+      expect((await c.approval_status({ approvalId })).status).toBe("denied");
+      await expect(send(approvalId)).rejects.toMatchObject({
+        code:
+          method === "takeover"
+            ? "stale_snapshot"
+            : ["close", "stop", "session"].includes(method)
+              ? "tab_not_found"
+              : "permission_denied",
+      });
+      expect(existsSync(pool)).toBeFalse();
+      if (method.endsWith("pause")) {
+        const next = await ask();
+        expect(next).not.toBe(approvalId);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+test("download export ties the approval to identity, tab, origin, size, download and exact request", async () => {
+  const { send, approve, request, file, path, sessionId } = await sample();
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const id = crypto.randomUUID();
+  headless.files.set(id, file);
+  const approvalId = await approve();
+  const denied = { code: "permission_denied" };
+  await expect(c.download_export({ ...request, approvalId, downloadId: id })).rejects.toMatchObject(
+    denied,
+  );
+  await expect(c.download_export({ ...request, approvalId, tabId })).rejects.toMatchObject(denied);
+  file.origin = "https://other.example";
+  await expect(send(approvalId)).rejects.toMatchObject(denied);
+  file.origin = "https://store.example";
+  file.bytes = 9;
+  truncateSync(path, 9);
+  await expect(send(approvalId)).rejects.toMatchObject(denied);
+  file.bytes = 8;
+  truncateSync(path, 8);
+  const results = await Promise.allSettled([send(approvalId), send(approvalId)]);
+  expect(results.map((r) => r.status)).toEqual(["fulfilled", "rejected"]);
+});
+
+test("download export never accepts a private path or a reusable grant", async () => {
+  const { file, request, send } = await sample();
+  const guid = file.guid;
+  file.guid = `./${guid}`;
+  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  file.guid = guid;
+  await expect(c.download_export({ ...request, path: "/tmp/path" } as never)).rejects.toMatchObject(
+    { code: "invalid_request" },
+  );
+  await expect(
+    human.grant_create({
+      agentId: c.agentId,
+      operation: "download_export",
+      resources: [file.origin],
+      reusable: true,
+      expiresAt: Date.now() + 10000,
+    } as never),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+test.each(["pause", "takeover", "stop", "close", "evict", "abort", "changed", "generation"])(
+  "download export fails closed before publication on %s",
+  async (kind) => {
+    const { request, path, approve, pool, tabId, sessionId } = await sample();
+    const approvalId = await approve();
+    const original = downloads.publish;
+    const controller = new AbortController();
+    const gate = Promise.withResolvers<void>();
+    const publish = spyOn(downloads, "publish").mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      return original(...args);
+    });
+    try {
+      const done = c
+        .download_export({ ...request, approvalId }, controller.signal)
+        .catch((e) => e.code);
+      await until(() => publish.mock.calls.length === 1);
+      if (kind === "pause") await human.session_pause({ sessionId });
+      if (kind === "takeover")
+        await human.takeover({ tabId: (await c.tab_create({ sessionId })).id });
+      if (kind === "stop") await human.stop_task({ taskId: sessionId });
+      if (kind === "close") await c.tab_close({ tabId });
+      if (kind === "generation") browser.transfer(tabId, { id: c.agentId });
+      if (kind === "evict") headless.files.delete(request.downloadId);
+      if (kind === "changed") truncateSync(path, 4);
+      if (kind === "abort") {
+        controller.abort();
+        await c.status();
+      }
+      gate.resolve();
+      expect(await done).toBe(
+        ["evict", "changed"].includes(kind) ? "permission_denied" : "cancelled",
+      );
+      expect(!existsSync(pool) || readdirSync(pool).length === 0).toBeTrue();
+      expect((await c.approval_status({ approvalId })).status).toBe("consumed");
+    } finally {
+      gate.resolve();
+      publish.mockRestore();
+    }
+  },
+);
+
+test("download export waits for action completion and cannot skip an approval", async () => {
+  const { send, request, tabId, approve } = await sample();
+  const gate = Promise.withResolvers<string>();
+  const read = spyOn(headless, "read").mockReturnValueOnce(gate.promise);
+  const pending = c.action_run({ tabId, generation: 0, action: { kind: "text" } });
+  await until(() => !!read.mock.calls.length);
+  try {
+    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  } finally {
+    gate.resolve("Done");
+    await pending;
+  }
+  const approvalId = await approve();
+  await expect(c.download_export({ ...request, downloadId: "path" })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  expect(await send(approvalId)).toMatchObject({ bytes: 8 });
+});
+
+test("download export allows only the specified extensions and realistic file sizes", async () => {
+  await start();
+  expect(downloads.filename("../sub/final.v2.csv")).toBe("final_v2.csv");
+  for (const ext of "pdf txt csv json xml md png jpg jpeg gif webp zip docx xlsx pptx".split(" "))
+    expect(downloads.filename(`report.${ext.toUpperCase()}`)).toBe(`report.${ext}`);
+  for (const name of ["a.pkg", "sample.JS", "invoice.pdf.app", "pdf", "data.pdf\u202e.exe"])
+    expect(() => downloads.filename(name)).toThrow();
+  const file = join(dir, "data");
+  writeFileSync(file, "1");
+  downloads.verify(file, 1);
+  truncateSync(file, 100 * 1024 ** 2);
+  downloads.verify(file, 100 * 1024 ** 2);
+});
+
+test("download export uses exclusive staging and keeps a bounded collision suffix", async () => {
+  const { file, pool, path } = await sample();
+  mkdirSync(pool);
+  const id = crypto.randomUUID(),
+    existing = join(pool, `.${id}`);
+  writeFileSync(existing, "keep");
+  const name = `${"📑".repeat(39)}.pdf`;
+  const save = () =>
+    downloads.publish(dir, path, name, file.bytes, new AbortController().signal, () => {});
+  const uuid = spyOn(crypto, "randomUUID").mockReturnValueOnce(id);
+  try {
+    await expect(save()).rejects.toMatchObject({ code: "EEXIST" });
+  } finally {
+    uuid.mockRestore();
+  }
+  expect(readFileSync(existing, "utf8")).toBe("keep");
+  expect((await save()).name).toBe(name);
+  expect((await save()).name).toBe(`${"📑".repeat(38)} (2).pdf`);
+});
+
+test("download export rechecks approval expiry at consumption", async () => {
+  const { send, approve, pool, sessionId } = await sample();
+  const id = await approve();
+  const now = Date.now();
+  const clock = spyOn(Date, "now")
+    .mockReturnValueOnce(now)
+    .mockReturnValue(now + 61000);
+  try {
+    await expect(send(id)).rejects.toMatchObject({ code: "permission_denied" });
+    expect((await human.events_list({ taskId: sessionId })).at(-1)).toMatchObject({
+      operation: "approval_denied",
+      approvalId: id,
+    });
+    expect((await c.approval_status({ approvalId: id })).status).toBe("denied");
+    expect(existsSync(pool)).toBeFalse();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("download export rejection preserves the previous click refusal", async () => {
+  const { tabId, sessionId, ask } = await sample();
+  const click = () =>
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } });
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+  await human.approval_decide({ ...(await c.approval_request({ sessionId })), decision: "reject" });
+  await human.approval_decide({ approvalId: await ask(), decision: "reject" });
+  await expect(click()).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+});
+
+async function pendingClick(approvalMs?: number) {
+  await start(true, false, approvalMs);
+  const { id: sessionId } = await c.session_create({ localOrigins: [url] });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const other = await c.tab_create({ sessionId });
+  await expect(
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } }),
+  ).rejects.toMatchObject({ code: "approval_required" });
+  return { ...(await c.approval_request({ sessionId })), sessionId, tabId: other.id };
+}
+
+test.each(["approve_once", "reject", "close", "expire"] as const)(
+  "approval wait wakes on %s",
+  async (reason) => {
+    const { approvalId, sessionId, tabId } = await pendingClick(
+      reason === "expire" ? 400 : undefined,
+    );
+    const query = { approvalId, waitMs: 30000 };
+    const original = await c.approval_status({ approvalId });
+    expect(original.status).toBe("pending");
+    expect(original.expiresAt).toBeGreaterThan(Date.now());
+    const abort = AbortSignal.timeout(2500);
+    const first = c.approval_status(query, abort);
+    const second = c.approval_status(query, abort);
+    await expect(
+      c.action_run({ tabId, generation: 0, action: { kind: "snapshot" } }),
+    ).rejects.toMatchObject({ code: "approval_required" });
+    expect(await c.diagnostics({ tabId })).toEqual(log("headless"));
+    if (reason === "close") await c.session_close({ sessionId });
+    else if (reason !== "expire") await human.approval_decide({ approvalId, decision: reason });
+    const expected = {
+      ...original,
+      status: reason === "approve_once" ? "approved" : "denied",
+    } as const;
+    expect(await first).toEqual(expected);
+    expect(await second).toEqual(expected);
+    expect(await c.approval_status(query, abort)).toEqual(expected);
+  },
+);
+
+test("approval wait limits, isolation, timeout, cancellation and control changes", async () => {
+  const { approvalId, tabId } = await pendingClick();
+  const query = { approvalId, waitMs: 30000 };
+  for (const waitMs of [-1, 30001, 0.5])
+    await expect(c.approval_status({ approvalId, waitMs })).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  await expect(human.approval_status(query)).rejects.toMatchObject({ code: "permission_denied" });
+  const timers = spyOn(globalThis, "setTimeout");
+  try {
+    const normal = await c.approval_status({ approvalId });
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), 10000);
+    timers.mockClear();
+    expect(await c.approval_status({ approvalId, waitMs: 0 })).toEqual(normal);
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), 40000);
+    const begin = performance.now();
+    expect(await c.approval_status({ approvalId, waitMs: 80 })).toEqual(normal);
+    expect(performance.now() - begin).toBeGreaterThanOrEqual(65);
+  } finally {
+    timers.mockRestore();
+  }
+  const controller = new AbortController();
+  const waiting = c.approval_status(query, controller.signal).catch((e) => e.code);
+  await c.status();
+  controller.abort();
+  expect(await waiting).toBe("cancelled");
+  expect((await c.approval_status({ approvalId })).status).toBe("pending");
+  const control = c.control_status({ tabId, waitMs: 2000, afterGeneration: 0 });
+  await c.status();
+  await human.approval_decide({ approvalId, decision: "reject" });
+  const taken = await human.takeover({ tabId });
+  expect((await control).generation).toBe(taken.generation);
+});
+
+test("approval wait ignores a newer pending review in the same session", async () => {
+  const { approvalId, tabId } = await pendingClick();
+  await human.approval_decide({ approvalId, decision: "reject" });
+  await expect(
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "new" } }),
+  ).rejects.toMatchObject({ code: "approval_required" });
+  const old = await c.approval_status({ approvalId, waitMs: 30000 }, AbortSignal.timeout(1000));
+  expect(old.status).toBe("denied");
+  expect(await human.approvals_list()).toHaveLength(1);
 });

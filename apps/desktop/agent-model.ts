@@ -44,11 +44,14 @@ export function group(state: TaskState) {
 }
 
 type Request = Output<"approvals_list">[number];
-export type Approval = Omit<Request, "review"> & { review: Omit<Request["review"], "request"> };
+export type Approval = Omit<Request, "review"> & {
+  folder?: string;
+  review: Omit<Request["review"], "request">;
+};
 export const siteDuration = 8 * 3600000;
 export function siteAccess({ review }: Approval) {
   const { operation, grantableOrigin, agentId } = review;
-  if (operation === "purchase" || !grantableOrigin) return null;
+  if (operation === "purchase" || operation === "download_export" || !grantableOrigin) return null;
   return { agentId, operation, resources: [grantableOrigin], reusable: true };
 }
 
@@ -202,6 +205,8 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
     reason = agentText(e.message ?? "");
     if (agent) text = reason;
   }
+  if (operation === "download_export")
+    text = e.outcome === "completed" ? "Saved a download" : "Download export failed";
   if (operation === "action_run" && e.kind) {
     const verbs = actions.get(e.kind);
     if (!verbs) return;

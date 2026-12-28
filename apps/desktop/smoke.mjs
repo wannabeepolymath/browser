@@ -447,9 +447,11 @@ try {
   await page.waitForFunction(() =>
     document.querySelector(".tab[data-active=true]")?.textContent.includes("view-source:"),
   );
-  await delay(500);
   const source = await app.evaluate(async ({ BrowserWindow }) => {
     const wc = BrowserWindow.getAllWindows()[0].contentView.children.at(-1).webContents;
+    const deadline = Date.now() + 5000;
+    while (!wc.getURL().startsWith("view-source:") && Date.now() < deadline)
+      await new Promise((resolve) => setTimeout(resolve, 50));
     return [wc.getURL(), await wc.executeJavaScript("document.body.innerText.slice(0,250)")];
   });
   assert.equal(source[0], `view-source:${url}`);

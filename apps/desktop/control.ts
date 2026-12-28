@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type Client, connect, defaultSocketPath, PoolError } from "@pool/sdk";
@@ -208,6 +209,7 @@ export class Control {
     private root: string,
     private changed: () => void,
     private socketPath = defaultSocketPath(),
+    private downloads?: string,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -271,7 +273,7 @@ export class Control {
     // successfully bound this socket signals readiness on our private pipe.
     const bun = join(this.root, "../../node_modules/.bin/bun");
     const child = spawn(bun, [join(this.root, "service-child.ts")], {
-      env: { ...process.env, POOL_SOCKET: socketPath },
+      env: { ...process.env, POOL_SOCKET: socketPath, POOL_DOWNLOADS: this.downloads },
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.child = child;
@@ -517,8 +519,14 @@ export class Control {
               actionLabel,
               grantableOrigin,
             } = review;
+            const folder =
+              operation === "download_export" && this.downloads && join(this.downloads, "Pool");
+            const home = homedir();
             return {
               ...a,
+              ...(folder && {
+                folder: folder.startsWith(home + sep) ? `~${folder.slice(home.length)}` : folder,
+              }),
               review: {
                 agentId,
                 taskId,

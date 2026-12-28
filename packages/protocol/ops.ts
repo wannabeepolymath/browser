@@ -30,6 +30,7 @@ export const rpcError = z.object({
   code: errorCode,
   approvalId: id.optional(),
   capacity: capacity.optional(),
+  message: z.string().min(1).max(512).optional(),
 });
 export type ErrorDetails = Omit<z.infer<typeof rpcError>, "code">;
 const timestamp = z.int().nonnegative();
@@ -76,9 +77,11 @@ const bySession = z.strictObject({ sessionId: id });
 const byTab = z.strictObject({ tabId: id });
 const controlledTab = byTab.extend({ generation: timestamp });
 const byTask = z.strictObject({ taskId: id });
+const waitMs = z.int().min(0).max(30000).optional();
 const byApproval = z.strictObject({ approvalId: id });
 // Resolve lazily since index re-exports this table alongside actionRequest.
 const request = z.lazy(() => actionRequest);
+const exportRequest = controlledTab.extend({ downloadId: z.uuid() });
 const review = z.object({
   agentId: id,
   taskId: id,
@@ -94,7 +97,14 @@ const review = z.object({
 });
 const approval = z.object({
   id,
-  review,
+  review: z.union([
+    review,
+    review.extend({
+      operation: z.literal("download_export"),
+      request: exportRequest,
+      grantableOrigin: z.null(),
+    }),
+  ]),
   expiresAt: timestamp,
   status: z.enum(["pending", "approved", "denied", "consumed"]),
 });
@@ -190,7 +200,10 @@ const contextOptions = {
   localOrigins: z
     .array(z.url({ protocol: /^https?$/ }))
     .max(128)
-    .optional(),
+    .optional()
+    .describe(
+      "Required for localhost and 127.0.0.1 even in headless sessions. List exact origins like http://127.0.0.1:8080 (scheme, host, nondefault port, no path).",
+    ),
   viewport: z.strictObject({ width: dimension, height: dimension }).optional(),
 };
 const point = { x: z.number(), y: z.number() };
@@ -226,6 +239,7 @@ export type PreviewFrame = z.infer<typeof previewFrame>;
 export const maxDownloads = 16;
 export const maxDownloadName = 160;
 const download = z.object({
+  downloadId: z.uuid().optional(),
   state: z.enum(["in_progress", "completed", "cancelled"]),
   name: z.string().max(maxDownloadName),
   bytes: z.int().nonnegative(),
@@ -274,6 +288,12 @@ export const operations = {
   tab_list: op("agent", bySession, tab.array(), "readOnly"),
   tab_close: op("agent", byTab, ok, "consequential"),
   diagnostics: op("agent", byTab, diagnostics, "readOnly"),
+  download_export: op(
+    "agent",
+    exportRequest.extend({ approvalId: id.optional() }),
+    z.object({ path: z.string(), name: id, bytes: timestamp }),
+    "consequential",
+  ),
   action_run: op(
     "agent",
     request,
@@ -290,7 +310,7 @@ export const operations = {
   approval_request: op("agent", bySession, byApproval),
   approval_status: op(
     "agent",
-    byApproval,
+    byApproval.extend({ waitMs }),
     approval.pick({ id: true, status: true, expiresAt: true }),
     "readOnly",
   ),
@@ -299,7 +319,7 @@ export const operations = {
     "agent",
     byTab.extend({
       afterGeneration: timestamp.optional(),
-      waitMs: z.int().min(0).max(30000).optional(),
+      waitMs,
     }),
     ownership,
     "readOnly",

@@ -2,7 +2,26 @@ import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { actionResult, failure } from "../../apps/mcp/result";
 import { sharp } from "../../apps/mcp/test-client";
+import { errorCode, rpcError } from "../../packages/protocol";
 import { PoolError } from "../../packages/sdk";
+
+test("RPC errors accept service refusals and MCP advice within the message limit", () => {
+  const hosted = {
+    code: "permission_denied",
+    message: "Download export requires a headless session.",
+  } as const;
+  expect(rpcError.parse(hosted)).toEqual(hosted);
+  for (const code of errorCode.options) {
+    const extra = code === "approval_required" ? { approvalId: "review" } : {};
+    const reply = failure(code, extra).structuredContent;
+    expect(reply).toEqual(rpcError.parse(reply));
+  }
+  const valid = (message: string) => rpcError.safeParse({ ...hosted, message }).success;
+  expect(valid("")).toBeFalse();
+  expect(valid("x")).toBeTrue();
+  expect(valid("x".repeat(512))).toBeTrue();
+  expect(valid("x".repeat(513))).toBeFalse();
+});
 
 test("startup busy without a capacity detail keeps generic advice", () => {
   const error = new PoolError("busy");

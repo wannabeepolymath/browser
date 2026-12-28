@@ -26,6 +26,7 @@ import type {
 import { agentText } from "@pool/protocol";
 import type { Store, StoredApproval } from "@pool/storage";
 
+import { filename, publish, verify } from "./download";
 import { grants } from "./grants";
 import { classifyClick } from "./policy";
 
@@ -69,9 +70,10 @@ type Live = {
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
-  controlWaits: Set<() => void>;
+  statusWaits: Set<() => void>;
   task: Task;
   review?: StoredApproval;
+  exporting?: AbortController;
   grantableOrigin: string | null;
   pausedBy?: "agent" | "human";
   graceExpired?: boolean;
@@ -96,6 +98,7 @@ export async function createHost(
   connections: () => number,
   track: (work: Promise<void>) => void,
   hosted?: HostedDriver,
+  downloads?: string,
 ) {
   const scheduler = new Scheduler(limits);
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -215,7 +218,8 @@ export async function createHost(
     }
     if (s.review && !current.has(s.review.review.request.tabId)) reviewStatus(s, "denied");
     s.generations = current;
-    for (const check of s.controlWaits) check();
+    // Decisions, transfers and closure all sync the session before returning.
+    for (const check of s.statusWaits) check();
     return tabs;
   }
   function humanControlled(tabs: AgentSession["tabs"]) {
@@ -266,24 +270,28 @@ export async function createHost(
     const { s, t } = tab(tabId, ctx);
     const last = afterGeneration ?? t.ownership.generation;
     if (!waitMs || t.ownership.generation > last) return t.ownership;
-    const { signal } = ctx;
+    await waitFor(s, ctx.signal, waitMs, () => {
+      const generation = s.generations.get(tabId);
+      return generation === undefined || generation > last;
+    });
+    return tab(tabId, ctx).t.ownership;
+  }
+  async function waitFor(s: Live, signal: AbortSignal, ms: number, ready: () => boolean) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(finish, waitMs);
+      const timer = setTimeout(finish, ms);
       function check() {
-        const generation = s.generations.get(tabId);
-        if (generation === undefined || generation > last) finish();
+        if (ready()) finish();
       }
       function finish() {
         clearTimeout(timer);
-        s.controlWaits.delete(check);
+        s.statusWaits.delete(check);
         signal.removeEventListener("abort", finish);
         resolve();
       }
-      s.controlWaits.add(check);
+      s.statusWaits.add(check);
       signal.addEventListener("abort", finish);
     });
     signal.throwIfAborted();
-    return tab(tabId, ctx).t.ownership;
   }
   function running(s: Live) {
     state(s);
@@ -315,6 +323,7 @@ export async function createHost(
   }
   async function takeover({ tabId }: Input<"takeover">) {
     const { s, t } = tab(tabId);
+    cancelExport(s);
     const pending = s.browser.takeover(tabId);
     if (t.ownership.controller === "human") await pending;
     active(s, tabId);
@@ -330,7 +339,12 @@ export async function createHost(
     const a = s.review;
     if (a && a.expiresAt <= Date.now()) reject(s, a, false);
   }
+  function cancelExport(s: Live) {
+    s.exporting?.abort();
+    if (s.review?.review.operation === "download_export") reject(s, s.review, false);
+  }
   function pause(s: Live, human = false) {
+    cancelExport(s);
     // Neither an agent pause nor a disconnect can replace a human pause.
     s.pausedBy = human ? "human" : (s.pausedBy ?? "agent");
     if (s.inFlight) {
@@ -343,6 +357,7 @@ export async function createHost(
   }
   async function close(s: Live, completed = false, message?: string) {
     if (!live.delete(s.task.id)) return;
+    s.exporting?.abort();
     reviewStatus(s, "denied");
     const closing = s.browser.close();
     sync(s, []);
@@ -372,6 +387,18 @@ export async function createHost(
     stop = new AbortController();
     await Promise.all(store.tasks.list().map(stopTask));
     discardDrafts();
+  }
+  function requestApproval(s: Live, review: StoredApproval["review"], tabId: string): never {
+    reviewStatus(s, "denied");
+    const expiresAt = Date.now() + approvalMs;
+    const a: StoredApproval = { id: uuid(), review, status: "pending", expiresAt };
+    // Keep the runtime's exact review unchanged for approval and rejection.
+    const grantableOrigin = review.operation === "download_export" ? null : s.grantableOrigin;
+    const displayReview = { ...review, grantableOrigin };
+    store.approvals.create({ ...a, review: displayReview });
+    s.review = a;
+    event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
+    throw new Fault("approval_required", { approvalId: a.id });
   }
   async function run(input: ActionRequest, ctx: Context) {
     const { action, tabId, generation } = input;
@@ -441,19 +468,7 @@ export async function createHost(
       if (approved && s.review === approved && error instanceof DestinationChanged)
         reviewStatus(s, "consumed");
       if (code === "approval_required" && review && live.has(s.task.id)) {
-        reviewStatus(s, "denied");
-        const a: StoredApproval = {
-          id: uuid(),
-          review,
-          status: "pending",
-          expiresAt: Date.now() + approvalMs,
-        };
-        // Keep the runtime's exact review unchanged for approval and rejection.
-        const displayReview = { ...review, grantableOrigin: s.grantableOrigin };
-        store.approvals.create({ ...a, review: displayReview });
-        s.review = a;
-        event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
-        throw new Fault(code, { approvalId: a.id });
+        requestApproval(s, review, tabId);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       throw new Fault(code);
@@ -558,7 +573,7 @@ export async function createHost(
           engine,
           grantableOrigin: null,
           generations: new Map(),
-          controlWaits: new Set(),
+          statusWaits: new Set(),
           activity: new Set(),
           inFlight: 0,
           identityId,
@@ -676,6 +691,73 @@ export async function createHost(
       await closeIfExpired(s);
     },
     action_run: run,
+    async download_export({ approvalId, ...request }, ctx) {
+      const { tabId, generation, downloadId } = request;
+      const { s, t } = tab(tabId, ctx);
+      if (t.ownership.controller === "human") throw new Fault("not_owner");
+      if (t.ownership.generation !== generation) throw new Fault("stale_snapshot");
+      if (s.engine === "hosted")
+        throw new Fault("permission_denied", {
+          message: "Download export requires a headless session.",
+        });
+      expire(s);
+      running(s);
+      const file = s.browser.download(tabId, downloadId);
+      if (!downloads || !file || s.inFlight || !/^[-a-f0-9]+$/i.test(file.guid))
+        throw new Fault("permission_denied");
+      const { bytes, origin, guid } = file;
+      const path = join(s.browser.directory, guid);
+      verify(path, bytes);
+      const name = filename(file.name);
+      const review = {
+        operation: "download_export" as const,
+        agentId: s.task.agent.id,
+        taskId: s.task.id,
+        request,
+        actionLabel: name,
+        details: `${bytes} bytes`,
+        destination: origin,
+      };
+      const a = s.review;
+      if (
+        a?.id !== approvalId ||
+        (a && (a.status !== "approved" || !isDeepStrictEqual(a.review, review)))
+      )
+        throw new Fault("permission_denied");
+      try {
+        s.browser.reviewExport(review, !!approvalId);
+      } catch (error) {
+        if (codeOf(error) !== "approval_required") {
+          if (a) reviewStatus(s, "denied");
+          throw error;
+        }
+        state(s);
+        requestApproval(s, review, tabId);
+      }
+      reviewStatus(s, "consumed");
+      s.inFlight++;
+      s.exporting = new AbortController();
+      const signal = AbortSignal.any([ctx.signal, s.exporting.signal]);
+      const record = (outcome: TaskEvent["outcome"]) =>
+        event(s.task, { operation: "download_export", tabId, approvalId, outcome });
+      try {
+        const result = await publish(downloads, path, name, bytes, signal, () => {
+          if (!s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
+            throw new Fault("cancelled");
+          if (!isDeepStrictEqual(file, s.browser.download(tabId, downloadId)))
+            throw new Fault("permission_denied");
+        });
+        record("completed");
+        return result;
+      } catch (error) {
+        const code = signal.aborted ? "cancelled" : codeOf(error);
+        record(code);
+        throw new Fault(code);
+      } finally {
+        delete s.exporting;
+        s.inFlight--;
+      }
+    },
     diagnostics({ tabId }, ctx) {
       const { s, t } = tab(tabId, ctx);
       if (t.ownership.controller === "human") throw new Fault("not_owner");
@@ -695,10 +777,15 @@ export async function createHost(
       if (s.review?.status !== "pending") throw new Fault("invalid_request");
       return { approvalId: s.review.id };
     },
-    approval_status({ approvalId }, ctx) {
+    async approval_status({ approvalId, waitMs }, ctx) {
       const a = store.approvals.get(approvalId);
       if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
       const s = live.get(a.review.taskId);
+      const review = s?.review;
+      if (s && waitMs && review?.id === approvalId && review.status === "pending") {
+        const ms = Math.min(waitMs, review.expiresAt - Date.now());
+        if (ms > 0) await waitFor(s, ctx.signal, ms, () => review.status !== "pending");
+      }
       if (s) expire(s);
       return store.approvals.get(approvalId);
     },

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { homedir } from "node:os";
 import { type Client, PoolError } from "@pool/sdk";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -244,8 +245,8 @@ test("review text and binding stay intact, including unexpected, page-controlled
     expect(reviewText(details)).toEqual({ text: details, digest: null });
 });
 
-async function connected(engine?: string) {
-  const control = new Control("", () => {});
+async function connected(engine?: string, downloads?: string) {
+  const control = new Control("", () => {}, undefined, downloads);
   const tabId = crypto.randomUUID();
   const owner = {};
   const generation = 7;
@@ -870,7 +871,7 @@ test("a missed sign-in closure lets the rest of the centre refresh, unlike a bus
 });
 
 test("a reopened review follows matching live grants, including revocation", async () => {
-  const { control, client, refresh } = await connected();
+  const { control, client, refresh } = await connected(undefined, "/Volumes/Archive");
   const origin = "https://survey.test",
     expiresAt = Date.now() + 60000;
   const review = {
@@ -899,6 +900,8 @@ test("a reopened review follows matching live grants, including revocation", asy
   await refresh();
   const html = await centreHtml(control);
   expect(html).toContain("Permission granted.");
+  expect(html).toContain("From the page");
+  expect(html).not.toContain("/Volumes/Archive");
   expect(html).not.toContain("Always allow");
   expect(await control.act(["always_allow", "r"])).toBeFalse();
   expect(created).toBe(0);
@@ -1127,5 +1130,55 @@ test("current activity separates agent text from system messages and hides human
   Object.assign(client, { tasks_list: async () => [] });
   await refresh();
   expect(control.state(true).centre?.cards).toEqual([]);
+  await control.close();
+});
+
+const folders = [
+  [`${homedir()}/Downloads`, "~/Downloads/Pool/"],
+  [`${homedir()}/Saved files`, "~/Saved files/Pool/"],
+  ["/Volumes/Archive", "/Volumes/Archive/Pool/"],
+  [`${homedir()}-other/Inbox`, `${homedir()}-other/Inbox/Pool/`],
+] as const;
+test.each(folders)("download export card uses %s", async (dir, expected) => {
+  const { control, client, refresh } = await connected(undefined, dir);
+  const review = {
+    taskId: "task",
+    agentId: "agent",
+    operation: "download_export",
+    destination: "https://shop.example",
+    actionLabel: "invoice.pdf",
+    details: "1234 bytes",
+    grantableOrigin: null,
+    request: { downloadId: "secret" },
+    path: "/private/path",
+  };
+  Object.assign(client, {
+    approvals_list: async () => [
+      { id: "r", review, status: "pending", expiresAt: Date.now() + 60000 },
+    ],
+  });
+  await refresh();
+  const html = await centreHtml(control);
+  for (const part of [
+    "invoice.pdf",
+    "1234 bytes",
+    "https://shop.example",
+    expected,
+    "Approve once",
+    "Reject",
+    "Expires at",
+  ])
+    expect(html).toContain(part);
+  const shown = control.state(true).centre?.approvals[0];
+  if (!shown) throw Error("Missing export");
+  expect(
+    model.siteAccess({
+      ...shown,
+      review: { ...shown.review, grantableOrigin: "https://shop.example" },
+    }),
+  ).toBeNull();
+  expect(JSON.stringify(shown)).not.toMatch(/private|secret/);
+  expect(html).not.toMatch(/private|secret|Always allow|Press “/);
+  expect(await control.act(["always_allow", "r"])).toBeFalse();
   await control.close();
 });

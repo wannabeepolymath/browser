@@ -63,6 +63,7 @@ for (const replace of [false, true]) {
       );
       expect(await call("diagnostics", { tabId: "tab" })).toMatchObject({
         code: "permission_denied",
+        message: expect.stringMatching(/refused diagnostics.*owner/),
       });
       expect(await call("tab_create", { sessionId: "session" })).toMatchObject({ code: "timeout" });
       expect(await call("session_list")).toEqual({ result: [] });

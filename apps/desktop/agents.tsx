@@ -40,6 +40,7 @@ const agentName = (data: Centre, id: string) =>
 const operation = { purchase: "Make a purchase", delete: "Delete", submit: "Submit", send: "Send" };
 const grants = { ...operation, identity: "Use sign-in", upload: "Upload file" };
 const destination = {
+  download_export: "Save a download from",
   purchase: "Make a purchase at",
   delete: "Delete from",
   submit: "Submit to",
@@ -70,6 +71,7 @@ function Review({
   const { review, expiresAt, id } = request;
   const { text, digest } = reviewText(review.details);
   const site = siteAccess(request);
+  const saving = review.operation === "download_export";
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -88,13 +90,15 @@ function Review({
       <p className="mt-3 text-[15px] font-semibold">
         {destination[review.operation]} <bdi>{URL.parse(review.destination)?.origin}</bdi>
       </p>
-      <bdi className="block mt-1 font-mono">{review.destination}</bdi>
-      {review.actionLabel && (
+      <bdi className="block mt-1 font-mono">{saving ? review.actionLabel : review.destination}</bdi>
+      {!saving && review.actionLabel && (
         <p className="subtle mt-2">
           Press “<bdi>{review.actionLabel}</bdi>”
         </p>
       )}
-      <p className="subtle mt-3">From the page</p>
+      <p className="subtle mt-3">
+        {request.folder ? `Save to ${request.folder}/` : "From the page"}
+      </p>
       <div className="review-detail" dir="auto">
         {text}
       </div>
@@ -636,7 +640,9 @@ function Task({
       </div>
     );
   }
-  const site = data.approvals.find((a) => a.review.taskId === id)?.review.destination;
+  const site = data.approvals.find(
+    (a) => a.review.taskId === id && a.review.operation !== "download_export",
+  )?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const displayedControl = state === "human_controlled" && controlled;

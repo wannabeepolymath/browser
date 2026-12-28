@@ -9,6 +9,7 @@ test("download evidence is bounded across tabs and excludes paths and hidden dow
   function tab() {
     const events = Object.assign(new EventEmitter(), {
       context: () => context,
+      url: () => "https://shop.example/docs?key=secret",
       send: async () => {},
     });
     const log = diagnostics(events as unknown as Parameters<typeof diagnostics>[0], () => visible);
@@ -43,16 +44,33 @@ test("download evidence is bounded across tabs and excludes paths and hidden dow
   expect(a.read()).toEqual(
     ["report.txt", "safe.txt", "x".repeat(160)].map((name) => ({
       state: "completed",
+      downloadId: expect.any(String),
       name,
       bytes: 7,
     })),
   );
+  const id = a.read()?.[1]?.downloadId;
+  if (!id) throw Error("missing id");
+  expect(id).not.toBe("2");
+  expect(a.log.download(id)).toMatchObject({ guid: "2", origin: "https://shop.example", bytes: 7 });
+  expect(b.log.download(id)).toBeUndefined();
+  expect(a.log.download(crypto.randomUUID())).toBeUndefined();
+  visible = false;
+  expect(a.log.download(id)).toBeUndefined();
+  visible = true;
+  a.events.emit("Page.downloadProgress", { guid: "2", state: "canceled", receivedBytes: 7 });
+  expect(a.read()?.[1]?.downloadId).toBeUndefined();
+  expect(a.log.download(id)).toBeUndefined();
   for (let i = 0; i < 16; i++) b.download(String(i + 4), "sample.txt");
   expect(a.read()).toBeUndefined();
+  expect(a.log.download(id)).toBeUndefined();
   expect(b.read()).toHaveLength(16);
   expect(JSON.stringify(b.read())).not.toContain("private");
   b.events.emit("Page.downloadWillBegin", { guid: "next", suggestedFilename: "report" });
   expect(b.read()?.at(-1)?.state).toBe("in_progress");
+  b.events.emit("Page.downloadProgress", { guid: "next", state: "inProgress", receivedBytes: 3 });
+  expect(b.read()?.at(-1)?.downloadId).toBeUndefined();
+  expect(b.log.download("next")).toBeUndefined();
   visible = false;
   b.events.emit("Page.downloadProgress", { guid: "next", state: "completed", receivedBytes: 42 });
   visible = true;
