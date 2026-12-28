@@ -64,7 +64,9 @@ async function smokePasswords(input = "", output = "") {
           return Buffer.from(key);
         },
         async decryptStringAsync(bytes) {
-          return { result: values.get(bytes.toString()), shouldReEncrypt: false };
+          const result = values.get(bytes.toString());
+          if (result && result === app.unreadableFixture) throw Error("Unreadable fixture");
+          return { result, shouldReEncrypt: false };
         },
       };
       process.env.POOL_PASSWORD_IMPORT = input;
@@ -113,7 +115,8 @@ async function exercisePasswords(page, captures) {
       .waitFor();
     await section.getByText("lee@example.test").waitFor();
     await capture(`${theme}-import`);
-    const search = section.getByLabel("Search passwords");
+    const search = section.getByLabel("Search sites or usernames");
+    assert.equal(await search.getAttribute("placeholder"), "Search passwords");
     await search.fill("ADA");
     assert.equal(await section.getByText("lee@example.test").count(), 0);
     await search.clear();
@@ -139,6 +142,19 @@ async function exercisePasswords(page, captures) {
   assert.equal(statSync(output).mode & 0o777, 0o600);
   const text = readFileSync(output, "utf8");
   assert.ok(rows.every((row) => text.replaceAll('"', "").includes(row)));
+  assert.equal(await section.locator("[aria-live] .warning").count(), 0);
+  await app.evaluate(({ app }) => {
+    app.unreadableFixture = "synthetic-horse";
+  });
+  await button("Export all passwords…").click();
+  await section
+    .locator("[aria-live]")
+    .getByText("1 saved login couldn't be read on this Mac and was left out. Exported 1 password.")
+    .waitFor();
+  assert.equal(await section.locator("[aria-live] .warning").count(), 1);
+  await app.evaluate(({ app }) => {
+    delete app.unreadableFixture;
+  });
   await button("Edit password").click();
   await section.getByLabel("New password").fill("synthetic-new");
   await button("Save").click();
@@ -146,6 +162,7 @@ async function exercisePasswords(page, captures) {
   await button("Show").click();
   await section.getByText("synthetic-new").waitFor();
   await button("Delete").click();
+  assert.ok(await button("Confirm delete").evaluate((el) => el.classList.contains("warning")));
   await button("Confirm delete").click();
   await section.getByText("Login deleted.").waitFor();
   assert.deepEqual(
@@ -311,6 +328,11 @@ async function exerciseLogins(page, cmd) {
   const open = async () => {
     await key(page).click();
     await picker.getByText("ada@example.test").waitFor();
+    assert.ok(
+      await picker
+        .getByRole("button", { name: "ada@example.test" })
+        .evaluate((el) => getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)"),
+    );
     return page.evaluate(() => window.pick);
   };
   const replay = async (id) => {
@@ -949,6 +971,10 @@ try {
   await address.focus();
   await display.waitFor({ state: "detached" });
   assert.equal(await address.inputValue(), url);
+  const suggestion = page.locator(".results button").filter({ hasText: "Local library" }).first();
+  await suggestion.locator(".site-icon").waitFor();
+  await suggestion.getByText(new URL(url).host, { exact: true }).waitFor();
+  assert.equal(await page.locator(".results .action-hint").count(), 0);
   await address.blur();
   await page.locator(".results").waitFor({ state: "detached" });
   // Let the resize observer restore the page after the suggestions close.
@@ -1284,6 +1310,11 @@ try {
   await cmd("find");
   await page.getByLabel("Find in page").fill("reading");
   assert.equal(await Promise.race([matches, delay(3500).then(() => -1)]), 1);
+  await page.getByText("1 of 1", { exact: true }).waitFor();
+  await page.getByLabel("Find in page").fill("no-match-6825");
+  await page.getByText("No matches", { exact: true }).waitFor();
+  await page.getByLabel("Find in page").clear();
+  assert.equal(await page.locator(".tray [role=status]").textContent(), "");
   await page.getByLabel("Close find").click();
   await cmd("source");
   await page.waitForFunction(() =>
@@ -1427,7 +1458,10 @@ try {
   await palette.getByText("Tabs", { exact: true }).waitFor();
   await palette.getByText("Commands", { exact: true }).waitFor();
   await palette.getByText("⌘T", { exact: true }).waitFor();
+  await palette.getByText("Switch to tab", { exact: true }).waitFor();
+  assert.equal(await palette.locator(".action-hint").count(), 1);
   await address.fill("new workspace");
+  await palette.getByText("Run", { exact: true }).waitFor();
   await palette.getByText("New workspace", { exact: true }).waitFor();
   await address.press("Enter");
   await page.getByLabel("Workspace name").waitFor();
@@ -1496,7 +1530,7 @@ try {
   );
   await restored.locator(".tidy").getByText("Idle for 12h+").waitFor();
   await restored.getByRole("button", { name: "Close 2 older tabs", exact: true }).click();
-  await restored.getByText("Cleared 2 tabs").waitFor();
+  await restored.getByText("Closed 2 tabs ·").waitFor();
   assert.deepEqual(
     await ids(restored.locator(".tab")),
     before.filter((t) => !aged.includes(t)).map((t) => t.id),

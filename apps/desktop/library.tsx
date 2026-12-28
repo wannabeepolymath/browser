@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
-import { engines, home, internal, loadFailure, pages, type Tab } from "./model";
+import { engines, exportMessage, home, internal, loadFailure, pages, type Tab } from "./model";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
 
@@ -237,7 +237,7 @@ function PasswordSection() {
   const [entries, setEntries] = useState<PasswordEntry[]>();
   const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
-  const [message, report] = useState("");
+  const [message, report] = useState<React.ReactNode>("");
   const [busy, wait] = useState(false);
   const [edit, select] = useState<{ id: string; op: "update" | "remove" }>();
   const hide = useRef<() => void>(undefined);
@@ -274,17 +274,11 @@ function PasswordSection() {
       wait(false);
       return;
     }
-    if ("omitted" in result) {
-      const { exported, omitted } = result;
-      const written = exported === 1 ? "1 password" : `${exported} passwords`;
-      const skipped = omitted === 1 ? "1 saved login" : `${omitted} saved logins`;
-      report(
-        `Exported ${written}. ${skipped} couldn't be read on this Mac and ${omitted === 1 ? "was" : "were"} left out.`,
-      );
-    } else if ("ok" in result)
+    if ("omitted" in result) report(<span className="warning">{exportMessage(result)}</span>);
+    else if ("ok" in result)
       report(
         action.op === "export"
-          ? "Passwords exported."
+          ? exportMessage()
           : action.op === "remove"
             ? "Login deleted."
             : "Password updated.",
@@ -305,8 +299,8 @@ function PasswordSection() {
           <input
             className="field min-w-40 flex-1"
             type="search"
-            aria-label="Search passwords"
-            placeholder="Search sites or usernames"
+            aria-label="Search sites or usernames"
+            placeholder="Search passwords"
             value={q}
             onChange={(e) => {
               search(e.target.value);
@@ -371,7 +365,11 @@ function PasswordSection() {
                 ) : (
                   <>
                     Delete this login?
-                    <button type="button" onClick={() => run({ op: "remove", id })}>
+                    <button
+                      type="button"
+                      className="warning"
+                      onClick={() => run({ op: "remove", id })}
+                    >
                       Confirm delete
                     </button>
                   </>

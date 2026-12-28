@@ -11,10 +11,13 @@ import {
 } from "./contract";
 import {
   destination,
+  exportMessage,
   external,
+  findCount,
   home,
   loadFailure,
   olderTabsLabel,
+  paletteHint,
   resolve,
   restore,
   snapshot,
@@ -330,4 +333,30 @@ test("only an unsafe port replaces Reload with address guidance", () => {
     heading: "This tab stopped responding",
     reload: "Reload",
   });
+});
+
+test("palette action distinguishes matching names across result kinds", () => {
+  expect(paletteHint("Tabs")).toBe("Switch to tab");
+  expect(paletteHint("Commands")).toBe("Run");
+  expect(paletteHint("Bookmarks")).toBe("Open");
+  expect(paletteHint("History")).toBe("Open");
+});
+
+test("find shows only a result for the current nonempty query", () => {
+  const match = { query: "pier", current: 3, total: 12 };
+  expect(findCount("pier", match)).toBe("3 of 12");
+  expect(findCount("pier", { ...match, current: 0, total: 0 })).toBe("No matches");
+  expect(findCount("", match)).toBe("");
+  expect(findCount("piers", match)).toBe("");
+  expect(findCount("pier")).toBe("");
+});
+
+test("incomplete password exports lead with the omission", () => {
+  expect(exportMessage({ omitted: 1, exported: 3 })).toBe(
+    "1 saved login couldn't be read on this Mac and was left out. Exported 3 passwords.",
+  );
+  expect(exportMessage({ omitted: 2, exported: 1 })).toBe(
+    "2 saved logins couldn't be read on this Mac and were left out. Exported 1 password.",
+  );
+  expect(exportMessage()).toBe("Passwords exported.");
 });
