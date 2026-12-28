@@ -135,6 +135,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     let generation = 0;
     const run = (action) => agent.action_run({ tabId, generation, action });
     await run({ kind: "goto", url: `${site}/shop` });
+    await group.locator('[data-watch] [data-mark="ring"]').waitFor();
     await card.getByText(site, { exact: true }).waitFor();
     await page.getByText("Recent connections and permissions").click();
     const changes = page.getByRole("list", { name: "Agent activity" });
@@ -221,6 +222,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Take over", dock).click();
     await dock.getByText("You’re driving").waitFor();
     await group.getByText("You’re driving").waitFor();
+    await group.locator(`[data-watch="${otherTab.id}"] [data-mark="cursor"]`).waitFor();
     await button("Hand back to agent", dock).waitFor();
     await preview.getByText("You’re in control", { exact: true }).waitFor();
     assert.equal(
@@ -328,6 +330,22 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       .first()
       .waitFor();
     await live();
+    const label = `Pressed “${"a".repeat(80)}”`;
+    await agent.task_progress({ taskId: sessionId, message: label });
+    const step = panel.locator(".task-steps li").filter({ hasText: label });
+    await step.waitFor();
+    assert.ok(
+      await step.evaluate((el) => {
+        const panel = el.closest(".panel-content");
+        const line = parseFloat(getComputedStyle(el).lineHeight);
+        return (
+          el.clientHeight > 2 * line &&
+          el.scrollWidth <= el.clientWidth &&
+          panel.scrollWidth <= panel.clientWidth &&
+          el.firstElementChild.getBoundingClientRect().top - el.getBoundingClientRect().top < line
+        );
+      }),
+    );
     const watchLabel = page.locator("#watch-label");
     await watchLabel.getByText("Agent tab").waitFor();
     await watchLabel.getByText("Tab 2").waitFor();
@@ -452,6 +470,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const expiring = await agent.approval_request({ sessionId });
     await approve.waitFor();
     await group.getByText("Needs you").waitFor();
+    await row.locator('[data-mark="dot"]').waitFor();
     await page.locator(".agent-link").getByText("Needs you").waitFor();
     await row.click();
     await dock.getByText("Needs you").waitFor();
@@ -807,7 +826,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       code: "session_not_found",
     });
     await agent.tab_create({ sessionId: next.id });
-    await agent.session_close({ sessionId: next.id });
+    await agent.task_complete({ taskId: next.id, result: "Survey complete" });
+    await page.locator(`[data-agent-task="${next.id}"] [data-mark="check"]`).waitFor();
     console.log("PASS agent browser stopped, starting, running with only new work");
     await draft();
     const crash = await agent.session_create();

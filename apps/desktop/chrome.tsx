@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Check,
   ChevronDown,
   ChevronUp,
   CircleStop,
@@ -41,10 +42,11 @@ import {
 } from "lucide-react";
 import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { SidebarTask } from "./agent-model";
+import { agentMark, type SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
-import { colours, home, internal, type Space, web } from "./model";
+import type { LoginChoice, LoginOffer } from "./login";
+import { colours, home, internal, type Space, type Tab, tabList, web } from "./model";
 import { AddressDisplay, Icon, run, SiteIcon, send, useArming, WatchContext } from "./ui";
 
 const pageIcons = {
@@ -62,7 +64,33 @@ function TabIcon({ url }: { url: string }) {
   return <Graphic size={16} />;
 }
 
-function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
+function AgentIcon({ status, site }: { status: string | undefined; site?: string }) {
+  const mark = agentMark(status);
+  return (
+    <span className="agent-icon" aria-hidden="true">
+      {site ? <SiteIcon url={`https://${site}`} /> : <Activity size={16} />}
+      {mark && (
+        <span data-mark={mark} data-status={status}>
+          {mark === "cursor" && <MousePointer2 size={10} fill="currentColor" />}
+          {mark === "check" && <Check size={10} />}
+        </span>
+      )}
+    </span>
+  );
+}
+function Strip({
+  space,
+  collapsed,
+  list,
+  undo,
+  activity,
+}: {
+  space: Space;
+  list: ReturnType<typeof tabList>;
+  undo: State["undoClear"];
+  collapsed: boolean;
+  activity: string | undefined;
+}) {
   function drop(e: DragEvent, id: string) {
     e.preventDefault();
     send("move", e.dataTransfer.getData("application/pool-tab"), id);
@@ -72,10 +100,12 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
       .querySelector(`[data-tab="${space.active}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [space.active]);
-  return (
-    <nav aria-label="Tabs" className="tabs">
-      {space.tabs.map((t) => (
+  const { ordered, stale } = list;
+  function rows(items: Tab[], dimmed = false) {
+    return items.map((t) => {
+      return (
         <fieldset
+          data-stale={dimmed}
           className="tab"
           aria-label={t.title}
           data-tab={t.id}
@@ -103,9 +133,7 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
               if (e.altKey && ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
                 e.preventDefault();
                 const other =
-                  space.tabs[
-                    space.tabs.indexOf(t) + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1)
-                  ];
+                  ordered[ordered.indexOf(t) + (["ArrowUp", "ArrowLeft"].includes(e.key) ? -1 : 1)];
                 if (other) send("move", t.id, other.id);
               }
             }}
@@ -114,6 +142,8 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
               <TriangleAlert size={15} />
             ) : t.loading ? (
               <LoaderCircle className="animate-spin" size={15} />
+            ) : t.url === "pool://agents/" && activity ? (
+              <AgentIcon status={activity} />
             ) : t.icon ? (
               <img alt="" src={t.icon} width="16" height="16" />
             ) : (
@@ -140,7 +170,36 @@ function Strip({ space, collapsed }: { space: Space; collapsed: boolean }) {
             </button>
           )}
         </fieldset>
-      ))}
+      );
+    });
+  }
+  const ids = stale.map((t) => t.id);
+  const count = undo?.count;
+  const cleared = `Cleared ${count} ${count === 1 ? "tab" : "tabs"}`;
+  return (
+    <nav aria-label="Tabs" className="tabs">
+      {rows(ordered.slice(0, ordered.length - stale.length))}
+      {(undo || stale.length > 0) && (
+        <div className="tidy">
+          {undo ? (
+            <>
+              {!collapsed && <span role="status">{cleared}</span>}
+              <button type="button" title={cleared} onClick={() => send("undoClear", undo.id)}>
+                {collapsed ? <Undo2 size={15} aria-label="Undo" /> : "Undo"}
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              title="Close tabs not selected in 12 hours"
+              onClick={() => send("clearStale", space.id, ids)}
+            >
+              Clear
+            </button>
+          )}
+        </div>
+      )}
+      {rows(stale, true)}
     </nav>
   );
 }
@@ -213,6 +272,55 @@ function Create({ close }: { close: () => void }) {
       </button>
       <Icon label="Cancel" icon={X} click={close} />
     </form>
+  );
+}
+function LoginTray({ offer }: { offer: LoginOffer }) {
+  const { armed, guard } = useArming();
+  const [error, report] = useState("");
+  const [busy, wait] = useState(false);
+  const disabled = !armed || busy;
+  const save = offer.op === "save";
+  async function answer(choice: LoginChoice) {
+    wait(true);
+    const result = await window.pool.answerLogin(offer.id, choice);
+    if ("error" in result) {
+      report(
+        result.error === "auth_required"
+          ? "Touch ID is required. It was cancelled or isn’t available right now."
+          : result.error === "conflict"
+            ? "This login changed. Sign in again to update it."
+            : "Pool couldn’t save this change.",
+      );
+      wait(false);
+    }
+  }
+  return (
+    <div className="tray permission" role="alert" {...guard}>
+      <span className="flex-1 break-all">
+        {error || (
+          <>
+            {save ? "Save password for " : "Update the saved password for "}
+            <bdi>{offer.username}</bdi> on <strong>{new URL(offer.origin).host}</strong>?
+          </>
+        )}
+      </span>
+      {!error && (
+        <>
+          <button disabled={disabled} type="button" onClick={() => answer("never")}>
+            Never for this site
+          </button>
+          <button
+            disabled={disabled}
+            className="primary"
+            type="button"
+            onClick={() => answer(offer.op)}
+          >
+            {save ? "Save" : "Update"}
+          </button>
+        </>
+      )}
+      <Icon disabled={disabled} label="Dismiss" icon={X} click={() => answer("dismiss")} />
+    </div>
   );
 }
 function PromptTray({ prompt }: { prompt: Prompt }) {
@@ -342,33 +450,43 @@ function AgentGroups({
       {groups.map(({ id, name, status, tabs }) => (
         <section key={id} data-agent-task={id} aria-label={name}>
           <div className="group-title">
-            <Activity size={14} />
+            <AgentIcon status={tabs.length ? undefined : status} />
             <bdi title={name} className="truncate">
               {name}
             </bdi>
-            <span className="task-status" data-status={status}>
-              {status}
-            </span>
+            {!tabs.length && (
+              <span className="task-status" data-status={status}>
+                {status}
+              </span>
+            )}
           </div>
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              data-watch={tab.id}
-              aria-label={`Watch ${tab.label} · ${name}`}
-              aria-current={selected === tab.id ? "page" : undefined}
-              title={tab.label}
-              onClick={() => watch(tab.id)}
-            >
-              <SiteIcon url={`https://${tab.label}`} />
-              <bdi className="truncate">{tab.label}</bdi>
-              {tab.driving ? (
-                <MousePointer2 size={13} aria-label="You’re driving" />
-              ) : (
-                <span className="task-mark" data-status={status} />
-              )}
-            </button>
-          ))}
+          {tabs.map((tab) => {
+            const state = tab.driving
+              ? "You’re driving"
+              : status === "You’re driving"
+                ? undefined
+                : status;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-watch={tab.id}
+                aria-label={`Watch ${tab.label} · ${name}`}
+                aria-description={state}
+                aria-current={selected === tab.id ? "page" : undefined}
+                title={tab.label}
+                onClick={() => watch(tab.id)}
+              >
+                <AgentIcon status={state} site={tab.label} />
+                <bdi className="truncate">{tab.label}</bdi>
+                {state && (
+                  <span className="task-status" data-status={state}>
+                    {state}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </section>
       ))}
     </nav>
@@ -432,10 +550,19 @@ function Browser() {
   );
   const now = Date.now();
   const groups = s?.agents.groups?.filter((g) => !g.expires || g.expires > now) ?? [];
-  const nextExpiry = Math.min(...groups.map((g) => g.expires ?? Infinity));
+  const list = space && tabList(space, now);
+  const undo = s?.undoClear && s.undoClear.expires > now ? s.undoClear : null;
+  const nextExpiry = Math.min(
+    list?.expires ?? Infinity,
+    undo?.expires ?? Infinity,
+    ...groups.map((g) => g.expires ?? Infinity),
+  );
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
-    const timer = setTimeout(() => expire((n) => n + 1), Math.max(1, nextExpiry - Date.now()));
+    const timer = setTimeout(
+      () => expire((n) => n + 1),
+      Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now())),
+    );
     return () => clearTimeout(timer);
   }, [nextExpiry]);
   useEffect(() => {
@@ -499,7 +626,7 @@ function Browser() {
     window.addEventListener("keydown", onEscape, intercept);
     return () => window.removeEventListener("keydown", onEscape, intercept);
   });
-  if (!s || !space || !tab) return null;
+  if (!s || !space || !tab || !list) return null;
   const { visible, running, status } = s.agents;
   // Control's waiting total includes tasks the owner is already driving.
   const waiting = Math.max(
@@ -664,7 +791,16 @@ function Browser() {
   );
   const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
-  const strip = <Strip space={space} collapsed={compact} />;
+  const badge = waiting > 0 ? "Needs you" : activity;
+  const strip = (
+    <Strip
+      list={list}
+      undo={undo}
+      space={space}
+      collapsed={compact}
+      activity={horizontal || compact ? badge : undefined}
+    />
+  );
   return (
     <div
       className="shell"
@@ -692,10 +828,9 @@ function Browser() {
                 aria-label={agentLabel}
                 className="icon agent-section"
                 data-active={tab.url === "pool://agents/"}
-                data-waiting={waiting > 0}
                 onClick={agents}
               >
-                <Activity size={16} />
+                <AgentIcon status={badge} />
               </button>
             )}
             {!compact && (
@@ -839,7 +974,7 @@ function Browser() {
               aria-label={agentLabel}
               onClick={agents}
             >
-              <Activity size={16} />
+              <AgentIcon status={badge} />
               {waiting > 0 && <strong>{waiting}</strong>}
             </button>
           )}
@@ -854,6 +989,7 @@ function Browser() {
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
+          {!prompt && !editing && s.login && <LoginTray key={s.login.id} offer={s.login} />}
         </header>
         {palette ? (
           <div className="palette-shade" data-native={web(tab.url) && !tab.crashed && !tab.error}>

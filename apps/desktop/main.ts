@@ -26,6 +26,8 @@ import {
   chromeURL,
   decision,
   id,
+  loginAnswer,
+  loginMessage,
   type Prompt,
   promptDelay,
   query,
@@ -39,6 +41,15 @@ import {
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
+import {
+  answerLogin,
+  type Binding,
+  type LoginOffer,
+  loginOrigin,
+  offerLogin,
+  type PendingLogin,
+  pendingLogins,
+} from "./login";
 import { menus } from "./menus";
 import {
   destination,
@@ -53,12 +64,13 @@ import {
   snapshot,
   type Tab,
   Tabs,
+  tabList,
   type WindowState,
   web,
 } from "./model";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
-import { openVault, type Vault, type VaultCrypto } from "./vault";
+import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 
 delete process.env.POOL_CONTROL_TOKEN;
 const hidden = process.env.POOL_SMOKE_DIR;
@@ -137,6 +149,20 @@ class Shell {
     wc: WebContents;
     done: (ok: boolean) => void;
   } | null = null;
+  login:
+    | {
+        binding: Binding;
+        pending: ReturnType<typeof pendingLogins<PendingLogin>>;
+        offer?: LoginOffer;
+        timer: NodeJS.Timeout;
+      }
+    | undefined;
+  clearLogin() {
+    if (!this.login) return;
+    clearTimeout(this.login.timer);
+    this.login.pending.discard(this.login.binding);
+    this.login = undefined;
+  }
   find = "";
   approvalList = "";
   previewKey = "";
@@ -181,6 +207,7 @@ class Shell {
     win.on("resize", () => this.layout());
     win.on("closed", () => {
       windows.delete(this);
+      this.clearLogin();
       this.cancel();
       for (const v of this.views.values()) v.webContents.close();
       this.views.clear();
@@ -229,7 +256,10 @@ class Shell {
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(true);
-    if (!privateMode) agents.groups = sidebarTasks(agents);
+    if (!privateMode) {
+      store.updateHints(prefs, !!agents.centre?.agents.length);
+      agents.groups = sidebarTasks(agents);
+    }
     if (this.tabs.active.url !== "pool://agents/") agents.centre = null;
     if (!agents.centre) void control.preview.stop(this);
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
@@ -240,6 +270,7 @@ class Shell {
     const data: State = {
       agents,
       ...this.tabs.state,
+      undoClear: this.tabs.undo,
       private: privateMode,
       prefs,
       folder,
@@ -251,12 +282,14 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
     this.paint();
     if (!this.profile.privateMode && !quitting) save();
@@ -308,6 +341,7 @@ class Shell {
       webPreferences: {
         ...secure,
         session: this.profile.session,
+        additionalArguments: this.profile.privateMode ? [] : ["--pool-owner"],
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
@@ -322,6 +356,48 @@ class Shell {
     wc.ipc.on("page-click", (event, href) => {
       if (event.senderFrame === wc.mainFrame) clicked = typeof href === "string" ? href : undefined;
     });
+    let generation = 0;
+    if (!this.profile.privateMode)
+      wc.ipc.on("login", async (event, ...args) => {
+        if (this.page !== wc || event.senderFrame !== wc.mainFrame || args.length !== 1) return;
+        const parsed = loginMessage.safeParse(args[0]);
+        if (!parsed.success) return;
+        const origin = loginOrigin({
+          kind: "owner",
+          privateMode: this.profile.privateMode,
+          isMainFrame: true,
+          pageUrl: wc.getURL(),
+          frameOrigin: wc.mainFrame.origin,
+          destination: parsed.data.destination,
+        });
+        if (!origin) return;
+        this.clearLogin();
+        const binding = { windowId: this.win.id, tabId: t.id, origin, generation: ++generation };
+        const pending = pendingLogins<PendingLogin>(Date.now);
+        const timer = setTimeout(() => {
+          this.clearLogin();
+          this.paint();
+        }, 30_000);
+        this.login = { binding, pending, timer };
+        this.paint();
+        try {
+          const access = passwordAccess(this, () => this.login?.binding === binding);
+          const offer = await offerLogin({ ...access, pending }, binding, parsed.data);
+          if (this.login?.binding !== binding) return;
+          if (!offer) return this.clearLogin();
+          this.login.offer = offer;
+          this.paint();
+        } catch {
+          if (this.login?.binding === binding) this.clearLogin();
+        }
+      });
+    const leave = (url?: string) => {
+      const current = this.login?.binding;
+      if (current?.tabId === t.id && (!url || vaultOrigin(url) !== current.origin)) {
+        this.clearLogin();
+        this.paint();
+      }
+    };
     wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
       const link = clicked;
       clicked = undefined;
@@ -350,10 +426,12 @@ class Shell {
       }
     });
     wc.on("will-redirect", (e) => {
+      if (e.isMainFrame) leave(e.url);
       if (!web(e.url)) e.preventDefault();
     });
     wc.on("did-start-navigation", (e) => {
       if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
+      if (e.isMainFrame) leave(e.url);
       if (e.isMainFrame) clicked = undefined;
       if (e.isMainFrame && this.pending?.wc === wc) {
         this.cancel();
@@ -369,6 +447,7 @@ class Shell {
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      leave(url);
       if (!destination(url)) return;
       t.url = url;
       t.title = internal(url) ? pages[url] : url;
@@ -437,6 +516,7 @@ class Shell {
       }
     });
     wc.on("render-process-gone", () => {
+      leave();
       t.crashed = true;
       t.loading = false;
       this.paint();
@@ -513,7 +593,7 @@ class Shell {
     ]).popup({ window: this.win });
   }
   select(index: number) {
-    const list = this.tabs.current.tabs;
+    const list = tabList(this.tabs.current).ordered;
     const tab = index === 8 ? list.at(-1) : list[index];
     if (tab) {
       this.tabs.select(tab.id);
@@ -534,7 +614,6 @@ class Shell {
     const t = tabs.active;
     const wc = this.page;
     if (!wc) return;
-    const list = tabs.current.tabs;
     switch (command) {
       case "window":
         new Shell();
@@ -562,6 +641,7 @@ class Shell {
         return this.open(t.url);
       case "previous":
       case "next": {
+        const list = tabList(tabs.current).ordered;
         const next =
           list[(list.indexOf(t) + (command === "next" ? 1 : -1) + list.length) % list.length];
         if (next) tabs.select(next.id);
@@ -651,7 +731,7 @@ class Shell {
         void control.stopAll().catch(() => this.run("agents"));
         return;
       case "agents": {
-        const tab = list.find((t) => t.url === "pool://agents/");
+        const tab = tabs.current.tabs.find((t) => t.url === "pool://agents/");
         if (!tab) return this.open("pool://agents/");
         tabs.select(tab.id);
         break;
@@ -735,6 +815,16 @@ class Shell {
         break;
       case "close":
         return this.close(a[1]);
+      case "clearStale":
+        for (const id of this.tabs.clearStale(a[1], a[2])) {
+          const view = this.views.get(id);
+          this.views.delete(id);
+          view?.webContents.close();
+        }
+        break;
+      case "undoClear":
+        for (const tab of this.tabs.undoClear(a[1])) this.attach(tab);
+        break;
       case "tabsMenu": {
         const t = this.tabs.current.tabs.find((t) => t.id === a[1]);
         if (t && !hidden) this.tabMenu(t);
@@ -743,13 +833,17 @@ class Shell {
       case "move":
         this.tabs.move(a[1], a[2]);
         break;
-      case "space":
-        if (this.tabs.state.spaces.some((s) => s.id === a[1])) this.tabs.state.current = a[1];
+      case "space": {
+        const space = this.tabs.state.spaces.find((s) => s.id === a[1]);
+        if (space) this.tabs.select(space.active);
         break;
+      }
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
       case "prefs":
+        // A stale settings window cannot bring back a retired suggestion.
+        a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
         this.profile.prefs = a[1];
         store.set("prefs", a[1]);
         return refresh();
@@ -797,29 +891,60 @@ ipcMain.on("action", (e, ...args) => {
   if (parsed.success) w.act(parsed.data);
 });
 let passwords: Vault | undefined;
+function passwordAccess(w: Shell, active: () => boolean) {
+  const smoke = passwordSmoke(
+    hidden,
+    app.getPath("userData"),
+    (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
+  );
+  if (hidden && !smoke) throw new Error("unavailable");
+  passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+  async function auth(reason: string) {
+    if (smoke) return smoke.approved && active();
+    if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
+    await systemPreferences.promptTouchID(reason);
+    return active();
+  }
+  return { vault: passwords, auth, smoke };
+}
+
+ipcMain.handle("login-answer", async (e, ...args) => {
+  const w = sender(e);
+  const current = w?.login;
+  const parsed = loginAnswer.safeParse(args);
+  const missing = { error: "not_found" };
+  if (!w || !current?.offer || !parsed.success || w.pending) return missing;
+  const [id, choice] = parsed.data;
+  const { binding, pending, offer } = current;
+  const active = () =>
+    w.login === current &&
+    w.tabs.active.id === binding.tabId &&
+    w.page?.mainFrame.origin === binding.origin;
+  if (id !== offer.id || !active()) return missing;
+  try {
+    const access = passwordAccess(w, active);
+    const result = await answerLogin({ ...access, pending }, id, binding, choice);
+    if (w.login === current && ("ok" in result || choice === "dismiss")) {
+      w.clearLogin();
+      w.paint();
+    }
+    return result;
+  } catch {
+    return { error: "unavailable" };
+  }
+});
 ipcMain.handle("passwords", async (e, ...args) => {
   const w = sender(e);
   const refused = { error: "invalid_request" };
   if (!w || !canImport(w) || args.length !== 1) return refused;
   const tab = w.tabs.active.id;
   const active = () => windows.has(w) && w.tabs.active.id === tab && canImport(sender(e));
-  const smoke = passwordSmoke(
-    hidden,
-    app.getPath("userData"),
-    (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
-  );
-  if (hidden && !smoke) return { error: "unavailable" };
   const filters = [{ name: "CSV", extensions: ["csv"] }];
   try {
-    passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+    const { vault, auth, smoke } = passwordAccess(w, active);
     const handle = passwordsHandler({
-      vault: passwords,
-      async auth(reason) {
-        if (smoke) return smoke.approved;
-        if (process.platform !== "darwin" || !systemPreferences.canPromptTouchID()) return false;
-        await systemPreferences.promptTouchID(reason);
-        return active();
-      },
+      vault,
+      auth,
       async pickCsv() {
         const path = smoke
           ? smoke.input

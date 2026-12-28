@@ -1,9 +1,12 @@
 import {
+  Activity,
   ArrowUpRight,
   Bookmark,
   Clock3,
   Download,
+  FileText,
   FolderOpen,
+  Import,
   Pause,
   Play,
   Search,
@@ -424,7 +427,15 @@ function RevealPassword({
   );
 }
 
+let showImport = false;
 function Settings({ state: s }: { state: State }) {
+  useLayoutEffect(() => {
+    if (!showImport) return;
+    showImport = false;
+    document
+      .querySelector('section[aria-label="Import from another browser"]')
+      ?.scrollIntoView({ block: "center" });
+  }, []);
   const p = s.prefs;
   return (
     <>
@@ -468,7 +479,7 @@ function Settings({ state: s }: { state: State }) {
       {!s.private && <PasswordSection />}
       <h2>Site permissions</h2>
       {!s.grants.length && (
-        <p className="subtle">No saved permissions. Sites must ask before they can get access.</p>
+        <p className="subtle">Sites must ask for permission before they get access.</p>
       )}
       {s.grants.map((g) => (
         <div key={g.origin + g.right} className="row">
@@ -482,7 +493,7 @@ function Settings({ state: s }: { state: State }) {
         </div>
       ))}
       <h2>Privacy</h2>
-      <button className="secondary" type="button" onClick={() => run("clear")}>
+      <button className="secondary warning" type="button" onClick={() => run("clear")}>
         Clear browsing data…
       </button>
     </>
@@ -526,6 +537,37 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <Search size={17} />
           Search or enter address<kbd className="ml-auto">⌘ L</kbd>
         </button>
+        {!s.private && !!s.prefs.hints?.length && (
+          <div className="hints flex flex-wrap justify-center gap-3">
+            {s.prefs.hints.map((hint) => {
+              const importing = hint === "import";
+              const text = importing ? "Import bookmarks and history" : "Connect an agent";
+              const Graphic = importing ? Import : Activity;
+              return (
+                <div key={hint} className="flex items-center">
+                  <button
+                    type="button"
+                    className="flex items-center gap-1.5 px-2"
+                    onClick={() => {
+                      showImport = importing;
+                      run(importing ? "settings" : "agents");
+                    }}
+                  >
+                    <Graphic size={14} />
+                    {text}
+                  </button>
+                  <Icon
+                    icon={X}
+                    label={`Dismiss ${text}`}
+                    click={() =>
+                      send("prefs", { ...s.prefs, hints: s.prefs.hints?.filter((h) => h !== hint) })
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+        )}
         <div className="flex gap-2 subtle">
           <Icon label="History" icon={Clock3} click={() => run("history")} />
           <Icon label="Bookmarks" icon={Bookmark} click={() => run("bookmarks")} />
@@ -537,19 +579,25 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const folders = [...new Set(s.bookmarks.map((b) => b.folder))].sort();
   return (
     <article>
-      <h1>{pages[t.url]}</h1>
+      <div className="page-heading">
+        <h1>{pages[t.url]}</h1>
+        {t.url === "pool://history/" && (
+          <label className="page-search">
+            <Search size={15} />
+            <input
+              type="search"
+              maxLength={8192}
+              value={q}
+              aria-label="Search history"
+              placeholder="Search history"
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+        )}
+      </div>
       {t.url === "pool://settings/" && <Settings state={s} />}
       {t.url === "pool://history/" && (
         <>
-          <input
-            className="field w-full mb-4"
-            type="search"
-            maxLength={8192}
-            value={q}
-            aria-label="Search history"
-            placeholder="Search history"
-            onChange={(e) => setQ(e.target.value)}
-          />
           {!history.length && (
             <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
           )}
@@ -610,11 +658,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           {!s.downloads.length && <p className="subtle">No downloads yet.</p>}
           {s.downloads.map((d) => (
             <div key={d.id} className="row">
+              <FileText size={17} className="subtle" />
               <div className="flex-1 min-w-0">
                 <strong className="block truncate">{d.name}</strong>
                 <span className="subtle capitalize">
                   {d.state} · {bytes(d.received)}
-                  {d.total > 0 ? ` of ${bytes(d.total)}` : ""}
+                  {d.total > 0 && d.received !== d.total ? ` of ${bytes(d.total)}` : ""}
                 </span>
                 {["progressing", "paused"].includes(d.state) && (
                   <progress

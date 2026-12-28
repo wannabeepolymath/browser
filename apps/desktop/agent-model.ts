@@ -165,6 +165,7 @@ const actions = new Map<string, [string, string]>([
   ["snapshot", ["Checking the page", "Checked the page"]],
   ["text", ["Reading the page", "Read the page"]],
   ["click", ["Clicking an element", "Clicked an element"]],
+  ["submit", ["Submitting a form", "Submitted a form"]],
   ["hover", ["Hovering over an element", "Hovered over an element"]],
   ["paste", ["Pasting into a field", "Pasted into a field"]],
   ["fill", ["Filling in a field", "Filled in a field"]],
@@ -222,6 +223,10 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
         : outcome === "outcome_unknown"
           ? `${verbs[0]} · result unknown`
           : `${verbs[0]} · failed`;
+    if (outcome === "completed") {
+      if (e.kind === "goto" && e.host) text = `Opened ${e.host}`;
+      if (e.kind === "click" && e.controlLabel) text = `Pressed “${e.controlLabel}”`;
+    }
   }
   if (!text) return;
   const row: Recent = { at: e.at, text, agent, actionId };
@@ -292,6 +297,19 @@ export type AgentState = {
 
 export const taskName = (card: Card, data: Centre) =>
   card.objective || data.agents.find((a) => a.id === card.agent.id)?.name || "Agent";
+
+export function agentMark(status?: string) {
+  switch (status) {
+    case "Working":
+      return "ring";
+    case "Needs you":
+      return "dot";
+    case "Done":
+      return "check";
+    case "You’re driving":
+      return "cursor";
+  }
+}
 
 export function taskStatus(card: Card, data: Centre) {
   if (data.approvals.some((a) => a.review.taskId === card.id) || card.handoffs.length)

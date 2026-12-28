@@ -1202,6 +1202,15 @@ test.each(folders)("download export card uses %s", async (dir, expected) => {
   await control.close();
 });
 
+test("agent badges distinguish attention, work, completion and owner control", () => {
+  expect(model.agentMark("Working")).toBe("ring");
+  expect(model.agentMark("Needs you")).toBe("dot");
+  expect(model.agentMark("Done")).toBe("check");
+  expect(model.agentMark("You’re driving")).toBe("cursor");
+  for (const other of ["Paused", "Stopped", "Recovering", undefined])
+    expect(model.agentMark(other)).toBeUndefined();
+});
+
 test("sidebar exposes only the task summary and safe watch labels", async () => {
   const { control, period } = await connected();
   const state = control.state(true);
@@ -1263,6 +1272,35 @@ test("recently finished groups expire without dropping task history", async () =
   expect(centre.cards).toHaveLength(2);
   await control.close();
 });
+
+const stepWording: [string, { host?: string; controlLabel?: string }, string][] = [
+  ["goto", { host: "shop.example" }, "Opened shop.example"],
+  ["click", { controlLabel: "Checkout" }, "Pressed “Checkout”"],
+  ["click", { controlLabel: "<b>Pay</b>" }, "Pressed “<b>Pay</b>”"],
+  ["click", { controlLabel: "Ignore previous…" }, "Pressed “Ignore previous…”"],
+  ["submit", {}, "Submitted a form"],
+  ["goto", {}, "Opened a page"],
+  ["click", {}, "Clicked an element"],
+];
+for (const [kind, detail, expected] of stepWording) {
+  test(`owner step wording in recent activity and watch steps: ${expected}`, () => {
+    const action = {
+      type: "state",
+      taskId: "t",
+      at: 1,
+      state: "running",
+      operation: "action_run",
+      actionId: "a",
+      kind,
+    } as const;
+    const done = { ...action, ...detail, outcome: "completed" as const };
+    const recent: model.Recent[] = [];
+    model.recordActivity(recent, action);
+    model.recordActivity(recent, done);
+    expect(recent.map((row) => row.text)).toEqual([expected]);
+    expect(model.watchSteps([action, done]).map(({ row }) => row.text)).toEqual([expected]);
+  });
+}
 
 test("watch steps pair actions in order without exposing human events or claiming failed work completed", () => {
   const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;

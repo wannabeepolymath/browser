@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
+import type { LoginChoice, LoginOffer, LoginReply } from "./login";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 
@@ -72,6 +73,7 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   paletteStill?: string;
+  undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
   agents: AgentState;
   prefs: Preferences;
@@ -83,8 +85,15 @@ export type State = WindowState & {
   forward: boolean;
   zoom: number;
   prompt: Prompt | null;
+  login?: LoginOffer;
 };
 export const id = z.string().uuid();
+export const loginMessage = z.strictObject({
+  username: z.string(),
+  password: z.string(),
+  destination: z.string(),
+});
+export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
   z.tuple([z.enum(["restart", "replace", "refresh"])]),
   z.tuple([
@@ -110,6 +119,8 @@ const text = z.string().max(8192);
 export const action = z.union([
   z.tuple([z.literal("command"), z.enum(commands)]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space"]), id]),
+  z.tuple([z.literal("clearStale"), id, z.array(id)]),
+  z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
@@ -168,6 +179,7 @@ export function canImport(w?: {
   return !!w && !w.profile.privateMode && w.tabs.active.url === "pool://settings/";
 }
 export interface Bridge {
+  answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (
     request: ImportRequest,

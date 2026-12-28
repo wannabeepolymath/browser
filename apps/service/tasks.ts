@@ -151,6 +151,7 @@ export async function createHost(
   const live = new Map<string, Live>();
   const permissions = grants(store, notify);
   const late = new WeakSet<AbortSignal>();
+  const unmaskedApprovals = new WeakSet<AbortSignal>();
   const opening = new Set<string>();
   let stop = new AbortController();
 
@@ -437,18 +438,33 @@ export async function createHost(
     try {
       const result = await s.browser.run(s.task.agent, input, ctx.signal);
       if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
-      if (
-        result !== undefined &&
-        (!live.has(s.task.id) ||
-          !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
-      )
-        throw new Fault("not_owner");
+      const current =
+        live.has(s.task.id) &&
+        s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation);
+      if (result !== undefined && !current) throw new Fault("not_owner");
+      const detail: Pick<TaskEvent, "host" | "controlLabel"> = {};
+      if (current && action.kind === "goto") {
+        const origin = s.browser.origin(tabId);
+        const host = origin && URL.parse(origin)?.hostname;
+        if (host && host.length <= 253) detail.host = host;
+      }
+      if (current && action.kind === "click" && approved && unmaskedApprovals.has(ctx.signal)) {
+        const label = "actionLabel" in approved.review && approved.review.actionLabel;
+        if (typeof label === "string") {
+          const clean = label
+            .replace(/[\p{Cc}\p{Cf}]/gu, "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .slice(0, 80);
+          if (clean) detail.controlLabel = clean;
+        }
+      }
       // A new site grant can cover this click without invoking the one-shot approval hook.
       if (approved && s.review === approved) reviewStatus(s, "consumed");
       // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
       // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
-      event(s.task, { ...fields, outcome: "completed" });
+      event(s.task, { ...fields, ...detail, outcome: "completed" });
       return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
     } catch (error) {
       const code =
@@ -532,7 +548,10 @@ export async function createHost(
           // Taking over a sibling tab also suspends reads across this session.
           checkWait: () => running(s),
           onCancelTooLate: (signal) => late.add(signal),
-          onApprovalConsumed: () => reviewStatus(s, "consumed"),
+          onApprovalConsumed: (nameMasked, signal) => {
+            if (signal && !nameMasked) unmaskedApprovals.add(signal);
+            reviewStatus(s, "consumed");
+          },
           onReviewChanged: (url, info) => {
             s.grantableOrigin = grantableOrigin(url, info);
           },

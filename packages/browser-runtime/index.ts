@@ -46,7 +46,7 @@ export type Options = {
   identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
   checkWait?: () => void;
   onCancelTooLate?: (signal: AbortSignal) => void;
-  onApprovalConsumed?: () => void;
+  onApprovalConsumed?: (nameMasked: boolean, signal?: AbortSignal) => void;
   onReviewChanged?: (url: string, info: ClickInfo) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
@@ -789,7 +789,7 @@ export class AgentSession {
           };
           this.#approvals.require(review, Date.now());
           try {
-            this.options.onApprovalConsumed?.();
+            this.options.onApprovalConsumed?.(info.nameMasked !== false, cancel);
           } catch {
             // A reporting failure must not interrupt an already authorized attempt.
           }

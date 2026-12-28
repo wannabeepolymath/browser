@@ -21,7 +21,7 @@ export class Profile {
     );
     this.session = session.fromPartition(privateMode ? newId() : "persist:pages");
     const { store, session: ses } = this;
-    this.prefs = preferences.safeParse(store.get("prefs")).data ?? defaults;
+    this.prefs = preferences.safeParse(store.get("prefs")).data ?? { ...defaults };
     this.folder = String(store.get("folder") ?? app.getPath("downloads"));
     // The empty document gives each internal page a real navigation entry. Only chrome draws its controls.
     ses.protocol.handle("pool", ({ url }) =>
