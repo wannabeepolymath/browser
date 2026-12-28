@@ -334,8 +334,8 @@ export class Tabs {
     if (!item) return;
     delete batch.undo;
     if (!batch.items.length) this.closed.shift();
-    const space = this.state.spaces.find((s) => s.id === batch.space);
-    space?.tabs.splice(item.index, 0, item.tab);
+    const space = this.state.spaces.find((s) => s.id === batch.space) ?? this.current;
+    space.tabs.splice(item.index, 0, item.tab);
     this.select(item.tab.id);
     this.sort();
     return item.tab;
