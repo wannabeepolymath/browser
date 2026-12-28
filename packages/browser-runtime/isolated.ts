@@ -7,6 +7,37 @@ export function isolated() {
   // Keep field identities in the isolated document, never a transcript of host input.
   const edited = new Set<HTMLElement>();
   let reviewed: Element | undefined;
+  let point: [number, number] | undefined;
+  function moved(e: PointerEvent) {
+    if (e.isTrusted) point = [e.clientX, e.clientY];
+  }
+  function hit(root: Element, at = point) {
+    if (!at) return null;
+    let [x, y] = at;
+    if (root instanceof HTMLIFrameElement) {
+      const box = root.getBoundingClientRect(),
+        css = getComputedStyle(root);
+      x += box.left + root.clientLeft + Number.parseFloat(css.paddingLeft);
+      y += box.top + root.clientTop + Number.parseFloat(css.paddingTop);
+    }
+    let el = document.elementFromPoint(x, y);
+    while (el?.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (inner === el) break;
+      el = inner;
+    }
+    let found = false;
+    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+      if (el === root) found = true;
+      if (el.matches(':disabled,[aria-disabled="true" i],[inert]')) return null;
+      if (root instanceof HTMLIFrameElement) {
+        const { transform, scale, rotate } = getComputedStyle(el);
+        if (el.currentCSSZoom !== 1 || [transform, scale, rotate].some((v) => v !== "none"))
+          return null;
+      }
+    }
+    return found ? metadata([x, y]) : null;
+  }
   const metadata = (value: unknown) => {
     const result = document.createElement("span");
     result.textContent = JSON.stringify(value);
@@ -194,8 +225,15 @@ export function isolated() {
         : null;
     }
     if (key === "same") return root === reviewed ? root : null;
+    if (key === "hit") return root === reviewed ? hit(root) : null;
+    if (key.startsWith("frame:")) return hit(root, JSON.parse(key.slice(6)));
+    if (key === "playwright") {
+      point = undefined;
+      window.addEventListener("pointermove", moved, { capture: true, once: true });
+    }
+    if (key === "recheck" && root !== reviewed) return null;
     reviewed = root;
-    return metadata(target(root, key === "playwright"));
+    return metadata(target(root, key === "playwright" || key === "recheck"));
   }
   return {
     query,
