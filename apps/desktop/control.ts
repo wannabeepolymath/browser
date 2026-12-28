@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type Client, connect, defaultSocketPath, PoolError } from "@pool/sdk";
@@ -518,8 +519,14 @@ export class Control {
               actionLabel,
               grantableOrigin,
             } = review;
+            const folder =
+              operation === "download_export" && this.downloads && join(this.downloads, "Pool");
+            const home = homedir();
             return {
               ...a,
+              ...(folder && {
+                folder: folder.startsWith(home + sep) ? `~${folder.slice(home.length)}` : folder,
+              }),
               review: {
                 agentId,
                 taskId,

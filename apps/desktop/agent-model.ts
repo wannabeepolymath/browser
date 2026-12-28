@@ -44,7 +44,10 @@ export function group(state: TaskState) {
 }
 
 type Request = Output<"approvals_list">[number];
-export type Approval = Omit<Request, "review"> & { review: Omit<Request["review"], "request"> };
+export type Approval = Omit<Request, "review"> & {
+  folder?: string;
+  review: Omit<Request["review"], "request">;
+};
 export const siteDuration = 8 * 3600000;
 export function siteAccess({ review }: Approval) {
   const { operation, grantableOrigin, agentId } = review;

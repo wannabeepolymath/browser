@@ -96,7 +96,9 @@ function Review({
           Press “<bdi>{review.actionLabel}</bdi>”
         </p>
       )}
-      <p className="subtle mt-3">{saving ? "Save to ~/Downloads/Pool/" : "From the page"}</p>
+      <p className="subtle mt-3">
+        {request.folder ? `Save to ${request.folder}/` : "From the page"}
+      </p>
       <div className="review-detail" dir="auto">
         {text}
       </div>
