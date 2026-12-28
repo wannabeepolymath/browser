@@ -280,6 +280,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("Working");
     await agent.handoff_request({ ...other, reason: "Please check the booking." });
     await page.locator(".agent-link").getByText("1 needs you").waitFor();
+    await button("Open tab to take over", card).waitFor();
+    await button("Close preview", card).waitFor();
+    await button("Watch tab 1", card).waitFor();
     await shortcut(true);
     await menu("Alt+Shift+T", "Take Over Watched Tab");
     await back.waitFor();
@@ -296,6 +299,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Close preview", card).click();
     await preview.waitFor({ state: "detached" });
     await card.getByText(/You’re driving tab/).waitFor();
+    await card.getByText(/Pool masks edited fields/).waitFor();
     await button("Hand back to agent", card).click();
     await card.locator(".agent-status").getByText("Working").waitFor();
     await page.getByLabel("Filter tasks").selectOption("All tasks");
@@ -445,12 +449,17 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       JSON.stringify({ width, cardWidth, top, natural }),
     );
     assert.ok(await preview.locator(".preview-bar").evaluate((el) => el.clientHeight <= 32));
+    assert.equal(await preview.locator('[data-driving="true"]').count(), 0);
     const shellWindow = await app.browserWindow(page);
     const size = await shellWindow.evaluate((w) => w.getSize());
     try {
       await shellWindow.evaluate((w) => w.setSize(780, 580));
       await page.locator('[data-compact="true"]').waitFor();
       assert.ok(await page.locator("main").evaluate((el) => el.clientWidth > 365));
+      await page.waitForFunction(() => {
+        const steps = document.querySelector(".task-steps");
+        return steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight <= 2;
+      });
       await page.keyboard.press("Escape");
       await panel.waitFor({ state: "detached" });
       await page.locator('[data-compact="false"]').waitFor();
@@ -469,6 +478,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Take over", panel).click();
     await panel.getByText("You’re driving").waitFor();
     await panel.getByText(/Pool masks edited fields/).waitFor();
+    await preview.locator('.preview-page[data-driving="true"]').waitFor();
     await watchLabel.getByText(new URL(site).host).waitFor();
     assert.equal(
       await preview.locator(".preview-bar [role=status]").textContent(),
@@ -511,13 +521,14 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText("Press “Checkout”").waitFor();
       if (fromPanel) {
-        await row.click();
+        await button("View page", approvals).click();
         await panel.waitFor();
         assert.equal(await button("Review", dock).count(), 0);
         assert.ok(
           await button("Take over", dock).evaluate((b) => b.classList.contains("secondary")),
         );
         const full = panel.locator(".review");
+        assert.equal(await button("View page", full).count(), 0);
         await full.getByText(/Pool can’t confirm the amount/).waitFor();
         assert.ok(!(await full.innerText()).includes("expiry:"));
         await full.getByText("Review details").click();
@@ -587,8 +598,26 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await row.click();
     await dock.getByText("Needs you").waitFor();
     assert.equal(await dock.getByRole("button", { name: /approve|reject/i }).count(), 0);
-    await button("Close agent panel").click();
-    await button("Review", dock).click();
+    const reviewWindow = await app.browserWindow(page);
+    const beforeSize = await reviewWindow.evaluate((w) => w.getSize());
+    try {
+      await reviewWindow.evaluate((w) => w.setSize(780, 580));
+      await button("View page", panel).waitFor();
+      await page.waitForFunction(() => {
+        const label = document.querySelector("#watch-label");
+        const bar = document.querySelector(".preview-bar");
+        const host = label?.querySelector("bdi")?.textContent;
+        if (!host || !bar) return false;
+        const clipped = label.scrollWidth > label.clientWidth;
+        return clipped === bar.textContent.includes(host);
+      });
+      await button("View page", panel).click();
+      await panel.waitFor({ state: "detached" });
+      await button("Review", dock).click();
+    } finally {
+      await reviewWindow.evaluate((w, size) => w.setSize(...size), beforeSize);
+      await reviewWindow.dispose();
+    }
     await page.locator(".review:focus").waitFor();
     assert.ok(await approvals.evaluate((el) => el === document.activeElement));
     await button("Close preview", card).click();

@@ -5,6 +5,7 @@ import {
   ChevronDown,
   CircleStop,
   Eye,
+  Minus,
   MonitorOff,
   MousePointer2,
   Plus,
@@ -12,11 +13,20 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   type AgentState,
   type Approval,
   activity,
+  approvalTab,
   type Card,
   type Centre,
   engineMessages,
@@ -66,14 +76,16 @@ function Review({
   allowed,
   request,
   name,
-  objective,
+  card,
+  viewPage,
   act,
   arming,
 }: {
   allowed: boolean;
   request: Approval;
   name: string;
-  objective: Card["objective"];
+  card: Card | undefined;
+  viewPage: ((card: Card) => void) | undefined;
   act: Act;
   arming: ReturnType<typeof useArming>;
 }) {
@@ -96,9 +108,9 @@ function Review({
         </strong>
         <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
       </div>
-      {objective && (
+      {card?.objective && (
         <p className="subtle mt-2">
-          Agent’s stated goal · <bdi>{objective}</bdi>
+          Agent’s stated goal · <bdi>{card.objective}</bdi>
         </p>
       )}
       <div className="agent-row mt-3">
@@ -148,6 +160,11 @@ function Review({
         )}
       </details>
       <div className="agent-row justify-end">
+        {viewPage && card?.tabs.length ? (
+          <button type="button" className="link mr-auto" onClick={() => viewPage(card)}>
+            View page
+          </button>
+        ) : null}
         <button
           type="button"
           className="secondary"
@@ -214,18 +231,35 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
     };
   }, [id, revision]);
   const list = useRef<HTMLOListElement>(null);
+  const follow = useRef(true);
   useLayoutEffect(() => {
     const node = list.current;
-    if (node && events.length) node.scrollTop = node.scrollHeight;
+    if (!node || !events.length) return;
+    const reveal = () => {
+      if (follow.current) node.scrollTop = node.scrollHeight;
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(node);
+    reveal();
+    return () => observer.disconnect();
   }, [events]);
   if (steps) {
     const rows = watchSteps(events);
     return (
-      <ol ref={list} aria-label="Task steps" className="task-steps">
-        {rows.map(({ row, failed, pending }, i) => (
+      <ol
+        ref={list}
+        aria-label="Task steps"
+        className="task-steps"
+        onScroll={({ currentTarget: node }) => {
+          follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
+        }}
+      >
+        {rows.map(({ row, failed, pending, declined }, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: events may share a timestamp.
           <li key={`${row.at}-${i}`}>
-            {failed ? (
+            {declined ? (
+              <Minus size={13} />
+            ) : failed ? (
               <TriangleAlert size={13} />
             ) : pending || i === rows.length - 1 ? (
               <span className="step-dot" />
@@ -580,6 +614,7 @@ function LiveView({
   const preview = useRef<HTMLElement>(null);
   const docked = !!task && !watch?.stage;
   const driving = generation !== null;
+  const frameHost = task && watchLabel(tabId, "", watch?.frame);
   useLayoutEffect(() => {
     if (docked) preview.current?.scrollIntoView({ block: "start" });
   }, [docked]);
@@ -622,7 +657,8 @@ function LiveView({
                 ? "You’re driving"
                 : "Input paused"}
           </span>
-          {driving && task && !watchLabel(tabId, "", watch?.frame) && (
+          {frameHost && watch?.clipped && <bdi className="subtle font-normal">· {frameHost}</bdi>}
+          {driving && task && !frameHost && (
             <span className="subtle font-normal truncate">Address hidden during takeover</span>
           )}
         </div>
@@ -633,7 +669,7 @@ function LiveView({
             className="link ml-auto"
             onClick={() => watch.select("")}
           >
-            Close
+            Close preview
           </button>
         )}
         {!task && transferButton}
@@ -728,6 +764,7 @@ function LiveView({
         ref={surface}
         type="button"
         aria-label="Agent page"
+        data-driving={!!task && driving && status === "Live"}
         aria-disabled={generation === null}
         tabIndex={generation === null ? -1 : 0}
         className="preview-page flex w-full items-center justify-center overflow-hidden bg-[var(--field)]"
@@ -828,7 +865,7 @@ function Task({
       <div key={tabId} className="agent-row mt-2">
         <span>You’re driving tab {card.tabs.indexOf(tabId) + 1}</span>
         <button
-          className="primary"
+          className="secondary"
           type="button"
           onClick={async () =>
             failure(!(await window.pool.remote("handback", { tabId, generation })))
@@ -836,6 +873,9 @@ function Task({
         >
           Hand back to agent
         </button>
+        <span className="subtle text-xs">
+          Pool masks edited fields, but the agent can see what the site displays.
+        </span>
         {failed && <span role="alert">Couldn’t hand back. Try again.</span>}
       </div>
     );
@@ -905,18 +945,34 @@ function Task({
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
       {!!tabs && (
-        <div className="agent-row mt-3">
-          {card.tabs.map((tabId, i) => (
-            <button
-              key={tabId}
-              type="button"
-              className="secondary"
-              aria-expanded={selected === tabId}
-              onClick={() => select(selected === tabId ? "" : tabId)}
-            >
-              {selected === tabId ? "Close preview" : `Watch tab ${i + 1}`}
-            </button>
-          ))}
+        <div className="agent-row mt-3" id={`task-tabs-${id}`}>
+          {card.tabs.map((tabId, i) => {
+            const requested = card.handoffs.some((h) => h.request?.tabId === tabId);
+            return (
+              <Fragment key={tabId}>
+                {requested && (
+                  <button
+                    type="button"
+                    className="primary"
+                    aria-description={`Tab ${i + 1}`}
+                    onClick={() => watch?.select(tabId, true)}
+                  >
+                    Open tab to take over
+                  </button>
+                )}
+                {(!requested || selected === tabId) && (
+                  <button
+                    type="button"
+                    className="secondary"
+                    aria-expanded={selected === tabId}
+                    onClick={() => select(selected === tabId ? "" : tabId)}
+                  >
+                    {selected === tabId ? "Close preview" : `Watch tab ${i + 1}`}
+                  </button>
+                )}
+              </Fragment>
+            );
+          })}
         </div>
       )}
       {card.tabs.map((tab) => tab !== selected && held(tab))}
@@ -1041,7 +1097,7 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             />
           </label>
           <p className="subtle">
-            You’ll sign in yourself. This identity can only visit the site you enter.
+            You’ll sign in yourself. This sign-in can only visit the site you enter.
           </p>
           <div className="agent-row justify-end">
             <button type="button" className="secondary" disabled={busy} onClick={() => add(false)}>
@@ -1379,6 +1435,23 @@ export function Agents({ state }: { state: AgentState }) {
       setError(args[0]);
     return result === true;
   }
+  function viewPage(card: Card) {
+    if (focused) {
+      watch?.setPanel(false);
+      return;
+    }
+    const tab = approvalTab(card.tabs);
+    if (tab) {
+      watch?.select(tab, true);
+      return;
+    }
+    setFilter("All tasks");
+    requestAnimationFrame(() => {
+      const list = document.getElementById(`task-tabs-${card.id}`);
+      list?.scrollIntoView({ block: "center" });
+      list?.querySelector("button")?.focus({ preventScroll: true });
+    });
+  }
   const reviews = data?.approvals
     .filter((a) => !focused || a.review.taskId === focused.id)
     .map((a) => (
@@ -1388,7 +1461,8 @@ export function Agents({ state }: { state: AgentState }) {
         allowed={siteGranted(a, data.grants)}
         request={a}
         name={agentName(data, a.review.agentId)}
-        objective={data.cards.find((card) => card.id === a.review.taskId)?.objective}
+        card={data.cards.find((card) => card.id === a.review.taskId)}
+        viewPage={!focused || watch?.narrow ? viewPage : undefined}
         act={act}
       />
     ));

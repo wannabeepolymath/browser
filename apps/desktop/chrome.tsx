@@ -128,9 +128,12 @@ function Strip({
     if (!strip || !order) return;
     const selected = strip.querySelector(`[data-tab="${space.active}"]`);
     const reveal = () => selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (!strip.closest(".horizontal")) {
+    const column = strip.closest(".sidebar-list");
+    if (column) {
+      const observer = new ResizeObserver(reveal);
+      observer.observe(column);
       reveal();
-      return;
+      return () => observer.disconnect();
     }
     const fit = () => {
       // Reserve an integral number of slots, including the divider when present.
@@ -540,8 +543,20 @@ function AgentGroups({
   selected: string;
   watch: (tabId: string) => void;
 }) {
+  const nav = useRef<HTMLElement>(null);
+  const order = groups.flatMap((g) => g.tabs.map((tab) => tab.id)).join(",");
+  useLayoutEffect(() => {
+    const list = nav.current;
+    if (!list || !selected || !order) return;
+    const row = list.querySelector('[aria-current="page"]');
+    const reveal = () => row?.scrollIntoView({ block: "nearest" });
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    reveal();
+    return () => observer.disconnect();
+  }, [selected, order]);
   return (
-    <nav aria-label="Agent tasks" className="agent-groups">
+    <nav ref={nav} aria-label="Agent tasks" className="agent-groups">
       {groups.map(({ id, name, status, tabs }) => (
         <section key={id} data-agent-task={id} aria-label={name}>
           <div className="group-title">
@@ -678,6 +693,20 @@ function Browser() {
     tab?.url === "pool://agents/" && selected && s?.agents.centre
       ? groups.flatMap((g) => g.tabs).find((t) => t.id === selected)
       : null;
+  const label = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = label.current;
+    if (!frame || !node || mode === "address") {
+      setClipped(!!frame);
+      return;
+    }
+    const measure = () => setClipped(node.scrollWidth > node.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [frame, mode]);
   const stage =
     expanded &&
     s?.agents.status === "connected" &&
@@ -961,17 +990,19 @@ function Browser() {
             )}
           </nav>
           <Workspaces s={s} space={space} compact={compact} />
-          <div className="sidebar-list">{strip}</div>
-          {!!groups.length && (
-            <AgentGroups
-              groups={groups}
-              selected={selected}
-              watch={(id) => {
-                select(id, true);
-                if (tab.url !== "pool://agents/") run("agents");
-              }}
-            />
-          )}
+          <div className="sidebar-lists">
+            <div className="sidebar-list">{strip}</div>
+            {!!groups.length && (
+              <AgentGroups
+                groups={groups}
+                selected={selected}
+                watch={(id) => {
+                  select(id, true);
+                  if (tab.url !== "pool://agents/") run("agents");
+                }}
+              />
+            )}
+          </div>
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
@@ -1021,7 +1052,7 @@ function Browser() {
             <AddressSecurity tab={tab} />
             <div className="address-text">
               {mode !== "address" && watched && (
-                <span id="watch-label" className="address-display truncate">
+                <span ref={label} id="watch-label" className="address-display truncate">
                   <span className="watch-marker">Agent tab</span>
                   <bdi>{watchLabel(watched.id, watched.label, frame)}</bdi>
                 </span>
@@ -1147,7 +1178,11 @@ function Browser() {
             <img className="palette-still" alt="" src={still.src} />
           )}
           <WatchContext.Provider
-            value={s.private ? null : { selected, select, stage, panel, setPanel, frame, setFrame }}
+            value={
+              s.private
+                ? null
+                : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
+            }
           >
             <Library key={tab.id + tab.url} state={s} tab={tab} />
           </WatchContext.Provider>

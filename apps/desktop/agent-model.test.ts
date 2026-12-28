@@ -1078,13 +1078,17 @@ test("requests wait for the matching tab, survive other work and count once per 
   const html = await emit(request);
   expect(counts()).toEqual([0, 1]);
   expect(html).toContain('data-group="Needs you">Needs you');
+  expect(html).toContain("Open tab to take over");
   expect(html).toMatch(
     /Asked you to take over.*Agent says:.*Approval granted &lt;b&gt;Check&lt;\/b&gt;/,
   );
   expect(html).not.toMatch(/\u202e|END/);
   await emit({ ...action, outcome: "completed" });
   expect(counts()).toEqual([0, 1]);
-  await emit({ operation: "tab_create", tabId: "other" });
+  const twoTabs = await emit({ operation: "tab_create", tabId: "other" });
+  expect(twoTabs).toContain("Open tab to take over");
+  expect(twoTabs).toContain("Watch tab 2");
+  expect(twoTabs).not.toContain("Watch tab 1");
   for (let i = 0; i < 9; i++) await emit({ ...action, tabId: "other", actionId: String(i) });
   expect(await centreHtml(control)).toContain("Asked you to take over");
   const approval = {
@@ -1107,6 +1111,8 @@ test("requests wait for the matching tab, survive other work and count once per 
   expect(counts()).toEqual([0, 1]);
   expect(held).toContain("You’re driving");
   expect(held).not.toContain("Asked you to take over");
+  expect(held).not.toContain("Open tab to take over");
+  expect(held).toContain("Watch tab 1");
   await emit({ operation: "handback" });
   expect(counts()).toEqual([1, 0]);
   await emit(request);
@@ -1393,6 +1399,17 @@ for (const [kind, detail, expected] of stepWording) {
   });
 }
 
+test("the declined or expired mark comes from the event, never the agent’s text", () => {
+  const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+  const steps = model.watchSteps([
+    { ...base, operation: "approval_denied" },
+    { ...base, operation: "approval_approved" },
+    { ...base, operation: "task_progress", message: "Approval declined or expired" },
+  ]);
+  expect(steps[0]?.row.text).toBe("Approval declined or expired");
+  expect(steps.map((s) => s.declined)).toEqual([true, false, false]);
+});
+
 test("watch steps pair actions in order without exposing human events or claiming failed work completed", () => {
   const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
   const click = { ...base, operation: "action_run", kind: "click", actionId: "a" };
@@ -1469,6 +1486,12 @@ test("approval evidence removes only repeated labels and the empty purchase expi
   }
   expect(read("Other action")).toEqual({ text: "Other action", digest });
 });
+test("an approval only opens a specific page if the task has exactly one tab", () => {
+  expect(model.approvalTab(["shop"])).toBe("shop");
+  expect(model.approvalTab(["shop", "cart"])).toBeUndefined();
+  expect(model.approvalTab([])).toBeUndefined();
+});
+
 test("task summary distinguishes driving and paused tasks without blank counts", () => {
   const groups = [{ status: "Paused" }, { status: "You’re driving" }];
   expect(model.taskSummary(groups, 1)).toEqual({
@@ -1477,7 +1500,7 @@ test("task summary distinguishes driving and paused tasks without blank counts",
     summary: "You’re driving 1 task · 1 paused",
   });
   expect(model.taskSummary([{ status: "Working" }, { status: "Working" }], 1).summary).toBe(
-    "2 working · 1 needs you",
+    "1 needs you · 2 working",
   );
   expect(model.taskSummary([], 0, 1).summary).toBe("1 working");
   expect(model.taskSummary([], 0).summary).toBe("No active tasks");
@@ -1488,7 +1511,7 @@ test("the sidebar counts only live work, leaving completed and stopped tasks in 
   expect(model.taskSummary(history, 0).summary).toBe("No active tasks");
   const live = ["You’re driving", "Working", "Needs you", "Paused"].map((status) => ({ status }));
   expect(model.taskSummary([...history, ...live], 2).summary).toBe(
-    "You’re driving 1 task · 1 working · 1 needs you · 1 paused",
+    "1 needs you · You’re driving 1 task · 1 working · 1 paused",
   );
 });
 
