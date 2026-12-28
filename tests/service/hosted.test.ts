@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +12,7 @@ import {
   truncateSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client";
@@ -126,7 +126,12 @@ let desktop: ReturnType<typeof fake>, headless: ReturnType<typeof fake>;
 let c: Client, human: Client, service: Awaited<ReturnType<typeof startService>>, dir: string;
 let stopHeadless: () => void, restore: () => void;
 let browser: AgentSession;
-async function start(withDesktop = true, exports = false, approvalMs = 60000) {
+async function start(
+  withDesktop = true,
+  exports = false,
+  approvalMs = 60000,
+  admission: Parameters<typeof startService>[0] = {},
+) {
   desktop = fake("hosted");
   headless = fake("headless");
   dir = mkdtempSync(join(tmpdir(), "browzer-hosted-"));
@@ -149,6 +154,7 @@ async function start(withDesktop = true, exports = false, approvalMs = 60000) {
   restore = () => launch.mockRestore();
   service = await startService({
     ...options,
+    ...admission,
     approvalMs,
     ...(exports && { downloads: dir }),
     ...(withDesktop && { hosted: desktop }),
@@ -597,6 +603,122 @@ test("hosted options are explicit, scoped to live sessions and independent of he
   await human.handback({ ...tab, generation });
   expect(await c.diagnostics(tab)).toEqual(log("hosted"));
 });
+test("default admission preserves balanced capacity and rejects unknown presets", async () => {
+  await start();
+  expect(await c.status()).toMatchObject({
+    preset: "balanced",
+    limits: { tasks: 5, pages: 20, screenshots: 2 },
+    pressureHolding: false,
+  });
+  for (const preset of ["turbo", "constructor", ""])
+    await expect(startService({ socketPath: service.socketPath, preset })).rejects.toThrow(
+      "Unknown Browzer preset. Choose battery-saver, balanced or performance.",
+    );
+});
+
+test.each([
+  { preset: "battery-saver", tasks: 2, pages: 8 },
+  { preset: "performance", tasks: 8, pages: 32 },
+])("admission picks $preset from the environment", async ({ preset, tasks, pages }) => {
+  const previous = process.env.BROWZER_PRESET;
+  try {
+    process.env.BROWZER_PRESET = preset;
+    await start();
+    expect(await c.status()).toMatchObject({ preset, limits: { tasks, pages } });
+  } finally {
+    if (previous === undefined) delete process.env.BROWZER_PRESET;
+    else process.env.BROWZER_PRESET = previous;
+  }
+});
+
+test("pressure samples the one-minute load per available core outside tests", async () => {
+  const previous = process.env.NODE_ENV;
+  const load = spyOn(os, "loadavg").mockReturnValue([14, 50, 60]);
+  const cores = spyOn(os, "availableParallelism").mockReturnValue(10);
+  try {
+    process.env.NODE_ENV = "production";
+    await start();
+    expect((await c.status()).pressureHolding).toBe(false);
+    load.mockReturnValue([15, 0, 0]);
+    expect((await c.status()).pressureHolding).toBe(true);
+    expect(load).toHaveBeenCalledTimes(2);
+  } finally {
+    load.mockRestore();
+    cores.mockRestore();
+    if (previous === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previous;
+  }
+});
+
+test("explicit admission limits override each preset resource independently", async () => {
+  await start(true, false, 60000, { preset: "performance", limits: { tasks: 1, pages: 2 } });
+  expect(await c.status()).toMatchObject({
+    preset: "performance",
+    limits: { tasks: 1, pages: 2, screenshots: 2 },
+  });
+  const { id: sessionId } = await c.session_create();
+  await expect(c.session_create()).rejects.toMatchObject({
+    code: "busy",
+    capacity: { resource: "sessions", limit: 1 },
+  });
+  await c.tab_create({ sessionId });
+  await c.tab_create({ sessionId });
+  await expect(c.tab_create({ sessionId })).rejects.toMatchObject({ code: "busy" });
+});
+
+const pressure = {
+  code: "busy",
+  message: "Browzer is holding new agent work while this Mac is busy. Try again in a minute.",
+};
+test("pressure holds only new work until load clears, with update holds taking priority", async () => {
+  let load = 1.49;
+  const sampleLoad = mock(() => load);
+  await start(true, false, 60000, { sampleLoad });
+  const { id: sessionId } = await c.session_create();
+  const { id: tabId } = await c.tab_create({ sessionId });
+  expect((await c.status()).pressureHolding).toBe(false);
+  load = 1.5;
+  await expect(c.session_create(hosted)).rejects.toMatchObject(pressure);
+  expect(sampleLoad).toHaveBeenCalledTimes(4);
+  load = 1.49;
+  expect((await c.status()).pressureHolding).toBe(true);
+  load = 1.01;
+  await expect(c.tab_create({ sessionId })).rejects.toMatchObject(pressure);
+  await human.service_hold({ hold: true });
+  const update = {
+    code: "busy",
+    message: "Browzer is restarting for an update. Try again in a minute.",
+  };
+  await expect(c.session_create()).rejects.toMatchObject(update);
+  await expect(c.tab_create({ sessionId })).rejects.toMatchObject(update);
+  expect(await c.action_run({ tabId, generation: 0, action: { kind: "text" } })).toBe("Visit");
+  expect(sampleLoad).toHaveBeenCalledTimes(6);
+  await human.service_hold({ hold: false });
+  await expect(c.session_create(hosted)).rejects.toMatchObject(pressure);
+  load = 1;
+  await c.session_create(hosted);
+  load = 1.01;
+  await c.tab_create({ sessionId });
+  expect((await c.status()).pressureHolding).toBe(false);
+});
+
+test("pressure preserves one session and one page, counting concurrent opens", async () => {
+  await start(true, false, 60000, { sampleLoad: () => 3 });
+  const [first, second] = await Promise.allSettled([c.session_create(), c.session_create()]);
+  expect(second).toMatchObject({ status: "rejected", reason: pressure });
+  if (first.status === "rejected") throw first.reason;
+  const sessionId = first.value.id;
+  const page = () => c.tab_create({ sessionId });
+  const [opened, refused] = await Promise.allSettled([page(), page()]);
+  expect(refused).toMatchObject({ status: "rejected", reason: pressure });
+  if (opened.status === "rejected") throw opened.reason;
+  await c.tab_close({ tabId: opened.value.id });
+  await page();
+  await c.session_close({ sessionId });
+  const next = await c.session_create(hosted);
+  await c.tab_create({ sessionId: next.id });
+});
+
 test("mixed engines share admission and release slots after hosted loss", async () => {
   await start();
   const { limits } = await c.status();
