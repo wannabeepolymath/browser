@@ -64,11 +64,22 @@ export async function release(
       (prefix) => url === prefix + repo,
     );
   });
+  const noted = new Set<string>();
+  function cleanTree() {
+    const status = git("status", "--porcelain", "-z", "--untracked-files=normal");
+    for (const entry of status.split("\0").filter(Boolean)) {
+      const folder = /^\?\? ([^/]+)\//.exec(entry)?.[1];
+      if (!folder || ["apps", "packages", "scripts", "tests"].includes(folder)) throw Error(entry);
+      if (!noted.has(folder)) log(`Note: ignoring untracked ${folder}/ outside the release.`);
+      noted.add(folder);
+    }
+    return true;
+  }
   const clean = () =>
     step(
       "Commit changes and sync main with origin/main",
       () =>
-        !git("status", "--porcelain") &&
+        cleanTree() &&
         git("branch", "--show-current") === "main" &&
         head === git("rev-parse", "origin/main") &&
         head === git("rev-parse", "HEAD") &&
@@ -87,12 +98,16 @@ export async function release(
     () => exec("gh", "api", api, "--jq", ".permissions.push") === "true",
   );
   const draft = step(`Check GitHub for ${tag}`, drafts);
+  const remoteTag = () => git("ls-remote", "--refs", "origin", ref).split("\t")[0];
+  const remote = step(`Check ${tag} on GitHub`, remoteTag);
   step(`Use a fresh tag or run yes to resume a matching draft for ${tag}`, () => {
-    const local = git("tag", "--list", tag);
-    const remote = git("ls-remote", "--refs", "origin", ref);
-    return draft
-      ? mode === "yes" && remote === `${head}\t${ref}` && (!local || git("rev-parse", ref) === head)
-      : !local && !remote;
+    if (remote && !draft) {
+      const note = `${tag} exists on GitHub without a release and points at ${remote}.`;
+      if (remote !== head) throw Error(`${note} Delete the tag or bump the version.`);
+      log(`${note} It matches HEAD. bun run release yes will continue from it.`);
+    }
+    if (git("tag", "--list", tag) && (!remote || git("rev-parse", ref) !== head)) return false;
+    return !draft || (mode === "yes" && remote === head);
   });
 
   for (const cwd of [".", "apps/desktop"])
@@ -102,6 +117,7 @@ export async function release(
   step("Sign Browzer", () => exec(bun, "scripts/sign.ts"));
   const verify = (file: string) => exec("codesign", "--verify", "--deep", "--strict", file);
   step("Verify signed app", () => verify(app));
+  step("Start and quit the signed app and its service", () => exec(bun, "scripts/check-app.ts"));
   if (mode === "check") return;
 
   async function notarize(file: string, name: string) {
@@ -156,7 +172,8 @@ export async function release(
       write(sums, [dmg, zip].map((file) => `${sha(file)}  ${basename(file)}\n`).join("")),
     );
     clean();
-    step(`Push ${tag}`, () => git("push", "origin", `${head}:${ref}`));
+    if (remote) step("Confirm the tag still matches HEAD", () => remoteTag() === head);
+    else step(`Push ${tag}`, () => git("push", "origin", `${head}:${ref}`));
     const ghRelease = (action: string, ...args: string[]) =>
       exec("gh", "release", action, tag, ...args, "-R", repo);
     step("Create draft", () => ghRelease("create", "--draft", "--verify-tag", "--generate-notes"));
@@ -165,8 +182,7 @@ export async function release(
   }
   const ready = step("Compare all three draft digests with original local assets", () => {
     const current = drafts();
-    if (git("ls-remote", "--refs", "origin", ref) !== `${head}\t${ref}`)
-      throw Error("Check the remote tag before publishing");
+    if (remoteTag() !== head) throw Error("Check the remote tag before publishing");
     if (
       !current ||
       (draft && current.id !== draft.id) ||
