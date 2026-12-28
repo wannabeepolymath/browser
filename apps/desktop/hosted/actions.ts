@@ -123,7 +123,7 @@ export function actions(
     return preparation(checkPending, deadline).bounded(readTarget(ref));
   }
   async function readTarget(ref: string) {
-    const { session, frameId, executionContextId, backendNodeId, editable, role, ...info } =
+    const { session, frameId, executionContextId, backendNodeId, submit, editable, role, ...info } =
       await elements.resolve(ref);
     if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
     if (
@@ -174,7 +174,8 @@ export function actions(
     const { session } = node;
     if (action.kind === "click" || action.kind === "hover") {
       const deadline = performance.now() + actionTimeout;
-      const target = action.kind === "click" ? await clickTarget(ref, undefined, deadline) : undefined;
+      const target =
+        action.kind === "click" ? await clickTarget(ref, undefined, deadline) : undefined;
       if (target) await preparation(undefined, deadline).bounded(check(target.destination));
       const input = pointer(ref, target?.area ?? false, undefined, action.kind, deadline);
       await input.hover(before);
@@ -274,6 +275,7 @@ export function actions(
     checkPending?: () => void,
     kind: "click" | "hover" = "click",
     deadline?: number,
+    implicit = false,
   ) {
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
@@ -298,7 +300,7 @@ export function actions(
     }
     return {
       async hover(before?: () => void) {
-        if (area) return;
+        if (area || implicit) return;
         point = await bounded(position());
         elements.current(ref);
         before?.();
@@ -309,11 +311,11 @@ export function actions(
       async inspect() {
         const target = await bounded(readTarget(ref));
         // After hover there are no retries: check the exact point we will press.
-        if (!area && !(await bounded(available(point)))) throw unavailable();
+        if (!area && !implicit && !(await bounded(available(point)))) throw unavailable();
         return target;
       },
       async dispatch(beforeDispatch?: () => void) {
-        if (!area && !point) throw unavailable();
+        if (!area && !implicit && !point) throw unavailable();
         check();
         elements.current(ref);
         // Chromium can queue form submission until after the next animation frame.
@@ -337,13 +339,16 @@ export function actions(
         wc.debugger.on("message", navigation);
         wc.on("did-stop-loading", stopped);
         try {
-          if (area)
+          if (area || implicit) {
+            const activate = implicit
+              ? 'function(){return pool.query(this,"requestSubmit")?.textContent}'
+              : "function(){this.click();return true}";
             await bounded(
-              elements.call(node, "function(){this.click();return true}", null, ref, () => {
+              elements.call(node, activate, null, ref, () => {
                 commit(beforeDispatch);
               }),
             );
-          else {
+          } else {
             beforeDispatch?.();
             for (const type of ["mousePressed", "mouseReleased"])
               await send(
@@ -361,5 +366,5 @@ export function actions(
       },
     };
   }
-  return { act, clickTarget, pointer };
+  return { act, clickTarget, pointer, preparation };
 }

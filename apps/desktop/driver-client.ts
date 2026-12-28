@@ -297,8 +297,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               if (release) release();
             }
           },
-          inspectClick: (generation, ref) =>
-            call({ ...page, generation, op: "inspectClick", ref }, (r) =>
+          inspectClick: (generation, ref, _scope, submit) =>
+            call({ ...page, generation, op: "inspectClick", ref, submit }, (r) =>
               r && typeof r === "object" && "details" in r ? r : invalid(),
             ),
           activate: (generation, ref, expected, before, scope) =>

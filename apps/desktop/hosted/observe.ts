@@ -10,9 +10,10 @@ import { Refusal } from "../../../packages/core/index.ts";
 type Facts = {
   info: { tag: string; testId: string | null };
   playwright: dom.ReviewTarget;
+  submitReview: dom.ReviewTarget;
 };
 type Frame = { frameId: string; session: string | undefined; executionContextId: number };
-type NodeRef = Frame & { backendNodeId: number };
+type NodeRef = Frame & { backendNodeId: number; submit?: boolean };
 type Tree = { frame: { id: string }; childFrames?: Tree[] };
 type AX = {
   nodeId: string;
@@ -95,6 +96,7 @@ export function observations(wc: WebContents) {
     value: unknown,
     ref?: string,
     before?: () => void,
+    returnNode = false,
   ) {
     const { session, backendNodeId, executionContextId } = node;
     const { object } = await send(
@@ -111,17 +113,49 @@ export function observations(wc: WebContents) {
         "Runtime.callFunctionOn",
         {
           objectId: object.objectId,
-          returnByValue: true,
+          returnByValue: !returnNode,
           arguments: [{ value }],
           functionDeclaration,
         },
         session,
       );
+      if (returnNode && result.objectId) {
+        const handle = { objectId: result.objectId };
+        try {
+          return (await send("DOM.describeNode", handle, session)).node.backendNodeId;
+        } finally {
+          await send("Runtime.releaseObject", handle, session).catch(() => {});
+        }
+      }
       if (result.value === undefined) throw stale();
       return result.value;
     } finally {
       await send("Runtime.releaseObject", { objectId: object.objectId }, session).catch(() => {});
     }
+  }
+
+  async function submitTarget(ref: string): Promise<NodeRef> {
+    const source = main(ref);
+    const backendNodeId = await call(
+      source,
+      'function(){return pool.query(this,"submit")}',
+      null,
+      ref,
+      undefined,
+      true,
+    );
+    if (main(ref) !== source) throw stale();
+    if (!backendNodeId) throw new Refusal("denied", "No available submit target");
+    return { ...source, backendNodeId, submit: true };
+  }
+
+  // A temporary driver-only ref lets the normal click path use the resolved node
+  // without replacing the agent's field ref or requiring the button in the snapshot.
+  function bind(node: NodeRef) {
+    const ref = crypto.randomUUID();
+    const snapshot = refs;
+    snapshot.set(ref, node);
+    return { ref, expire: () => snapshot.delete(ref) };
   }
 
   async function facts<K extends keyof Facts>(node: NodeRef, key: K): Promise<Facts[K]> {
@@ -317,7 +351,7 @@ export function observations(wc: WebContents) {
         session,
       );
       const ax: AX | undefined = nodes[0];
-      const target = await facts(node, "playwright");
+      const target = await facts(node, node.submit ? "submitReview" : "playwright");
       const secrets = await privateValues(await worlds());
       if (!ax || ax.ignored || ax.backendDOMNodeId !== backendNodeId || refs.get(ref) !== node)
         throw stale();
@@ -341,15 +375,18 @@ export function observations(wc: WebContents) {
     snapshot,
     main,
     discard,
-    retain(ref: string, url: string, facts?: ClickFacts) {
+    submitTarget,
+    bind,
+    retain(ref: string, url: string, facts?: ClickFacts, node = main(ref)) {
       // Only main-frame clicks are supported, so the frame and page URLs must agree.
-      inspected = { ref, node: main(ref), url, facts };
+      inspected = { ref, node, url, facts };
     },
     consume(ref: string) {
       const target = inspected;
       discard();
       if (!target || target.ref !== ref) return;
       if (target.url !== wc.getURL() || target.node.frameId !== top) throw stale();
+      if (target.node.submit) return { facts: target.facts, ...bind(target.node) };
       if (refs.has(ref)) return { facts: target.facts };
       // Re-resolve this exact backend node through the usual AX and connected-DOM checks.
       const snapshot = refs;

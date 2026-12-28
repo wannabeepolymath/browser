@@ -36,7 +36,9 @@ const facts = expected.extend({
   password: bool,
   payment: bool,
 });
-const action = actionRequest.shape.action.refine((a) => a.kind !== "click" && a.kind !== "wait");
+const action = actionRequest.shape.action.refine(
+  (a) => a.kind !== "click" && a.kind !== "submit" && a.kind !== "wait",
+);
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
@@ -45,8 +47,12 @@ const request = z.discriminatedUnion("op", [
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
   page.extend({ op: z.literal("execute"), action }),
-  page.extend({ op: z.literal("inspectClick"), ref: id }),
-  page.extend({ op: z.literal("activate"), ref: id, expected: expected.optional() }),
+  page.extend({ op: z.literal("inspectClick"), ref: id, submit: bool.optional() }),
+  page.extend({
+    op: z.literal("activate"),
+    ref: id,
+    expected: expected.extend({ submit: bool.optional() }).optional(),
+  }),
   page.extend({ op: z.literal("setControl"), human: bool }),
   page.extend({ op: z.literal("humanInput"), input: operations.human_input.input.shape.input }),
   page.extend({
