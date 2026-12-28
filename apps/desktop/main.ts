@@ -9,6 +9,7 @@ import {
   type MenuItemConstructorOptions as Item,
   ipcMain,
   Menu,
+  Notification,
   protocol,
   safeStorage,
   session,
@@ -58,6 +59,7 @@ import {
 } from "./login";
 import { menus } from "./menus";
 import {
+  canSleep,
   destination,
   external,
   frameAllowed,
@@ -74,6 +76,7 @@ import {
   type WindowState,
   web,
 } from "./model";
+import { type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
@@ -128,11 +131,43 @@ function updateChanged() {
 let quitting = false;
 const control = new Control(
   app.getAppPath(),
-  refresh,
+  () => {
+    const { centre, status } = control.state(true);
+    if (centre && status === "connected") notify(centre);
+    refresh();
+  },
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
 );
+let mode: Mode = "needed";
+const records: Notice[] = [];
+const notify = notifications({
+  now: Date.now,
+  mode: () => mode,
+  // ponytail: count the whole focused list as visible. Track card intersections
+  // if users need alerts for filtered or scrolled-away tasks.
+  watching: (id) =>
+    [...windows].some(
+      (w) =>
+        w.win.isFocused() &&
+        w.tabs.active.url === "browzer://agents/" &&
+        (!w.watchingTask || w.watchingTask === id),
+    ),
+  schedule: hidden ? (flush) => Object.assign(app, { flushNotifications: flush }) : setTimeout,
+  show: hidden
+    ? (notice) => records.push(notice)
+    : ({ title, body, taskId }) => {
+        const notice = new Notification({ title, body, silent: true });
+        notice.once("click", () => {
+          const w = focused() ?? new Shell();
+          w.reveal = { taskId, token: newId() };
+          w.run("agents");
+          w.win.show();
+        });
+        notice.show();
+      },
+});
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
 function updateTakeover() {
@@ -152,12 +187,26 @@ function save() {
 function refresh() {
   for (const w of windows) w.paint();
 }
+const activity = new WeakMap<
+  WebContents,
+  { typed: boolean; media: boolean; downloads: number; silentSince: number }
+>();
 function profile(privateMode: boolean) {
   return new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
-    if (w) w.ask(needs, done);
-    else done(false);
+    if (!w) return done(false);
+    w.ask(needs, (allowed) => {
+      const usage = activity.get(wc);
+      // ponytail: protect the whole document after a grant. Use track lifetimes when Electron exposes them.
+      if (allowed && usage && (needs.includes("camera") || needs.includes("microphone")))
+        usage.media = true;
+      done(allowed);
+    });
   });
+}
+
+function sleepTabs(now = Date.now()) {
+  for (const w of windows) w.sleepTabs(now);
 }
 
 const generations = new WeakMap<WebContents, number>();
@@ -231,6 +280,7 @@ class Shell {
   tabs: Tabs;
   profile: Profile;
   views = new Map<string, WebContentsView>();
+  histories = new WeakMap<Tab, Electron.RestoreOptions>();
   visible: WebContentsView | undefined;
   bounds = { x: 0, y: 0 };
   pending: {
@@ -346,6 +396,8 @@ class Shell {
   }
   find = "";
   findRequest: { wc: WebContents; id: number; result?: State["findResult"] } | undefined;
+  watchingTask: string | null = null;
+  reveal: State["agents"]["reveal"];
   approvalList = "";
   previewKey = "";
   private paletteCapture: symbol | undefined;
@@ -410,6 +462,42 @@ class Shell {
   get page() {
     return this.views.get(this.tabs.active.id)?.webContents;
   }
+  sleepTabs(now: number) {
+    let changed = false;
+    const active = this.tabs.active;
+    // Hosted agent pages, previews and takeovers never enter the owner's views map.
+    for (const t of this.tabs.all) {
+      const wc = this.views.get(t.id)?.webContents;
+      if (!wc || wc.isDestroyed()) continue;
+      const usage = activity.get(wc);
+      if (
+        !usage ||
+        !canSleep(
+          t,
+          {
+            ...usage,
+            active: t === active,
+            privateMode: this.profile.privateMode,
+            captured: wc.isBeingCaptured(),
+            devTools: wc.isDevToolsOpened(),
+          },
+          this.profile.prefs.sleep,
+          now,
+        )
+      )
+        continue;
+      const history = wc.navigationHistory;
+      const entries = history.getAllEntries();
+      const index = history.getActiveIndex();
+      if (entries[index]?.url === t.url) this.histories.set(t, { entries, index });
+      this.views.delete(t.id);
+      t.asleep = true;
+      t.loading = false;
+      wc.close();
+      changed = true;
+    }
+    if (changed) this.paint();
+  }
   layout() {
     const t = this.tabs.active;
     const view = internal(t.url) || t.crashed || t.error ? undefined : this.views.get(t.id);
@@ -444,7 +532,11 @@ class Shell {
       agents.groups = sidebarTasks(agents);
     }
     if (this.tabs.active.url !== "browzer://agents/") agents.centre = null;
-    if (!agents.centre) void control.preview.stop(this);
+    if (!agents.centre) {
+      this.watchingTask = null;
+      this.reveal = undefined;
+      void control.preview.stop(this);
+    } else if (this.reveal) agents.reveal = this.reveal;
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
     if (list !== this.approvalList) {
       this.approvalList = list;
@@ -452,6 +544,7 @@ class Shell {
     }
     const data: State = {
       agents,
+      notifications: mode,
       update: updates.state,
       ...this.tabs.state,
       undoClear: this.tabs.undo,
@@ -478,6 +571,7 @@ class Shell {
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.tabs.active.asleep) this.attach(this.tabs.active);
     if (this.picker && this.picker.binding.tabId !== this.tabs.active.id) this.clearFill("stale");
     if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
@@ -539,6 +633,11 @@ class Shell {
     view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
+    const usage = { typed: false, media: false, downloads: 0, silentSince: 0 };
+    activity.set(wc, usage);
+    wc.on("before-input-event", () => {
+      usage.typed = true;
+    });
     const { store } = this.profile;
     wc.audioMuted = t.muted;
     wc.on("found-in-page", (_, result) => {
@@ -670,6 +769,7 @@ class Shell {
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      usage.typed = usage.media = false;
       leave(url);
       if (!destination(url)) return;
       t.url = url;
@@ -712,6 +812,7 @@ class Shell {
     });
     wc.on("audio-state-changed", (e) => {
       t.audio = e.audible;
+      usage.silentSince = Date.now();
       this.paint();
     });
     wc.on("page-favicon-updated", (_, urls) => {
@@ -781,7 +882,13 @@ class Shell {
       );
       Menu.buildFromTemplate(items).popup({ window: this.win });
     });
-    this.navigate(t, t.url);
+    delete t.asleep;
+    const history = this.histories.get(t);
+    this.histories.delete(t);
+    if (history) {
+      t.crashed = false;
+      void wc.navigationHistory.restore(history);
+    } else this.navigate(t, t.url);
   }
   open(url = home, background = false) {
     if (!destination(url)) return;
@@ -807,8 +914,8 @@ class Shell {
       label,
       click: () => {
         this.tabs.select(t.id);
-        this.run(command);
         this.changed();
+        this.run(command);
       },
     });
     Menu.buildFromTemplate([
@@ -1082,6 +1189,14 @@ class Shell {
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
+      case "watchingTask":
+        if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
+        return;
+      case "notifications":
+        if (!canImport(this)) return;
+        regular.store.set("notifications", a[1]);
+        mode = a[1];
+        return refresh();
       case "prefs":
         // A stale settings window cannot bring back a retired suggestion.
         a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
@@ -1391,7 +1506,18 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
-  const smoke = app as { updateRequests?: number };
+  regular.session.on("will-download", (event, item, wc) => {
+    const usage = activity.get(wc);
+    if (!usage || event.defaultPrevented) return;
+    usage.downloads++;
+    item.once("done", () => usage.downloads--);
+  });
+  setInterval(sleepTabs, 60_000).unref();
+  const saved = regular.store.get("notifications");
+  if (saved === "everything" || saved === "off") mode = saved;
+  if (hidden) Object.assign(app, { notifications: records });
+  const smoke = app as { updateRequests?: number; sleepTabs?: typeof sleepTabs };
+  if (hidden) smoke.sleepTabs = sleepTabs;
   if (hidden) smoke.updateRequests = 0;
   updates = updater(
     app.isPackaged ? desktopVersion(app) : "",

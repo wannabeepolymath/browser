@@ -17,6 +17,7 @@ import {
   type WindowState,
   web,
 } from "./model";
+import type { Mode } from "./notify";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 import type { UpdateState } from "./updater";
 
@@ -87,6 +88,7 @@ export type State = WindowState & {
   private: boolean;
   agents: AgentState;
   update: UpdateState;
+  notifications: Mode;
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -138,6 +140,8 @@ export const action = z.union([
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
+  z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
+  z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
   z.tuple([z.literal("remove"), text.refine(web)]),

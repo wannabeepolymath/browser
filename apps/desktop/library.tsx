@@ -18,7 +18,17 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
-import { engines, exportMessage, home, internal, loadFailure, pages, type Tab } from "./model";
+import {
+  engines,
+  exportMessage,
+  home,
+  internal,
+  loadFailure,
+  pages,
+  sleepMinutes,
+  type Tab,
+} from "./model";
+import { type Mode, modes } from "./notify";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
 import { updateMessage } from "./update-message";
@@ -559,6 +569,7 @@ function Settings({ state: s }: { state: State }) {
           ["startup", "On startup", ["restore", "new"]],
           ["layout", "Tabs", ["vertical", "horizontal"]],
           ["theme", "Appearance", ["system", "light", "dark"]],
+          ["sleep", "Sleep inactive tabs", Object.keys(sleepMinutes)],
         ] as const
       ).map(([key, label, values]) => (
         <label key={key} className="row">
@@ -588,6 +599,21 @@ function Settings({ state: s }: { state: State }) {
           Change…
         </button>
       </div>
+      {!s.private && (
+        <label className="row">
+          Agent notifications
+          <select
+            value={s.notifications}
+            onChange={(e) => send("notifications", e.target.value as Mode)}
+          >
+            {Object.entries(modes).map(([key, label]) => (
+              <option key={key} value={key}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {!s.private && <ImportSection />}
       {!s.private && <PasswordSection />}
       <h2>Site permissions</h2>

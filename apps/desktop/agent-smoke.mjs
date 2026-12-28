@@ -199,6 +199,25 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       launchInfo("ww").trim() === `${bun} ${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
+    if (process.env.BROWZER_NOTIFY_SMOKE) {
+      const { sessionId } = await pendingShop();
+      await page.locator(".agent-link").getByText("1 needs you").waitFor();
+      assert.deepEqual(
+        await app.evaluate(({ app }) => {
+          app.flushNotifications();
+          return app.notifications;
+        }),
+        [
+          {
+            title: "Shop helper",
+            body: `Needs your approval to make a purchase on ${new URL(site).host}`,
+            taskId: sessionId,
+          },
+        ],
+      );
+      console.log("PASS one hidden pending approval notification");
+      return;
+    }
     const { id: sessionId } = await agent.session_create({
       ...shop,
       objective: "Check the field supplies",
