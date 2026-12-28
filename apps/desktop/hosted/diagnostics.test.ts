@@ -105,6 +105,33 @@ test("foreign sessions, unmatched events and raw objects do not enter the log", 
   expect(read()).toEqual({ console: [], errors: [], network: [] });
 });
 
+test("console collection stops at the message cap including spaces", async () => {
+  const { emit, read } = await page();
+  const text = "x".repeat(1018);
+  const args = [
+    { type: "string", value: "order" },
+    { type: "string", value: text },
+    {
+      type: "string",
+      get value() {
+        throw Error("read beyond cap");
+      },
+    },
+  ];
+  emit("Runtime.consoleAPICalled", { type: "info", args });
+  expect(read()?.console).toEqual([{ type: "info", text: `order ${text}` }]);
+});
+
+test("oversized console arguments are clipped before URL cleanup without exposing credentials", async () => {
+  const { log, read } = await page();
+  log(`${url} ${"x".repeat(2000)}`);
+  log(`open https://${"private".repeat(200)}@shop.test/cart`);
+  expect(read()?.console.map((row) => row.text)).toEqual([
+    `https://shop.test/cart ${"x".repeat(1024 - url.length - 1)}`,
+    "open [url]",
+  ]);
+});
+
 test("requests are bounded even if the server never finishes them", async () => {
   const { read, request, emit } = await page();
   for (let i = 0; i < 101; i++) request(url, String(i));

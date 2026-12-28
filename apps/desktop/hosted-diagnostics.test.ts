@@ -302,9 +302,7 @@ test.each(["method", "type"])("diagnostics bound the returned %s", async (field)
   else p.log("ok", undefined, long);
   const log = await p.page.diagnostics();
   const value = field === "method" ? log?.network[0]?.method : log?.console[0]?.type;
-  expect(value?.length).toBeGreaterThan(0);
-  expect(value?.length).toBeLessThanOrEqual(64);
-  if (field === "method") expect(value).toBe(long.slice(0, value?.length));
+  expect(value).toBe(long.slice(0, 32));
 });
 
 test("a full history of long methods remains readable through the pipe", async () => {

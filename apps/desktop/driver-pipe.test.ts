@@ -54,6 +54,11 @@ test("diagnostics replies admit only bounded logs with sanitized network URLs", 
   for (const extra of [{ args: [] }, { text: `${text}!` }])
     expect(accepts({ ...log, console: [{ ...line, ...extra }] })).toBe(false);
   const network = (extra: object) => accepts({ ...log, network: [{ ...entry, ...extra }] });
+  const label = "X".repeat(32);
+  for (const type of [label, `${label}!`]) {
+    expect(accepts({ ...log, console: [{ ...line, type }] })).toBe(type === label);
+    expect(network({ method: type })).toBe(type === label);
+  }
   expect(network({ url: "data:", status: 200, failure: null })).toBe(true);
   expect(network({ headers: {} })).toBe(false);
   expect(network({ failure: `${text}!` })).toBe(false);
