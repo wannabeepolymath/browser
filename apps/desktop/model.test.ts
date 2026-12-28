@@ -108,6 +108,24 @@ test("workspaces restore independently, closed tabs return to their workspace", 
   first.url = "browzer://chrome/";
   expect(restore([data])).toEqual([]);
 });
+for (const removed of [false, true]) {
+  const target = removed ? "current workspace when the original is gone" : "original workspace";
+  test(`reopen selects the ${target}`, () => {
+    const tabs = new Tabs();
+    tabs.addSpace("Reading", "Iris");
+    const original = tabs.current;
+    const closed = tabs.open(url);
+    tabs.close(closed.id);
+    tabs.addSpace("Work", "Blue");
+    const current = tabs.current;
+    if (removed) tabs.state.spaces = tabs.state.spaces.filter((s) => s !== original);
+    const reopened = tabs.reopen();
+    expect(reopened?.id).toBe(closed.id);
+    expect(tabs.current).toBe(removed ? current : original);
+    expect(reopened).toBe(tabs.active);
+    expect(tabs.current.tabs[1]).toBe(reopened);
+  });
+}
 test("only inactive owner tabs sink after 12 hours, without changing stored order", () => {
   const tabs = new Tabs(),
     s = tabs.current;

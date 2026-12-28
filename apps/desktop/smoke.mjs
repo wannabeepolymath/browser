@@ -959,6 +959,56 @@ try {
     );
     process.exit(0);
   }
+  const sleepShots = process.env.BROWZER_SLEEP_CAPTURES;
+  await send("navigate", url);
+  await page.getByTitle("Local library", { exact: true }).waitFor();
+  const original = app.windows().find((p) => p.url() === url);
+  assert.ok(original);
+  await cmd("settings");
+  const sleep = page.getByLabel("Sleep inactive tabs");
+  await sleep.selectOption("15 minutes");
+  // Playwright captures every attached target. Simulate ending capture on this fixture only.
+  await app.evaluate(({ webContents }, url) => {
+    webContents.getAllWebContents().find((wc) => wc.getURL() === url).isBeingCaptured = () => false;
+  }, url);
+  await Promise.all([
+    original.waitForEvent("close", { timeout: 5000 }),
+    app.evaluate(({ app }) => app.sleepTabs(Date.now() + 16 * 60_000)),
+  ]);
+  const sleeping = page.getByTitle("Local library · Asleep");
+  await sleeping.waitFor();
+  if (sleepShots) {
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      for (const layout of ["vertical", "compact", "horizontal"]) {
+        if (layout === "compact") await cmd("sidebar");
+        else await page.getByRole("combobox", { name: "Tabs", exact: true }).selectOption(layout);
+        await page
+          .locator(layout === "compact" ? '[data-compact="true"]' : `[data-layout="${layout}"]`)
+          .waitFor();
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(sleepShots, `${theme}-${layout}.png`) });
+        if (layout === "compact") await cmd("sidebar");
+      }
+    }
+  }
+  await sleep.selectOption("2 hours");
+  const waking = app.waitForEvent("window", { timeout: 5000 });
+  await sleeping.click();
+  const awake = await waking;
+  await awake.getByText("Local reading list").waitFor({ timeout: 5000 });
+  assert.equal(awake.url(), url);
+  await cmd("back");
+  await page.getByRole("heading", { name: "Browzer" }).waitFor();
+  await page.getByLabel("Close Settings", { exact: true }).click();
+  console.log("PASS background page released, selected at its address with history restored");
+  if (sleepShots) {
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const hint = (name) => page.getByRole("button", { name, exact: true });
   const bring = "Import bookmarks and history",
     connect = "Connect an agent";
