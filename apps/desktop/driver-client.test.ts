@@ -555,3 +555,56 @@ test("a full pipe still admits a page close and rejects another read", async () 
   client.close();
   await Promise.all(requests);
 });
+
+test("1024 retired IDs still allow a live session to read", async () => {
+  const { client, open, reply } = await pair();
+  const page = await open();
+  for (let i = 0; i < 512; i++) {
+    const stop = new AbortController();
+    const opening = client.session([], () => {}, stop.signal);
+    stop.abort();
+    await opening.catch(() => {});
+  }
+  expect(client.available).toBe(true);
+  const read = page.execute(0, { kind: "text" });
+  reply("live");
+  expect(await read).toBe("live");
+  client.close();
+});
+
+test("granted dispatch leaves a human edit on the other tab pending", async () => {
+  const { task, click, reply, last, sent, send } = await agentPair(true);
+  try {
+    const tab = await task.open();
+    const { generation } = await task.takeover(tab);
+    reply();
+    const edit = task.humanInput(tab, { kind: "text", text: "name" }, generation);
+    await Bun.sleep(0);
+    expect(last().op).toBe("humanInput");
+    const { id } = last();
+    const approved = click();
+    await Bun.sleep(0);
+    expect(last().op).toBe("activate");
+    reply(null, true);
+    await approved;
+    expect(sent).not.toContainEqual({ v: 1, op: "cancel", id });
+    send({ id, dispatched: true, result: null });
+    await edit;
+  } finally {
+    await task.close();
+  }
+});
+
+test("a rejected live takeover still fails the session", async () => {
+  const { task, send, last } = await agentPair();
+  try {
+    const tab = await task.open();
+    await task.takeover(tab);
+    expect(last().op).toBe("setControl");
+    send({ id: last().id, dispatched: false, error: "action_failed" });
+    await Bun.sleep(0);
+    expect(task.state).toBe("failed");
+  } finally {
+    await task.close();
+  }
+});

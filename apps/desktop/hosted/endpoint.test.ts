@@ -225,3 +225,38 @@ test("a lost session releases endpoint admission before its pending work returns
     await endpoint.close();
   }
 });
+
+test("cancelled open and page cleanup keep both ends in sync at the limit", async () => {
+  const hold = Promise.withResolvers<void>();
+  let closed = false;
+  const { session, client, endpoint } = await pipe(() => ({
+    async openPage() {
+      return {
+        close: async () => {
+          closed = true;
+        },
+      } as PageDriver;
+    },
+    async close() {},
+    stopDiagnostics: () => hold.promise,
+  }));
+  try {
+    const page = await session.openPage(() => {});
+    const calls = Array.from({ length: 63 }, () => session.stopDiagnostics());
+    const controller = new AbortController();
+    const opening = client.session([], fail, controller.signal);
+    controller.abort();
+    const last = session.stopDiagnostics();
+    const closing = page.close();
+    const work = Promise.allSettled([...calls, last, closing]);
+    await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    hold.resolve();
+    expect((await work).every((r) => r.status === "fulfilled")).toBe(true);
+    expect(closed).toBe(true);
+    expect(client.available).toBe(true);
+  } finally {
+    hold.resolve();
+    client.close(true);
+    await endpoint.close();
+  }
+});
