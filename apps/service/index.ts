@@ -280,6 +280,7 @@ export async function startService({
       for (const id of subscriptions.keys()) cancel(id);
       for (const id of requests.keys()) cancel(id);
       if (!peer) return;
+      tasks.releaseHold(peer);
       const { agent, token, id } = peer;
       db.connections.close(id);
       notify({
