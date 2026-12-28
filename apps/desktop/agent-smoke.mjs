@@ -634,11 +634,18 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
     await identities.getByText("Task details").click();
     await identities.getByText(new RegExp(signed.id.slice(0, 8))).waitFor();
-    await page.getByText(/prevents future use/i).waitFor();
+    await page.getByText("Revoking will stop 1 task.").waitFor();
     await button("Revoke").click();
     await page.getByText("No active permissions.").waitFor();
-    assert.ok((await visit({ kind: "text" })).includes("Signed in as member"));
-    await button("Stop", identities).click();
+    await assert.rejects(agent.session_status({ sessionId: signed.id }), {
+      code: "session_not_found",
+    });
+    const revoked = page.locator(`[data-task="${signed.id}"]`);
+    await button("View activity", revoked).click();
+    await revoked
+      .getByRole("list", { name: "Task activity" })
+      .getByText("Stopped because sign-in access was revoked.")
+      .waitFor();
     await identities.getByText(/Only one session/).waitFor({ state: "detached" });
     await assert.rejects(open(), { code: "permission_denied" });
     console.log("PASS sign-in, scoped grant, exclusive hold and revocation");

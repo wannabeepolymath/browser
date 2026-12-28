@@ -922,6 +922,15 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
   );
 }
 
+function revokeWarning(data: Centre, grant: Centre["grants"][number]) {
+  const count = data.identities.filter(
+    (i) =>
+      grant.resources.includes(i.id) &&
+      data.cards.some((c) => c.id === i.taskId && c.agent.id === grant.agentId),
+  ).length;
+  return count ? `Revoking will stop ${count} ${count === 1 ? "task" : "tasks"}.` : null;
+}
+
 function Grants({ data, act }: { data: Centre; act: Act }) {
   const [creating, create] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1022,11 +1031,7 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <details className="subtle">
               <summary>Agent details</summary>Agent ID · <code>{g.agentId}</code>
             </details>
-            {g.operation === "identity" && (
-              <p className="subtle">
-                Revoking prevents future use. Stop the active task to end its access.
-              </p>
-            )}
+            {g.operation === "identity" && <p className="subtle">{revokeWarning(data, g)}</p>}
           </div>
           <button type="button" onClick={() => act("revoke", g.id)}>
             Revoke

@@ -1,12 +1,15 @@
 import { Database } from "bun:sqlite";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 import { Client as Mcp, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
 import { Runtime } from "../../packages/browser-runtime";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import { type Client, connect } from "../../packages/sdk";
+import { openStore } from "../../packages/storage";
 import { until } from "../client";
 
 const url = "http://127.0.0.1:9000";
@@ -87,7 +90,7 @@ let stopHeadless: () => void, restore: () => void;
 async function start(withDesktop = true) {
   desktop = fake();
   headless = fake();
-  dir = mkdtempSync("/tmp/pool-hosted-");
+  dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
   const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
   const launch = spyOn(Runtime, "start").mockImplementation(
     async (scheduler) =>
@@ -112,6 +115,68 @@ afterEach(async () => {
   await human?.close();
   await service?.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("revoking a sign-in stops only its agent’s matching sessions and explains why", async () => {
+  await start();
+  const db = openStore(join(dir, "pool.sqlite"));
+  try {
+    for (const id of ["work", "other"])
+      db.identities.create({
+        id,
+        name: id,
+        colour: "blue",
+        allowedSites: [url],
+        allowedAgents: [],
+        lastUsed: null,
+        provisional: false,
+        profileDir: join(dir, id),
+      });
+  } finally {
+    db.close();
+  }
+  const grant = (
+    agentId: string,
+    resources: string[],
+    operation: "identity" | "upload" = "identity",
+  ) =>
+    human.grant_create({
+      agentId,
+      resources,
+      operation,
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+  const work = await grant(c.agentId, ["work"]);
+  await grant(c.agentId, ["other"]);
+  const target = await c.session_create({ identityId: "work" });
+  const other = await c.session_create({ identityId: "other" });
+  const temporary = await c.session_create();
+  for (const unrelated of [
+    await grant(human.agentId, ["work"]),
+    await grant(c.agentId, ["work"], "upload"),
+  ]) {
+    await human.grant_revoke({ grantId: unrelated.id });
+    expect((await c.session_status({ sessionId: target.id })).task.state).toBe("running");
+  }
+  await c.session_pause({ sessionId: target.id });
+  await human.grant_revoke({ grantId: work.id });
+  expect((await c.session_list()).map((s) => s.id)).toEqual([other.id, temporary.id]);
+  expect((await human.events_list({ taskId: target.id })).at(-1)).toMatchObject({
+    state: "cancelled",
+    message: "Stopped because sign-in access was revoked.",
+  });
+  await expect(c.session_create({ identityId: "work" })).rejects.toMatchObject({
+    code: "permission_denied",
+  });
+  await grant(c.agentId, ["work"]);
+  const replacement = await c.session_create({ identityId: "work" });
+  await human.grant_revoke({ grantId: work.id });
+  await c.session_close({ sessionId: replacement.id });
+  const login = await human.identity_open({ identityId: "work", url, localOrigins: [url] });
+  const access = await grant(human.agentId, ["work"]);
+  await human.grant_revoke({ grantId: access.id });
+  expect((await human.session_list()).some((s) => s.id === login.session.id)).toBeTrue();
 });
 
 test("session creation persists the task and session together or neither", async () => {

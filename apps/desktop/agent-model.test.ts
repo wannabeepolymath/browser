@@ -641,6 +641,47 @@ async function centreHtml(control: Control) {
   }
 }
 
+test("revoke warns only about tasks using this agent’s sign-in", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const [task] = await client.tasks_list();
+    if (!task) throw Error("Missing task");
+    const grant = {
+      id: "g",
+      agentId: task.agent.id,
+      operation: "identity",
+      resources: ["work"],
+      expiresAt: Date.now() + 60000,
+    };
+    Object.assign(client, {
+      grants_list: async () => [grant],
+      identity_list: async () => [
+        { id: "work", name: "Office", allowedSites: ["https://survey.test"] },
+      ],
+      session_list: async () => [{ id: task.id, identityId: "work" }],
+    });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Revoking will stop 1 task.");
+    grant.resources = ["other"];
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.resources = ["work"];
+    grant.operation = "upload";
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.operation = "identity";
+    grant.agentId = crypto.randomUUID();
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+    grant.agentId = task.agent.id;
+    Object.assign(client, { session_list: async () => [] });
+    await refresh();
+    expect(await centreHtml(control)).not.toContain("Revoking will stop");
+  } finally {
+    await control.close();
+  }
+});
+
 test("task rows show the live session engine and drop it on completion", async () => {
   const { control, client, refresh } = await connected();
   try {
