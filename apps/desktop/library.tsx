@@ -219,9 +219,11 @@ function ImportSection() {
     </section>
   );
 }
-const passwordErrors = {
+export const passwordErrors = {
   invalid_request: "Open Settings in a regular window.",
   auth_required: "Touch ID is required. It was cancelled or isn’t available right now.",
+  auth_unavailable:
+    "Touch ID isn't available right now (for example with the lid closed). Pool needs it to show, change or export passwords.",
   not_found: "This login is no longer saved.",
   unavailable: "Pool can’t access saved passwords right now.",
   invalid_csv: "Choose a CSV file with URL, username and password columns.",
@@ -272,7 +274,14 @@ function PasswordSection() {
       wait(false);
       return;
     }
-    if ("ok" in result)
+    if ("omitted" in result) {
+      const { exported, omitted } = result;
+      const written = exported === 1 ? "1 password" : `${exported} passwords`;
+      const skipped = omitted === 1 ? "1 saved login" : `${omitted} saved logins`;
+      report(
+        `Exported ${written}. ${skipped} couldn't be read on this Mac and ${omitted === 1 ? "was" : "were"} left out.`,
+      );
+    } else if ("ok" in result)
       report(
         action.op === "export"
           ? "Passwords exported."
@@ -314,7 +323,7 @@ function PasswordSection() {
             disabled={!entries?.length}
             onClick={() => run({ op: "export" })}
           >
-            Export to CSV…
+            Export all passwords…
           </button>
         </div>
         <p className="subtle mt-2">
@@ -391,10 +400,10 @@ function PasswordSection() {
               <div className="row" key={origin}>
                 <SiteIcon url={origin} />
                 <span className="flex-1 truncate" title={origin}>
-                  {origin}
+                  {new URL(origin).host}
                 </span>
                 <button type="button" onClick={() => run({ op: "allow-saving", origin })}>
-                  Remove
+                  Allow saving again
                 </button>
               </div>
             ))}

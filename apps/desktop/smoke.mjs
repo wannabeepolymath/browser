@@ -134,7 +134,7 @@ async function exercisePasswords(page, captures) {
     await button("Hide").click();
     await secret.waitFor({ state: "detached" });
   }
-  await button("Export to CSV…").click();
+  await button("Export all passwords…").click();
   await section.getByText("Passwords exported.").waitFor();
   assert.equal(statSync(output).mode & 0o777, 0o600);
   const text = readFileSync(output, "utf8");
@@ -375,11 +375,12 @@ async function exerciseLogins(page, cmd) {
         await page.screenshot({ path: join(captures, `${theme}-${state}.png`) });
       };
       await heading.waitFor();
-      await section.getByText(origin, { exact: true }).waitFor();
+      const neverSite = section.locator(`span[title="${origin}"]`);
+      assert.equal(await neverSite.innerText(), new URL(origin).host);
       await capture("before");
-      await section.getByRole("button", { name: "Remove", exact: true }).click();
+      await section.getByRole("button", { name: "Allow saving again", exact: true }).click();
       await heading.waitFor({ state: "detached" });
-      assert.equal(await section.getByText(origin, { exact: true }).count(), 0);
+      assert.equal(await neverSite.count(), 0);
       await section.getByText("ada@example.test").waitFor();
       await capture("after");
       await cmd("close");
@@ -586,7 +587,7 @@ async function exerciseLogins(page, cmd) {
   await closed();
   await site.evaluate(() => (document.forms[0].method = "get"));
   await key(page).click();
-  await picker.getByText("No sign-in form found on this page.").waitFor();
+  await picker.getByText("Pool can't fill this sign-in form.").waitFor();
   await button("Dismiss").click();
   await site.reload();
   username = "other@example.test";

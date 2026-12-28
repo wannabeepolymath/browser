@@ -19,7 +19,7 @@ const request = z.union([
 ]);
 export type PasswordRequest = z.infer<typeof request>;
 export type PasswordEntry = Omit<VaultEntry, "createdAt">;
-export type PasswordReply =
+type PasswordResult =
   | { entries: PasswordEntry[] }
   | { origins: string[] }
   | { password: string }
@@ -31,25 +31,29 @@ export type PasswordReply =
       error:
         | "invalid_request"
         | "auth_required"
+        | "auth_unavailable"
         | "not_found"
         | "unavailable"
         | "invalid_csv"
         | "file_error";
     };
+export type PasswordReply = PasswordResult | { ok: true; omitted: number; exported: number };
 
 type Options = {
   vault: Vault;
+  canAuth?: () => boolean;
   auth(reason: string): Promise<boolean>;
   pickCsv(): Promise<string | undefined>;
-  saveCsv(text: string): Promise<boolean>;
+  saveCsv(text: string, count: number): Promise<boolean>;
 };
 
-export function passwordsHandler({ vault, auth, pickCsv, saveCsv }: Options) {
-  return async (input: unknown): Promise<PasswordReply> => {
+export function passwordsHandler({ vault, canAuth, auth, pickCsv, saveCsv }: Options) {
+  return async (input: unknown): Promise<PasswordResult | { ok: true; omitted: number }> => {
     const parsed = request.safeParse(input);
     if (!parsed.success) return { error: "invalid_request" };
     const action = parsed.data;
     if (action.op === "reveal" || action.op === "update" || action.op === "export") {
+      if (canAuth?.() === false) return { error: "auth_unavailable" };
       const reasons = {
         reveal: "Show a saved password in Pool",
         update: "Change a saved password in Pool",
@@ -99,14 +103,24 @@ export function passwordsHandler({ vault, auth, pickCsv, saveCsv }: Options) {
         }
         case "export": {
           const logins: Login[] = [];
-          for (const { id, origin, username } of await vault.list()) {
-            const password = await vault.password(id);
-            if (password === undefined) return { error: "not_found" };
-            logins.push({ origin, username, password });
+          let omitted = 0;
+          const entries = await vault.list(undefined, () => {
+            omitted++;
+          });
+          for (const { id, origin, username } of entries) {
+            try {
+              const password = await vault.password(id);
+              if (password === undefined) return { error: "not_found" };
+              logins.push({ origin, username, password });
+            } catch (error) {
+              if ((error as { code?: unknown } | null)?.code !== "undecryptable") throw error;
+              omitted++;
+            }
           }
-          const saved = await saveCsv(exportPasswordCsv(logins)).catch(() => null);
+          const saved = await saveCsv(exportPasswordCsv(logins), logins.length).catch(() => null);
           if (saved === null) return { error: "file_error" };
-          return saved ? { ok: true } : { cancelled: true };
+          if (!saved) return { cancelled: true };
+          return omitted ? { ok: true, omitted } : { ok: true };
         }
       }
     } catch (error) {

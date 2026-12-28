@@ -40,7 +40,8 @@ export function pendingLogins<T>(now: () => number) {
 export type LoginOffer = { id: string; origin: string; username: string; op: "save" | "update" };
 export type LoginChoice = LoginOffer["op"] | "dismiss" | "never";
 export type LoginReply =
-  { ok: true } | { error: "not_found" | "auth_required" | "conflict" | "unavailable" };
+  | { ok: true }
+  | { error: "not_found" | "auth_required" | "auth_unavailable" | "conflict" | "unavailable" };
 export type PendingLogin = {
   username: string;
   password: string;
@@ -49,6 +50,7 @@ export type PendingLogin = {
 type LoginDeps = {
   vault: Vault;
   pending: ReturnType<typeof pendingLogins<PendingLogin>>;
+  canAuth?: () => boolean;
   auth(reason: string): Promise<boolean>;
 };
 
@@ -91,7 +93,7 @@ export async function offerLogin(
 }
 
 export async function answerLogin(
-  { vault, pending, auth }: LoginDeps,
+  { vault, pending, canAuth, auth }: LoginDeps,
   id: string,
   binding: Binding,
   choice: LoginChoice,
@@ -102,8 +104,12 @@ export async function answerLogin(
   const { origin } = binding;
   try {
     if (choice === "never") await vault.setNeverSave(origin, true);
-    else if (choice === "save" && !account) await vault.save({ origin, username, password });
-    else if (choice === "update" && account) {
+    else if (choice === "save" && !account) {
+      const saved = await vault.save({ origin, username, password });
+      if (saved.status === "exists" && (await vault.password(saved.id)) !== password)
+        return { error: "conflict" };
+    } else if (choice === "update" && account) {
+      if (canAuth?.() === false) return { error: "auth_unavailable" };
       if (!(await auth("Update a saved password in Pool").catch(() => false)))
         return { error: "auth_required" };
       if ((await vault.password(account.id)) !== account.previous) return { error: "conflict" };
