@@ -2,7 +2,9 @@ import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { WebContents } from "electron";
+import { Runtime } from "../../packages/browser-runtime";
 import type { SessionDriver } from "../../packages/browser-runtime/driver";
+import { Scheduler } from "../../packages/core";
 import { until } from "../../tests/client";
 import { driverClient } from "./driver-client";
 import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
@@ -98,11 +100,51 @@ async function pipe() {
   };
   const session = () => client.session([], fail);
   const first = await session();
-  async function open(owner: SessionDriver = first) {
-    next = simulatedPage();
-    return { ...next, page: await owner.openPage(() => {}) };
+  function prepare() {
+    return (next = simulatedPage());
   }
-  return { ...(await open()), replies, received: received.promise, open, session };
+  async function open(owner: SessionDriver = first) {
+    return { ...prepare(), page: await owner.openPage(() => {}) };
+  }
+  return { ...(await open()), replies, received: received.promise, open, session, client, prepare };
+}
+
+for (const state of ["destroyed", "failed", "closed", "alive", "gone"]) {
+  test(`opening a page that is ${state} while Network.enable is pending`, async () => {
+    const p = await pipe();
+    const slots = new Scheduler({ tasks: 1, pages: 1 });
+    const session = await Runtime.createSession(slots, p.client, { id: "agent" });
+    try {
+      const { window, log } = p.prepare();
+      const wc = window.webContents;
+      const held = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      wc.debugger.sendCommand = () => {
+        started.resolve();
+        return held.promise;
+      };
+      const opening = session.open();
+      await started.promise;
+      if (state === "alive") {
+        held.resolve();
+        const id = await opening;
+        log("ready");
+        expect((await session.diagnostics(id)).console).toEqual([{ type: "log", text: "ready" }]);
+        return;
+      }
+      if (state === "destroyed" || state === "gone") wc.isDestroyed = () => true;
+      if (state === "failed") Object.assign(window, { failure: Error("Renderer gone") });
+      if (state === "closed" || state === "gone") wc.emit("destroyed");
+      held.reject(Error("Target closed"));
+      await expect(opening).rejects.toMatchObject({ code: "cancelled", dispatched: false });
+      expect(session.tabs).toEqual([]);
+      expect(slots.pages.tryAcquire()).toBeFunction();
+      expect(await p.page.diagnostics()).toBeDefined();
+    } finally {
+      await session.close();
+      expect(slots.tasks.tryAcquire()).toBeFunction();
+    }
+  });
 }
 
 async function blockedTakeover() {
