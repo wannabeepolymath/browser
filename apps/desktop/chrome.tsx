@@ -1010,7 +1010,17 @@ function Browser() {
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
-              <small className="block">{summary}</small>
+              <small className="block">
+                {summary.split(" · ").map((count, i, parts) => (
+                  <Fragment key={count}>
+                    {i > 0 && " "}
+                    <span className="whitespace-nowrap">
+                      {count}
+                      {i < parts.length - 1 && " ·"}
+                    </span>
+                  </Fragment>
+                ))}
+              </small>
             </button>
           )}
           <footer>
