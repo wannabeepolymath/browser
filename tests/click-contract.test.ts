@@ -123,6 +123,49 @@ describe("agent clicks", () => {
     await expect(click()).rejects.toMatchObject({ code: "approval_required" });
     expect(await observed()).toEqual({ events: [], handled: 0 });
   });
+
+  for (const interruption of ["takeover", "abort"]) {
+    for (const delay of [null, 0, 10, 30, 60, 100, 200]) {
+      const when = delay === null ? "initially covered" : `covered after ${delay} ms`;
+      test(`${interruption} stops late approved input when ${when}`, async () => {
+        const { s, id, page, click, observed } = await visit(
+          button + (delay === null ? cover : cover.replace("<div", "<div hidden")),
+          "approved",
+        );
+        const cancel = new AbortController();
+        const running = click(cancel.signal).catch((error) => error);
+        // Let the page uncover itself even if takeover has to drain the click.
+        await page.evaluate(async (delay) => {
+          const overlay = document.getElementById("cover");
+          if (!overlay) throw Error("Missing overlay");
+          if (delay !== null) {
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+            overlay.hidden = false;
+          }
+          setTimeout(() => overlay.remove(), delay === null ? 20 + 300 : 1000);
+          await new Promise<void>((resolve) => setTimeout(resolve, 20));
+        }, delay);
+        if (interruption === "takeover") await s.takeover(id);
+        else cancel.abort();
+        const resolved = await page.evaluate(() => performance.now());
+        const result = await running;
+        await page.locator("#cover").waitFor({ state: "detached" });
+        // Observe past the next retry even if the caller already saw a refusal.
+        await Bun.sleep(600);
+        const { events, handled } = await observed();
+        const late = events
+          .map(({ type, time }) => ({ type, afterMs: time - resolved }))
+          .filter(({ afterMs }) => afterMs > 100);
+        expect(late).toEqual([]);
+        if (handled) expect(result).toBeUndefined();
+        if (result !== undefined || delay === null) {
+          expect(result).toBeInstanceOf(Error);
+          expect({ events, handled }).toEqual({ events: [], handled: 0 });
+        }
+        if (delay === null) expect(s.state).toBe("running");
+      });
+    }
+  }
 });
 
 describe("transaction approval", () => {
