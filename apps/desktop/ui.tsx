@@ -16,7 +16,8 @@ export const WatchContext = createContext<{
   stage: boolean;
   panel: boolean;
   setPanel: (open: boolean) => void;
-  select: (tabId: string) => void;
+  narrow: boolean;
+  select: (tabId: string, full?: boolean) => void;
 } | null>(null);
 
 export const { send } = window.pool;

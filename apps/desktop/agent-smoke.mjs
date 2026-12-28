@@ -280,6 +280,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("Working");
     await agent.handoff_request({ ...other, reason: "Please check the booking." });
     await page.locator(".agent-link").getByText("1 needs you").waitFor();
+    await button("Open tab to take over", card).waitFor();
+    await button("Close preview", card).waitFor();
+    await button("Watch tab 1", card).waitFor();
     await shortcut(true);
     await menu("Alt+Shift+T", "Take Over Watched Tab");
     await back.waitFor();
@@ -296,6 +299,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Close preview", card).click();
     await preview.waitFor({ state: "detached" });
     await card.getByText(/You’re driving tab/).waitFor();
+    await card.getByText(/Pool masks edited fields/).waitFor();
     await button("Hand back to agent", card).click();
     await card.locator(".agent-status").getByText("Working").waitFor();
     await page.getByLabel("Filter tasks").selectOption("All tasks");
@@ -511,13 +515,14 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText("Press “Checkout”").waitFor();
       if (fromPanel) {
-        await row.click();
+        await button("View page", approvals).click();
         await panel.waitFor();
         assert.equal(await button("Review", dock).count(), 0);
         assert.ok(
           await button("Take over", dock).evaluate((b) => b.classList.contains("secondary")),
         );
         const full = panel.locator(".review");
+        assert.equal(await button("View page", full).count(), 0);
         await full.getByText(/Pool can’t confirm the amount/).waitFor();
         assert.ok(!(await full.innerText()).includes("expiry:"));
         await full.getByText("Review details").click();

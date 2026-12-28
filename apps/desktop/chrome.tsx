@@ -1147,7 +1147,11 @@ function Browser() {
             <img className="palette-still" alt="" src={still.src} />
           )}
           <WatchContext.Provider
-            value={s.private ? null : { selected, select, stage, panel, setPanel, frame, setFrame }}
+            value={
+              s.private
+                ? null
+                : { selected, select, stage, panel, setPanel, frame, setFrame, narrow }
+            }
           >
             <Library key={tab.id + tab.url} state={s} tab={tab} />
           </WatchContext.Provider>
