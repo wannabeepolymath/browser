@@ -506,7 +506,10 @@ export class AgentSession {
     const drain = tab.page.releaseInputs;
     const returning = previous === "human" && owner !== "human";
     // Local ownership changes immediately. Only held inputs need the queue.
-    if (drain || (!tab.releasing && !returning)) void update().catch(() => this.#fail());
+    const failed = () => {
+      if (!tab.closed.signal.aborted) this.#fail();
+    };
+    if (drain || (!tab.releasing && !returning)) void update().catch(failed);
     if (tab.releasing || returning) {
       tab.releasing = !drain;
       void tab.queue.acquire(this.#stop.signal, true).then(
@@ -515,7 +518,7 @@ export class AgentSession {
             await (drain ?? update)();
             if (tab.control.ownership.generation === generation) tab.releasing = false;
           } catch {
-            this.#fail();
+            failed();
           } finally {
             release();
           }
@@ -573,6 +576,8 @@ export class AgentSession {
       signal.throwIfAborted();
       return await act(tab);
     } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "outcome_unknown")
+        throw error;
       if (signal.aborted) throw new Refusal("stale", "Ownership changed");
       throw error;
     } finally {

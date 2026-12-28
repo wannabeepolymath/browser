@@ -38,7 +38,10 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
   const writer = pipeWriter(fromDesktop, output);
   const sessions = new Map<string, ReturnType<typeof hostedDriver>>();
   const pages = new Map<string, Page>();
-  const streams = new Map<string, { pageId: string; stop: () => Promise<void> }>();
+  const streams = new Map<
+    string,
+    { pageId: string; sessionId: string; stop: () => Promise<void> }
+  >();
   const pending = new Map<string, string | undefined>();
   const cancelled = new Set<string>();
   let sequence = 0;
@@ -56,6 +59,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
   async function end(sessionId: string) {
     const session = sessions.get(sessionId);
     sessions.delete(sessionId);
+    for (const [id, owner] of pending) if (owner === sessionId) pending.delete(id);
     await session?.close();
   }
   async function run(call: Call, page: Page | undefined, check: (dispatch?: boolean) => void) {
@@ -95,9 +99,6 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
               if (stream.pageId === pageId) void stop(id).catch(fail);
             if (!sessions.has(sessionId)) return;
             if (event.type === "lost") {
-              for (const [id, owner] of pending) {
-                if (owner === sessionId) pending.delete(id);
-              }
               emit({ v: 1, sequence, sessionId, event: "sessionLost" });
               void end(sessionId).catch(fail);
             } else emit({ ...base, event: "closed" });
@@ -153,7 +154,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
             frame: { ...size, tabId: pageId, subscriptionId, base64: data.toString("base64") },
           });
         });
-        streams.set(subscriptionId, { pageId, stop: unsubscribe });
+        streams.set(subscriptionId, { pageId, sessionId, stop: unsubscribe });
       }
     }
   }
@@ -166,8 +167,12 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
       if (pending.has(id)) cancelled.add(id);
       return;
     }
-    if (pending.has(id) || pending.size >= 64) return fail();
-    pending.set(id, "sessionId" in call ? call.sessionId : undefined);
+    const closing = call.op === "closeSession" || call.op === "closePage";
+    if (pending.has(id) || (!closing && pending.size >= 64)) return fail();
+    pending.set(
+      id,
+      "sessionId" in call ? call.sessionId : streams.get(call.subscriptionId)?.sessionId,
+    );
     const page = "pageId" in call ? pages.get(call.pageId) : undefined;
     // Ownership changes invalidate work immediately, even behind an awaited effect.
     if (
