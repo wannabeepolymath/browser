@@ -544,7 +544,7 @@ test("a rejected Send overrides a grant only at the reviewed destination", async
     s.reject(review);
     expect(await page.title()).toBe("");
   }
-  await c.goto(url + "/other");
+  await c.goto(`${url}/other`);
   await c.click((await c.observe())("go"));
   expect(await page.title()).toBe("1");
 });

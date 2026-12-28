@@ -1,6 +1,5 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@pool/core";
 import type { Ownership } from "@pool/protocol";
@@ -118,7 +117,7 @@ function playwrightPage(
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close: () => page.close(),
-    async execute(expected, action, allowed, acquireCapture) {
+    async execute(expected, action, allowed, acquireCapture, signal) {
       check(expected);
       switch (action.kind) {
         case "goto":
@@ -176,7 +175,7 @@ function playwrightPage(
             await node.selectOption(action.value);
             return;
           case "hover":
-            await node.hover();
+            await node.hover(signal ? { signal } : {});
             return;
         }
       } finally {
@@ -208,46 +207,31 @@ function playwrightPage(
             throw stale();
         };
         current();
-        if (!facts.area) {
-          // A Playwright trial click still sends pointermove. Wait without input.
-          await node.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {
+        // Abort and takeover must stop pointer movement while waiting. A URL change
+        // can still allow hover on an agent-owned tab. Recheck it before clicking.
+        const trial = async () => {
+          if (facts.area) return;
+          await node.click({ trial: true, signal: scope.signal }).catch(() => {
+            current();
             throw stale();
           });
-          const end = Date.now() + 5000;
-          while (true) {
-            current();
-            const ready = await node.$("poolnode=ready").catch(() => {
-              throw stale();
-            });
-            if (ready) {
-              scope.defer(() => ready.dispose());
-              break;
-            }
-            if (Date.now() >= end) throw stale();
-            await delay(32, undefined, { signal: scope.signal });
-          }
-        }
-        current();
+          current();
+        };
         const recheck = async () => {
           const same = await node.$("poolnode=same").catch(() => null);
           if (!same) throw stale();
           scope.defer(() => same.dispose());
           return read();
         };
-        // Playwright can still wait on an outer-frame or returning cover. Abort and
-        // takeover interrupt that wait, but URL and target facts can change after
-        // preflight. A navigation may be the click's own, so don't abort on it.
-        const dispatch = () =>
-          facts.area ? node.dispatchEvent("click") : node.click({ signal: scope.signal });
+        // A cover may return here. Interrupting the real click can lose the
+        // response to an already dispatched submission, so let it settle.
+        const dispatch = () => (facts.area ? node.dispatchEvent("click") : node.click());
         if (expected) {
-          return activateReviewed(
+          const result = await activateReviewed(
             expected,
             {
               mainFrame: frame === page.mainFrame(),
-              hover: async () => {
-                if (!facts.area && (facts.link || facts.submits))
-                  await node.hover({ signal: scope.signal });
-              },
+              hover: trial,
               inspect: recheck,
               check: current,
               expectNavigation: (destination, method) =>
@@ -256,8 +240,13 @@ function playwrightPage(
             },
             before,
           );
+          // A renamed button may now mean a different operation. Let the next
+          // observation trigger classification instead of reusing the old one.
+          if (result && !facts.link && !facts.submits) throw stale();
+          return result;
         }
         // Reclassifying can spend a second grant. Require the same decision inputs.
+        await trial();
         const latest = await recheck();
         current();
         if (!isDeepStrictEqual({ ...latest, details: facts.details }, facts)) throw stale();

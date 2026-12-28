@@ -126,7 +126,7 @@ export class Elements {
     // any new agent refs. A renamed element may receive a new Playwright id.
     await this.page.ariaSnapshotJSON({ mode: "ai" });
     if (refs.get(ref) !== locator) throw stale();
-    const result = await node.$("poolnode=review");
+    const result = await node.$("poolnode=playwright");
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: Omit<ClickInfo, "site" | "name"> & {
       area: boolean;
