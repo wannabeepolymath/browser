@@ -1,7 +1,11 @@
 import { type MenuItemConstructorOptions as Item, Menu } from "electron";
 import type { Command } from "./contract";
 
-export function menus(run: (command: Command) => void, select: (index: number) => void) {
+export function menus(
+  run: (command: Command) => void,
+  select: (index: number) => void,
+  takeover: () => void,
+) {
   const item = (label: string, command: Command, accelerator?: string): Item => ({
     label,
     click: () => run(command),
@@ -86,6 +90,13 @@ export function menus(run: (command: Command) => void, select: (index: number) =
           item("Forward", "forward", "CmdOrCtrl+]"),
           sep,
           ...library,
+          {
+            id: "takeover",
+            label: "Take Over Watched Tab",
+            accelerator: "CmdOrCtrl+Alt+Shift+T",
+            enabled: false,
+            click: takeover,
+          },
         ],
       },
       {

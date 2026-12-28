@@ -4,9 +4,24 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
-import { agentAction, promptDelay, remote } from "./contract";
+import { agentAction, promptDelay, remote, takeoverReady, takeoverTarget } from "./contract";
 import { Control, Preview } from "./control";
 import { resolve } from "./model";
+
+test("takeover shortcut requires the focused window’s ready live agent preview", () => {
+  const owner = {};
+  const view = { owner, tabId: "tab", generation: null };
+  expect(takeoverTarget(view, owner, "tab")).toBeTrue();
+  expect(takeoverTarget(undefined, owner, "tab")).toBeFalse();
+  expect(takeoverTarget(view, {}, "tab")).toBeFalse();
+  expect(takeoverTarget(view, owner, "other")).toBeFalse();
+  expect(takeoverTarget({ ...view, generation: 2 }, owner, "tab")).toBeFalse();
+  expect(takeoverReady("Live", null, false, false)).toBeTrue();
+  expect(takeoverReady("Connecting…", null, false, false)).toBeFalse();
+  expect(takeoverReady("Live", 1, false, false)).toBeFalse();
+  expect(takeoverReady("Live", null, true, false)).toBeFalse();
+  expect(takeoverReady("Live", null, false, true)).toBeFalse();
+});
 
 test("preview input carries its original control period and maps the displayed image", () => {
   const box = { left: 40, top: 20, width: 320, height: 200 };

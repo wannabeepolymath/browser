@@ -118,6 +118,7 @@ export const action = z.union([
   z.tuple([z.literal("revoke"), text.refine(web), z.enum(rights)]),
   z.tuple([z.literal("find"), z.string().max(1024), z.enum(["start", "next", "previous", "stop"])]),
   z.tuple([z.literal("bounds"), z.int().min(0).max(4096), z.int().min(0).max(4096)]),
+  z.tuple([z.literal("takeoverReady"), id.nullable()]),
   z.tuple([z.literal("focusPage")]),
   z.tuple([z.literal("ready")]),
 ]);
@@ -140,7 +141,23 @@ export type Chooser = {
   multiple: boolean;
   extensions: string[];
 };
-export type PreviewUpdate = PreviewFrame | Chooser | "paused" | "unavailable" | "released";
+export function takeoverReady(
+  status: string,
+  generation: number | null,
+  busy: boolean,
+  held: boolean,
+) {
+  return status === "Live" && generation === null && !busy && !held;
+}
+export function takeoverTarget(
+  view: { owner: object; tabId: string; generation: number | null } | undefined,
+  owner: object | undefined,
+  tabId?: string | null,
+) {
+  return !!view && view.owner === owner && view.tabId === tabId && view.generation === null;
+}
+export type PreviewUpdate =
+  PreviewFrame | Chooser | "takeover" | "paused" | "unavailable" | "released";
 export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;

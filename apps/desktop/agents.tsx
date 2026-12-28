@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -30,7 +30,7 @@ import {
   siteDuration,
   siteGranted,
 } from "./agent-model";
-import type { AgentAction, Chooser } from "./contract";
+import { type AgentAction, type Chooser, takeoverReady } from "./contract";
 import { run, useArming } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -222,6 +222,13 @@ function LiveView({
   const [notice, say] = useState("");
   const [focused, focus] = useState(true);
   const [status, setStatus] = useState("Connecting…");
+  const take = useRef<HTMLButtonElement>(null);
+  const ready = takeoverReady(status, generation, busy, !!held || login !== undefined);
+  useLayoutEffect(() => {
+    if (!ready) return;
+    window.pool.send("takeoverReady", tabId);
+    return () => window.pool.send("takeoverReady", null);
+  }, [ready, tabId]);
   const watching = status === "Connecting…" || status === "Live";
   const released = useCallback(() => {
     control(null);
@@ -231,6 +238,7 @@ function LiveView({
     if (!watching) return;
     return window.pool.preview(tabId, (frame) => {
       if (!image.current) return;
+      if (frame === "takeover") return take.current?.click();
       if (frame === "released") return released();
       if (typeof frame === "string") {
         control(null);
@@ -423,7 +431,13 @@ function LiveView({
           )}
         </div>
         {status === "Live" && login === undefined && (
-          <button type="button" className="primary ml-auto" disabled={busy} onClick={transfer}>
+          <button
+            ref={ready ? take : undefined}
+            type="button"
+            className="primary ml-auto"
+            disabled={busy}
+            onClick={transfer}
+          >
             {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
           </button>
         )}
