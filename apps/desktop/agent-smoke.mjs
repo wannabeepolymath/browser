@@ -362,8 +362,25 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       JSON.stringify({ width, cardWidth, top, natural }),
     );
     assert.ok(await preview.locator(".preview-bar").evaluate((el) => el.clientHeight <= 32));
-    await page.keyboard.press("Escape");
-    await panel.waitFor({ state: "detached" });
+    const shellWindow = await app.browserWindow(page);
+    const size = await shellWindow.evaluate((w) => w.getSize());
+    try {
+      await shellWindow.evaluate((w) => w.setSize(780, 580));
+      await page.locator('[data-compact="true"]').waitFor();
+      assert.ok(await page.locator("main").evaluate((el) => el.clientWidth > 365));
+      await page.keyboard.press("Escape");
+      await panel.waitFor({ state: "detached" });
+      await page.locator('[data-compact="false"]').waitFor();
+      assert.ok(
+        await row.evaluate(
+          (el) =>
+            el.getBoundingClientRect().bottom <= el.closest("nav").getBoundingClientRect().bottom,
+        ),
+      );
+    } finally {
+      await shellWindow.evaluate((w, [width, height]) => w.setSize(width, height), size);
+      await shellWindow.dispose();
+    }
     await live();
     await button("Toggle agent panel").click();
     await button("Take over", panel).click();
@@ -382,13 +399,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
     await card.getByText("<b>Checking stock</b>").waitFor();
-    await button("View activity", card).click();
+    await button("Full activity log", card).click();
     await card
       .getByRole("list")
-      .getByText(/Navigate · completed/)
+      .getByText(/Opened (a page|127\.0\.0\.1)/)
       .nth(2)
       .waitFor();
-    await button("Hide activity", card).click();
+    await button("Hide activity log", card).click();
     console.log(
       "PASS hidden until connected, sidebar, task summary, text-only activity and scoped IPC",
     );
@@ -485,6 +502,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal(await dock.getByRole("button", { name: /approve|reject/i }).count(), 0);
     await button("Close agent panel").click();
     await button("Review", dock).click();
+    await page.locator(".review:focus").waitFor();
     assert.ok(await approvals.evaluate((el) => el === document.activeElement));
     await button("Close preview", card).click();
     await approvals.waitFor({ state: "detached", timeout: 8000 });
@@ -736,9 +754,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Save sign-in").click();
     await button("Add sign-in").waitFor();
     await button("New permission").click();
+    assert.ok(await button("Create permission").isDisabled());
     await page.locator('select[name="agent"]').selectOption(agent.agentId);
+    assert.ok(await button("Create permission").isDisabled());
     assert.equal(await page.getByText("Upload a file").count(), 0);
     const [identityId] = await page.locator('select[name="resource"]').selectOption({ index: 1 });
+    assert.ok(await button("Create permission").isEnabled());
     await page.getByLabel("Allow more than one use").check();
     await button("Create permission").click();
     await button("Revoke").waitFor();
@@ -768,7 +789,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       code: "session_not_found",
     });
     const revoked = page.locator(`[data-task="${signed.id}"]`);
-    await button("View activity", revoked).click();
+    await button("Full activity log", revoked).click();
     await revoked
       .getByRole("list", { name: "Task activity" })
       .getByText("Stopped because sign-in access was revoked.")

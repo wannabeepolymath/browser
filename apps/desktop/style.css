@@ -38,7 +38,7 @@
   --field: color-mix(in srgb, var(--ink) 5%, var(--paper));
   --tint: color-mix(in srgb, var(--accent) 12%, var(--paper));
   --tile: light-dark(#ffffff54, #ffffff10);
-  --selected: light-dark(#ffffffb8, #ffffff24);
+  --selected: light-dark(#ffffffb8, #ffffff31);
   --shadow: 0 1px 2px #071c2514, 0 0 0 0.5px #071c2514;
 }
 .shell {
@@ -978,7 +978,7 @@ strong {
   padding: 5px 0;
   gap: 12px;
 }
-.agent-card ol:is([aria-label="Task activity"], [aria-label="Recent activity"]) .agent-row {
+.agent-card ol:is([aria-label="Task activity"], [aria-label="Recent steps"]) .agent-row {
   align-items: baseline;
   flex-wrap: nowrap;
 }
@@ -1035,7 +1035,7 @@ strong {
   border-radius: var(--control-radius);
 }
 
-/* Owner tabs and agent groups share one scroll area. */
+/* Personal tabs scroll independently, leaving agent controls in reach. */
 .sidebar-list {
   overflow: auto;
   scrollbar-width: none;
@@ -1043,7 +1043,11 @@ strong {
   padding: 0 2px 3px;
 }
 .agent-groups {
-  margin-top: 12px;
+  flex: none;
+  overflow: auto;
+  max-height: calc(100dvh - 300px);
+  scrollbar-width: thin;
+  margin-top: 4px;
   border-top: 1px solid var(--edge);
   padding-top: 8px;
 }
@@ -1069,6 +1073,16 @@ strong {
   width: 100%;
   height: 32px;
   padding-inline: 12px 8px;
+}
+[data-compact="true"] .agent-groups :is(.group-title, bdi, .task-status) {
+  display: none;
+}
+[data-compact="true"] .agent-groups section:not(:has(button)) {
+  display: none;
+}
+[data-compact="true"] .agent-groups [data-watch] {
+  justify-content: center;
+  padding: 0;
 }
 .agent-groups [aria-current="page"] {
   background: var(--selected);
@@ -1163,6 +1177,12 @@ main:has(.watch-dock) {
     0 0 0 1px var(--edge),
     0 5px 18px #071c251f;
 }
+.watch-view > .watch-dock {
+  background: light-dark(color-mix(in srgb, var(--bg) 38%, white), var(--paper));
+  box-shadow:
+    0 0 0 1px var(--edge),
+    0 5px 20px #071c2529;
+}
 .dock-summary {
   flex: 1;
   min-width: 0;
@@ -1173,6 +1193,10 @@ main:has(.watch-dock) {
   font-weight: 600;
   font-size: var(--body-size);
   margin-bottom: 2px;
+}
+.dock-progress {
+  color: var(--ink);
+  line-height: 1.5;
 }
 .dock-summary .task-status {
   margin-left: 0;
@@ -1315,7 +1339,7 @@ main:has(.agent-panel) {
   background: var(--accent);
 }
 .panel-content .review {
-  margin: 12px 0 0;
+  margin: 0 0 12px;
   padding: 12px;
   scroll-margin: 12px;
 }
@@ -1354,14 +1378,8 @@ main:has(.agent-panel) {
   margin-left: auto;
 }
 @media (max-width: 1050px) {
-  .body:has(.agent-panel) {
-    margin-right: var(--frame);
-  }
-  .agent-panel {
-    inset: 46px 0 0 auto;
-    box-shadow:
-      0 0 0 1px var(--edge),
-      -8px 6px 30px #071c2526;
+  .body:has(.agent-panel) .watch-marker {
+    display: none;
   }
 }
 

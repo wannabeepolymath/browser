@@ -25,6 +25,7 @@ import {
   group,
   pageEvidence,
   pending,
+  permissionReady,
   point,
   type Recent,
   siteAccess,
@@ -115,15 +116,14 @@ function Review({
         <bdi>{URL.parse(review.destination)?.host || review.destination}</bdi>
       </div>
       <p className="mt-1">{consequence[review.operation]}</p>
-      <p className="subtle mt-3">
+      <p className="subtle mt-3 mb-1">
         {request.folder ? `Save to ${request.folder}/` : "From the page"}
+        {!text && " · No additional details"}
       </p>
-      {text ? (
+      {text && (
         <div className="review-detail" dir="auto">
           {text}
         </div>
-      ) : (
-        <p className="mb-2">No additional details</p>
       )}
       {review.operation === "purchase" && (
         <p className="mb-2">Pool can’t confirm the amount. Check the page before approving.</p>
@@ -238,16 +238,17 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   }
   return (
     <ol aria-label="Task activity">
-      <li className="subtle">
-        Task ID · <code>{id}</code>
-      </li>
       {events.map((e, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the log is append-only and timestamps can coincide.
         <li className="agent-row" key={`${e.at}-${i}`}>
-          <time className="subtle">{at(e.at)}</time>
           <bdi>{activity(e)}</bdi>
+          <time className="subtle ml-auto">{at(e.at)}</time>
         </li>
       ))}
+      <li className="subtle">
+        Task ID · <code>{id}</code>
+        {card.engine === "headless" && " · Headless"}
+      </li>
     </ol>
   );
 }
@@ -295,7 +296,7 @@ function WatchDock({
           </span>
         </div>
         {!panel && (latest || driving) && (
-          <div className="subtle truncate">
+          <div className="dock-progress truncate">
             {driving ? "You took control" : latest && <SummaryLine row={latest} />}
           </div>
         )}
@@ -339,8 +340,8 @@ function WatchDock({
             <bdi>{card.objective}</bdi>
           </h2>
         )}
-        <Timeline card={card} steps />
         {task.reviews}
+        <Timeline card={card} steps />
       </div>
       {driving && <p className="subtle px-4 py-2 text-xs">{handback}</p>}
       {dock}
@@ -766,10 +767,10 @@ function RecentActivity({ card }: { card: Card }) {
       <summary className="flex items-start justify-between gap-3 cursor-pointer">
         <SummaryLine row={latest} />
         <span className="flex items-center gap-1 shrink-0 text-[var(--accent)]">
-          Recent activity <ChevronDown size={14} className="group-open:rotate-180" />
+          Recent steps <ChevronDown size={14} className="group-open:rotate-180" />
         </span>
       </summary>
-      <ol aria-label="Recent activity">
+      <ol aria-label="Recent steps">
         {previous.map((row, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: static labels can share a timestamp.
           <li className="agent-row" key={i}>
@@ -850,13 +851,18 @@ function Task({
     <section className="agent-card" data-task={id}>
       <div className="agent-row">
         <strong>
-          <bdi>{agentName(data, card.agent.id)}</bdi>
+          <bdi>{taskName(card, data)}</bdi>
         </strong>
         <span className="agent-status" data-group={status}>
           {status}
         </span>
       </div>
       <p className="subtle mt-1">
+        {card.objective && (
+          <>
+            <bdi>{agentName(data, card.agent.id)}</bdi> ·{" "}
+          </>
+        )}
         {live && tabs && !controlled && state !== "human_controlled" ? (
           <>
             <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi> ·{" "}
@@ -868,13 +874,8 @@ function Task({
           </>
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
-        {card.engine && ` · ${card.engine === "hosted" ? "In app" : "Headless"}`}
+        {card.engine === "hosted" && " · In app"}
       </p>
-      {card.objective && (
-        <p className="mt-2">
-          <bdi>{card.objective}</bdi>
-        </p>
-      )}
       {card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
@@ -919,7 +920,7 @@ function Task({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          {open ? "Hide activity" : "View activity"}
+          {open ? "Hide activity log" : "Full activity log"}
         </button>
         {live && (
           <button
@@ -941,8 +942,12 @@ function Task({
   );
 }
 
-function Identities({ data, act }: { data: Centre; act: Act }) {
-  const [adding, add] = useState(false);
+type SignInForm = { adding: boolean; add: (show: boolean) => void };
+function Identities({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
+  const name = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (adding) name.current?.focus();
+  }, [adding]);
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
   const [deletion, confirm] = useState<{ id: string; error?: string } | null>(null);
@@ -1002,7 +1007,13 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
         >
           <label>
             Sign-in name
-            <input className="field block mt-1 w-full" required maxLength={80} name="name" />
+            <input
+              className="field block mt-1 w-full"
+              ref={name}
+              required
+              maxLength={80}
+              name="name"
+            />
           </label>
           <label>
             Start URL
@@ -1165,7 +1176,10 @@ function revokeWarning(data: Centre, grant: Centre["grants"][number]) {
   return count ? `Revoking will stop ${count} ${count === 1 ? "task" : "tasks"}.` : null;
 }
 
-function Grants({ data, act }: { data: Centre; act: Act }) {
+function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
+  const [agent, chooseAgent] = useState("");
+  const [resource, chooseResource] = useState("");
+  const available = data.identities.filter((i) => i.id !== data.signIn?.identityId);
   const [creating, create] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
@@ -1176,7 +1190,11 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           <button
             type="button"
             className="secondary agent-row ml-auto"
-            onClick={() => create(true)}
+            onClick={() => {
+              chooseAgent("");
+              chooseResource("");
+              create(true);
+            }}
           >
             <Plus size={14} /> New permission
           </button>
@@ -1205,7 +1223,13 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
         >
           <label>
             Agent
-            <select className="block w-full mt-1" name="agent" required>
+            <select
+              className="block w-full mt-1"
+              name="agent"
+              required
+              value={agent}
+              onChange={(e) => chooseAgent(e.target.value)}
+            >
               <option value="">Choose an agent</option>
               {data.agents.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1216,17 +1240,31 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           </label>
           <label>
             Saved sign-in
-            <select className="block w-full mt-1" required name="resource">
+            <select
+              className="block w-full mt-1"
+              required
+              name="resource"
+              value={resource}
+              onChange={(e) => chooseResource(e.target.value)}
+            >
               <option value="">Choose a sign-in</option>
-              {data.identities
-                .filter((i) => i.id !== data.signIn?.identityId)
-                .map((i) => (
-                  <option value={i.id} key={i.id}>
-                    {i.name} · {i.allowedSites.join(", ")}
-                  </option>
-                ))}
+              {available.map((i) => (
+                <option value={i.id} key={i.id}>
+                  {i.name} · {i.allowedSites.join(", ")}
+                </option>
+              ))}
             </select>
           </label>
+          {!available.length && !data.signIn && (
+            <div className="agent-row subtle">
+              No saved sign-ins yet.
+              {!adding && (
+                <button type="button" className="link" onClick={() => add(true)}>
+                  Add sign-in
+                </button>
+              )}
+            </div>
+          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -1235,7 +1273,17 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <button type="button" className="secondary" onClick={() => create(false)}>
               Cancel
             </button>
-            <button type="submit" className="primary" disabled={busy}>
+            <button
+              type="submit"
+              className="primary"
+              disabled={
+                !permissionReady(
+                  data.agents.find((a) => a.id === agent)?.id ?? "",
+                  available.find((i) => i.id === resource)?.id ?? "",
+                  busy,
+                )
+              }
+            >
               Create permission
             </button>
           </div>
@@ -1289,6 +1337,7 @@ export function Agents({ state }: { state: AgentState }) {
       ? layout + [...data.approvals, ...data.grants].map((a) => a.id).join(",")
       : "",
   );
+  const [adding, add] = useState(false);
   const [filter, setFilter] = useState("All tasks");
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
@@ -1348,6 +1397,9 @@ export function Agents({ state }: { state: AgentState }) {
         />
       </>
     );
+  const activeTasks = data?.cards.some(
+    (card) => card.live && ["Working", "Needs you", "Paused"].includes(taskStatus(card, data)),
+  );
   const cards = data?.cards.filter(
     (t) =>
       filter === "All tasks" ||
@@ -1362,7 +1414,7 @@ export function Agents({ state }: { state: AgentState }) {
         {status === "connected" && !!data?.agents.length && (
           <button
             type="button"
-            className="secondary warning agent-row"
+            className={activeTasks ? "secondary warning agent-row" : "link subtle agent-row"}
             title="Command or Control + Option or Alt + Shift + ."
             onClick={() => run("stopAgents")}
           >
@@ -1451,7 +1503,7 @@ export function Agents({ state }: { state: AgentState }) {
                 />
               ))}
             </section>
-            <Grants data={data} act={act} />
+            <Grants data={data} act={act} adding={adding} add={add} />
             {!!data.changes.length && (
               <details
                 className="agent-card mt-6"
@@ -1479,7 +1531,9 @@ export function Agents({ state }: { state: AgentState }) {
             )}
           </>
         ))}
-      {status === "connected" && data && <Identities data={data} act={act} />}
+      {status === "connected" && data && (
+        <Identities data={data} act={act} adding={adding} add={add} />
+      )}
     </article>
   );
 }

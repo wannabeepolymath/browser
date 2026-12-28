@@ -179,7 +179,7 @@ test("the activity timeline distinguishes agent changes from task actions", () =
       kind: "goto",
       outcome: "completed",
     }),
-  ).toBe("Navigate · completed");
+  ).toBe("Opened a page");
 });
 
 test("only an undecided approval strictly before expiry can be acted on", () => {
@@ -738,7 +738,7 @@ test("task cards keep the objective and show the agent result on completion", as
   }
 });
 
-test("task rows show the live session engine and drop it on completion", async () => {
+test("task rows identify in-app sessions and leave headless details for the activity log", async () => {
   const { control, client, refresh } = await connected();
   try {
     const [task] = await client.tasks_list();
@@ -752,7 +752,7 @@ test("task rows show the live session engine and drop it on completion", async (
       Object.assign(client, { session_list: async () => [{ id: task.id, engine }] });
       await refresh();
       expect(card()?.engine).toBe(engine);
-      expect(await centreHtml(control)).toContain(` · ${label}`);
+      expect((await centreHtml(control)).includes(label)).toBe(engine === "hosted");
     }
     task.state = "completed";
     Object.assign(client, { session_list: async () => [] });
@@ -1112,7 +1112,7 @@ test("requests wait for the matching tab, survive other work and count once per 
   await emit(request);
   const after = await emit(action);
   expect(after).toMatch(
-    /<ol aria-label="Recent activity">.*Asked you to take over.*Agent says:.*Approval granted/,
+    /<ol aria-label="Recent steps">.*Asked you to take over.*Agent says:.*Approval granted/,
   );
   expect(counts()).toEqual([1, 0]);
   await emit(request);
@@ -1367,13 +1367,22 @@ test("task summary distinguishes driving and paused tasks without blank counts",
   expect(model.taskSummary(groups, 1)).toEqual({
     waiting: 0,
     activity: "You’re driving",
-    summary: "1 You’re driving · 1 Paused",
+    summary: "You’re driving 1 task · 1 Paused",
   });
   expect(model.taskSummary([{ status: "Working" }, { status: "Working" }], 1).summary).toBe(
     "1 Needs you · 2 Working",
   );
+  expect(model.taskSummary([], 0, 1).summary).toBe("1 Working");
   expect(model.taskSummary([], 0).summary).toBe("No active tasks");
   expect(model.taskSummary([{ status: "Done" }, { status: "Stopped" }], 0).summary).toBe(
     "1 Done · 1 Stopped",
   );
+});
+
+test("a permission needs both choices and an idle form", () => {
+  expect(model.permissionReady("", "", false)).toBeFalse();
+  expect(model.permissionReady("research", "", false)).toBeFalse();
+  expect(model.permissionReady("", "library", false)).toBeFalse();
+  expect(model.permissionReady("research", "library", true)).toBeFalse();
+  expect(model.permissionReady("research", "library", false)).toBeTrue();
 });

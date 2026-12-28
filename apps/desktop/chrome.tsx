@@ -515,7 +515,7 @@ function AgentGroups({
                 aria-label={`Watch ${tab.label} · ${name}`}
                 aria-description={state}
                 aria-current={selected === tab.id ? "page" : undefined}
-                title={tab.label}
+                title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
                 onClick={() => watch(tab.id)}
               >
                 <AgentIcon status={state} site={tab.label} />
@@ -538,6 +538,13 @@ function Browser() {
   const [selected, setSelected] = useState("");
   const [expanded, expand] = useState(false);
   const [panel, setPanel] = useState(true);
+  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
+  useEffect(() => {
+    const query = matchMedia("(max-width: 1050px)");
+    const resize = () => setNarrow(query.matches);
+    query.addEventListener("change", resize);
+    return () => query.removeEventListener("change", resize);
+  }, []);
   function select(id: string, full = false) {
     setSelected(id);
     expand(full);
@@ -673,7 +680,11 @@ function Browser() {
   });
   if (!s || !space || !tab || !list) return null;
   const { visible, status } = s.agents;
-  const { waiting, activity, summary: counts } = taskSummary(groups, s.agents.waiting);
+  const {
+    waiting,
+    activity,
+    summary: counts,
+  } = taskSummary(groups, s.agents.waiting, s.agents.running);
   const summary =
     status === "external"
       ? "Outside your control"
@@ -684,7 +695,9 @@ function Browser() {
           : counts;
   const agentLabel = `Agents, ${summary}`;
   const horizontal = s.prefs.layout === "horizontal";
-  const compact = !horizontal && s.collapsed;
+  // Watching temporarily borrows the sidebar space without changing the saved layout.
+  const compactPanel = stage && panel && narrow;
+  const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
@@ -851,7 +864,14 @@ function Browser() {
         <aside>
           <div className="traffic drag" />
           <nav className="sections" aria-label="Browser sections">
-            <Icon label="Toggle sidebar" icon={PanelLeft} click={() => run("sidebar")} />
+            <Icon
+              label="Toggle sidebar"
+              icon={PanelLeft}
+              click={() => {
+                if (compactPanel) setPanel(false);
+                if (!compactPanel || s.collapsed) run("sidebar");
+              }}
+            />
             {visible && (
               <button
                 type="button"
@@ -888,19 +908,17 @@ function Browser() {
             )}
           </nav>
           <Workspaces s={s} space={space} compact={compact} />
-          <div className="sidebar-list">
-            {strip}
-            {!compact && !!groups.length && (
-              <AgentGroups
-                groups={groups}
-                selected={selected}
-                watch={(id) => {
-                  select(id, true);
-                  if (tab.url !== "pool://agents/") run("agents");
-                }}
-              />
-            )}
-          </div>
+          <div className="sidebar-list">{strip}</div>
+          {!!groups.length && (
+            <AgentGroups
+              groups={groups}
+              selected={selected}
+              watch={(id) => {
+                select(id, true);
+                if (tab.url !== "pool://agents/") run("agents");
+              }}
+            />
+          )}
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>

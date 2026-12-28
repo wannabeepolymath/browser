@@ -161,6 +161,8 @@ export function activity(e: LiveEvent) {
   if (e.type !== "state") return "";
   if (e.message) return e.state === "completed" ? `Result from agent · ${e.message}` : e.message;
   if (!e.operation) return labels[e.state];
+  const step = recordActivity([], e);
+  if (step) return step.text;
   const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
   const text = action.replaceAll("_", " ");
   return (
@@ -393,12 +395,23 @@ export const statuses = [
   "Stopped",
 ] as const;
 
-export function taskSummary(groups: Pick<SidebarTask, "status">[], totalWaiting: number) {
+export function taskSummary(
+  groups: Pick<SidebarTask, "status">[],
+  totalWaiting: number,
+  running = 0,
+) {
   const count = (label: string) => groups.filter((g) => g.status === label).length;
   // The service counts held tasks as waiting, and may have a pending review before its card.
   const waiting = Math.max(count("Needs you"), totalWaiting - count("You’re driving"));
   const summary = statuses.flatMap((label) => {
-    const n = label === "Needs you" ? waiting : count(label);
+    const n =
+      label === "Needs you"
+        ? waiting
+        : !groups.length && label === "Working"
+          ? running
+          : count(label);
+    if (label === "You’re driving" && n)
+      return [`You’re driving ${n} ${n === 1 ? "task" : "tasks"}`];
     return n ? [`${n} ${label}`] : [];
   });
   return {
@@ -406,4 +419,8 @@ export function taskSummary(groups: Pick<SidebarTask, "status">[], totalWaiting:
     summary: summary.join(" · ") || "No active tasks",
     activity: waiting ? "Needs you" : statuses.find((label) => count(label)),
   };
+}
+
+export function permissionReady(agent: string, resource: string, busy: boolean) {
+  return !busy && !!agent && !!resource;
 }
