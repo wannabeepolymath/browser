@@ -25,7 +25,7 @@ function simulatedPage() {
   const debuggerClient = Object.assign(new EventEmitter(), { async sendCommand() {} });
   const wc = Object.assign(new EventEmitter(), {
     debugger: debuggerClient,
-    isDestroyed: () => false,
+    isDestroyed: (): boolean => false,
   });
   const elements = {
     discard() {},
