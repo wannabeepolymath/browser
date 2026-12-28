@@ -1338,6 +1338,31 @@ describe("owner step details", () => {
     return { taskId, tabId, page, receive, run, click, review, navigate, check };
   }
 
+  test("masking provenance stays on the private driver path", async () => {
+    await start();
+    const t = await task(`Checkout ${secret}`);
+    expect(await t.page.inspectClick(0, "button")).toMatchObject({
+      name: "Checkout …",
+      nameMasked: true,
+    });
+    await expect(t.click()).rejects.toMatchObject({ code: "approval_required" });
+    const approval = await c.approval_request({ sessionId: t.taskId });
+    const [card] = await human.approvals_list();
+    if (!card) throw Error("Missing approval card");
+    expect(card.review.actionLabel).toBe("Checkout …");
+    expect(JSON.stringify(card)).not.toContain("nameMasked");
+    expect(await c.approval_status(approval)).toEqual({
+      id: approval.approvalId,
+      status: "pending",
+      expiresAt: card.expiresAt,
+    });
+    await human.approval_decide({ ...approval, decision: "approve_once" });
+    expect(await t.click()).toBeNull();
+    const snapshot = await t.run({ kind: "snapshot" });
+    const diagnostics = await c.diagnostics({ tabId: t.tabId });
+    expect(JSON.stringify([snapshot, diagnostics])).not.toMatch(/nameMasked|controlLabel|"host"/);
+  });
+
   test("only the final HTTP host survives redirects in stored and live outcomes", async () => {
     await start();
     const t = await task();

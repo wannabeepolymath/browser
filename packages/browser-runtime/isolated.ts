@@ -423,10 +423,12 @@ export function formatReview(
   const shown = redact(path, secrets).replace(/^…/, "/…");
   const maskedDestination =
     origin + (origin && (privatePath || !shown.startsWith("/")) ? "/…" : shown);
+  const shownName = redact(name, secrets);
   return {
     ...rest,
     ...(maskedDestination !== rest.destination && { maskedDestination }),
-    name: redact(name, secrets),
+    name: shownName,
+    nameMasked: shownName !== name,
     nameConsequence: classifyName(name),
     details: JSON.stringify([
       redact([name, summary].filter(Boolean).join("\n"), secrets).slice(0, reviewTextLimit),
