@@ -53,6 +53,7 @@ import {
   snapshot,
   type Tab,
   Tabs,
+  tabList,
   type WindowState,
   web,
 } from "./model";
@@ -240,6 +241,7 @@ class Shell {
     const data: State = {
       agents,
       ...this.tabs.state,
+      undoClear: this.tabs.undo,
       private: privateMode,
       prefs,
       folder,
@@ -513,7 +515,7 @@ class Shell {
     ]).popup({ window: this.win });
   }
   select(index: number) {
-    const list = this.tabs.current.tabs;
+    const list = tabList(this.tabs.current).ordered;
     const tab = index === 8 ? list.at(-1) : list[index];
     if (tab) {
       this.tabs.select(tab.id);
@@ -534,7 +536,6 @@ class Shell {
     const t = tabs.active;
     const wc = this.page;
     if (!wc) return;
-    const list = tabs.current.tabs;
     switch (command) {
       case "window":
         new Shell();
@@ -562,6 +563,7 @@ class Shell {
         return this.open(t.url);
       case "previous":
       case "next": {
+        const list = tabList(tabs.current).ordered;
         const next =
           list[(list.indexOf(t) + (command === "next" ? 1 : -1) + list.length) % list.length];
         if (next) tabs.select(next.id);
@@ -651,7 +653,7 @@ class Shell {
         void control.stopAll().catch(() => this.run("agents"));
         return;
       case "agents": {
-        const tab = list.find((t) => t.url === "pool://agents/");
+        const tab = tabs.current.tabs.find((t) => t.url === "pool://agents/");
         if (!tab) return this.open("pool://agents/");
         tabs.select(tab.id);
         break;
@@ -735,6 +737,16 @@ class Shell {
         break;
       case "close":
         return this.close(a[1]);
+      case "clearStale":
+        for (const id of this.tabs.clearStale(a[1], a[2])) {
+          const view = this.views.get(id);
+          this.views.delete(id);
+          view?.webContents.close();
+        }
+        break;
+      case "undoClear":
+        for (const tab of this.tabs.undoClear(a[1])) this.attach(tab);
+        break;
       case "tabsMenu": {
         const t = this.tabs.current.tabs.find((t) => t.id === a[1]);
         if (t && !hidden) this.tabMenu(t);
@@ -743,9 +755,11 @@ class Shell {
       case "move":
         this.tabs.move(a[1], a[2]);
         break;
-      case "space":
-        if (this.tabs.state.spaces.some((s) => s.id === a[1])) this.tabs.state.current = a[1];
+      case "space": {
+        const space = this.tabs.state.spaces.find((s) => s.id === a[1]);
+        if (space) this.tabs.select(space.active);
         break;
+      }
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
