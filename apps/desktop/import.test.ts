@@ -15,7 +15,7 @@ function check(body: string) {
         "-e",
         `
         import assert from "node:assert/strict"
-        import {mkdirSync, writeFileSync, existsSync} from "node:fs"
+        import {mkdirSync, writeFileSync, existsSync, symlinkSync} from "node:fs"
         import {DatabaseSync} from "node:sqlite"
         import {join} from "node:path"
         import {Store} from "./store.ts"
@@ -44,11 +44,13 @@ test("profiles use local names and usable profile folders only, even without Loc
     assert.deepEqual(roots, {Chrome:"Google/Chrome", Brave:"BraveSoftware/Brave-Browser",
       Edge:"Microsoft Edge", Arc:"Arc/User Data"})
     for (const dir of ["Profile 2", "Profile 3", "Guest Profile", "Profile xx"]) mkdirSync(join(root,dir))
+    mkdirSync(join(root,"Profile 3","Bookmarks"))
+    symlinkSync(profile, join(root,"Profile 4"))
     json("Default/Bookmarks", {})
     for (const dir of ["Profile 2","Guest Profile","Profile xx"]) json(dir+"/History", {})
     const second = {dir:"Profile 2",name:"Profile 2"}
     assert.deepEqual(listProfiles(root), [{dir:"Default", name:"Default"}, second])
-    json("Local State", {profile:{info_cache:{Default:{name:"Work"}, "Profile 3":{name:"Gone"}}}})
+    json("Local State", {profile:{info_cache:{Default:{name:"Work"}, "Profile 2":{name:" "},"Profile 3":{name:"Gone"}}}})
     assert.deepEqual(listProfiles(root), [{dir:"Default", name:"Work"}, second])
     assert.deepEqual(listProfiles(join(root,"missing")), [])
   `);
@@ -61,7 +63,8 @@ test("Chromium bookmark roots flatten nested folders, limit length and skip unsa
     const long = "x".repeat(80)
     json("Default/Bookmarks", {roots:{
       bookmark_bar:folder("Bar", folder("Work",folder("Research",leaf(site))),
-        ...invalid.map(leaf),null,{},leaf(42),{type:"folder",children:"bad"}),
+        ...invalid.map(leaf),null,{},leaf([site]),{type:"folder",children:"bad"},
+        {type:"unknown",url:site},{type:"unknown",children:[leaf(site)]}),
       other:folder("Other",leaf("http://example.net/"),folder(long+"more",leaf(site+"/2")))
     }})
     const result = readBookmarks(profile)
@@ -70,7 +73,7 @@ test("Chromium bookmark roots flatten nested folders, limit length and skip unsa
       {url:"http://example.net/",title:"Guide",folder:""},
       {url:site+"/2",title:"Guide",folder:long}
     ])
-    assert.ok(result.skipped >= invalid.length)
+    assert.equal(result.skipped,10)
   `);
 });
 
@@ -91,10 +94,12 @@ test("history reports missing, locked and corrupt files, preserves Pool and conv
     assert.deepEqual(store.search(""),before)
     source.exec("ROLLBACK")
     assert.deepEqual(readHistory(profile),{rows:[{url:site,title:"Guide",time:1700000000123}], skipped:4})
+    source.exec("INSERT INTO visits(url,visit_time) VALUES(1,NULL)")
+    assert.equal(readHistory(profile).skipped,5)
     source.exec("WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<5100) INSERT INTO visits(url,visit_time) SELECT 1,13344473600124000+n*1000 FROM t")
     const recent = readHistory(profile)
     assert.equal(recent.rows.length,5000)
-    assert.equal(recent.skipped,105)
+    assert.equal(recent.skipped,106)
     assert.equal(recent.rows[0].time,1700000005224)
     source.close()
     writeFileSync(path,"not sqlite")
@@ -119,6 +124,8 @@ test("imports preserve local edits, unique visits, timestamps, ordering and exac
     assert.deepEqual(store.importData(bookmarks,history),{imported:0,skipped:11,bookmarkUrls:[],historyRowIds:[]})
     assert.deepEqual(store.bookmarks.map(b=>({...b})),[fresh,local])
     for (const q of ["","pool"]) assert.deepEqual(store.search(q).map(v=>({...v})),[{...today},newer,tied,old])
+    const unsafe = {rows:invalid.map(url=>({...local,url,time:123})),skipped:0}
+    assert.deepEqual(store.importData(unsafe,unsafe),{imported:0,skipped:8,bookmarkUrls:[],historyRowIds:[]})
   `);
 });
 
@@ -131,6 +138,10 @@ test("a write failure rolls back the whole import and releases its transaction",
     assert.deepEqual(store.bookmarks,[])
     assert.deepEqual(store.search(""),[])
     assert.equal(store.db.isTransaction,false)
+    const visits = {rows:[{...row,time:123},{...row,time:124,title:{}}],skipped:0}
+    assert.throws(()=>store.importData({rows:[row],skipped:0},visits))
+    assert.deepEqual(store.bookmarks,[])
+    assert.deepEqual(store.search(""),[])
     store.save(row)
     assert.equal(store.bookmarks.length,1)
   `);
