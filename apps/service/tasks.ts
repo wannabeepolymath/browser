@@ -489,6 +489,8 @@ export async function createHost(
         requestApproval(s, review, tabId);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
+      if (action.kind === "table" && code === "invalid_request")
+        throw new Fault(code, { message: "The referenced element is not a table." });
       throw new Fault(code);
     } finally {
       s.inFlight--;

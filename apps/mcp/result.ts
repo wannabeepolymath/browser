@@ -1,4 +1,5 @@
 import type { Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
+import { tableResult } from "@browzer/protocol";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
 import sharp from "sharp";
 import { z } from "zod";
@@ -47,6 +48,7 @@ const limit = 16000;
 export const actionOutput = z.union([
   z.null(),
   z.string().max(limit),
+  tableResult,
   z.object({ met: z.boolean() }),
   z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
   z.object({
@@ -105,7 +107,14 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
       ...(truncated && { nextOffset: offset + end }),
     });
   }
-  if ("sourceOrigin" in value || "met" in value) return reply({ result: value });
+  if ("rows" in value)
+    return reply({
+      result: value,
+      truncated: value.truncated,
+      ...(value.nextOffset !== undefined && { nextOffset: value.nextOffset }),
+    });
+  if ("sourceOrigin" in value || "met" in value || "tables" in value)
+    return reply({ result: value });
   if (!("base64" in value)) return reply(snapshot(value));
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();

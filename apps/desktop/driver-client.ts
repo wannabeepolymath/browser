@@ -136,7 +136,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         request.op === "humanInput" ||
         request.op === "answerFiles" ||
         (request.op === "execute" &&
-          !["text", "snapshot", "screenshot"].includes(request.action.kind));
+          !["text", "snapshot", "table", "screenshot"].includes(request.action.kind));
       const fail = (shutdown: boolean) =>
         reject(
           new Fault(effect ? "outcome_unknown" : shutdown ? "cancelled" : "engine_unavailable"),
@@ -278,6 +278,10 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
                   switch (action.kind) {
                     case "text":
                       return typeof r === "string" ? r : invalid();
+                    case "table":
+                      return r && typeof r === "object" && ("rows" in r || "tables" in r)
+                        ? r
+                        : invalid();
                     case "snapshot":
                       return r && typeof r === "object" && "elements" in r ? r : invalid();
                     case "screenshot":

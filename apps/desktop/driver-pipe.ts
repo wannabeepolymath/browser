@@ -8,6 +8,7 @@ import {
   maxResponseBytes,
   operations,
   previewFrame,
+  tableResult as table,
 } from "@browzer/protocol";
 import { z } from "zod";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -108,7 +109,7 @@ const response = z.union([
   }),
   reply.extend({
     dispatched: z.literal(false),
-    result: z.union([z.null(), text, snapshot, screenshot, facts, changed, diagnostics]),
+    result: z.union([z.null(), text, snapshot, table, screenshot, facts, changed, diagnostics]),
   }),
   reply.extend({
     dispatched: z.literal(true),

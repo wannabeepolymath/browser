@@ -79,6 +79,7 @@ function description(name: Unary) {
         "Use submit to submit a field’s form or activate a submit button or link without key events, and click a visible control instead if native submission is unsupported.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
         "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content. If truncated, repeat with offset set to nextOffset.",
+        "table lists tables with fresh refs, captions and row counts, or reads columns and rows for one ref. Continue with the same ref and offset set to nextOffset.",
         approvalAdvice,
       ].join(" ");
     case "download_export":
