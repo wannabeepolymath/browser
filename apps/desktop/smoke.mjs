@@ -1347,6 +1347,11 @@ try {
   await page.getByLabel("Bookmarks bar").waitFor();
   await menu("T", "New Tab");
   await tabCount(2);
+  // New Tab focuses the address bar on the next frame and can intercept an earlier key press.
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
+  assert.ok(await address.evaluate((input) => input === document.activeElement));
   const tabs = page.locator(".tab");
   const last = await tabs.last().getAttribute("data-tab");
   await tabs.evaluateAll(([first, second]) => {
