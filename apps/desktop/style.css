@@ -877,7 +877,7 @@ strong {
 }
 .agent-link {
   margin-top: auto;
-  padding: 7px 9px;
+  padding: 7px 5px 7px 9px;
   text-align: left;
 }
 .agent-link + footer {
@@ -1513,6 +1513,17 @@ main:has(.agent-panel) {
 }
 .palette :is(kbd, .ml-auto) + .action-hint {
   margin-left: 0;
+}
+@media (max-width: 850px) {
+  .palette [data-active="true"] small.subtle {
+    flex-shrink: 0;
+  }
+  .palette [data-active="true"] .ml-auto {
+    display: none;
+  }
+  .palette .ml-auto + .action-hint {
+    margin-left: auto;
+  }
 }
 .palette kbd {
   margin-left: auto;
