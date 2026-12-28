@@ -125,6 +125,7 @@ export const actionRequest = z.strictObject({
         .describe("Continue reading the same page or ref from nextOffset (UTF-16 units)."),
     }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
+    z.strictObject({ kind: z.literal("submit"), ref }),
     z.strictObject({
       kind: z.enum(["fill", "select"]),
       ref,

@@ -12,6 +12,7 @@ import {
   Globe2,
   LoaderCircle,
   LockKeyhole,
+  MousePointer2,
   PanelLeft,
   Pin,
   Plus,
@@ -28,10 +29,11 @@ import {
 } from "lucide-react";
 import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import type { SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, useHistory } from "./library";
 import { colours, home, internal, type Space, web } from "./model";
-import { Icon, run, send, useArming } from "./ui";
+import { Icon, run, send, useArming, WatchContext } from "./ui";
 
 const pageIcons = {
   [home]: Waves,
@@ -247,7 +249,56 @@ const titles: Partial<Record<Command, string>> = {
   close: "Close tab",
   duplicate: "Duplicate tab",
 };
+function AgentGroups({
+  groups,
+  selected,
+  watch,
+}: {
+  groups: SidebarTask[];
+  selected: string;
+  watch: (tabId: string) => void;
+}) {
+  return (
+    <nav aria-label="Agent tasks" className="agent-groups">
+      {groups.map(({ id, name, status, tabs }) => (
+        <section key={id} data-agent-task={id} aria-label={name}>
+          <div className="group-title">
+            <Activity size={14} />
+            <bdi title={name} className="truncate">
+              {name}
+            </bdi>
+            <span className="task-status" data-status={status}>
+              {status}
+            </span>
+          </div>
+          {tabs.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              data-watch={tab.id}
+              aria-label={`Watch ${tab.label} · ${name}`}
+              aria-current={selected === tab.id ? "page" : undefined}
+              title={tab.label}
+              onClick={() => watch(tab.id)}
+            >
+              <Globe2 size={15} />
+              <bdi className="truncate">{tab.label}</bdi>
+              {tab.driving ? (
+                <MousePointer2 size={13} aria-label="You’re driving" />
+              ) : (
+                <span className="task-mark" data-status={status} />
+              )}
+            </button>
+          ))}
+        </section>
+      ))}
+    </nav>
+  );
+}
+
 function Browser() {
+  const [selected, select] = useState("");
+  const [, expire] = useState(0);
   const [s, set] = useState<State>();
   const [mode, modeSet] = useState<Signal>();
   const [value, write] = useState("");
@@ -281,6 +332,17 @@ function Browser() {
       }),
     [],
   );
+  const now = Date.now();
+  const groups = s?.agents.groups?.filter((g) => !g.expires || g.expires > now) ?? [];
+  const nextExpiry = Math.min(...groups.map((g) => g.expires ?? Infinity));
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(() => expire((n) => n + 1), Math.max(1, nextExpiry - Date.now()));
+    return () => clearTimeout(timer);
+  }, [nextExpiry]);
+  useEffect(() => {
+    if (tab?.url !== "pool://agents/") select("");
+  }, [tab?.url]);
   const ready = Boolean(s);
   useLayoutEffect(() => {
     if (!ready) return;
@@ -314,7 +376,12 @@ function Browser() {
     return () => window.removeEventListener("keydown", onEscape);
   });
   if (!s || !space || !tab) return null;
-  const { visible, waiting, running, status } = s.agents;
+  const { visible, running, status } = s.agents;
+  // Control's waiting total includes tasks the owner is already driving.
+  const waiting = Math.max(
+    groups.filter((g) => g.status === "Needs you").length,
+    s.agents.waiting - groups.filter((g) => g.status === "You’re driving").length,
+  );
   const summary =
     status === "external"
       ? "Outside your control"
@@ -323,11 +390,22 @@ function Browser() {
         : status === "starting"
           ? "Connecting…"
           : `${running} running · ${waiting} waiting on you`;
+  const activity = [
+    "Needs you",
+    "You’re driving",
+    "Working",
+    "Paused",
+    "Recovering",
+    "Done",
+    "Stopped",
+  ].find((label) => groups.some((g) => g.status === label));
+  const agentLabel = activity ? `Agents, ${activity}, ${summary}` : `Agents, ${summary}`;
   const horizontal = s.prefs.layout === "horizontal";
   const compact = !horizontal && s.collapsed;
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const local = internal(tab.url);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
+  const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
   const suggestions: Suggestion[] = [];
   if (editing && (q || mode === "palette")) {
@@ -411,7 +489,7 @@ function Browser() {
               <button
                 type="button"
                 title={`Agents · ${summary}`}
-                aria-label={`Agents, ${summary}`}
+                aria-label={agentLabel}
                 className="icon agent-section"
                 data-active={tab.url === "pool://agents/"}
                 data-waiting={waiting > 0}
@@ -444,10 +522,33 @@ function Browser() {
             )}
           </nav>
           <Workspaces s={s} space={space} compact={compact} />
-          {strip}
+          <div className="sidebar-list">
+            {strip}
+            {!compact && !!groups.length && (
+              <AgentGroups
+                groups={groups}
+                selected={selected}
+                watch={(id) => {
+                  if (selected === id)
+                    document
+                      .querySelector("[data-task] .watch-view")
+                      ?.scrollIntoView({ block: "start" });
+                  else {
+                    select(id);
+                    run("agents");
+                  }
+                }}
+              />
+            )}
+          </div>
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={() => run("agents")}>
               <strong>Agents</strong>
+              {activity && (
+                <span className="task-status" data-status={activity}>
+                  {activity}
+                </span>
+              )}
               <small className="block">{summary}</small>
             </button>
           )}
@@ -563,8 +664,8 @@ function Browser() {
             <button
               type="button"
               className="agent-badge flex items-center gap-1"
-              title={summary}
-              aria-label={`Agents, ${summary}`}
+              title={agentLabel}
+              aria-label={agentLabel}
               onClick={() => run("agents")}
             >
               <Activity size={16} />
@@ -592,9 +693,9 @@ function Browser() {
             ))}
           </div>
         )}
-        {s.prefs.bar && s.bookmarks.length > 0 && (
+        {bar.length > 0 && (
           <nav aria-label="Bookmarks bar" className="bar">
-            {s.bookmarks.map((b) => (
+            {bar.map((b) => (
               <button
                 type="button"
                 key={b.url}
@@ -602,7 +703,6 @@ function Browser() {
                 title={b.url}
                 onClick={() => send("navigate", b.url)}
               >
-                {b.folder ? `${b.folder} / ` : ""}
                 {b.title}
               </button>
             ))}
@@ -632,7 +732,9 @@ function Browser() {
           </div>
         )}
         <main ref={content}>
-          <Library key={tab.id + tab.url} state={s} tab={tab} />
+          <WatchContext.Provider value={s.private ? null : { selected, select }}>
+            <Library key={tab.id + tab.url} state={s} tab={tab} />
+          </WatchContext.Provider>
         </main>
       </div>
     </div>

@@ -576,4 +576,255 @@ describe("transaction approval", () => {
       });
     }
   }
+
+  describe("submit contract", () => {
+    let server: ReturnType<typeof Bun.serve>;
+    afterEach(async () => {
+      await human.stop_all();
+      await server.stop(true);
+    });
+
+    async function form(html: string) {
+      const events: string[] = [],
+        requests: string[] = [];
+      // Synchronous fixture reports survive navigation and are visible even during approval.
+      const watch = `<link rel="icon" href="data:,"><script>
+        function record(name) {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", "/event/" + name, false);
+          xhr.send();
+        }
+        for (const type of ["keydown","keyup","pointerdown","pointerup","click","submit"])
+          window.addEventListener(type, e => record(type === "click" ? "click:" + e.target.id :
+            type === "submit" ? "submit:" + (e.submitter?.id || "-") : type), true);
+      </script>`;
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const { pathname, search } = new URL(req.url);
+          if (pathname.startsWith("/event/")) {
+            events.push(pathname.slice(7));
+            return new Response(null);
+          }
+          if (pathname === "/favicon.ico") return new Response(null);
+          if (pathname !== "/") requests.push(`${req.method} ${pathname}${search}`);
+          return new Response(pathname === "/" ? watch + html : "Results for boots", {
+            headers: { "Content-Type": "text/html" },
+          });
+        },
+      });
+      const { origin } = server.url;
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [origin],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const { id: tabId } = await caller.tab_create({ sessionId });
+      const run = (action: Action, generation = 0) =>
+        caller.action_run({ tabId, generation, action });
+      await run({ kind: "goto", url: origin });
+      async function observe(generation = 0) {
+        const view = (await run({ kind: "snapshot" }, generation)) as Observation;
+        return (id: string) => {
+          const ref = view.elements.find((e) => e.testId === id)?.ref;
+          assert(ref, `Missing ${id}`);
+          return ref;
+        };
+      }
+      const ref = await observe();
+      const act = (kind: "click" | "submit" = "submit", id = "field") =>
+        run({ kind, ref: ref(id) });
+      async function review(kind: "click" | "submit" = "submit", id = "field") {
+        const result = await act(kind, id).catch((e) => e);
+        expect({ code: result?.code, events, requests }).toEqual({
+          code: "approval_required",
+          events: [],
+          requests: [],
+        });
+        const [pending] = await human.approvals_list();
+        assert(pending && pending.id === result.approvalId);
+        return pending;
+      }
+      return { tabId, run, observe, ref, origin, events, requests, act, review };
+    }
+
+    const field = '<input data-testid="field" name="qty" value="1">';
+    const buy = '<button id="buy" data-testid="buy" formaction="/order">Buy now</button>';
+    const order = `<form action="/fallback" method="post">${field}${buy}</form>`;
+    const pressed = (id: string) => ["pointerdown", "pointerup", `click:${id}`, `submit:${id}`];
+    const approve = (approvalId: string) =>
+      human.approval_decide({ approvalId, decision: "approve_once" });
+
+    for (const kind of ["click", "submit"] as const) {
+      test(`${kind} searches via the first associated button in tree order without approval`, async () => {
+        const f =
+          await form(`<button id="search" data-testid="search" form="s" formaction="/search">Search</button>
+          <form id="s" action="/wrong"><input type="search" data-testid="field" name="q" value="boots">
+          <button id="later">Search again</button></form>`);
+        expect(await f.act(kind, kind === "click" ? "search" : "field")).toBeNull();
+        expect(f.events).toEqual(pressed("search"));
+        await until(() => f.requests.length > 0);
+        expect(await f.run({ kind: "text" })).toContain("Results for boots");
+        expect(f.requests).toEqual(["GET /search?q=boots"]);
+      });
+
+      test(`${kind} follows a link directly`, async () => {
+        const f = await form('<a data-testid="field" id="next" href="/next">Next</a>');
+        expect(await f.act(kind)).toBeNull();
+        expect(f.events).toEqual(["pointerdown", "pointerup", "click:next"]);
+        expect(f.requests).toEqual(["GET /next"]);
+      });
+
+      test(`${kind} on a purchase button requires approval and submits once`, async () => {
+        const f = await form(order);
+        const pending = await f.review(kind, "buy");
+        expect(pending.review).toMatchObject({
+          operation: "purchase",
+          destination: `${f.origin}/order`,
+        });
+        await approve(pending.id);
+        expect(await f.act(kind, "buy")).toBeNull();
+        expect(f.events).toEqual(pressed("buy"));
+        expect(f.requests).toEqual(["POST /order"]);
+      });
+
+      test(`${kind} blocks a destination swapped by the approved button's click handler`, async () => {
+        const f = await form(
+          order.replace("<button", `<button onclick="this.formAction='/changed'"`),
+        );
+        const id = kind === "click" ? "buy" : "field";
+        await approve((await f.review(kind, id)).id);
+        await expect(f.act(kind, id)).rejects.toMatchObject({ code: "permission_denied" });
+        expect(f.events).toEqual(pressed("buy"));
+        expect(f.requests).toEqual([]);
+      });
+    }
+
+    test("field submission requires the same purchase review and digest as its default button", async () => {
+      const f = await form(order);
+      const click = await f.review("click", "buy");
+      await human.approval_decide({ approvalId: click.id, decision: "reject" });
+      const pending = await f.review();
+      const { details, destination, actionLabel } = click.review;
+      expect(reviewText(details).digest).toBeTruthy();
+      expect(pending.review).toMatchObject({
+        operation: "purchase",
+        details,
+        destination,
+        actionLabel,
+      });
+      await approve(pending.id);
+      expect(await f.act()).toBeNull();
+      expect(f.events).toEqual(pressed("buy"));
+      expect(f.requests).toEqual(["POST /order"]);
+      expect((await caller.approval_status({ approvalId: pending.id })).status).toBe("consumed");
+    });
+
+    test("one implicit field without a button submits its reviewed form", async () => {
+      const f = await form(
+        `<form method="post" action="/reserve">${field}<input type="hidden" name="item" value="boots"></form>`,
+      );
+      const pending = await f.review();
+      expect(pending.review).toMatchObject({
+        operation: "submit",
+        destination: `${f.origin}/reserve`,
+      });
+      expect(reviewText(pending.review.details).text).toContain("qty: 1");
+      await approve(pending.id);
+      expect(await f.act()).toBeNull();
+      expect(f.events).toEqual(["submit:-"]);
+      expect(f.requests).toEqual(["POST /reserve"]);
+    });
+
+    for (const [name, html] of [
+      [
+        "disabled default before an enabled fallback",
+        `<form action="/wrong">${field}<button disabled>Search</button><button>Next</button></form>`,
+      ],
+      [
+        "two implicit fields without a button",
+        `<form action="/wrong">${field}<input type="email"></form>`,
+      ],
+      [
+        "script-driven chat field without an owner",
+        '<input data-testid="field" onkeydown="record(\'chat\')">',
+      ],
+      ...['type="password"', 'autocomplete="cc-number"', 'type="file"'].map(
+        (attr) =>
+          [
+            attr,
+            `<form action="/wrong"><input data-testid="field" ${attr}><button>Search</button></form>`,
+          ] as const,
+      ),
+    ] as const) {
+      test(`refuses ${name} without page input`, async () => {
+        const f = await form(html);
+        const result = await f.act().catch((e) => e);
+        expect([result?.code, f.events, f.requests]).toEqual(["permission_denied", [], []]);
+      });
+    }
+
+    test("refuses a field privately edited during takeover after a fresh snapshot", async () => {
+      const f = await form(
+        `<form action="/search"><input autofocus data-testid="field" oninput="record('edited')"><button>Search</button></form>`,
+      );
+      const { tabId } = f;
+      const { generation } = await human.takeover({ tabId });
+      await human.human_input({ tabId, generation, input: { kind: "text", text: "owner entry" } });
+      const back = await human.handback({ tabId, generation });
+      const ref = (await f.observe(back.generation))("field");
+      expect(f.events.splice(0)).toEqual(["edited"]);
+      await expect(f.run({ kind: "submit", ref }, back.generation)).rejects.toMatchObject({
+        code: "permission_denied",
+      });
+      expect([f.events, f.requests]).toEqual([[], []]);
+    });
+
+    test("a new snapshot expires the old field ref", async () => {
+      const f = await form(order);
+      await f.observe();
+      await expect(f.act()).rejects.toMatchObject({ code: "stale_snapshot" });
+      expect([f.events, f.requests]).toEqual([[], []]);
+    });
+
+    for (const change of ["field", "destination"]) {
+      test(`a changed ${change} needs a new approval before input`, async () => {
+        const f = await form(
+          order +
+            `<input data-testid="edit" oninput="document.getElementById('buy').formAction='/other'">`,
+        );
+        const first = await f.review();
+        await approve(first.id);
+        await f.run({
+          kind: "fill",
+          ref: f.ref(change === "field" ? "field" : "edit"),
+          value: "3",
+        });
+        const next = await f.review();
+        expect(next.id).not.toBe(first.id);
+        expect(next.review.details).not.toBe(first.review.details);
+        if (change === "field") expect(reviewText(next.review.details).text).toContain("qty: 3");
+        else expect(next.review.destination).toBe(`${f.origin}/other`);
+      });
+    }
+
+    test("a standing purchase grant covers both the button and its field", async () => {
+      const f = await form(order.replace("<form", '<form onsubmit="return false"'));
+      const grant = await human.grant_create({
+        agentId: caller.agentId,
+        operation: "purchase",
+        resources: [f.origin],
+        reusable: true,
+        expiresAt: Date.now() + 60000,
+      });
+      try {
+        expect(await f.act("click", "buy")).toBeNull();
+        expect(await f.act()).toBeNull();
+        expect(f.events).toEqual([...pressed("buy"), ...pressed("buy")]);
+        expect(f.requests).toEqual([]);
+      } finally {
+        await human.grant_revoke({ grantId: grant.id });
+      }
+    });
+  });
 });

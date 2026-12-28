@@ -1,5 +1,5 @@
 import type { LucideIcon } from "lucide-react";
-import { type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
+import { createContext, type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
 import { activation } from "./agent-model";
 import { type Bridge, type Command, promptDelay } from "./contract";
 
@@ -8,6 +8,11 @@ declare global {
     pool: Bridge;
   }
 }
+export const WatchContext = createContext<{
+  selected: string;
+  select: (tabId: string) => void;
+} | null>(null);
+
 export const { send } = window.pool;
 export const run = (c: Command) => send("command", c);
 export function Icon({

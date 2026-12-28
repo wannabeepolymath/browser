@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import { Refusal } from "@pool/core";
 import type { Ownership } from "@pool/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
-import { contain, downloads } from "./containment";
+import { actionTimeout, contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
 import {
@@ -192,14 +192,17 @@ function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(owner, ref, scope) {
+    async inspectClick(owner, ref, scope, submit) {
       check(owner);
       if (!scope) throw new Refusal("stale", "Missing click scope");
-      const node = await elements.get(ref, scope.signal);
-      scope.defer(() => node.dispose());
+      const source = await elements.get(ref, scope.signal);
+      scope.defer(() => source.dispose());
+      const node = submit ? await source.$("poolnode=submit") : source;
+      if (!node) throw new Refusal("denied", "No available submit target");
+      if (submit) scope.defer(() => node.dispose());
       scope.check();
       const stale = () => new Refusal("stale", "Observe the page again");
-      const inspect = elements.inspector(node, ref, scope.signal);
+      const inspect = elements.inspector(node, ref, scope.signal, submit);
       const read = (recheck = false) =>
         inspect(recheck).catch((error) => {
           if (error instanceof Refusal) throw error;
@@ -220,7 +223,7 @@ function playwrightPage(
         // Abort and takeover must stop pointer movement while waiting. A URL change
         // can still allow hover on an agent-owned tab. Recheck it before clicking.
         const hover = async () => {
-          if (facts.area) return;
+          if (facts.area || facts.implicit) return;
           const options = { signal: scope.signal };
           try {
             await node.waitForElementState("enabled", options);
@@ -234,7 +237,7 @@ function playwrightPage(
         let position: { x: number; y: number };
         const recheck = async () => {
           const latest = await read(true);
-          if (facts.area) return latest;
+          if (facts.area || facts.implicit) return latest;
           const hit = await node.$("poolnode=hit").catch(() => null);
           if (!hit) throw stale();
           scope.defer(() => hit.dispose());
@@ -254,7 +257,14 @@ function playwrightPage(
         // delivery across that gap would require an in-page event witness.
         const dispatch = async () => {
           try {
-            if (facts.area) await node.dispatchEvent("click");
+            if (facts.implicit) {
+              // requestSubmit queues a navigation outside Playwright's pointer wait.
+              const navigation = frame
+                ?.waitForNavigation({ waitUntil: "commit", timeout: actionTimeout })
+                .catch(() => {});
+              await elements.requestSubmit(ref);
+              await navigation;
+            } else if (facts.area) await node.dispatchEvent("click");
             else await node.click({ position, force: true, scroll: "none" });
             // A close can end Playwright's navigation wait before the close event.
             if (!closing && !page.isClosed()) return;

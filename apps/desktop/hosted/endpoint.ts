@@ -131,7 +131,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
       case "diagnostics":
         return d.diagnostics();
       case "inspectClick":
-        return facts(await d.inspectClick(generation, call.ref));
+        return facts(await d.inspectClick(generation, call.ref, undefined, call.submit));
       case "activate": {
         const result = await d.activate(generation, call.ref, call.expected);
         return result && { changed: facts(result.changed) };

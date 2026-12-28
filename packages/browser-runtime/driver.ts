@@ -22,7 +22,9 @@ export function checkClassification(original: ClickFacts, latest: ClickFacts) {
   if (!isDeepStrictEqual({ ...latest, details: original.details }, original))
     throw new Refusal("stale", "Observe the page again");
 }
-type Expected = Pick<ClickFacts, "details" | "destination" | "method">;
+type Expected = Pick<ClickFacts, "details" | "destination" | "method"> & {
+  submit?: boolean | undefined;
+};
 type Activation = { changed: ClickFacts } | null;
 // Local to one action. Handles never cross a driver pipe.
 type ClickScope = {
@@ -34,7 +36,7 @@ type ClickScope = {
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
-export type DriverAction = Action & { kind: Exclude<Action["kind"], "click" | "wait"> };
+export type DriverAction = Action & { kind: Exclude<Action["kind"], "click" | "submit" | "wait"> };
 type Result =
   Observation | Buffer | string | { sourceOrigin: string; targetOrigin: string } | undefined;
 
@@ -51,7 +53,12 @@ export interface PageDriver {
     acquireCapture?: () => Promise<() => void>,
     signal?: AbortSignal,
   ): Promise<Result>;
-  inspectClick(generation: number, ref: string, scope?: ClickScope): Promise<ClickFacts>;
+  inspectClick(
+    generation: number,
+    ref: string,
+    scope?: ClickScope,
+    submit?: boolean,
+  ): Promise<ClickFacts>;
   activate(
     generation: number,
     ref: string,

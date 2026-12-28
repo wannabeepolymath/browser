@@ -1201,3 +1201,65 @@ test.each(folders)("download export card uses %s", async (dir, expected) => {
   expect(await control.act(["always_allow", "r"])).toBeFalse();
   await control.close();
 });
+
+test("sidebar exposes only the task summary and safe watch labels", async () => {
+  const { control, period } = await connected();
+  const state = control.state(true);
+  const data = state.centre;
+  const card = data?.cards[0];
+  if (!data || !card) throw Error("Missing task");
+  expect(model.sidebarTasks(state)).toEqual([
+    {
+      id: card.id,
+      name: "Survey",
+      status: "You’re driving",
+      expires: null,
+      tabs: [{ id: period.tabId, label: "Tab 1", driving: true }],
+    },
+  ]);
+  const task = { ...card, state: "running" as const, objective: "Check available seats" };
+  const active = { ...state, centre: { ...data, cards: [task], held: {} } };
+  expect(model.sidebarTasks(active)).toEqual([
+    {
+      id: card.id,
+      name: task.objective,
+      status: "Working",
+      expires: null,
+      tabs: [{ id: period.tabId, label: "survey.test", driving: false }],
+    },
+  ]);
+  const multi = { ...task, tabs: [...task.tabs, "second"] };
+  expect(
+    model
+      .sidebarTasks({ ...state, centre: { ...active.centre, cards: [multi] } })[0]
+      ?.tabs.map((t) => t.label),
+  ).toEqual(["Tab 1", "Tab 2"]);
+  expect(model.taskStatus({ ...task, state: "waiting_approval" }, active.centre)).toBe("Needs you");
+  expect(model.sidebarTasks({ ...state, status: "external" })).toEqual([]);
+  expect(model.sidebarTasks({ ...state, status: "disconnected" })).toEqual([]);
+  expect(model.sidebarTasks(control.state(false))).toEqual([]);
+  await control.close();
+});
+
+test("recently finished groups expire without dropping task history", async () => {
+  const { control } = await connected();
+  const state = control.state(true);
+  const data = state.centre;
+  const card = data?.cards[0];
+  if (!data || !card) throw Error("Missing task");
+  const past = { ...card, lastAt: 1000, live: false, tabs: [] };
+  const centre = {
+    ...data,
+    cards: [
+      { ...past, state: "completed" as const },
+      { ...past, id: "cancelled", state: "cancelled" as const },
+    ],
+  };
+  expect(model.sidebarTasks({ ...state, centre }, 2000).map((t) => t.status)).toEqual([
+    "Done",
+    "Stopped",
+  ]);
+  expect(model.sidebarTasks({ ...state, centre }, 9000)).toEqual([]);
+  expect(centre.cards).toHaveLength(2);
+  await control.close();
+});

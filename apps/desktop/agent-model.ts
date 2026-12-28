@@ -272,4 +272,66 @@ export type AgentState = {
   running: number;
   waiting: number;
   centre: Centre | null;
+  groups?: SidebarTask[];
 };
+
+export const taskName = (card: Card, data: Centre) =>
+  card.objective || data.agents.find((a) => a.id === card.agent.id)?.name || "Agent";
+
+export function taskStatus(card: Card, data: Centre) {
+  if (data.approvals.some((a) => a.review.taskId === card.id) || card.handoffs.length)
+    return "Needs you";
+  if (card.state === "human_controlled" || card.tabs.some((id) => data.held[id] !== undefined))
+    return "You’re driving";
+  switch (card.state) {
+    case "waiting_approval":
+    case "waiting_auth":
+      return "Needs you";
+    case "completed":
+      return "Done";
+    case "failed":
+    case "cancelled":
+    case "outcome_unknown":
+      return "Stopped";
+    case "paused":
+    case "recovering":
+      return labels[card.state];
+    default:
+      return "Working";
+  }
+}
+
+// The sidebar gets no review details, grants, sign-ins, generations or event history.
+export function sidebarTasks(state: AgentState, now = Date.now()) {
+  const data = state.centre;
+  if (!data || state.status !== "connected") return [];
+  return data.cards.flatMap((card) => {
+    const expires = card.live ? null : card.lastAt + 8000;
+    const status = taskStatus(card, data);
+    if (expires !== null && (expires <= now || (status !== "Done" && status !== "Stopped")))
+      return [];
+    // currentOrigin is task-wide. Never attribute it to one of several tabs or a held page.
+    const site =
+      card.tabs.length === 1 &&
+      card.currentOrigin &&
+      status !== "You’re driving" &&
+      card.state !== "human_controlled" &&
+      !card.tabs.some((id) => data.held[id] !== undefined)
+        ? URL.parse(card.currentOrigin)?.host
+        : null;
+    return [
+      {
+        id: card.id,
+        name: taskName(card, data),
+        status,
+        expires,
+        tabs: card.tabs.map((id, i) => ({
+          id,
+          label: site || `Tab ${i + 1}`,
+          driving: data.held[id] !== undefined,
+        })),
+      },
+    ];
+  });
+}
+export type SidebarTask = ReturnType<typeof sidebarTasks>[number];

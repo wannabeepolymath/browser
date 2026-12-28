@@ -408,7 +408,7 @@ export async function createHost(
     running(s);
     active(s, tabId);
     const approved =
-      action.kind === "click" &&
+      (action.kind === "click" || action.kind === "submit") &&
       s.review?.status === "approved" &&
       isDeepStrictEqual(s.review.review.request, input)
         ? s.review
@@ -427,8 +427,8 @@ export async function createHost(
       id,
       taskId: s.task.id,
       request,
-      // A grant can authorize a click during runtime classification, after this durable write.
-      consequential: action.kind === "click",
+      // A grant can authorize a click or submission after this durable write.
+      consequential: action.kind === "click" || action.kind === "submit",
     });
     if (!store.actions.dispatch(id)) throw new Fault("cancelled");
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };

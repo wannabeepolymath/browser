@@ -183,15 +183,30 @@ async function adapt(
       return diagnostics?.read();
     },
     close: page.destroy,
-    async inspectClick(generation, ref) {
+    async inspectClick(generation, ref, _scope, submit) {
       elements.discard();
       check(generation);
       return control.agent(async () => {
         elements.main(ref);
-        const { area, ...facts } = await page.driver.clickTarget(ref, checkPending);
-        check(generation);
-        elements.retain(ref, facts.url, facts);
-        return policyFacts(facts);
+        const deadline = performance.now() + actionTimeout;
+        const node = submit
+          ? await page.driver
+              .preparation(checkPending, deadline)
+              .bounded(elements.submitTarget(ref))
+          : undefined;
+        const bound = node && elements.bind(node);
+        try {
+          const { area, implicit, ...facts } = await page.driver.clickTarget(
+            bound?.ref ?? ref,
+            checkPending,
+            deadline,
+          );
+          check(generation);
+          elements.retain(ref, facts.url, facts, node);
+          return policyFacts(facts);
+        } finally {
+          bound?.expire();
+        }
       })();
     },
     async activate(generation, ref, expected, beforeDispatch) {
@@ -199,11 +214,21 @@ async function adapt(
       return control.agent(async () => {
         const retained = elements.consume(ref);
         try {
+          // An approved submit must never fall back to clicking the source field.
+          if (retained && "ref" in retained) ref = retained.ref;
+          else if (expected?.submit) throw new Refusal("stale", "Observe the page again");
           elements.main(ref);
           const deadline = performance.now() + actionTimeout;
           const target = await page.driver.clickTarget(ref, checkPending, deadline);
           check(generation);
-          const input = page.driver.pointer(ref, target.area, checkPending, "click", deadline);
+          const input = page.driver.pointer(
+            ref,
+            target.area,
+            checkPending,
+            "click",
+            deadline,
+            target.implicit,
+          );
           let pressed = false;
           const dispatch = () =>
             input.dispatch(() => {
@@ -215,7 +240,7 @@ async function adapt(
           if (!expected) {
             if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
             await input.hover(checkPending);
-            const { area, ...latest } = await input.inspect();
+            const { area, implicit, ...latest } = await input.inspect();
             checkClassification(retained.facts, latest);
             await dispatch();
             return null;
@@ -233,7 +258,7 @@ async function adapt(
             hover: () => input.hover(checkPending),
             mainFrame: true,
             async inspect() {
-              const { area, ...facts } = await input.inspect();
+              const { area, implicit, ...facts } = await input.inspect();
               return facts;
             },
             check: () => check(generation),

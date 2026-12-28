@@ -738,10 +738,10 @@ export class AgentSession {
         }
       }
       // The protocol groups click, hover and paste into a single union member.
-      if (action.kind !== "click")
+      if (action.kind !== "click" && action.kind !== "submit")
         return await page.execute(generation, action as DriverAction, check, undefined, signal);
       const scope = { check, defer, signal };
-      const info = await page.inspectClick(generation, action.ref, scope);
+      const info = await page.inspectClick(generation, action.ref, scope, action.kind === "submit");
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
         throw new Refusal("denied", "Ambiguous activation target");
@@ -797,7 +797,12 @@ export class AgentSession {
           const result = await page.activate(
             generation,
             action.ref,
-            { details, destination, method: info.method },
+            {
+              details,
+              destination,
+              method: info.method,
+              ...(action.kind === "submit" && { submit: true }),
+            },
             beforeDispatch,
             scope,
           );

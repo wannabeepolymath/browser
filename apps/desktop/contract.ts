@@ -7,6 +7,7 @@ import {
 } from "@pool/protocol";
 import { z } from "zod";
 import type { AgentState } from "./agent-model";
+import type { ImportReply, ImportRequest } from "./import";
 import { colours, type Preferences, preferences, type WindowState, web } from "./model";
 
 export const chromeURL = "pool://chrome/";
@@ -158,7 +159,18 @@ export function takeoverTarget(
 }
 export type PreviewUpdate =
   PreviewFrame | Chooser | "takeover" | "paused" | "unavailable" | "released";
+export function canImport(w?: {
+  profile: { privateMode: boolean };
+  tabs: { active: { url: string } };
+}) {
+  return !!w && !w.profile.privateMode && w.tabs.active.url === "pool://settings/";
+}
 export interface Bridge {
+  browserImport: (
+    request: ImportRequest,
+    progress?: (percent: number) => void,
+  ) => Promise<ImportReply>;
+
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
