@@ -168,6 +168,31 @@ describe("headless approval", () => {
     const { activate } = await visit('<button data-testid="go">Preview</button>');
     await activate();
   });
+
+  test("takeover stops a click waiting for a detached target within 300 ms", async () => {
+    const { id, page, click, input } = await visit('<button data-testid="go">Preview</button>');
+    await page.locator("button").evaluate((button) => button.remove());
+    const pending = click().catch((error) => error);
+    await Bun.sleep(50);
+    const start = performance.now();
+    const transfer = session.takeover(id);
+    const result = await pending;
+    const elapsed = performance.now() - start;
+    const { settled } = await transfer;
+    expect(result).toBeInstanceOf(Error);
+    expect(await input()).toEqual([]);
+    expect(
+      elapsed,
+      `click ended after ${Math.round(elapsed)} ms, takeover settled=${settled}`,
+    ).toBeLessThan(300);
+    expect(settled).toBe(true);
+  });
+
+  test("takeover settles after a click on a present target", async () => {
+    const { id, activate } = await visit('<button data-testid="go">Preview</button>');
+    await activate();
+    expect((await session.takeover(id)).settled).toBe(true);
+  });
 });
 
 describe("stored approval", () => {
