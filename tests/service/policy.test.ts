@@ -129,3 +129,41 @@ test("approval destination keeps the port and public path around a private order
   expect(maskedDestination).toBe(`${site}/orders/…/confirm`);
   expect(new URL(String(maskedDestination)).origin).toBe(site);
 });
+
+function displayedDestination(destination: string, ...privateValues: string[]) {
+  const facts = destinationReview(destination, ...privateValues);
+  expect(facts.destination).toBe(destination);
+  return facts.maskedDestination ?? facts.destination;
+}
+
+const orderWithCredentials = "https://user:password@shop.example/order/493";
+for (const value of [order, orderWithCredentials]) {
+  const form = value === order ? "without credentials" : "with credentials";
+  test(`approval destination hides a private order address supplied ${form}`, () => {
+    const shown = displayedDestination(orderWithCredentials, value);
+    expect(new URL(shown).origin).toBe(shop);
+    expect(shown).not.toContain("user");
+    expect(shown).not.toContain("password");
+    expect(shown).not.toContain("order/493");
+  });
+}
+
+test("approval destination drops credentials but keeps a public order address readable", () => {
+  expect(displayedDestination(orderWithCredentials)).toBe(order);
+});
+
+const confirmation = `${shop}/orders/493/confirm?step=2#pay`;
+for (const value of ["/orders", "orders"]) {
+  test(`approval destination keeps the public path, query and fragment after masking ${value}`, () => {
+    const shown = displayedDestination(confirmation, value);
+    expect(new URL(shown).origin).toBe(shop);
+    expect(shown).not.toContain("orders");
+    expect(shown).toContain("/493/confirm?step=2#pay");
+  });
+}
+
+test("approval destinations distinguish two orders after masking the same leading path", () => {
+  const first = displayedDestination(confirmation, "/orders");
+  const second = displayedDestination(`${shop}/orders/827/confirm?step=2#pay`, "/orders");
+  expect(first).not.toBe(second);
+});
