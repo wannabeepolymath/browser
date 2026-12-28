@@ -23,19 +23,19 @@ import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords"
 import { Icon, run, SiteIcon, send } from "./ui";
 import { updateMessage } from "./update-message";
 
-export function useHistory(q: string, enabled: boolean) {
-  const [entries, set] = useState<Visit[]>([]);
+export function useHistory(q: string, enabled: boolean, revision = 0) {
+  const [entries, set] = useState<{ revision: number; rows: Visit[] }>();
   useEffect(() => {
     let valid = true;
     if (enabled)
       void window.browzer.history(q).then((rows) => {
-        if (valid) set(rows);
+        if (valid) set({ revision, rows });
       });
     return () => {
       valid = false;
     };
-  }, [q, enabled]);
-  return entries;
+  }, [q, enabled, revision]);
+  return entries?.revision === revision ? entries.rows : [];
 }
 function Link({ entry }: { entry: Entry }) {
   return (
@@ -621,7 +621,7 @@ function bytes(n: number) {
 }
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
-  const history = useHistory(q, t.url === "browzer://history/");
+  const history = useHistory(q, t.url === "browzer://history/", s.historyRevision);
   if (t.error || t.crashed) {
     const failure = loadFailure(t);
     return (

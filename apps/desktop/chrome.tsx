@@ -645,7 +645,7 @@ function Browser() {
   }, [target, needle]);
   const q = value.trim().toLowerCase();
   const editing = mode === "address" || mode === "palette";
-  const history = useHistory(q, editing && !!q);
+  const history = useHistory(q, editing && !!q, s?.historyRevision);
   useEffect(
     () =>
       window.browzer.subscribe((next, signal) => {

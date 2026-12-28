@@ -90,6 +90,7 @@ export type State = WindowState & {
   prefs: Preferences;
   folder: string;
   grants: Grant[];
+  historyRevision: number;
   bookmarks: Bookmark[];
   downloads: Transfer[];
   back: boolean;

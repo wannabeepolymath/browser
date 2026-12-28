@@ -459,6 +459,7 @@ class Shell {
       prefs,
       folder,
       grants: store.grants,
+      historyRevision: store.historyRevision,
       bookmarks: store.bookmarks,
       downloads: store.downloads,
       back: wc.navigationHistory.canGoBack(),
@@ -689,7 +690,10 @@ class Shell {
     wc.on("did-finish-load", () => {
       if (web(t.url) && !t.error) {
         t.title = wc.getTitle() || t.url;
-        if (!this.profile.privateMode) store.visit(t);
+        if (!this.profile.privateMode) {
+          store.visit(t);
+          for (const w of windows) if (w !== this && w.profile === this.profile) w.paint();
+        }
         this.changed();
       }
     });
@@ -1013,8 +1017,8 @@ class Shell {
                 }
               if (importing?.owner.profile === profile) importing.cancelled = true;
               store.clear();
-              await profile.session.clearData();
               refresh();
+              await profile.session.clearData();
             });
         return;
     }
@@ -1246,6 +1250,7 @@ ipcMain.handle("browser-import", async (e, ...args) => {
   const job = { owner: w, cancelled: false };
   importing = job;
   const tab = w.tabs.active.id;
+  const before = w.profile.store.historyRevision;
   try {
     const result = await browserImport(
       w.profile.store,
@@ -1263,7 +1268,7 @@ ipcMain.handle("browser-import", async (e, ...args) => {
         if (percent) e.sender.send("import-progress", percent);
       },
     );
-    if (result.runs) refresh();
+    if (result.runs || before !== w.profile.store.historyRevision) refresh();
     return result;
   } finally {
     importing = undefined;
