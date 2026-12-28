@@ -959,6 +959,50 @@ try {
     );
     process.exit(0);
   }
+  const sleepShots = process.env.BROWZER_SLEEP_CAPTURES;
+  await send("navigate", url);
+  await page.getByTitle("Local library", { exact: true }).waitFor();
+  const original = app.windows().find((p) => p.url() === url);
+  assert.ok(original);
+  await cmd("settings");
+  const sleep = page.getByLabel("Sleep inactive tabs");
+  await sleep.selectOption("15 minutes");
+  await app.evaluate(({ app }) => app.sleepTabs(Date.now() + 16 * 60_000));
+  const sleeping = page.getByTitle("Local library · Asleep");
+  await sleeping.waitFor();
+  assert.ok(original.isClosed());
+  if (sleepShots) {
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      for (const layout of ["vertical", "compact", "horizontal"]) {
+        if (layout === "compact") await cmd("sidebar");
+        else await page.getByLabel("Tabs", { exact: true }).selectOption(layout);
+        await page
+          .locator(layout === "compact" ? '[data-compact="true"]' : `[data-layout="${layout}"]`)
+          .waitFor();
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(sleepShots, `${theme}-${layout}.png`) });
+        if (layout === "compact") await cmd("sidebar");
+      }
+    }
+  }
+  await sleep.selectOption("30 minutes");
+  await sleeping.click();
+  await page.waitForFunction(
+    (url) => document.querySelector(".address-display")?.textContent === url,
+    url,
+  );
+  await cmd("back");
+  await page.getByRole("heading", { name: "Browzer" }).waitFor();
+  await page.getByLabel("Close Settings", { exact: true }).click();
+  console.log("PASS background page released, selected at its address with history restored");
+  if (sleepShots) {
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const hint = (name) => page.getByRole("button", { name, exact: true });
   const bring = "Import bookmarks and history",
     connect = "Connect an agent";
