@@ -1,4 +1,9 @@
-import { type DownloadEvidence, maxDownloadName, maxDownloads } from "@pool/protocol";
+import {
+  type DownloadEvidence,
+  maxDiagnosticLabel,
+  maxDownloadName,
+  maxDownloads,
+} from "@pool/protocol";
 import type { BrowserContext, Page, Request } from "playwright-core";
 
 type NetworkEntry = {
@@ -80,7 +85,8 @@ export function diagnostics(page: Page, visible: () => boolean) {
   page.once("close", clear);
   let pending = new WeakMap<Request, NetworkEntry>();
   page.on("console", (m) => {
-    if (log && visible()) append(log.console, { type: m.type(), text: message(m.text()) });
+    if (log && visible())
+      append(log.console, { type: m.type().slice(0, maxDiagnosticLabel), text: message(m.text()) });
   });
   page.on("pageerror", (e) => {
     if (log && visible()) append(log.errors, message(e.message));
@@ -89,7 +95,7 @@ export function diagnostics(page: Page, visible: () => boolean) {
     if (log && visible())
       pending.set(r, {
         url: sanitized(r.url()),
-        method: r.method(),
+        method: r.method().slice(0, maxDiagnosticLabel),
         status: null,
         durationMs: 0,
         failure: null,
