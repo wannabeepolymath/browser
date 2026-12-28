@@ -5,29 +5,41 @@ import {
   Bookmark,
   ChevronDown,
   ChevronUp,
+  CircleStop,
   Clock3,
   Command as Cmd,
+  Copy,
   Download,
   Ellipsis,
+  FileCode,
   LoaderCircle,
   LockKeyhole,
+  type LucideIcon,
+  Minus,
   MousePointer2,
   PanelLeft,
   PanelRight,
+  PanelsTopLeft,
+  PanelTop,
   Pin,
   Plus,
+  Printer,
   RotateCw,
   Search,
   Settings2,
   Shield,
+  SquareTerminal,
   Star,
   TriangleAlert,
+  Undo2,
   Volume2,
   VolumeX,
   Waves,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
-import { type DragEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { SidebarTask } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
@@ -232,7 +244,73 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
     </div>
   );
 }
-type Suggestion = { key?: string; label: string; detail: string; go: () => void };
+type Suggestion = { key?: string; label: string; detail: string; go: () => void } & (
+  | { group: "Tabs" | "Bookmarks" | "History"; url: string; icon?: string | undefined }
+  | { group: "Commands"; command: Command }
+);
+const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
+  new: [Plus, "⌘T"],
+  window: [PanelTop, "⌘N"],
+  private: [LockKeyhole, "⇧⌘N"],
+  reopen: [Undo2, "⇧⌘T"],
+  close: [X, "⌘W"],
+  back: [ArrowLeft, "⌘["],
+  forward: [ArrowRight, "⌘]"],
+  reload: [RotateCw, "⌘R"],
+  stop: [CircleStop],
+  address: [Search, "⌘L"],
+  find: [Search, "⌘F"],
+  findNext: [ChevronDown, "⌘G"],
+  findPrevious: [ChevronUp, "⇧⌘G"],
+  zoomIn: [ZoomIn, "⌘+"],
+  zoomOut: [ZoomOut, "⌘−"],
+  zoomReset: [Minus, "⌘0"],
+  print: [Printer, "⌘P"],
+  tools: [SquareTerminal, "⌥⌘I"],
+  source: [FileCode, "⌥⌘U"],
+  bookmark: [Star, "⌘D"],
+  bookmarks: [Bookmark, "⌥⌘B"],
+  history: [Clock3, "⌘Y"],
+  downloads: [Download, "⇧⌘J"],
+  settings: [Settings2, "⌘,"],
+  agents: [Activity],
+  stopAgents: [CircleStop, "⌥⇧⌘."],
+  sidebar: [PanelLeft, "⌘S"],
+  next: [ArrowRight, "⌥⌘→"],
+  previous: [ArrowLeft, "⌥⌘←"],
+  bar: [Bookmark, "⇧⌘B"],
+  workspace: [PanelsTopLeft],
+  duplicate: [Copy],
+  pin: [Pin],
+  mute: [VolumeX],
+};
+
+function PaletteRow({ item }: { item: Suggestion }) {
+  if (item.group === "Commands") {
+    const [Graphic, shortcut] = hints[item.command] ?? [Cmd];
+    return (
+      <>
+        <Graphic size={16} />
+        <span className="truncate">{item.label}</span>
+        {shortcut && <kbd>{shortcut}</kbd>}
+      </>
+    );
+  }
+  const host = URL.parse(item.url)?.host;
+  return (
+    <>
+      {item.icon ? (
+        <img alt="" src={item.icon} width="16" height="16" />
+      ) : (
+        <TabIcon url={item.url} />
+      )}
+      <span className="truncate">{item.label}</span>
+      {!internal(item.url) && host && <small className="subtle truncate">{host}</small>}
+      {item.group === "Tabs" && <small className="subtle truncate ml-auto">{item.detail}</small>}
+    </>
+  );
+}
+
 const titles: Partial<Record<Command, string>> = {
   new: "New tab",
   stopAgents: "Stop all agents",
@@ -309,6 +387,8 @@ function Browser() {
   const [, expire] = useState(0);
   const [s, set] = useState<State>();
   const [mode, modeSet] = useState<Signal>();
+  const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
+  const palette = mode === "palette";
   const [value, write] = useState("");
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
@@ -323,13 +403,23 @@ function Browser() {
   useEffect(
     () =>
       window.pool.subscribe((next, signal) => {
+        const w = next.spaces.find((w) => w.id === next.current);
+        const active = w?.tabs.find((t) => t.id === w.active);
+        const frame = next.paletteStill;
+        if (frame && active) {
+          setStill((current) => current && { ...current, src: frame });
+          return;
+        }
         set(next);
         if (signal) {
-          const w = next.spaces.find((w) => w.id === next.current);
-          const url = w?.tabs.find((t) => t.id === w.active)?.url;
+          const url = active?.url;
+          setStill(
+            signal === "palette" && active ? { id: active.id, url: active.url, src: "" } : null,
+          );
           modeSet(signal);
           write(signal === "address" && url !== home ? (url ?? "") : "");
           highlight(signal === "palette" ? 0 : -1);
+          if (signal === "palette") return;
           requestAnimationFrame(() => {
             const input =
               signal === "find" ? field.current : signal === "workspace" ? null : address.current;
@@ -354,6 +444,10 @@ function Browser() {
       expand(false);
     }
   }, [tab?.url]);
+  const watched =
+    tab?.url === "pool://agents/" && selected && s?.agents.centre
+      ? groups.flatMap((g) => g.tabs).find((t) => t.id === selected)
+      : null;
   const stage =
     expanded &&
     s?.agents.status === "connected" &&
@@ -365,19 +459,23 @@ function Browser() {
   const ready = Boolean(s);
   useLayoutEffect(() => {
     if (!ready) return;
+    // The palette mounts its own editor. Focusing before this commit can reopen the address bar.
+    if (palette) address.current?.focus();
     const node = content.current;
     if (!node) return;
     const measure = () => {
       const { x, y } = node.getBoundingClientRect();
-      send("bounds", Math.round(x), Math.round(y));
+      // The native web view sits above the shell. A zero top inset hides it.
+      send("bounds", Math.round(x), palette ? 0 : Math.round(y));
     };
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ready]);
+  }, [ready, palette]);
   function dismiss() {
     if (mode === "find") send("find", "", "stop");
+    setStill(null);
     modeSet(undefined);
     write("");
     highlight(-1);
@@ -393,7 +491,8 @@ function Browser() {
         }
         if (!mode) run("stop");
         dismiss();
-        send("focusPage");
+        if (palette) requestAnimationFrame(() => send("focusPage"));
+        else send("focusPage");
       }
     }
     const intercept = !mode && stage && panel;
@@ -440,9 +539,12 @@ function Browser() {
       for (const t of w.tabs)
         if (t.id !== tab.id && matches(`${t.title} ${t.url}`)) {
           suggestions.push({
+            group: "Tabs",
+            url: t.url,
+            icon: t.icon,
             key: t.id,
             label: t.title,
-            detail: `Tab · ${w.name}`,
+            detail: palette ? w.name : `Tab · ${w.name}`,
             go: () => send("select", t.id),
           });
           seen.add(t.url);
@@ -451,6 +553,8 @@ function Browser() {
       if (!seen.has(b.url) && matches(`${b.title} ${b.url}`)) {
         seen.add(b.url);
         suggestions.push({
+          group: "Bookmarks",
+          url: b.url,
           key: b.url,
           label: b.title,
           detail: "Bookmark",
@@ -462,6 +566,8 @@ function Browser() {
         if (!seen.has(row.url)) {
           seen.add(row.url);
           suggestions.push({
+            group: "History",
+            url: row.url,
             label: row.title,
             detail: row.url,
             go: () => send("navigate", row.url),
@@ -473,11 +579,13 @@ function Browser() {
         .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
         .map((c) => ({
           label: titles[c] ?? c.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
-          detail: "Command",
+          group: "Commands" as const,
+          command: c,
+          detail: "",
           go: () => run(c),
         }))
         .filter((item) => matches(item.label));
-      suggestions.unshift(...options);
+      suggestions.push(...options);
     }
   }
   const limit = mode === "palette" ? suggestions.length : Math.min(7, suggestions.length);
@@ -487,6 +595,73 @@ function Browser() {
     else if (value.trim()) send("navigate", value);
     dismiss();
   }
+  const editor = (
+    <input
+      ref={address}
+      type="text"
+      aria-label="Address or search"
+      aria-describedby={watched && !editing ? "watch-label" : undefined}
+      autoComplete="off"
+      spellCheck={false}
+      maxLength={8192}
+      placeholder={
+        mode === "palette"
+          ? "Search tabs, bookmarks, history and commands"
+          : "Search or enter address"
+      }
+      value={editing ? value : tab.url === home ? "" : tab.url}
+      onFocus={(e) => {
+        if (!editing) {
+          modeSet("address");
+          write(e.target.value);
+          e.target.select();
+        }
+      }}
+      onBlur={() => {
+        if (editing) dismiss();
+      }}
+      onChange={(e) => {
+        write(e.target.value);
+        if (palette) document.querySelector(".palette .results")?.scrollTo(0, 0);
+        highlight(mode === "palette" ? 0 : -1);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") choose(index);
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const i = Math.max(-1, Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
+          highlight(i);
+          document.getElementById(`suggestion-${i}`)?.scrollIntoView({ block: "nearest" });
+        }
+      }}
+    />
+  );
+  const results = (
+    <div className="results">
+      {suggestions.slice(0, limit).map((item, i) => (
+        <Fragment key={item.key ?? `${item.group}-${item.label}-${item.detail}`}>
+          {palette && suggestions[i - 1]?.group !== item.group && <h2>{item.group}</h2>}
+          <button
+            type="button"
+            id={`suggestion-${i}`}
+            data-active={i === index}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => choose(i)}
+          >
+            {palette ? (
+              <PaletteRow item={item} />
+            ) : (
+              <>
+                <span className="truncate">{item.label}</span>
+                <small className="truncate">{item.detail}</small>
+              </>
+            )}
+          </button>
+        </Fragment>
+      ))}
+      {palette && !limit && <p className="subtle p-3">Press Enter to search or open an address.</p>}
+    </div>
+  );
   const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
   const strip = <Strip space={space} collapsed={compact} />;
@@ -612,9 +787,7 @@ function Browser() {
           {s.private && <span className="private">Private</span>}
           <div className="address">
             <span role="img" className="security" title={label} aria-label={label}>
-              {mode === "palette" ? (
-                <Cmd size={14} />
-              ) : local ? (
+              {local ? (
                 <Shield size={14} />
               ) : secure ? (
                 <LockKeyhole size={13} />
@@ -626,51 +799,23 @@ function Browser() {
               )}
             </span>
             <div className="address-text">
-              {!editing && web(tab.url) && !tab.error && !tab.crashed && (
+              {mode !== "address" && watched && (
+                <span id="watch-label" className="address-display truncate">
+                  <span className="watch-marker">Agent tab</span>
+                  <bdi>{watched.label}</bdi>
+                </span>
+              )}
+              {mode !== "address" && web(tab.url) && !tab.error && !tab.crashed && (
                 <AddressDisplay url={tab.url} />
               )}
-              <input
-                ref={address}
-                type="text"
-                aria-label="Address or search"
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={8192}
-                placeholder={
-                  mode === "palette"
-                    ? "Search tabs, bookmarks, history and commands"
-                    : "Search or enter address"
-                }
-                value={editing ? value : tab.url === home ? "" : tab.url}
-                onFocus={(e) => {
-                  if (!editing) {
-                    modeSet("address");
-                    write(e.target.value);
-                    e.target.select();
-                  }
-                }}
-                onBlur={() => {
-                  if (editing) dismiss();
-                }}
-                onChange={(e) => {
-                  write(e.target.value);
-                  highlight(mode === "palette" ? 0 : -1);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") choose(index);
-                  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                    e.preventDefault();
-                    const i = Math.max(
-                      -1,
-                      Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)),
-                    );
-                    highlight(i);
-                    document
-                      .getElementById(`suggestion-${i}`)
-                      ?.scrollIntoView({ block: "nearest" });
-                  }
-                }}
-              />
+              {palette
+                ? !watched &&
+                  !web(tab.url) && (
+                    <span className="truncate">
+                      {tab.url === home ? "Search or enter address" : tab.url}
+                    </span>
+                  )
+                : editor}
             </div>
             {s.zoom !== 1 && (
               <button type="button" onClick={() => run("zoomReset")}>
@@ -710,22 +855,18 @@ function Browser() {
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
         </header>
-        {limit > 0 && (
-          <div className="results">
-            {suggestions.slice(0, limit).map((item, i) => (
-              <button
-                type="button"
-                id={`suggestion-${i}`}
-                key={item.key ?? `${item.label}-${item.detail}`}
-                data-active={i === index}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => choose(i)}
-              >
-                <span className="truncate">{item.label}</span>
-                <small className="truncate">{item.detail}</small>
-              </button>
-            ))}
+        {palette ? (
+          <div className="palette-shade" data-native={web(tab.url) && !tab.crashed && !tab.error}>
+            <section className="palette" aria-label="Command palette">
+              <div className="palette-search">
+                <Search size={18} />
+                {editor}
+              </div>
+              {results}
+            </section>
           </div>
+        ) : (
+          limit > 0 && results
         )}
         {bar.length > 0 && (
           <nav aria-label="Bookmarks bar" className="bar">
@@ -767,6 +908,9 @@ function Browser() {
           </div>
         )}
         <main ref={content}>
+          {palette && still?.src && still.id === tab.id && still.url === tab.url && (
+            <img className="palette-still" alt="" src={still.src} />
+          )}
           <WatchContext.Provider
             value={s.private ? null : { selected, select, stage, panel, setPanel }}
           >

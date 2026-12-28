@@ -376,14 +376,6 @@ function LiveView({
       } else if ("requestId" in frame) {
         request(frame);
       } else {
-        if (
-          viewport.current.width !== frame.viewportWidth ||
-          viewport.current.height !== frame.viewportHeight
-        )
-          image.current.style.setProperty(
-            "--ratio",
-            String(frame.viewportWidth / frame.viewportHeight),
-          );
         viewport.current = { width: frame.viewportWidth, height: frame.viewportHeight };
         image.current.src = `data:image/jpeg;base64,${frame.base64}`;
       }
@@ -555,10 +547,15 @@ function LiveView({
   useLayoutEffect(() => {
     if (docked) preview.current?.scrollIntoView({ block: "start" });
   }, [docked]);
+  const guidance =
+    generation === null && !held
+      ? "Take over to interact with this page. The agent can’t watch while you’re in control."
+      : "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays.";
   const transferButton = status === "Live" && login === undefined && (
     <button
       ref={ready ? take : undefined}
       aria-label={task && ready ? "Take over" : undefined}
+      title={guidance}
       type="button"
       className="primary ml-auto"
       disabled={busy}
@@ -590,8 +587,13 @@ function LiveView({
           )}
         </div>
         {watch?.stage && (
-          <button type="button" className="link ml-auto" onClick={() => watch.select("")}>
-            Close preview
+          <button
+            type="button"
+            aria-label="Close preview"
+            className="link ml-auto"
+            onClick={() => watch.select("")}
+          >
+            Close
           </button>
         )}
         {!task && transferButton}
@@ -674,12 +676,8 @@ function LiveView({
           </button>
         </fieldset>
       )}
-      {login === undefined && status === "Live" && (
-        <p className="subtle mb-2">
-          {generation === null && !held
-            ? "Take over to interact with this page. The agent can’t watch while you’re in control."
-            : "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays."}
-        </p>
+      {!watch?.stage && login === undefined && status === "Live" && (
+        <p className="subtle mb-2">{guidance}</p>
       )}
       {task && (
         <WatchDock task={task} driving={driving}>

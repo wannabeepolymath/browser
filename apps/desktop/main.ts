@@ -140,6 +140,7 @@ class Shell {
   find = "";
   approvalList = "";
   previewKey = "";
+  private paletteCapture: symbol | undefined;
   takeoverTab: string | null = null;
   approveAfter = Infinity;
   ready = false;
@@ -203,6 +204,7 @@ class Shell {
     const t = this.tabs.active;
     const view = internal(t.url) || t.crashed || t.error ? undefined : this.views.get(t.id);
     if (view !== this.visible) {
+      this.paletteCapture = undefined;
       if (this.visible) this.win.contentView.removeChildView(this.visible);
       this.visible = view;
       if (view) {
@@ -216,10 +218,11 @@ class Shell {
       const right = width - pageInset;
       const bottom = height - pageInset;
       view.setVisible(y > 0 && bottom > y && right > x);
-      view.setBounds({ x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) });
+      if (y > 0)
+        view.setBounds({ x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) });
     }
   }
-  paint(signal?: Signal) {
+  paint(signal?: Signal, paletteStill?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -248,6 +251,7 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (paletteStill) data.paletteStill = paletteStill;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
@@ -349,6 +353,7 @@ class Shell {
       if (!web(e.url)) e.preventDefault();
     });
     wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
       if (e.isMainFrame) clicked = undefined;
       if (e.isMainFrame && this.pending?.wc === wc) {
         this.cancel();
@@ -582,8 +587,34 @@ class Shell {
         if (t.crashed || t.error) this.navigate(t, t.url);
         else wc.reload();
         return;
+      case "palette": {
+        // Native owner views sit above the shell. Start the capture before hiding
+        // that view, and deliver it once, only to the window that requested it.
+        const capture = Symbol();
+        this.paletteCapture = capture;
+        if (this.visible?.webContents === wc && web(t.url) && !t.loading && !wc.isLoading()) {
+          void wc
+            .capturePage()
+            .then((image) => {
+              if (
+                this.paletteCapture !== capture ||
+                this.win.isDestroyed() ||
+                this.visible?.webContents !== wc ||
+                wc.isDestroyed() ||
+                image.isEmpty() ||
+                this.win.webContents.getURL() !== chromeURL
+              )
+                return;
+              this.paint(
+                undefined,
+                `data:image/jpeg;base64,${image.toJPEG(82).toString("base64")}`,
+              );
+            })
+            .catch(() => {}); // An unavailable frame leaves the tinted backdrop.
+        }
+        return this.paint(command);
+      }
       case "address":
-      case "palette":
       case "workspace":
       case "find":
         return this.paint(command);
@@ -684,6 +715,7 @@ class Shell {
         return;
       }
       case "bounds":
+        if (a[2] > 0) this.paletteCapture = undefined;
         this.bounds = { x: a[1], y: a[2] };
         return this.layout();
       case "ready":
