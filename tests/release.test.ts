@@ -75,7 +75,7 @@ function scenario(kind = "", mode = "yes") {
 
 test("refuse unsafe releases before packaging or publishing", async () => {
   const invalid =
-    "origin dirty desktop root branch local env identity published reject nonzero mismatch";
+    "origin dirty desktop root branch local env manual identity published reject nonzero mismatch";
   for (const kind of invalid.split(" ")) {
     const { start, calls } = scenario(kind);
     await expect(start()).rejects.toThrow(
@@ -108,7 +108,6 @@ test("a failed signed start or shutdown prevents submission", async () => {
 test("check ends after the signed start and shutdown", async () => {
   for (const [kind, text] of Object.entries({
     profile: "stored profile",
-    manual: "typed by hand",
     export: "exported password",
   })) {
     const { start, calls } = scenario(kind, "check");
@@ -128,7 +127,7 @@ test("resume a digest-matched draft without resubmission or upload", async () =>
 });
 
 test("verify the stapled artifacts and uploaded bytes before publishing", async () => {
-  for (const kind of ["research", "profile", "manual"]) {
+  for (const kind of ["research", "profile"]) {
     const { start, calls } = scenario(kind);
     await start();
     const trace = calls.join("\n");
