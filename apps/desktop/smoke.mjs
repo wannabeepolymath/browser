@@ -1250,7 +1250,7 @@ try {
     await ids(stale),
     aged.map((t) => t.id),
   );
-  await restored.locator(".tidy").getByText("Older than 12h").waitFor();
+  await restored.locator(".tidy").getByText("Idle for 12h+").waitFor();
   await restored.getByRole("button", { name: "Close 2 older tabs", exact: true }).click();
   await restored.getByText("Cleared 2 tabs").waitFor();
   assert.deepEqual(

@@ -189,13 +189,15 @@ aside .icon[data-active="true"] {
 }
 .tidy::before {
   content: "";
+  order: 1;
   height: 1px;
   background: var(--edge);
   flex: 1;
 }
 .tidy button {
+  order: 2;
   min-height: 28px;
-  padding-inline: 9px;
+  padding-inline: 7px;
   background: var(--tile);
   font-weight: 550;
 }

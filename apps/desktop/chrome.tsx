@@ -218,7 +218,7 @@ function Strip({
             </>
           ) : (
             <>
-              <span>{collapsed ? "12h+" : "Older than 12h"}</span>
+              <span>{collapsed ? "12h+" : "Idle for 12h+"}</span>
               <button
                 type="button"
                 title={`${olderTabsLabel(ids.length)} not selected in 12 hours`}
