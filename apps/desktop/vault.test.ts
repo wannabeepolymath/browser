@@ -295,6 +295,34 @@ test("an unreadable username blocks a new save only at its own origin", async ()
   expect(await vault.password(id)).toBe(login.password);
 });
 
+test("importPasswords skips an undecryptable account without losing other row counts", async () => {
+  const { vault, state } = fixture();
+  const { id } = await vault.save(login);
+  state.broken.add(login.username);
+  const input = parsePasswordCsv(
+    [
+      "url,username,password",
+      "https://mail.example,ada,fake-mail",
+      `${origin},sam,fake-shop`,
+      "https://mail.example,ada,fake-duplicate",
+      "http://news.example,pat,fake-http",
+      "https://books.example,jo,fake-books",
+    ].join("\n"),
+  );
+  expect(await importPasswords(vault, input)).toStrictEqual({
+    imported: 2,
+    duplicates: 1,
+    skipped: 2,
+  });
+  state.broken.clear();
+  expect(await vault.password(id)).toBe(login.password);
+  expect((await vault.list()).map((entry) => entry.username).sort()).toEqual([
+    "ada",
+    login.username,
+    "jo",
+  ]);
+});
+
 test("a stopped import reports only committed additions and does not expose secrets", async () => {
   const { vault, state } = fixture();
   await vault.save(login);

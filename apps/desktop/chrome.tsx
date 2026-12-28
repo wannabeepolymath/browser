@@ -45,7 +45,7 @@ import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState 
 import { createRoot } from "react-dom/client";
 import { agentMark, type SidebarTask, taskSummary } from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
-import { Library, useHistory } from "./library";
+import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
   colours,
@@ -323,13 +323,15 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
     wait(true);
     const result = await window.pool.answerLogin(offer.id, choice);
     if ("error" in result) {
-      report(
-        result.error === "auth_required"
-          ? "Touch ID is required. It was cancelled or isn’t available right now."
-          : result.error === "conflict"
-            ? "This login changed. Sign in again to update it."
-            : "Pool couldn’t save this change.",
-      );
+      if (result.error === "auth_required" || result.error === "auth_unavailable")
+        report(passwordErrors[result.error]);
+      else if (result.error === "conflict")
+        report(
+          save
+            ? "This account was just saved with a different password. Nothing was changed."
+            : "This login changed. Sign in again to update it.",
+        );
+      else report("Pool couldn’t save this change.");
       wait(false);
     }
   }
@@ -392,7 +394,7 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
       ) : (
         <span className="flex-1" role="status">
           {row === "none"
-            ? "No sign-in form found on this page."
+            ? "Pool can't fill this sign-in form."
             : row === "stale"
               ? "This page changed. Try again."
               : "Pool can’t access saved passwords right now."}

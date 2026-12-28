@@ -53,8 +53,8 @@ async function fixture() {
     },
   } satisfies Parameters<typeof offerLogin>[0];
   const put = spyOn(deps.pending, "put");
-  async function submit(input: unknown) {
-    const reply = await offerLogin(deps, binding, input);
+  async function submit(input: unknown, current = binding) {
+    const reply = await offerLogin(deps, current, input);
     expect(JSON.stringify(reply ?? null)).not.toContain("fake-canary");
     return reply;
   }
@@ -232,6 +232,26 @@ test("Save succeeds without duplicating a login saved elsewhere after the offer"
   expect(await vault.list()).toHaveLength(1);
   expect(await vault.password(account.id)).toBe(login.password);
 });
+
+for (const same of [true, false]) {
+  test(`two windows answer Save for the same new account with ${same ? "matching" : "different"} passwords`, async () => {
+    const { offer, submit, answer, state, vault, reasons } = await fixture();
+    const other = { ...binding, windowId: 8, tabId: crypto.randomUUID() };
+    const password = same ? login.password : previous.password;
+    const first = await offer("save");
+    const second = await submit({ username: login.username, password }, other);
+    if (second?.op !== "save") throw new Error("Missing second Save offer");
+    expect(await answer(second.id, "save", other)).toStrictEqual(ok);
+    const saved = await vault.list();
+    expect(saved).toHaveLength(1);
+    state.now++;
+    const reply = await answer(first, "save");
+    expect(await vault.list()).toStrictEqual(saved);
+    expect(await vault.password(saved[0]?.id ?? "")).toBe(password);
+    expect(reasons).toEqual([]);
+    expect(reply).toStrictEqual(same ? ok : { error: "conflict" });
+  });
+}
 
 test("unavailable crypto suppresses offers and a later encryption failure returns a fixed error", async () => {
   const { state, vault, submit, offer, answer, put } = await fixture();
