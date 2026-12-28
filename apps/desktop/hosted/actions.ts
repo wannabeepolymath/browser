@@ -1,7 +1,7 @@
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-import type { Action } from "@pool/protocol";
+import type { Action } from "@browzer/protocol";
 import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
@@ -34,7 +34,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     return true;
   }
   if (action.kind === "click") {
-    if (!Reflect.get(globalThis, "pool").enabled(this)) return false;
+    if (!Reflect.get(globalThis, "browzer").enabled(this)) return false;
     if (this instanceof HTMLAreaElement) return true;
   }
   if (
@@ -57,7 +57,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     }
     return !!hit;
   }
-  const { query } = Reflect.get(globalThis, "pool");
+  const { query } = Reflect.get(globalThis, "browzer");
   if (action.kind === "select" && this instanceof HTMLSelectElement) {
     const choices = JSON.parse(query(this, "options").textContent);
     const index = choices.findIndex(
@@ -159,7 +159,7 @@ export function actions(
       const { frameTree } = await send("Page.getFrameTree");
       const { executionContextId } = await send("Page.createIsolatedWorld", {
         frameId: frameTree.frame.id,
-        worldName: "pool-observe",
+        worldName: "browzer-observe",
       });
       before?.();
       await send("Runtime.evaluate", {
@@ -341,7 +341,7 @@ export function actions(
         try {
           if (area || implicit) {
             const activate = implicit
-              ? 'function(){return pool.query(this,"requestSubmit")?.textContent}'
+              ? 'function(){return browzer.query(this,"requestSubmit")?.textContent}'
               : "function(){this.click();return true}";
             await bounded(
               elements.call(node, activate, null, ref, () => {

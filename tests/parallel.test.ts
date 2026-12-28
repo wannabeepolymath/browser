@@ -15,11 +15,11 @@ test.skipIf(process.platform !== "darwin")(
     console.log(JSON.stringify(result));
     const { desktop } = result;
     expect(desktop.frontUnchanged).toBe(true);
-    expect(desktop.noPoolWindows).toBe(true);
+    expect(desktop.noBrowzerWindows).toBe(true);
     expect(desktop.cursorChangesWithoutHID).toBe(0);
     expect(desktop.clipboardChangesWithoutHID).toBe(0);
-    if (desktop.noPoolAudio === null) console.warn("Core Audio output metadata unavailable");
-    else expect(desktop.noPoolAudio).toBe(true);
+    if (desktop.noBrowzerAudio === null) console.warn("Core Audio output metadata unavailable");
+    else expect(desktop.noBrowzerAudio).toBe(true);
   },
   60000,
 );

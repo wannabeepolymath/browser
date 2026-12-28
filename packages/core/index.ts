@@ -8,7 +8,7 @@ import type {
   Permission,
   Review,
   TaskState,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 
 export class Refusal extends Error implements Failure {
   constructor(

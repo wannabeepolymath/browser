@@ -7,8 +7,8 @@ import {
   type HostedDriver,
   type HumanInput,
   Runtime,
-} from "@pool/browser-runtime";
-import { Refusal, Scheduler, transition } from "@pool/core";
+} from "@browzer/browser-runtime";
+import { Refusal, Scheduler, transition } from "@browzer/core";
 import type {
   ActionRequest,
   Agent,
@@ -21,9 +21,9 @@ import type {
   Task,
   TaskEvent,
   TaskState,
-} from "@pool/protocol";
-import { agentText } from "@pool/protocol";
-import type { Store, StoredApproval } from "@pool/storage";
+} from "@browzer/protocol";
+import { agentText } from "@browzer/protocol";
+import type { Store, StoredApproval } from "@browzer/storage";
 
 import { filename, publish, verify } from "./download";
 import { grants } from "./grants";

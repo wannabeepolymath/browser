@@ -1,5 +1,5 @@
+import type { Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
-import type { Capacity, ErrorCode, Observation, Output } from "@pool/protocol";
 import sharp from "sharp";
 import { z } from "zod";
 
@@ -9,7 +9,7 @@ export const approvalAdvice =
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
   engine_unavailable:
-    "The requested browser engine is unavailable. Ask the owner to check the Pool control centre before restarting the service, which stops all tasks.",
+    "The requested browser engine is unavailable. Ask the owner to check the Browzer control centre before restarting the service, which stops all tasks.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
   element_not_found: "Take a new snapshot and choose a visible element.",
   approval_required: approvalAdvice,
@@ -19,7 +19,8 @@ const advice: Record<ErrorCode, string> = {
   session_paused: "Check session_status before resuming.",
   not_owner:
     "Use control_status with afterGeneration set to the last generation and waitMs 30000. While the human has control, repeat for up to two minutes. Take a fresh snapshot when control returns.",
-  permission_denied: "Pool refused this operation. Stop and report the blocked step to the owner.",
+  permission_denied:
+    "Browzer refused this operation. Stop and report the blocked step to the owner.",
   unauthorized: "Reconnect to the service.",
   busy: "Check service status and available capacity before retrying.",
   invalid_request: "Check the tool arguments and supported options.",

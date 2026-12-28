@@ -6,7 +6,7 @@ import {
   type ServiceEvent,
   type TaskEvent,
   type TaskState,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 
 export const labels = {
   created: "Starting",

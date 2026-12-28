@@ -1,6 +1,6 @@
 import { chmod, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Refusal } from "@pool/core";
+import { Refusal } from "@browzer/core";
 import type { BrowserContext } from "playwright-core";
 
 // ponytail: storage state is not a full Chromium profile. Move to a dedicated persistent

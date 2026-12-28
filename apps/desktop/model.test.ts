@@ -27,15 +27,35 @@ import {
   tabTitle,
   web,
 } from "./model";
+import { productName as storageName } from "./package.json";
+
+test("the startup name pins the existing macOS Keychain account", () => {
+  expect(storageName).toBe("Pool");
+});
 
 const url = "https://example.com/";
+test("only a saved session upgrades internal addresses, keeping its web tabs", () => {
+  const tabs = new Tabs();
+  tabs.open(url);
+  const old = "pool://agents/";
+  tabs.open(old);
+  expect(restore([tabs.state])[0]?.spaces[0]?.tabs.map((tab) => tab.url)).toEqual([
+    home,
+    url,
+    "browzer://agents/",
+  ]);
+  expect(destination(old)).toBeFalse();
+  expect(resolve(old, "DuckDuckGo")).toBeNull();
+  tabs.active.url = "pool://chrome/";
+  expect(restore([tabs.state])).toEqual([]);
+});
 test("search and browsing", () => {
   const go = (s: string) => resolve(s, "DuckDuckGo");
   expect(go(" example.com ")).toBe(url);
   expect(go("localhost:8080/test")).toBe("http://localhost:8080/test");
   expect(go("127.0.0.1:8080")).toBe("http://127.0.0.1:8080/");
   expect(go("c++ tutorial")).toBe("https://duckduckgo.com/?q=c%2B%2B%20tutorial");
-  expect(go("pool://history")).toBe("pool://history/");
+  expect(go("browzer://history")).toBe("browzer://history/");
   expect(go("mailto:user@example.com")).toBe("mailto:user@example.com");
   expect(go("javascript:alert(1)")).toBeNull();
 });
@@ -43,7 +63,7 @@ test("scheme and origin boundaries", () => {
   for (const bad of [
     "file:///etc/passwd",
     "data:text/plain,ok",
-    "pool://chrome/",
+    "browzer://chrome/",
     "javascript:alert(1)",
     "view-source:file:///foo",
     "https://a:b@example.com/",
@@ -85,7 +105,7 @@ test("workspaces restore independently, closed tabs return to their workspace", 
   expect(restore([{ ...data, current: crypto.randomUUID() }])).toEqual([]);
   const first = data.spaces[0]?.tabs[0];
   if (!first) throw Error("No saved tab");
-  first.url = "pool://chrome/";
+  first.url = "browzer://chrome/";
   expect(restore([data])).toEqual([]);
 });
 test("only inactive owner tabs sink after 12 hours, without changing stored order", () => {
@@ -97,7 +117,7 @@ test("only inactive owner tabs sink after 12 hours, without changing stored orde
   audio.audio = true;
   const pin = tabs.open(home, true);
   pin.pinned = true;
-  const agents = tabs.open("pool://agents/", true);
+  const agents = tabs.open("browzer://agents/", true);
   const now = Date.now();
   for (const t of s.tabs) t.lastSelected = now - staleAfter;
   fresh.lastSelected = now;
@@ -301,10 +321,10 @@ test("only trusted regular settings windows can import", () => {
     profile: { privateMode },
     tabs: { active: { url } },
   });
-  expect(canImport(settings("pool://settings/"))).toBeTrue();
-  expect(canImport(settings("pool://settings/", true))).toBeFalse();
+  expect(canImport(settings("browzer://settings/"))).toBeTrue();
+  expect(canImport(settings("browzer://settings/", true))).toBeFalse();
   expect(canImport(settings("https://example.org/"))).toBeFalse();
-  expect(canImport(settings("pool://agents/"))).toBeFalse();
+  expect(canImport(settings("browzer://agents/"))).toBeFalse();
   expect(canImport(undefined)).toBeFalse();
 });
 
@@ -322,7 +342,7 @@ test("a failed navigation replaces the previous title only while the error is sh
 
 test("only an unsafe port replaces Reload with address guidance", () => {
   expect(loadFailure({ error: "ERR_UNSAFE_PORT" })).toEqual({
-    heading: "Pool blocked this port for safety",
+    heading: "Browzer blocked this port for safety",
     advice: "Check the address and port number.",
   });
   expect(loadFailure({ error: "ERR_CONNECTION_REFUSED" })).toEqual({

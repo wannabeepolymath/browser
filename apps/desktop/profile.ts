@@ -26,7 +26,7 @@ export class Profile {
     this.prefs = preferences.safeParse(store.get("prefs")).data ?? { ...defaults };
     this.folder = String(store.get("folder") ?? app.getPath("downloads"));
     // The empty document gives each internal page a real navigation entry. Only chrome draws its controls.
-    ses.protocol.handle("pool", ({ url }) =>
+    ses.protocol.handle("browzer", ({ url }) =>
       internal(url)
         ? new Response(`<title>${pages[url]}</title>`, {
             headers: {

@@ -1,5 +1,5 @@
-import type { AgentSession } from "@pool/browser-runtime";
-import type { Input, PreviewFrame } from "@pool/protocol";
+import type { AgentSession } from "@browzer/browser-runtime";
+import type { Input, PreviewFrame } from "@browzer/protocol";
 import { Fault } from "./tasks";
 
 // Each connection owns its subscriptions. The engine drops new frames until the

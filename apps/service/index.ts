@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { HostedDriver } from "@pool/browser-runtime";
+import type { HostedDriver } from "@browzer/browser-runtime";
 import {
   type ActionRequest,
   type Agent,
@@ -17,9 +17,10 @@ import {
   maxResponseBytes,
   operations,
   type ServiceEvent,
-} from "@pool/protocol";
-import { openStore } from "@pool/storage";
+} from "@browzer/protocol";
+import { openStore } from "@browzer/storage";
 import { devDependencies } from "../../package.json";
+import { MigrationError, moveData } from "../../packages/storage/rename";
 import { previews } from "./preview";
 import { codeOf, createHost, Fault, type Principal } from "./tasks";
 
@@ -30,7 +31,7 @@ export function checkServiceRuntime(version: string) {
   // Older Bun can close a reused SQLite descriptor when collecting Chromium's pipes.
   if (!Bun.semver.satisfies(version, `>=${devDependencies.bun}`))
     throw new UnsupportedRuntime(
-      `Pool needs Bun ${devDependencies.bun} or newer, so run \`bun run service\` from the repository root.`,
+      `Browzer needs Bun ${devDependencies.bun} or newer, so run \`bun run service\` from the repository root.`,
     );
 }
 
@@ -53,7 +54,7 @@ function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault)
 }
 
 export async function startService({
-  socketPath = process.env.POOL_SOCKET ?? join(homedir(), ".pool", "service.sock"),
+  socketPath = process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock"),
   controlToken,
   graceMs = 30000,
   approvalMs = 60000,
@@ -62,6 +63,8 @@ export async function startService({
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
   const dir = dirname(socketPath);
+  const previous = dir === join(homedir(), ".browzer") ? join(homedir(), ".pool") : undefined;
+  if (previous) moveData(previous, dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700)
@@ -340,7 +343,9 @@ export async function startService({
     if (existsSync(socketPath) && !lstatSync(socketPath).isSocket())
       throw new Error("Invalid socket path");
     rmSync(socketPath, { force: true });
-    store = openStore(join(dir, "pool.sqlite"));
+    const database = join(dir, "browzer.sqlite");
+    moveData(join(dir, "pool.sqlite"), database, true);
+    store = openStore(database, previous);
     store.recoverAfterRestart();
     const count = () => sockets.size;
     host = await createHost(store, dir, approvalMs, notify, count, track, hosted, downloads);
@@ -357,8 +362,8 @@ export async function startService({
 }
 
 if (import.meta.main) {
-  const controlToken = process.env.POOL_CONTROL_TOKEN;
-  delete process.env.POOL_CONTROL_TOKEN;
+  const controlToken = process.env.BROWZER_CONTROL_TOKEN;
+  delete process.env.BROWZER_CONTROL_TOKEN;
   try {
     const service = await startService({ controlToken });
     const stop = () => {
@@ -371,9 +376,9 @@ if (import.meta.main) {
   } catch (error) {
     if (!(error instanceof AlreadyRunning)) {
       console.error(
-        error instanceof UnsupportedRuntime
+        error instanceof UnsupportedRuntime || error instanceof MigrationError
           ? error.message
-          : "Pool service startup failed. Check the service lock and directory permissions.",
+          : "Browzer service startup failed. Check the service lock and directory permissions.",
       );
       process.exitCode = 1;
     }

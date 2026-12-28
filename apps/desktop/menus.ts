@@ -52,7 +52,7 @@ export function menus(
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       {
-        label: "Pool",
+        label: "Browzer",
         submenu: [
           settings,
           sep,

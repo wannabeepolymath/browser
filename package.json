@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check",
     "test": "./node_modules/.bin/bun test",
-    "pool": "./node_modules/.bin/bun apps/cli/index.ts",
+    "browzer": "./node_modules/.bin/bun apps/cli/index.ts",
     "mcp": "./node_modules/.bin/bun apps/cli/index.ts mcp",
     "service": "./node_modules/.bin/bun apps/service/index.ts",
     "smoke:hosted": "./node_modules/.bin/bun apps/desktop/hosted-smoke.mjs",

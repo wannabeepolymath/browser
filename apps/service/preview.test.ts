@@ -3,8 +3,8 @@ import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Runtime } from "@pool/browser-runtime";
-import type { PreviewFrame } from "@pool/protocol";
+import { Runtime } from "@browzer/browser-runtime";
+import type { PreviewFrame } from "@browzer/protocol";
 import type { SessionDriver } from "../../packages/browser-runtime/driver";
 import { type Client, connect } from "../../packages/sdk";
 import { startService } from ".";
@@ -15,8 +15,8 @@ let frames: PreviewFrame[];
 let navigate: (origin: string) => void, emit: () => Promise<void>;
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "pool-preview-"));
-  const socketPath = join(dir, "pool.sock");
+  dir = mkdtempSync(join(tmpdir(), "browzer-preview-"));
+  const socketPath = join(dir, "browzer.sock");
   const controlToken = crypto.randomUUID();
   const hosted = {
     available: true,
@@ -139,7 +139,7 @@ test("a takeover preview host stays out of agent replies and retained events", a
   observed.push(
     await agent.action_run({ tabId, generation: back.generation, action: { kind: "snapshot" } }),
   );
-  using db = new Database(join(dir, "pool.sqlite"), { readonly: true });
+  using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
   const events = db.query("SELECT event FROM events").all();
   expect(events.length).toBeGreaterThan(0);
   expect(agentFrames).toEqual([]);

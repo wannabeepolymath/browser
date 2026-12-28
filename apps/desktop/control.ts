@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { type Client, connect, defaultSocketPath, PoolError } from "@pool/sdk";
+import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import {
   type AgentState,
   type Card,
@@ -36,7 +36,7 @@ import { fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
 
 const handingBack = Symbol();
-const name = "Pool desktop";
+const name = "Browzer desktop";
 const empty = (): Centre => ({
   stale: false,
   held: {},
@@ -273,8 +273,8 @@ export class Control {
     // successfully bound this socket signals readiness on our private pipe.
     const bun = join(this.root, "../../node_modules/.bin/bun");
     const child = spawn(bun, [join(this.root, "service-child.ts")], {
-      env: { ...process.env, POOL_SOCKET: socketPath, POOL_DOWNLOADS: this.downloads },
-      stdio: ["pipe", "pipe", "ignore"],
+      env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_DOWNLOADS: this.downloads },
+      stdio: ["pipe", "pipe", "inherit"],
     });
     this.child = child;
     const ready = await new Promise<boolean>((resolve) => {
@@ -397,7 +397,7 @@ export class Control {
         await client.status();
       } catch (error) {
         if (this.client !== client) return;
-        if (error instanceof PoolError && error.code === "cancelled") return this.lost();
+        if (error instanceof BrowzerError && error.code === "cancelled") return this.lost();
       }
       await delay(500);
       if (this.client === client) {
@@ -468,7 +468,7 @@ export class Control {
           ? await c.tab_list({ sessionId }).catch((error) => {
               if (
                 signIn?.sessionId !== sessionId ||
-                !(error instanceof PoolError) ||
+                !(error instanceof BrowzerError) ||
                 error.code !== "session_not_found"
               )
                 throw error;
@@ -520,7 +520,7 @@ export class Control {
               grantableOrigin,
             } = review;
             const folder =
-              operation === "download_export" && this.downloads && join(this.downloads, "Pool");
+              operation === "download_export" && this.downloads && join(this.downloads, "Browzer");
             const home = homedir();
             return {
               ...a,
@@ -668,7 +668,7 @@ export class Control {
         "generation" in data &&
         data.generation === view.generation
       ) {
-        const stale = error instanceof PoolError && error.code === "stale_snapshot";
+        const stale = error instanceof BrowzerError && error.code === "stale_snapshot";
         if (stale && method === "human_input" && data.input.kind === "select") {
           const { x, y } = data.input;
           // Refresh choices under the same generation. Only the human may select again.
@@ -704,7 +704,7 @@ export class Control {
   }
 
   private async replace(c: Client) {
-    // As in "pool service stop", but verify the PID actually owns our listening
+    // As in "browzer service stop", but verify the PID actually owns our listening
     // socket before signalling it. Never accept a PID from chrome.
     const { pid } = await c.status();
     if (pid <= 1 || pid === process.pid) return false;
@@ -720,7 +720,7 @@ export class Control {
   }
 
   private engineFailed(c: Client | undefined, error: unknown) {
-    if (c && this.client === c && error instanceof PoolError && engineUnavailable(error.code)) {
+    if (c && this.client === c && error instanceof BrowzerError && engineUnavailable(error.code)) {
       this.data.engine = "failed";
       this.changed();
       return error.code;
@@ -773,7 +773,7 @@ export class Control {
               const { session, tab } = await c.identity_open({
                 identityId,
                 url,
-                ...(process.env.POOL_SMOKE_DIR && { localOrigins: [origin] }),
+                ...(process.env.BROWZER_SMOKE_DIR && { localOrigins: [origin] }),
               });
               if (this.client !== c || tab.ownership.controller !== "human") return false;
               this.signIn = {
@@ -870,7 +870,7 @@ export class Control {
       return true;
     } catch (error) {
       const failure = this.engineFailed(c, error);
-      if (a[0] === "delete_identity" && error instanceof PoolError) return error.code;
+      if (a[0] === "delete_identity" && error instanceof BrowzerError) return error.code;
       return failure;
     } finally {
       if (this.status === "connected") this.refresh();

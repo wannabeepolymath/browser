@@ -16,8 +16,8 @@ function gone(pid: number) {
 
 for (const mode of ["healthy", "restart", "timeout"]) {
   test(`engine ${mode}: share one browser, retire lost work and bound replacement attempts`, async () => {
-    const dir = mkdtempSync("/tmp/pool-engine-");
-    const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+    const dir = mkdtempSync("/tmp/browzer-engine-");
+    const options = { socketPath: `${dir}/browzer.sock`, controlToken: crypto.randomUUID() };
     const launch = Runtime.launch.bind(Runtime);
     const engines: Runtime[] = [];
     const gate = Promise.withResolvers<void>();
@@ -112,10 +112,10 @@ for (const mode of ["healthy", "restart", "timeout"]) {
 
 test("replacement cleanup requires this parent and this exact launch argument", async () => {
   const { matchesLaunch } = await import("../../packages/browser-runtime");
-  const tag = `--pool-launch-id=${crypto.randomUUID()}`;
+  const tag = `--browzer-launch-id=${crypto.randomUUID()}`;
   const child = `${process.pid} /opt/Chromium --headless`;
   expect(matchesLaunch(`${child} ${tag} --mute-audio`, tag)).toBe(true);
   expect(matchesLaunch(`${process.ppid} /opt/Chromium ${tag}`, tag)).toBe(false);
   expect(matchesLaunch(`${child} ${tag}-other`, tag)).toBe(false);
-  expect(matchesLaunch(`${child} --pool-launch-id=other`, tag)).toBe(false);
+  expect(matchesLaunch(`${child} --browzer-launch-id=other`, tag)).toBe(false);
 });

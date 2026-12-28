@@ -54,7 +54,7 @@ function hostedContract() {
     },
   };
 }
-const hosted = process.env.POOL_HOSTED_CONTRACT === "1" ? hostedContract() : undefined;
+const hosted = process.env.BROWZER_HOSTED_CONTRACT === "1" ? hostedContract() : undefined;
 
 const agent = { id: "owner" };
 const target =
@@ -393,7 +393,7 @@ describe("transaction approval", () => {
 
   beforeAll(async () => {
     directory = mkdtempSync(join(tmpdir(), "click-"));
-    const socketPath = join(directory, "pool.sock");
+    const socketPath = join(directory, "browzer.sock");
     const controlToken = crypto.randomUUID();
     // The service eagerly starts its unused default engine. Keep Electron the only browser.
     const stub =
@@ -456,7 +456,7 @@ describe("transaction approval", () => {
       expect(pending.review).toMatchObject({ operation: "send", actionLabel: "…" });
       await human.approval_decide({ approvalId: pending.id, decision: "approve_once" });
       await click();
-      const store = openStore(join(directory, "pool.sqlite"));
+      const store = openStore(join(directory, "browzer.sqlite"));
       try {
         const approval = store.approvals.get(pending.id);
         const actions = store.actions

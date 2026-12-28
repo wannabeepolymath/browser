@@ -8,8 +8,8 @@ import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { app, BrowserWindow, type WebContents, webContents } from "electron";
 
-const dir = process.env.POOL_SMOKE_DIR;
-const url = process.env.POOL_FIXTURE;
+const dir = process.env.BROWZER_SMOKE_DIR;
+const url = process.env.BROWZER_FIXTURE;
 assert(dir && url);
 const crossSite = url.replace("127.0.0.1", "localhost");
 const root = mkdtempSync(join(dir, "agents-"));
@@ -64,8 +64,8 @@ async function signIn(wc: WebContents, user: string) {
 async function checkNetwork(
   create: (options?: import("./hosted/network").NetworkOptions) => Hosted,
 ) {
-  const source = process.env.POOL_SOURCE;
-  const sink = process.env.POOL_SINK;
+  const source = process.env.BROWZER_SOURCE;
+  const sink = process.env.BROWZER_SINK;
   assert(source && sink);
   const unlisted = create();
   await assert.rejects(
@@ -330,7 +330,7 @@ async function checkDownloads(a: Hosted, b: Hosted, left: WebContents, right: We
     "blob",
     "data",
   ]);
-  await run(`location.href="${process.env.POOL_SOURCE}/slow-file"`);
+  await run(`location.href="${process.env.BROWZER_SOURCE}/slow-file"`);
   await until(() => a.downloads.length === 5 && a.downloads[4]?.state === "progressing");
   console.log("PASS contained download names, origins and bytes");
 }
@@ -506,7 +506,7 @@ async function checkObservations(page: Awaited<ReturnType<Hosted["openPage"]>>, 
     Object.defineProperty(HTMLAnchorElement.prototype, "href", {get:()=>"/fake"});
     Element.prototype.getAttribute=()=> "fake";
     Element.prototype.closest=()=>null; JSON.stringify=()=> "fake";
-    window.pool = {query:()=>null}; void 0;`);
+    window.browzer = {query:()=>null}; void 0;`);
   const link = await resolve(first);
   assert.equal(link.destination, `${url}/article#findings`);
   assert.equal(link.name, "Current report");
@@ -737,7 +737,12 @@ async function checkRequests(page: Awaited<ReturnType<Hosted["openPage"]>>) {
 async function checkSitePolicy(
   create: (options: import("./hosted/network").NetworkOptions) => Hosted,
 ) {
-  const { POOL_SOURCE: source, POOL_SINK: sink, POOL_HINT: hint, POOL_RAW: raw } = process.env;
+  const {
+    BROWZER_SOURCE: source,
+    BROWZER_SINK: sink,
+    BROWZER_HINT: hint,
+    BROWZER_RAW: raw,
+  } = process.env;
   assert(source && sink && hint && raw);
   // Allow loopback for all fixtures so only allowedSites distinguishes the two sites.
   const other = raw.replace("127.0.0.1", "localhost");
@@ -942,7 +947,7 @@ async function check() {
   }
   assert.throws(() => createHostedSession("relative"), /absolute/);
   assert.throws(() => createHostedSession(root), /EEXIST/);
-  const a = create({ localOrigins: [url, crossSite, String(process.env.POOL_SOURCE)] });
+  const a = create({ localOrigins: [url, crossSite, String(process.env.BROWZER_SOURCE)] });
   const b = create({ localOrigins: [url] });
   const first = await a.openPage();
   const wc = first.webContents;
@@ -955,7 +960,7 @@ async function check() {
   assert(wc.audioMuted);
   await wc.loadURL(`${url}/dashboard`);
   assert.equal(
-    await run("typeof require + typeof process + typeof window.pool"),
+    await run("typeof require + typeof process + typeof window.browzer"),
     "undefined".repeat(3),
   );
   await run(`new Promise(resolve => {

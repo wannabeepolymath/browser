@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { text } from "node:stream/consumers";
-import { maxRequestBytes, maxResponseBytes } from "@pool/protocol";
+import { maxRequestBytes, maxResponseBytes } from "@browzer/protocol";
 import { fromDesktop, fromService, pipeReader, pipeWriter } from "./driver-pipe";
 
 const call = {
@@ -262,12 +262,12 @@ test("a paused child cannot exceed the ordinary write budget", async () => {
 });
 
 test("service releases its socket and lock on loss of the parent before or after ready", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-pipe-"));
+  const dir = mkdtempSync(join(tmpdir(), "browzer-pipe-"));
   const socket = join(dir, "s");
   try {
     for (const early of [true, false]) {
       const child = spawn(process.execPath, [join(import.meta.dir, "service-child.ts")], {
-        env: { ...process.env, POOL_SOCKET: socket, TMPDIR: dir },
+        env: { ...process.env, BROWZER_SOCKET: socket, TMPDIR: dir },
         stdio: ["pipe", "pipe", "inherit"],
       });
       console.log("service child", child.pid, dir);

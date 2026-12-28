@@ -8,7 +8,7 @@ import {
   maxResponseBytes,
   operations,
   previewFrame,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 import { z } from "zod";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { maxMessage, sanitized } from "../../packages/browser-runtime/diagnostics.ts";

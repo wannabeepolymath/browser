@@ -14,7 +14,7 @@ import { cli } from "../../apps/cli/setup";
 
 let root: string;
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "pool-setup-"));
+  root = mkdtempSync(join(tmpdir(), "browzer-setup-"));
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -55,6 +55,40 @@ test("dry run creates nothing, --all installs and removes under the override", (
 });
 
 for (const [client, path] of Object.entries(paths)) {
+  test(`${client} replaces generated entries while keeping unrelated servers`, () => {
+    const file = join(root, path);
+    expect(setup(client).code).toBe(0);
+    const read = () => readFileSync(file, "utf8");
+    const toml = client === "codex";
+    const key = toml ? "mcp_servers" : "mcpServers";
+    const servers = () => (toml ? Bun.TOML.parse(read()) : JSON.parse(read()))[key];
+    expect(Object.keys(servers())).toEqual(["browzer"]);
+    const fresh = read();
+    const entry = servers().browzer;
+    for (const name of ["browser", "pool"]) {
+      const legacy = fresh.replace(
+        toml ? "[mcp_servers.browzer]" : '"browzer":',
+        toml ? `[mcp_servers.${name}]` : `"${name}":`,
+      );
+      writeFileSync(file, legacy);
+      expect(setup(client, "--dry-run").code).toBe(0);
+      expect(read()).toBe(legacy);
+      expect(setup(client).code).toBe(0);
+      expect(servers()).toEqual({ browzer: entry });
+      const custom = toml
+        ? `${legacy}default_tools_approval_mode = "approve"\n`
+        : legacy.replace('"type": "stdio"', '"type": "stdio", "env": {}');
+      writeFileSync(file, custom);
+      expect(setup(client).code).toBe(1);
+      expect(read()).toBe(custom);
+      writeFileSync(file, legacy.replace(cli, "/unrelated/server"));
+      expect(setup(client).code).toBe(0);
+      expect(servers()).toEqual({
+        [name]: { ...entry, args: ["--no-install", "/unrelated/server", "mcp"] },
+        browzer: entry,
+      });
+    }
+  });
   test(`${client} preserves unrelated settings, detects conflicts and removes only its own entry`, () => {
     const file = join(root, path);
     mkdirSync(dirname(file), { recursive: true });
@@ -72,18 +106,18 @@ for (const [client, path] of Object.entries(paths)) {
       else {
         expect(output).toContain(
           toml
-            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browser]'
-            : '"mcp__browser__*" to permissions.allow',
+            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browzer]'
+            : '"mcp__browzer__*" to permissions.allow',
         );
-        expect(output).toContain("Pool still asks the owner");
+        expect(output).toContain("Browzer still asks the owner");
         if (toml) expect(output).toContain("remove this customized entry by hand");
       }
     }
     const installed = read();
-    expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browser__|permissions/);
+    expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browzer__|permissions/);
     const servers = parse(installed)[toml ? "mcp_servers" : "mcpServers"];
     expect(servers.other).toEqual({ command: "other" });
-    expect(servers.browser).toEqual({
+    expect(servers.browzer).toEqual({
       command: join(import.meta.dir, "../../node_modules/.bin/bun"),
       args: ["--no-install", cli, "mcp"],
       ...(!toml && { type: "stdio" }),

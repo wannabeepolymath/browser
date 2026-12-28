@@ -198,7 +198,7 @@ async function remote() {
     new Scheduler(),
     async () => true,
     {},
-    mkdtempSync(join(tmpdir(), "pool-remote-")),
+    mkdtempSync(join(tmpdir(), "browzer-remote-")),
     0,
     async () => {},
   );

@@ -1,5 +1,5 @@
 {
-  "name": "@pool/protocol",
+  "name": "@browzer/protocol",
   "private": true,
   "exports": "./index.ts",
   "dependencies": {

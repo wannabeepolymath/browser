@@ -16,13 +16,13 @@ import {
   rpcError,
   type ServiceEvent,
   welcome,
-} from "@pool/protocol";
+} from "@browzer/protocol";
 
 export function defaultSocketPath() {
-  return process.env.POOL_SOCKET ?? join(homedir(), ".pool", "service.sock");
+  return process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock");
 }
 
-export class PoolError extends Error {
+export class BrowzerError extends Error {
   readonly code: ErrorCode;
   readonly approvalId: string | undefined;
   readonly capacity?: ErrorDetails["capacity"];
@@ -69,12 +69,16 @@ export async function connect(options: Options): Promise<Client> {
   let sequence = 0;
   const pending = new Map<
     number,
-    { onDisconnect: ErrorCode; resolve: (value: unknown) => void; reject: (err: PoolError) => void }
+    {
+      onDisconnect: ErrorCode;
+      resolve: (value: unknown) => void;
+      reject: (err: BrowzerError) => void;
+    }
   >();
   const streams = new Map<number, (event?: ServiceEvent) => void>();
   const closed = new Promise<void>((resolve) =>
     socket.once("close", () => {
-      for (const item of pending.values()) item.reject(new PoolError(item.onDisconnect));
+      for (const item of pending.values()) item.reject(new BrowzerError(item.onDisconnect));
       for (const receive of streams.values()) receive();
       resolve();
     }),
@@ -110,7 +114,7 @@ export async function connect(options: Options): Promise<Client> {
           if (!item) return;
           if (msg.error) {
             const { code, ...details } = rpcError.parse(msg.error.data);
-            item.reject(Object.assign(new PoolError(code), details));
+            item.reject(Object.assign(new BrowzerError(code), details));
           } else {
             item.resolve(msg.result);
             if (msg.cancelTooLate) onCancelTooLate?.(msg.cancelTooLate);
@@ -131,9 +135,9 @@ export async function connect(options: Options): Promise<Client> {
   }
 
   async function send(id: number, method: string, params: unknown, signal?: AbortSignal) {
-    if (signal?.aborted || socket.destroyed) throw new PoolError("cancelled");
+    if (signal?.aborted || socket.destroyed) throw new BrowzerError("cancelled");
     const line = JSON.stringify({ jsonrpc: "2.0", id, method, params });
-    if (Buffer.byteLength(line) > maxRequestBytes) throw new PoolError("invalid_request");
+    if (Buffer.byteLength(line) > maxRequestBytes) throw new BrowzerError("invalid_request");
     const abort = () => cancel(id);
     const timer = setTimeout(() => socket.destroy(), method === "hello" ? 5000 : 45000);
     try {
@@ -184,7 +188,7 @@ export async function connect(options: Options): Promise<Client> {
             wake = resolve;
           });
       }
-      if (!signal?.aborted) throw new PoolError("cancelled");
+      if (!signal?.aborted) throw new BrowzerError("cancelled");
     } finally {
       signal?.removeEventListener("abort", end);
       streams.delete(id);
@@ -199,7 +203,7 @@ export async function connect(options: Options): Promise<Client> {
         name,
         async (params: unknown = {}, signal?: AbortSignal) => {
           const result = op.output.safeParse(await send(++sequence, name, params, signal));
-          if (!result.success) throw new PoolError("invalid_request");
+          if (!result.success) throw new BrowzerError("invalid_request");
           return result.data;
         },
       ]),

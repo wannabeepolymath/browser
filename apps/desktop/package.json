@@ -1,5 +1,5 @@
 {
-  "name": "@pool/desktop",
+  "name": "@browzer/desktop",
   "private": true,
   "productName": "Pool",
   "type": "module",
@@ -12,9 +12,9 @@
     "lint": "biome check ."
   },
   "dependencies": {
-    "@pool/protocol": "workspace:*",
-    "@pool/sdk": "workspace:*",
-    "@pool/service": "workspace:*",
+    "@browzer/protocol": "workspace:*",
+    "@browzer/sdk": "workspace:*",
+    "@browzer/service": "workspace:*",
     "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",

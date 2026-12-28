@@ -1,4 +1,4 @@
-import type { Output, ServiceEvent } from "@pool/protocol";
+import type { Output, ServiceEvent } from "@browzer/protocol";
 import {
   Activity,
   Check,
@@ -141,7 +141,7 @@ function Review({
         </div>
       )}
       {review.operation === "purchase" && (
-        <p className="mb-2">Pool can’t confirm the amount. Check the page before approving.</p>
+        <p className="mb-2">Browzer can’t confirm the amount. Check the page before approving.</p>
       )}
       <details className="subtle mb-2">
         <summary>Review details</summary>
@@ -224,7 +224,7 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   useEffect(() => {
     let active = true;
     if (revision)
-      void window.pool.timeline(id).then((rows) => {
+      void window.browzer.timeline(id).then((rows) => {
         if (active) set(rows);
       });
     return () => {
@@ -389,7 +389,7 @@ function WatchDock({
 }
 
 const handback =
-  "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays.";
+  "The agent can’t watch you. When you hand back, Browzer masks edited fields, but the agent can see what the site displays.";
 
 function LiveView({
   tabId,
@@ -422,8 +422,8 @@ function LiveView({
   const ready = takeoverReady(status, generation, busy, !!held || login !== undefined);
   useLayoutEffect(() => {
     if (!ready) return;
-    window.pool.send("takeoverReady", tabId);
-    return () => window.pool.send("takeoverReady", null);
+    window.browzer.send("takeoverReady", tabId);
+    return () => window.browzer.send("takeoverReady", null);
   }, [ready, tabId]);
   const watching = status === "Connecting…" || status === "Live";
   useLayoutEffect(() => {
@@ -437,7 +437,7 @@ function LiveView({
   }, []);
   useEffect(() => {
     if (!watching) return;
-    return window.pool.preview(tabId, (frame) => {
+    return window.browzer.preview(tabId, (frame) => {
       if (!image.current) return;
       if (frame === "takeover") return take.current?.click();
       if (frame === "released") return released();
@@ -465,7 +465,7 @@ function LiveView({
     show(null);
     say("");
     surface.current?.focus();
-    const result = await window.pool.remote("human_input", {
+    const result = await window.browzer.remote("human_input", {
       tabId,
       generation,
       input: { kind: "select", x, y, index, menuId: option.menuId },
@@ -486,8 +486,8 @@ function LiveView({
     say("");
     const data = { tabId, generation: file.generation, requestId: file.requestId };
     const ok = pick
-      ? await window.pool.remote("files_choose", data)
-      : await window.pool.remote("files_answer", { ...data, paths: null });
+      ? await window.browzer.remote("files_choose", data)
+      : await window.browzer.remote("files_answer", { ...data, paths: null });
     if (ok) request((current) => (current === file ? null : current));
     else say("Couldn’t answer the file request. Try again or reopen it on the page.");
     pickingFile(false);
@@ -499,14 +499,14 @@ function LiveView({
     retrying(false);
     say("");
     if (generation === null) {
-      const result = await window.pool.remote("takeover", { tabId });
+      const result = await window.browzer.remote("takeover", { tabId });
       if (typeof result === "number") {
         if (watch?.stage && matchMedia("(max-width: 1050px)").matches) watch.setPanel(false);
         if (task && !watch?.stage) preview.current?.scrollIntoView({ block: "start" });
         control(result);
       } else say("Couldn’t take control. Try again.");
     } else {
-      if (await window.pool.remote("handback", { tabId, generation })) control(null);
+      if (await window.browzer.remote("handback", { tabId, generation })) control(null);
       else retrying(true);
     }
     setBusy(false);
@@ -520,7 +520,7 @@ function LiveView({
     const buttons = new Set<number>();
     const release = () => {
       buttons.clear();
-      void window.pool.remote("release", { tabId, generation });
+      void window.browzer.remote("release", { tabId, generation });
     };
     target.addEventListener("blur", release, options);
     let active = true;
@@ -550,7 +550,7 @@ function LiveView({
       )
         return;
       const hit = input.kind === "options" ? input : null;
-      const result = await window.pool.remote("human_input", { tabId, generation, input });
+      const result = await window.browzer.remote("human_input", { tabId, generation, input });
       if (events.signal.aborted) return;
       if (hit && Array.isArray(result) && result.length)
         show({ x: hit.x, y: hit.y, generation, items: result });
@@ -871,13 +871,13 @@ function Task({
           className="secondary"
           type="button"
           onClick={async () =>
-            failure(!(await window.pool.remote("handback", { tabId, generation })))
+            failure(!(await window.browzer.remote("handback", { tabId, generation })))
           }
         >
           Hand back to agent
         </button>
         <span className="subtle text-xs">
-          Pool masks edited fields, but the agent can see what the site displays.
+          Browzer masks edited fields, but the agent can see what the site displays.
         </span>
         {failed && <span role="alert">Couldn’t hand back. Try again.</span>}
       </div>
@@ -943,7 +943,7 @@ function Task({
       {state === "failed" && <p className="warning">Task failed.</p>}
       {state === "outcome_unknown" && (
         <p className="warning">
-          Pool could not confirm whether this went through. Check the site before retrying.
+          Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
@@ -1028,7 +1028,7 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
   const login = data.signIn;
   async function remove(id: string) {
     wait(true);
-    const result = await window.pool.agent("delete_identity", id).catch(() => false);
+    const result = await window.browzer.agent("delete_identity", id).catch(() => false);
     confirm(
       result === true || engineUnavailable(result)
         ? null
@@ -1037,7 +1037,7 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             error:
               result === "busy"
                 ? "This sign-in is busy. Stop the task using it before deleting it."
-                : result || "Pool couldn’t delete this sign-in.",
+                : result || "Browzer couldn’t delete this sign-in.",
           },
     );
     wait(false);
@@ -1420,7 +1420,7 @@ export function Agents({ state }: { state: AgentState }) {
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState<AgentAction[0] | null>(null);
   useEffect(() => {
-    void window.pool.agent("refresh");
+    void window.browzer.agent("refresh");
   }, []);
   useEffect(() => {
     if (!live) return;
@@ -1429,7 +1429,7 @@ export function Agents({ state }: { state: AgentState }) {
   }, [live]);
   async function act(...args: AgentAction) {
     setError(null);
-    const result = await window.pool.agent(...args);
+    const result = await window.browzer.agent(...args);
     if (
       result !== true &&
       !engineUnavailable(result) &&
@@ -1474,7 +1474,7 @@ export function Agents({ state }: { state: AgentState }) {
       <>
         {error && (
           <p role="alert" className="warning">
-            Pool couldn’t make that change. Check the task and try again.
+            Browzer couldn’t make that change. Check the task and try again.
           </p>
         )}
         <Task
@@ -1528,7 +1528,7 @@ export function Agents({ state }: { state: AgentState }) {
       )}
       {error && !(error === "save_sign_in" && data?.signIn?.saved) && (
         <p role="alert" className="warning">
-          Pool couldn’t make that change. Check the task and try again.
+          Browzer couldn’t make that change. Check the task and try again.
         </p>
       )}
       {data?.stale && (
@@ -1561,7 +1561,7 @@ export function Agents({ state }: { state: AgentState }) {
         data &&
         (!data.agents.length ? (
           <div className="setup">
-            No agents connected yet. Run <code>pool setup</code> in your terminal to connect one.
+            No agents connected yet. Run <code>browzer setup</code> in your terminal to connect one.
           </div>
         ) : (
           <>

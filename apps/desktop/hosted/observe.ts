@@ -31,14 +31,14 @@ const stale = () => new Refusal("stale", "Observe the page again");
 type MenuInput = Extract<HumanInput, { kind: "options" | "select" }>;
 // Check node identity, option identity and apply the selection in a single renderer turn.
 function choose(input: MenuInput, generation: number, menuId: string) {
-  const pool = Reflect.get(globalThis, "pool");
-  const node = pool.query(document, `select:${input.x},${input.y}`);
-  const choices = node ? JSON.parse(pool.query(node, "options").textContent) : [];
+  const browzer = Reflect.get(globalThis, "browzer");
+  const node = browzer.query(document, `select:${input.x},${input.y}`);
+  const choices = node ? JSON.parse(browzer.query(node, "options").textContent) : [];
   if (input.kind === "options") {
-    pool.menu = { menuId, generation, node, choices };
+    browzer.menu = { menuId, generation, node, choices };
     return choices.map((choice: SelectOption) => ({ ...choice, menuId }));
   }
-  const menu = pool.menu;
+  const menu = browzer.menu;
   if (
     !node ||
     menu?.node !== node ||
@@ -56,7 +56,7 @@ function choose(input: MenuInput, generation: number, menuId: string) {
     option.label !== expected.label
   )
     return "stale";
-  pool.menu = undefined;
+  browzer.menu = undefined;
   node.selectedIndex = input.index;
   node.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   node.dispatchEvent(new Event("change", { bubbles: true }));
@@ -138,7 +138,7 @@ export function observations(wc: WebContents) {
     const source = main(ref);
     const backendNodeId = await call(
       source,
-      'function(){return pool.query(this,"submit")}',
+      'function(){return browzer.query(this,"submit")}',
       null,
       ref,
       undefined,
@@ -162,7 +162,7 @@ export function observations(wc: WebContents) {
     const data = await call(
       node,
       `function(key) {
-      return this.ownerDocument===document && globalThis.pool.query(this,key)?.textContent
+      return this.ownerDocument===document && globalThis.browzer.query(this,key)?.textContent
     }`,
       key,
     );
@@ -176,7 +176,7 @@ export function observations(wc: WebContents) {
       const frameId = frame.id;
       const { executionContextId } = await send(
         "Page.createIsolatedWorld",
-        { frameId, worldName: "pool-observe" },
+        { frameId, worldName: "browzer-observe" },
         session,
       );
       const { exceptionDetails } = await send(
@@ -184,7 +184,7 @@ export function observations(wc: WebContents) {
         {
           contextId: executionContextId,
           // Keep the shared selector's edited field identities alive for this document.
-          expression: `globalThis.pool ??= (${dom.isolated})(); void 0`,
+          expression: `globalThis.browzer ??= (${dom.isolated})(); void 0`,
         },
         session,
       );
@@ -229,7 +229,7 @@ export function observations(wc: WebContents) {
       "Runtime.evaluate",
       {
         contextId: frame.executionContextId,
-        expression: `pool.query(document,"${key}").textContent`,
+        expression: `browzer.query(document,"${key}").textContent`,
       },
       frame.session,
     );
@@ -245,7 +245,7 @@ export function observations(wc: WebContents) {
     if (!frame) throw stale();
     await call(
       { ...frame, backendNodeId: file.backendNodeId },
-      'function(){return pool.query(this,"mark")?.textContent}',
+      'function(){return browzer.query(this,"mark")?.textContent}',
       null,
       undefined,
       check,

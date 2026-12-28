@@ -129,8 +129,8 @@ let browser: AgentSession;
 async function start(withDesktop = true, exports = false, approvalMs = 60000) {
   desktop = fake("hosted");
   headless = fake("headless");
-  dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
-  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  dir = mkdtempSync(join(tmpdir(), "browzer-hosted-"));
+  const options = { socketPath: `${dir}/browzer.sock`, controlToken: crypto.randomUUID() };
   const launch = spyOn(Runtime, "start").mockImplementation(
     async (scheduler) =>
       ({
@@ -192,7 +192,7 @@ test.each(["headless", "hosted"] as const)(
     const history = await human.events_list({ taskId: sessionId });
     expect(history.filter((e) => e.kind === "wait")).toHaveLength(8);
     expect(JSON.stringify(history)).not.toContain(secret);
-    using db = new Database(join(dir, "pool.sqlite"));
+    using db = new Database(join(dir, "browzer.sqlite"));
     expect(JSON.stringify(db.query("SELECT * FROM actions").all())).not.toContain(secret);
   },
 );
@@ -218,7 +218,7 @@ test.each(["headless", "hosted"] as const)("text wait for absence on %s", async 
   await until(() => read.mock.calls.length > 0);
   await human.takeover({ tabId });
   expect(await waiting).toBe("cancelled");
-  using db = new Database(join(dir, "pool.sqlite"));
+  using db = new Database(join(dir, "browzer.sqlite"));
   expect(JSON.stringify(db.query("SELECT * FROM actions").all())).not.toContain(text);
   expect(JSON.stringify(await human.events_list({ taskId: sessionId }))).not.toContain(text);
 });
@@ -350,7 +350,7 @@ test("text wait obeys the same session pause as a direct read during sibling tak
 
 test("revoking a sign-in stops only its agent’s matching sessions and explains why", async () => {
   await start();
-  const db = openStore(join(dir, "pool.sqlite"));
+  const db = openStore(join(dir, "browzer.sqlite"));
   try {
     for (const id of ["work", "other"])
       db.identities.create({
@@ -438,7 +438,7 @@ test("the owner sees bounded redacted task objectives and results after completi
     state: "completed",
     message: result,
   });
-  using db = new Database(join(dir, "pool.sqlite"));
+  using db = new Database(join(dir, "browzer.sqlite"));
   expect(db.query("SELECT objective, result FROM tasks WHERE id=?").get(id)).toEqual({
     objective: task.objective,
     result,
@@ -462,7 +462,7 @@ test("MCP exposes owner-facing objective and result fields", async () => {
       new StdioClientTransport({
         command: process.execPath,
         args: [cli, "mcp"],
-        env: { POOL_SOCKET: join(dir, "pool.sock") },
+        env: { BROWZER_SOCKET: join(dir, "browzer.sock") },
       }),
     );
     const { tools } = await client.listTools();
@@ -489,7 +489,7 @@ test("startup removes only finished tasks whose last event is over 30 days old",
   await service.close();
   const day = 86400000;
   const old = Date.now() - 31 * day;
-  const db = openStore(join(dir, "pool.sqlite"));
+  const db = openStore(join(dir, "browzer.sqlite"));
   try {
     for (const state of [
       "completed",
@@ -518,7 +518,7 @@ test("startup removes only finished tasks whose last event is over 30 days old",
   } finally {
     db.close();
   }
-  const options = { socketPath: join(dir, "pool.sock"), controlToken: crypto.randomUUID() };
+  const options = { socketPath: join(dir, "browzer.sock"), controlToken: crypto.randomUUID() };
   service = await startService(options);
   human = await connect({ ...options, name: "owner" });
   const tasks = await human.tasks_list();
@@ -538,7 +538,7 @@ test("startup removes only finished tasks whose last event is over 30 days old",
 
 test("session creation persists the task and session together or neither", async () => {
   await start();
-  using db = new Database(`${dir}/pool.sqlite`);
+  using db = new Database(`${dir}/browzer.sqlite`);
   const { id } = await c.session_create(hosted);
   const rows = db.query(
     "SELECT tasks.id, sessions.taskId FROM tasks LEFT JOIN sessions ON tasks.id=sessions.taskId",
@@ -776,7 +776,7 @@ test("loss while opening never publishes a failed session", async () => {
 
 test("CLI and MCP select hosted and MCP returns diagnostics for both engines", async () => {
   await start();
-  const env = { POOL_SOCKET: `${dir}/pool.sock` };
+  const env = { BROWZER_SOCKET: `${dir}/browzer.sock` };
   const proc = Bun.spawn(
     [process.execPath, cli, "--json", "call", "session_create", JSON.stringify(hosted)],
     { env, stdout: "pipe" },
@@ -839,7 +839,7 @@ async function sample(name = "invoice.pdf", configured = true) {
   headless.files.set(downloadId, file);
   const path = join(browser.directory, file.guid);
   writeFileSync(path, "invoice\n");
-  const pool = join(dir, "Pool");
+  const browzer = join(dir, "Browzer");
   const send = (approvalId?: string) => c.download_export({ ...request, approvalId });
   const ask = async () => {
     await expect(send()).rejects.toMatchObject({ code: "approval_required" });
@@ -850,13 +850,13 @@ async function sample(name = "invoice.pdf", configured = true) {
     await human.approval_decide({ approvalId, decision: "approve_once" });
     return approvalId;
   };
-  return { send, ask, approve, request, file, path, pool, sessionId, tabId };
+  return { send, ask, approve, request, file, path, browzer, sessionId, tabId };
 }
 
 test("download export binds one approved PDF, preserves collisions and records only ids", async () => {
-  const { send, ask, request, file, pool, path, sessionId } = await sample();
+  const { send, ask, request, file, browzer, path, sessionId } = await sample();
   const approvalId = await ask();
-  expect(existsSync(pool)).toBeFalse();
+  expect(existsSync(browzer)).toBeFalse();
   const [a] = await human.approvals_list();
   expect(a?.review).toMatchObject({
     operation: "download_export",
@@ -872,24 +872,24 @@ test("download export binds one approved PDF, preserves collisions and records o
   });
   await human.approval_decide({ approvalId, decision: "approve_once" });
   await expect(send(crypto.randomUUID())).rejects.toMatchObject({ code: "permission_denied" });
-  mkdirSync(pool);
-  writeFileSync(join(pool, file.name), "existing");
+  mkdirSync(browzer);
+  writeFileSync(join(browzer, file.name), "existing");
   const result = await send(approvalId);
   expect(result).toEqual({
-    path: join(pool, "invoice (2).pdf"),
+    path: join(browzer, "invoice (2).pdf"),
     name: "invoice (2).pdf",
     bytes: 8,
   });
   expect(readFileSync(result.path, "utf8")).toBe("invoice\n");
   expect(statSync(result.path).mode & 0o777).toBe(0o600);
-  expect(readFileSync(join(pool, file.name), "utf8")).toBe("existing");
+  expect(readFileSync(join(browzer, file.name), "utf8")).toBe("existing");
   expect((await c.approval_status({ approvalId })).status).toBe("consumed");
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
   const events = await human.events_list({ taskId: sessionId });
   expect(events.filter((e) => e.operation === "download_export")).toMatchObject([
     { approvalId, outcome: "completed" },
   ]);
-  expect(JSON.stringify(events)).not.toMatch(/invoice|agent-task-|Pool\//);
+  expect(JSON.stringify(events)).not.toMatch(/invoice|agent-task-|Browzer\//);
   await c.session_close({ sessionId });
   expect(existsSync(path)).toBeFalse();
   expect(existsSync(result.path)).toBeTrue();
@@ -903,14 +903,14 @@ test.each([
   ["../sub/final.v2.csv", "final_v2.csv"],
   [".pdf", "download.pdf"],
 ])("download export safe name %s", async (raw, expected) => {
-  const { send, approve, pool } = await sample(raw);
+  const { send, approve, browzer } = await sample(raw);
   expect((await send(await approve())).name).toBe(expected);
-  expect(readdirSync(pool)).toEqual([expected]);
-  expect(statSync(pool).mode & 0o777).toBe(0o700);
+  expect(readdirSync(browzer)).toEqual([expected]);
+  expect(statSync(browzer).mode & 0o777).toBe(0o700);
 });
 
 test("download export refuses missing, unsupported, empty, oversize, linked or changed files", async () => {
-  const { file, path, request, send, approve, pool } = await sample();
+  const { file, path, request, send, approve, browzer } = await sample();
   headless.files.delete(request.downloadId);
   await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
   headless.files.set(request.downloadId, file);
@@ -938,7 +938,7 @@ test("download export refuses missing, unsupported, empty, oversize, linked or c
   writeFileSync(target, "invoice\n");
   symlinkSync(target, path);
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
-  expect(existsSync(pool)).toBeFalse();
+  expect(existsSync(browzer)).toBeFalse();
 });
 
 test("download export requires desktop destination, headless engine, owned tab and exact generation", async () => {
@@ -957,21 +957,21 @@ test("download export requires desktop destination, headless engine, owned tab a
 });
 
 test.each(["symlink", "file", "full"])(
-  "download export refuses unsafe or full Pool folder %s",
+  "download export refuses unsafe or full Browzer folder %s",
   async (kind) => {
-    const { send, approve, pool } = await sample();
+    const { send, approve, browzer } = await sample();
     const approvalId = await approve();
-    if (kind === "symlink") symlinkSync(dir, pool);
-    else if (kind === "file") writeFileSync(pool, "keep");
+    if (kind === "symlink") symlinkSync(dir, browzer);
+    else if (kind === "file") writeFileSync(browzer, "keep");
     else {
-      mkdirSync(pool);
+      mkdirSync(browzer);
       for (let i = 1; i <= 100; i++)
-        writeFileSync(join(pool, i === 1 ? "invoice.pdf" : `invoice (${i}).pdf`), "keep");
+        writeFileSync(join(browzer, i === 1 ? "invoice.pdf" : `invoice (${i}).pdf`), "keep");
     }
     await expect(send(approvalId)).rejects.toMatchObject({
       code: kind === "full" ? "action_failed" : "permission_denied",
     });
-    if (kind === "full") expect(readdirSync(pool)).toHaveLength(100);
+    if (kind === "full") expect(readdirSync(browzer)).toHaveLength(100);
     expect(existsSync(join(dir, "invoice.pdf"))).toBeFalse();
   },
 );
@@ -979,7 +979,7 @@ test.each(["symlink", "file", "full"])(
 test.each(["takeover", "pause", "close", "stop", "session", "reject", "expire", "pending pause"])(
   "download export invalidation on %s",
   async (method) => {
-    const { send, ask, approve, tabId, sessionId, pool } = await sample();
+    const { send, ask, approve, tabId, sessionId, browzer } = await sample();
     const approvalId =
       method === "reject" || method === "pending pause" ? await ask() : await approve();
     const now = Date.now();
@@ -1008,7 +1008,7 @@ test.each(["takeover", "pause", "close", "stop", "session", "reject", "expire", 
               ? "tab_not_found"
               : "permission_denied",
       });
-      expect(existsSync(pool)).toBeFalse();
+      expect(existsSync(browzer)).toBeFalse();
       if (method.endsWith("pause")) {
         const next = await ask();
         expect(next).not.toBe(approvalId);
@@ -1065,7 +1065,7 @@ test("download export never accepts a private path or a reusable grant", async (
 test.each(["pause", "takeover", "stop", "close", "evict", "abort", "changed", "generation"])(
   "download export fails closed before publication on %s",
   async (kind) => {
-    const { request, path, approve, pool, tabId, sessionId } = await sample();
+    const { request, path, approve, browzer, tabId, sessionId } = await sample();
     const approvalId = await approve();
     const original = downloads.publish;
     const controller = new AbortController();
@@ -1095,7 +1095,7 @@ test.each(["pause", "takeover", "stop", "close", "evict", "abort", "changed", "g
       expect(await done).toBe(
         ["evict", "changed"].includes(kind) ? "permission_denied" : "cancelled",
       );
-      expect(!existsSync(pool) || readdirSync(pool).length === 0).toBeTrue();
+      expect(!existsSync(browzer) || readdirSync(browzer).length === 0).toBeTrue();
       expect((await c.approval_status({ approvalId })).status).toBe("consumed");
     } finally {
       gate.resolve();
@@ -1138,10 +1138,10 @@ test("download export allows only the specified extensions and realistic file si
 });
 
 test("download export uses exclusive staging and keeps a bounded collision suffix", async () => {
-  const { file, pool, path } = await sample();
-  mkdirSync(pool);
+  const { file, browzer, path } = await sample();
+  mkdirSync(browzer);
   const id = crypto.randomUUID(),
-    existing = join(pool, `.${id}`);
+    existing = join(browzer, `.${id}`);
   writeFileSync(existing, "keep");
   const name = `${"📑".repeat(39)}.pdf`;
   const save = () =>
@@ -1158,7 +1158,7 @@ test("download export uses exclusive staging and keeps a bounded collision suffi
 });
 
 test("download export rechecks approval expiry at consumption", async () => {
-  const { send, approve, pool, sessionId } = await sample();
+  const { send, approve, browzer, sessionId } = await sample();
   const id = await approve();
   const now = Date.now();
   const clock = spyOn(Date, "now")
@@ -1171,7 +1171,7 @@ test("download export rechecks approval expiry at consumption", async () => {
       approvalId: id,
     });
     expect((await c.approval_status({ approvalId: id })).status).toBe("denied");
-    expect(existsSync(pool)).toBeFalse();
+    expect(existsSync(browzer)).toBeFalse();
   } finally {
     clock.mockRestore();
   }
@@ -1314,7 +1314,7 @@ describe("owner step details", () => {
     }
     async function check(expected: ({ host: string } | { controlLabel: string })[] = []) {
       // Check the stored JSON too: protocol parsing can discard an undeclared field.
-      using db = new Database(join(dir, "pool.sqlite"), { readonly: true });
+      using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
       const rows = db
         .query<{ event: string }, [string]>(
           "SELECT event FROM events WHERE taskId=? ORDER BY at, id",
@@ -1513,7 +1513,7 @@ describe("owner step details", () => {
 
   test("only the owner can list and subscribe to either agent's events", async () => {
     await start();
-    const other = await connect({ socketPath: join(dir, "pool.sock"), name: "other" });
+    const other = await connect({ socketPath: join(dir, "browzer.sock"), name: "other" });
     try {
       for (const client of [c, other]) {
         const { id: taskId } = await client.session_create();

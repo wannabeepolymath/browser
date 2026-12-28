@@ -14,7 +14,7 @@ export async function checkDriver(
   url: string,
   until: (check: () => boolean) => Promise<void>,
 ) {
-  const source = process.env.POOL_SOURCE;
+  const source = process.env.BROWZER_SOURCE;
   assert(source);
   const viewport = { width: 720, height: 480 };
   const session = hostedDriver(join(root, crypto.randomUUID()), {
@@ -67,7 +67,7 @@ export async function checkDriver(
       DestinationChanged,
     );
     await assert.rejects(
-      review("origin", `onclick="this.href='${process.env.POOL_SINK}/review/origin'"`),
+      review("origin", `onclick="this.href='${process.env.BROWZER_SINK}/review/origin'"`),
       DestinationChanged,
     );
     assert.equal(await review("redirect"), null);

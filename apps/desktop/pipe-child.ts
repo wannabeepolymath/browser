@@ -69,7 +69,7 @@ async function exercise(page: PageDriver, site: string, source: string, dir: str
     assert.equal(facts.url, new URL(url).origin);
     results.push(classify(facts.url, facts));
   }
-  assert.equal(JSON.stringify(results), process.env.POOL_BASELINE);
+  assert.equal(JSON.stringify(results), process.env.BROWZER_BASELINE);
   await assert.rejects(page.execute(0, { kind: "text" }), {
     code: "action_failed",
     dispatched: false,
@@ -142,7 +142,7 @@ async function diagnostics(session: SessionDriver, page: PageDriver, source: str
 }
 
 async function check() {
-  const { POOL_FIXTURE: site, POOL_SOURCE: source, POOL_SMOKE_DIR: dir } = process.env;
+  const { BROWZER_FIXTURE: site, BROWZER_SOURCE: source, BROWZER_SMOKE_DIR: dir } = process.env;
   const mode = process.argv[2];
   assert(site && source && dir && mode);
   const proxy = driverClient(process.stdout);

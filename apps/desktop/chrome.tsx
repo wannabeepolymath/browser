@@ -78,11 +78,11 @@ import {
 
 const pageIcons = {
   [home]: Waves,
-  "pool://agents/": Activity,
-  "pool://bookmarks/": Bookmark,
-  "pool://history/": Clock3,
-  "pool://downloads/": Download,
-  "pool://settings/": Settings2,
+  "browzer://agents/": Activity,
+  "browzer://bookmarks/": Bookmark,
+  "browzer://history/": Clock3,
+  "browzer://downloads/": Download,
+  "browzer://settings/": Settings2,
 };
 
 function TabIcon({ url }: { url: string }) {
@@ -120,7 +120,7 @@ function Strip({
 }) {
   function drop(e: DragEvent, id: string) {
     e.preventDefault();
-    send("move", e.dataTransfer.getData("application/pool-tab"), id);
+    send("move", e.dataTransfer.getData("application/browzer-tab"), id);
   }
   const { ordered, stale } = list;
   const nav = useRef<HTMLElement>(null);
@@ -160,7 +160,7 @@ function Strip({
           key={t.id}
           data-active={t.id === space.active}
           draggable
-          onDragStart={(e) => e.dataTransfer.setData("application/pool-tab", t.id)}
+          onDragStart={(e) => e.dataTransfer.setData("application/browzer-tab", t.id)}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => drop(e, t.id)}
           onContextMenu={(e) => {
@@ -189,7 +189,7 @@ function Strip({
               <TriangleAlert size={15} />
             ) : t.loading ? (
               <LoaderCircle className="animate-spin" size={15} />
-            ) : t.url === "pool://agents/" && activity ? (
+            ) : t.url === "browzer://agents/" && activity ? (
               <AgentIcon status={activity} />
             ) : t.icon ? (
               <img alt="" src={t.icon} width="16" height="16" />
@@ -340,7 +340,7 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
   const save = offer.op === "save";
   async function answer(choice: LoginChoice) {
     wait(true);
-    const result = await window.pool.answerLogin(offer.id, choice);
+    const result = await window.browzer.answerLogin(offer.id, choice);
     if ("error" in result) {
       if (result.error === "auth_required" || result.error === "auth_unavailable")
         report(passwordErrors[result.error]);
@@ -350,7 +350,7 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
             ? "This account was just saved with a different password. Nothing was changed."
             : "This login changed. Sign in again to update it.",
         );
-      else report("Pool couldn’t save this change.");
+      else report("Browzer couldn’t save this change.");
       wait(false);
     }
   }
@@ -413,10 +413,10 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
       ) : (
         <span className="flex-1" role="status">
           {row === "none"
-            ? "Pool can't fill this sign-in form."
+            ? "Browzer can't fill this sign-in form."
             : row === "stale"
               ? "This page changed. Try again."
-              : "Pool can’t access saved passwords right now."}
+              : "Browzer can’t access saved passwords right now."}
         </span>
       )}
       <Icon label="Dismiss" icon={X} click={() => send("fill", "dismiss")} />
@@ -646,7 +646,7 @@ function Browser() {
   const history = useHistory(q, editing && !!q);
   useEffect(
     () =>
-      window.pool.subscribe((next, signal) => {
+      window.browzer.subscribe((next, signal) => {
         const w = next.spaces.find((w) => w.id === next.current);
         const active = w?.tabs.find((t) => t.id === w.active);
         const frame = next.paletteStill;
@@ -692,13 +692,13 @@ function Browser() {
     return () => clearTimeout(timer);
   }, [nextExpiry]);
   useEffect(() => {
-    if (tab?.url !== "pool://agents/") {
+    if (tab?.url !== "browzer://agents/") {
       setSelected("");
       expand(false);
     }
   }, [tab?.url]);
   const watched =
-    tab?.url === "pool://agents/" && selected && s?.agents.centre
+    tab?.url === "browzer://agents/" && selected && s?.agents.centre
       ? groups.flatMap((g) => g.tabs).find((t) => t.id === selected)
       : null;
   const label = useRef<HTMLSpanElement>(null);
@@ -964,7 +964,7 @@ function Browser() {
                 title={`Agents · ${summary}`}
                 aria-label={agentLabel}
                 className="icon agent-section"
-                data-active={tab.url === "pool://agents/"}
+                data-active={tab.url === "browzer://agents/"}
                 onClick={agents}
               >
                 <AgentIcon status={activity} />
@@ -975,19 +975,19 @@ function Browser() {
                 <Icon
                   label="History"
                   icon={Clock3}
-                  active={tab.url === "pool://history/"}
+                  active={tab.url === "browzer://history/"}
                   click={() => run("history")}
                 />
                 <Icon
                   label="Bookmarks"
                   icon={Bookmark}
-                  active={tab.url === "pool://bookmarks/"}
+                  active={tab.url === "browzer://bookmarks/"}
                   click={() => run("bookmarks")}
                 />
                 <Icon
                   label="Downloads"
                   icon={Download}
-                  active={tab.url === "pool://downloads/"}
+                  active={tab.url === "browzer://downloads/"}
                   click={() => run("downloads")}
                 />
               </>
@@ -1002,7 +1002,7 @@ function Browser() {
                 selected={selected}
                 watch={(id) => {
                   select(id, true);
-                  if (tab.url !== "pool://agents/") run("agents");
+                  if (tab.url !== "browzer://agents/") run("agents");
                 }}
               />
             )}
@@ -1041,7 +1041,7 @@ function Browser() {
             <Icon
               label="Settings"
               icon={Settings2}
-              active={tab.url === "pool://settings/"}
+              active={tab.url === "browzer://settings/"}
               click={() => run("settings")}
             />
           </footer>

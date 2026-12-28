@@ -88,7 +88,7 @@ export class Probe {
       desktop: {
         samples: this.#desktop.length,
         frontUnchanged: this.#desktop.every((s) => s.front === baseline.front),
-        noPoolWindows: this.#desktop.every((s) => !s.windows.some(owned)),
+        noBrowzerWindows: this.#desktop.every((s) => !s.windows.some(owned)),
         cursorChangesWithoutHID: this.#desktop.filter((s, i) => {
           const prev = this.#desktop[i - 1];
           return (
@@ -104,7 +104,7 @@ export class Probe {
           const prev = this.#desktop[i - 1];
           return prev && s.clipboard !== prev.clipboard && !s.inputSincePrevious;
         }).length,
-        noPoolAudio: this.#desktop.some((s) => !s.outputs)
+        noBrowzerAudio: this.#desktop.some((s) => !s.outputs)
           ? null
           : this.#desktop.every((s) => !s.outputs?.some(owned)),
       },
