@@ -71,14 +71,20 @@ export function observations(wc: WebContents) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
   let refs = new Map<string, NodeRef>();
+  let inspected: { ref: string; node: NodeRef; url: string } | undefined;
+  function discard() {
+    inspected = undefined;
+  }
   wc.debugger.on("message", (_, method, data) => {
     if (method === "Target.attachedToTarget" && data.targetInfo.type === "iframe")
       sessions.set(data.sessionId, data.targetInfo.targetId);
     if (method === "Target.detachedFromTarget") sessions.delete(data.sessionId);
     if (
       ["Page.frameNavigated", "Page.navigatedWithinDocument", "Page.frameDetached"].includes(method)
-    )
+    ) {
       refs = new Map();
+      if (inspected && (data.frameId ?? data.frame?.id) === inspected.node.frameId) discard();
+    }
   });
 
   function current(ref: string) {
@@ -342,6 +348,22 @@ export function observations(wc: WebContents) {
   return {
     snapshot,
     main,
+    discard,
+    retain(ref: string, url: string) {
+      // Only main-frame clicks are supported, so the frame and page URLs must agree.
+      inspected = { ref, node: main(ref), url };
+    },
+    consume(ref: string) {
+      const target = inspected;
+      discard();
+      if (!target || target.ref !== ref) return;
+      if (target.url !== wc.getURL() || target.node.frameId !== top) throw stale();
+      if (refs.has(ref)) return;
+      // Re-resolve this exact backend node through the usual AX and connected-DOM checks.
+      const snapshot = refs;
+      snapshot.set(ref, target.node);
+      return () => snapshot.delete(ref);
+    },
     secrets: async () => privateValues(await worlds()),
     async text(ref?: string) {
       let value: string;
@@ -365,6 +387,7 @@ export function observations(wc: WebContents) {
     current,
     call,
     reset() {
+      discard();
       refs = new Map();
     },
   };

@@ -1,5 +1,6 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@pool/core";
 import type { Ownership } from "@pool/protocol";
 import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
@@ -116,7 +117,7 @@ function playwrightPage(
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close: () => page.close(),
-    async execute(expected, action, allowed, acquireCapture) {
+    async execute(expected, action, allowed, acquireCapture, signal) {
       check(expected);
       switch (action.kind) {
         case "goto":
@@ -174,81 +175,91 @@ function playwrightPage(
             await node.selectOption(action.value);
             return;
           case "hover":
-            await node.hover();
+            await node.hover(signal ? { signal } : {});
             return;
         }
       } finally {
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(expected, ref, scope) {
-      check(expected);
-      const node = await elements.get(ref);
-      try {
-        scope?.check();
-        const facts = await elements.clickTarget(node, ref);
-        check(expected);
-        const main = page.url();
-        if (scope) {
-          // A sibling frame navigation expires the snapshot, but not this exact target.
-          scope.dispatch = async (before) => {
-            const same = await node.$("poolnode=same").catch(() => null);
-            if (same) scope.defer(() => same.dispose());
-            const frame = await node.ownerFrame();
-            if (!same || page.url() !== main || frame?.url() !== facts.url)
-              throw new Refusal("stale", "Observe the page again");
-            check(expected);
-            before?.();
-            if (facts.area) await node.dispatchEvent("click");
-            else await node.click();
-            return null;
-          };
-        }
-        return facts;
-      } finally {
-        if (scope) scope.defer(() => node.dispose());
-        else await node.dispose().catch(() => {});
-      }
-    },
-    async activate(owner, ref, expected, beforeDispatch, scope) {
+    async inspectClick(owner, ref, scope) {
       check(owner);
-      if (!expected && scope?.dispatch) return scope.dispatch(beforeDispatch);
-      const allowed = scope?.check;
+      if (!scope) throw new Refusal("stale", "Missing click scope");
       const node = await elements.get(ref);
-      try {
-        allowed?.();
-        const { area } = await elements.clickTarget(node, ref);
-        const dispatch = () => (area ? node.dispatchEvent("click") : node.click());
-        if (!expected) {
+      scope.defer(() => node.dispose());
+      scope.check();
+      const stale = () => new Refusal("stale", "Observe the page again");
+      const inspect = elements.inspector(node, ref);
+      const read = () =>
+        inspect().catch((error) => {
+          if (error instanceof Refusal) throw error;
+          throw stale();
+        });
+      const facts = await read();
+      check(owner);
+      const main = page.url();
+      scope.dispatch = async (expected, before) => {
+        const frame = await node.ownerFrame().catch(() => null);
+        const current = () => {
+          scope.check();
           check(owner);
-          beforeDispatch?.();
-          await dispatch();
-          return null;
+          if (page.url() !== main || frame?.url() !== facts.url || frame.isDetached())
+            throw stale();
+        };
+        current();
+        // Abort and takeover must stop pointer movement while waiting. A URL change
+        // can still allow hover on an agent-owned tab. Recheck it before clicking.
+        const trial = async () => {
+          if (facts.area) return;
+          await node.click({ trial: true, signal: scope.signal }).catch(() => {
+            current();
+            throw stale();
+          });
+          current();
+        };
+        const recheck = async () => {
+          const same = await node.$("poolnode=same").catch(() => null);
+          if (!same) throw stale();
+          scope.defer(() => same.dispose());
+          return read();
+        };
+        // A cover may return here. Interrupting the real click can lose the
+        // response to an already dispatched submission, so let it settle.
+        const dispatch = () => (facts.area ? node.dispatchEvent("click") : node.click());
+        if (expected) {
+          const result = await activateReviewed(
+            expected,
+            {
+              mainFrame: frame === page.mainFrame(),
+              hover: trial,
+              inspect: recheck,
+              check: current,
+              expectNavigation: (destination, method) =>
+                expectNavigation(page, destination, method),
+              dispatch,
+            },
+            before,
+          );
+          // A renamed button may now mean a different operation. Let the next
+          // observation trigger classification instead of reusing the old one.
+          if (result && !facts.link && !facts.submits) throw stale();
+          return result;
         }
-        const frame = await node.ownerFrame();
-        check(owner);
-        allowed?.();
-        return await activateReviewed(
-          expected,
-          {
-            mainFrame: frame === page.mainFrame(),
-            hover: async () => {
-              if (!area) await node.hover();
-            },
-            inspect: () => elements.clickTarget(node, ref),
-            check: () => {
-              check(owner);
-              allowed?.();
-            },
-            expectNavigation: (destination, method) => expectNavigation(page, destination, method),
-            dispatch,
-          },
-          beforeDispatch,
-        );
-      } finally {
-        if (scope) scope.defer(() => node.dispose());
-        else await node.dispose().catch(() => {});
-      }
+        // Reclassifying can spend a second grant. Require the same decision inputs.
+        await trial();
+        const latest = await recheck();
+        current();
+        if (!isDeepStrictEqual({ ...latest, details: facts.details }, facts)) throw stale();
+        before?.();
+        await dispatch();
+        return null;
+      };
+      return facts;
+    },
+    async activate(owner, _ref, expected, before, scope) {
+      check(owner);
+      if (!scope?.dispatch) throw new Refusal("stale", "Missing inspected target");
+      return scope.dispatch(expected, before);
     },
   };
   return { driver, stop: () => log?.stop() };

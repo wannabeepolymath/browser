@@ -3,11 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { ErrorCode } from "@pool/protocol";
-import type {
-  ClickFacts,
-  DriverAction,
-  PageDriver,
-} from "../../../packages/browser-runtime/driver";
+import type { ClickFacts, DriverAction } from "../../../packages/browser-runtime/driver";
 import type { HumanInput } from "../../../packages/browser-runtime/input";
 import type { PreviewOptions } from "../../../packages/browser-runtime/preview";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -17,11 +13,11 @@ import { Refusal } from "../../../packages/core/index.ts";
 import type { DriverRequest, DriverResponse } from "../driver-pipe";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { fromDesktop, pipeWriter } from "../driver-pipe.ts";
-import type { hostedDriver } from "./driver";
+import type { hostedDriver, HostedPageDriver } from "./driver";
 
 type Call = Exclude<DriverRequest, { op: "cancel" | "ack" }>;
 type Page = {
-  driver: PageDriver;
+  driver: HostedPageDriver;
   sessionId: string;
   generation: number;
   applied: number;
@@ -201,6 +197,8 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
         if (!closed)
           await writer.send({ v: 1, id, dispatched, result: result ?? null } as DriverResponse);
       } catch (error) {
+        if (call.op === "activate" && page?.sessionId === call.sessionId)
+          page.driver.discardClick?.();
         if (error instanceof DestinationChanged && dispatched)
           return emit({
             v: 1,

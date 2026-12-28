@@ -111,8 +111,12 @@ export class Elements {
       await result.dispose();
     }
   }
-  async clickTarget(node: ElementHandle<Element>, ref: string) {
+  inspector(node: ElementHandle<Element>, ref: string) {
+    // A sibling navigation expires agent refs, but this click still owns its node.
     const refs = this.#refs;
+    return () => this.#clickTarget(node, ref, refs);
+  }
+  async #clickTarget(node: ElementHandle<Element>, ref: string, refs: Map<string, Locator>) {
     const locator = refs.get(ref);
     if (!locator) throw stale();
     // Recompute the accessible name in Playwright's isolated world on every retry.
@@ -121,8 +125,8 @@ export class Elements {
     // A scoped tree replaces Playwright's ref table. Restore siblings without issuing
     // any new agent refs. A renamed element may receive a new Playwright id.
     await this.page.ariaSnapshotJSON({ mode: "ai" });
-    if (this.#refs.get(ref) !== locator) throw stale();
-    const result = await node.$("poolnode=review");
+    if (refs.get(ref) !== locator) throw stale();
+    const result = await node.$("poolnode=playwright");
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: Omit<ClickInfo, "site" | "name"> & {
       area: boolean;

@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { classifyClick } from "../apps/service/policy";
 import { codeOf } from "../apps/service/tasks";
 import { type AgentSession, type Options, Runtime } from "../packages/browser-runtime";
 import { Scheduler } from "../packages/core";
@@ -38,6 +39,7 @@ async function visit(html: string, options: Options = {}) {
         return new Response("ok");
       }
       if (path === "/send") sent.push(req.method);
+      if (path === "/slow") await Bun.sleep(1500);
       return new Response(
         `<script>function hold() {
         const xhr = new XMLHttpRequest();
@@ -76,7 +78,25 @@ async function visit(html: string, options: Options = {}) {
     s.approve(review, Date.now() + 15000);
     return { review, go };
   }
-  return { s, id, c, page, approve, url, block, held: held.promise, sent };
+  // The session awaits policy after inspection. Finish the page change inside that
+  // wait so the click cannot race it, and leave the actual policy in force.
+  async function clickAfterChange(ref: string, change: () => Promise<unknown>) {
+    // biome-ignore lint/complexity/useLiteralKeys: intercept only this session's policy wait
+    const allows = s["allows"];
+    let changed = false;
+    // biome-ignore lint/complexity/useLiteralKeys: intercept only this session's policy wait
+    s["allows"] = async (...args) => {
+      if (!changed) {
+        await change();
+        changed = true;
+      }
+      return allows(...args);
+    };
+    const result = await c.click(ref).catch((e) => e);
+    expect(changed).toBe(true);
+    return result;
+  }
+  return { s, id, c, page, approve, url, block, held: held.promise, sent, clickAfterChange };
 }
 
 for (const reason of ["abort", "sibling review"]) {
@@ -240,6 +260,588 @@ for (const [kind, target] of [
     }
   });
 }
+
+async function expectFreshReview(c: ReturnType<typeof client>, result: unknown) {
+  // A stale snapshot may require observing again before requesting review.
+  if (codeOf(result) === "stale_snapshot") {
+    const next = (await c.observe())("go");
+    await expect(c.click(next)).rejects.toMatchObject({ code: "approval_required" });
+  } else expect(result).toMatchObject({ code: "approval_required" });
+}
+
+async function changeFragment(page: Page, frame = page.mainFrame()) {
+  await Promise.all([
+    page.waitForEvent("framenavigated", (f) => f === frame),
+    frame.evaluate(() => {
+      location.hash = "changed";
+    }),
+  ]);
+}
+
+const postForm = '<form id="post" method="post" action="/send"></form>';
+for (const navigation of ["an unrelated iframe fragment change", "same-URL pushState"]) {
+  test(`an approved button becoming a POST submitter during ${navigation} needs fresh review`, async () => {
+    const { s, c, page, approve, sent, url, clickAfterChange } = await visit(
+      `${postForm}${button}<iframe srcdoc="Child"></iframe>`,
+    );
+    const { go, review } = await approve();
+    expect(review.destination).toBe(`${url}/`);
+    const result = await clickAfterChange(go, async () => {
+      await page.evaluate(() => {
+        document.querySelector("button")?.setAttribute("form", "post");
+      });
+      if (navigation === "same-URL pushState") {
+        await Promise.all([
+          page.waitForEvent("framenavigated", (f) => f === page.mainFrame()),
+          page.evaluate(() => history.pushState({}, "", location.href)),
+        ]);
+      } else {
+        const child = page.mainFrame().childFrames()[0];
+        if (!child) throw Error("Missing iframe");
+        await changeFragment(page, child);
+      }
+    });
+    expect(sent).toEqual([]);
+    expect(await page.title()).toBe("");
+    await expectFreshReview(c, result);
+    expect(s.pending?.destination).toBe(`${url}/send`);
+    expect(sent).toEqual([]);
+  });
+}
+
+for (const kind of ["browse link", "approved button"]) {
+  test(`${kind} changed to mailto during destination policy is denied before click`, async () => {
+    const browse = kind === "browse link";
+    const { c, page, approve, clickAfterChange } = await visit(
+      browse
+        ? '<a data-testid="go" href="/first" onclick="event.preventDefault();document.title+=1">Contact</a>'
+        : `<form id="contact" action="mailto:test@example.invalid" onsubmit="event.preventDefault()"></form>${button}`,
+      { classifyClick: () => (browse ? "browse" : "submit") },
+    );
+    const go = browse ? (await c.observe())("go") : (await approve()).go;
+    const result = await clickAfterChange(go, () =>
+      page.evaluate(() => {
+        document.querySelector("a")?.setAttribute("href", "mailto:test@example.invalid");
+        document.querySelector("button")?.setAttribute("form", "contact");
+      }),
+    );
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("permission_denied");
+  });
+}
+
+test("an approved Send button renamed Delete needs exactly one new Delete approval", async () => {
+  const { s, c, page, approve, clickAfterChange } = await visit(button, {
+    classifyClick: (_url, _id, info) => classifyClick(info),
+  });
+  const { go, review } = await approve();
+  expect(review).toMatchObject({ actionLabel: "Send", operation: "send" });
+  const result = await clickAfterChange(go, () =>
+    page.locator("button").evaluate((el) => {
+      el.textContent = "Delete";
+    }),
+  );
+  expect(await page.title()).toBe("");
+  await expectFreshReview(c, result);
+  const next = s.pending;
+  if (!next) throw Error("Missing Delete review");
+  expect(next).toMatchObject({ actionLabel: "Delete" });
+  expect(await page.title()).toBe("");
+  s.approve(next, Date.now() + 15000);
+  const retry = await s.run(agent, next.request).catch((e) => codeOf(e));
+  expect({ operation: next.operation, retry, title: await page.title() }).toEqual({
+    operation: "delete",
+    retry: undefined,
+    title: "1",
+  });
+});
+
+const childButton =
+  '<iframe srcdoc="<button data-testid=go onclick=parent.document.title+=1>Send</button>"></iframe>';
+for (const change of [
+  "main document reload",
+  "target iframe replacement",
+  "target iframe detachment",
+]) {
+  test(`${change} after inspection makes the click stale`, async () => {
+    const { page, approve, clickAfterChange } = await visit(
+      change === "main document reload" ? button : childButton,
+    );
+    const { go } = await approve();
+    const result = await clickAfterChange(go, async () => {
+      if (change === "main document reload") return page.reload();
+      const iframe = page.locator("iframe");
+      if (change === "target iframe detachment") return iframe.evaluate((el) => el.remove());
+      await iframe.evaluate(
+        (el: HTMLIFrameElement) =>
+          new Promise<void>((resolve) => {
+            el.onload = () => resolve();
+            el.srcdoc = "Replacement";
+          }),
+      );
+    });
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("stale_snapshot");
+  });
+}
+
+for (const target of ["main frame", "target iframe"]) {
+  test(`an iframe button is stale when only the ${target} changes fragment`, async () => {
+    const { page, approve, clickAfterChange } = await visit(childButton);
+    const { go } = await approve();
+    const main = page.mainFrame();
+    const child = main.childFrames()[0];
+    if (!child) throw Error("Missing iframe");
+    const [changed, unchanged] = target === "main frame" ? [main, child] : [child, main];
+    const original = unchanged.url();
+    const result = await clickAfterChange(go, () => changeFragment(page, changed));
+    expect(new URL(changed.url()).hash).toBe("#changed");
+    expect(unchanged.url()).toBe(original);
+    expect(await page.title()).toBe("");
+    expect(codeOf(result)).toBe("stale_snapshot");
+  });
+}
+
+for (const reason of ["abort", "takeover", "fragment change", "no interruption"]) {
+  const outcome =
+    reason === "no interruption" ? "clicks once when uncovered" : `does not click after ${reason}`;
+  test(`a covered approved button ${outcome}`, async () => {
+    const { s, id, page, approve } = await visit(
+      `<div style="height:200vh"></div>${button}<div id="cover" style="position:fixed;inset:0"></div>`,
+    );
+    const { go } = await approve();
+    const cancel = new AbortController();
+    const action = { kind: "click", ref: go };
+    const retryWindow = 1500;
+    page.setDefaultTimeout(retryWindow);
+    const click = s.run(agent, { tabId: id, generation: 0, action }, cancel.signal).catch((e) => e);
+    // Playwright scrolls the button into view before retrying the covered click.
+    const covered = await page.waitForFunction(() => {
+      const box = document.querySelector("button")?.getBoundingClientRect();
+      return box && scrollY > 0 && document.elementFromPoint(box.x + 1, box.y + 1)?.id === "cover";
+    });
+    await covered.dispose();
+    expect(await page.title()).toBe("");
+    if (reason === "takeover") {
+      await page.evaluate(() => {
+        for (const type of ["pointermove", "pointerdown", "pointerup", "click"])
+          document.addEventListener(
+            type,
+            () => document.body.setAttribute("data-input", type),
+            true,
+          );
+      });
+    }
+    const takeover = reason === "takeover" ? s.takeover(id) : undefined;
+    if (takeover) expect(s.tabs[0]?.ownership.controller).toBe("human");
+    if (reason === "abort") cancel.abort();
+    if (reason === "fragment change") await changeFragment(page);
+    if (reason === "no interruption") await Bun.sleep(300);
+    await page.locator("#cover").evaluate((el) => el.remove());
+    const result = await click;
+    if (reason === "no interruption") {
+      expect(result).toBeUndefined();
+      expect(await page.title()).toBe("1");
+      return;
+    }
+    // A rejected promise alone must not leave a Playwright retry running.
+    await Bun.sleep(retryWindow);
+    if (takeover) {
+      const { generation } = await takeover;
+      expect(s.tabs[0]?.ownership).toMatchObject({ controller: "human", generation });
+      expect({
+        input: await page.locator("body").getAttribute("data-input"),
+        title: await page.title(),
+      }).toEqual({ input: null, title: "" });
+    }
+    expect(await page.title()).toBe("");
+    expect(result).toBeInstanceOf(Error);
+  });
+}
+
+test("a browse click waits for a slow server response and completes navigation", async () => {
+  const { c, url, page } = await visit('<a data-testid="go" href="/slow">Read more</a>', {
+    classifyClick: () => "browse",
+  });
+  await c.click((await c.observe())("go"));
+  expect(page.url()).toBe(`${url}/slow`);
+});
+
+test("an outer frame overlay receives no click and protects the iframe underneath", async () => {
+  const { page, c } = await visit(
+    `${childButton}<div style="position:fixed;inset:0" onclick="document.title='overlay'"></div>`,
+    { classifyClick: () => "browse" },
+  );
+  const go = (await c.observe())("go");
+  page.setDefaultTimeout(1000);
+  await expect(c.click(go)).rejects.toBeInstanceOf(Error);
+  expect(await page.title()).toBe("");
+});
+
+for (const kind of ["click", "hover"] as const) {
+  test(`aborting a browse ${kind} behind an outer overlay stops the pending input`, async () => {
+    const { s, id, page, go, sent } = await clickFixture(
+      `${spacer}<iframe srcdoc="<a href=/send data-testid=go>Go</a>"></iframe>${cover}`,
+      "browse",
+    );
+    await watchInput(page);
+    const abort = new AbortController();
+    const action = { kind, ref: go };
+    const result = s.run(agent, { tabId: id, generation: 0, action }, abort.signal).catch((e) => e);
+    await (await page.waitForFunction(() => scrollY > 0)).dispose();
+    abort.abort();
+    await page.locator("#cover").evaluate((el) => el.remove());
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(await page.title()).toBe("");
+    expect(sent).toEqual([]);
+    expect(s.state).toBe("running");
+  });
+}
+
+test("twenty browse clicks survive a 300 ms host stall during each dispatch", async () => {
+  const { page, c, go } = await clickFixture(
+    button.replace("<button", `<button onpointerdown="console.log('press')"`),
+    "browse",
+  );
+  let presses = 0;
+  page.on("console", (event) => {
+    if (event.text() !== "press") return;
+    presses++;
+    Bun.sleepSync(300);
+  });
+  for (let i = 0; i < 20; i++) await c.click(go);
+  expect(presses).toBe(20);
+  expect(await page.title()).toBe("1".repeat(20));
+}, 30000);
+
+test("a tooltip and a rotating hidden token leave a formless Send approval valid", async () => {
+  const { go, page, clickAfterChange } = await clickFixture(
+    `<input type="hidden" value="old"><textarea>Hello</textarea><div id="tip">Hint</div>
+    ${button.replace("<button", `<button onmouseenter="this.setAttribute('aria-describedby','tip')"`)}`,
+    "approved",
+  );
+  const result = await clickAfterChange(go, () =>
+    page.locator("input").evaluate((e) => {
+      e.setAttribute("value", "new");
+    }),
+  );
+  expect(await page.locator("button").getAttribute("aria-describedby")).toBe("tip");
+  expect(result).toBeUndefined();
+  expect(await page.title()).toBe("1");
+});
+
+test("a rejected Send overrides a grant only at the reviewed destination", async () => {
+  let granted = false;
+  const { c, s, page, url } = await visit(button, {
+    classifyClick: () => (granted ? "granted" : "send"),
+  });
+  const go = (await c.observe())("go");
+  for (const active of [false, true]) {
+    granted = active;
+    await expect(c.click(go)).rejects.toMatchObject({ code: "approval_required" });
+    const review = s.pending;
+    if (!review) throw Error("Missing review");
+    s.reject(review);
+    expect(await page.title()).toBe("");
+  }
+  await c.goto(`${url}/other`);
+  await c.click((await c.observe())("go"));
+  expect(await page.title()).toBe("1");
+});
+
+test("a Send control gaining a nested link changes its classification despite the same label", async () => {
+  const { approve, page, clickAfterChange } = await visit(
+    '<div role="button" aria-label="Send" data-testid="go" onclick="document.title=1">Send</div>',
+    { classifyClick: (_url, _id, info) => classifyClick(info) },
+  );
+  const { go } = await approve();
+  const result = await clickAfterChange(go, () =>
+    page.getByTestId("go").evaluate((el) => {
+      el.insertAdjacentHTML("beforeend", '<a href="#details">Details</a>');
+    }),
+  );
+  expect(result).toMatchObject({ code: "stale" });
+  expect(await page.title()).toBe("");
+});
+
+for (const scope of ["no form", "own form", "other form"]) {
+  test(`Send checks the edited message according to its owner (${scope})`, async () => {
+    const form = scope === "no form" ? "" : 'form="compose" type="button"';
+    const field = scope === "own form" ? 'form="compose"' : 'form="other"';
+    const { go, page, clickAfterChange } = await clickFixture(
+      `<form id="compose"></form><form id="other"></form><textarea ${field}>Hello</textarea>
+       ${button.replace("<button", `<button ${form}`)}`,
+      "approved",
+    );
+    const result = await clickAfterChange(go, () => page.locator("textarea").fill("Changed"));
+    if (scope === "other form") {
+      expect(result).toBeUndefined();
+      expect(await page.title()).toBe("1");
+    } else {
+      expect(result).toMatchObject({ code: "stale" });
+      expect(await page.title()).toBe("");
+    }
+  });
+}
+
+test("a click follows the same button when it moves after inspection", async () => {
+  const { page, approve, clickAfterChange } = await visit(`<div>${button}</div>`);
+  const { go } = await approve();
+  const result = await clickAfterChange(go, () =>
+    page.locator("div").evaluate((el) => {
+      el.style.marginLeft = "200px";
+    }),
+  );
+  expect(result).toBeUndefined();
+  expect(await page.title()).toBe("1");
+});
+
+const cover = '<div id="cover" style="position:fixed;inset:0;z-index:1"></div>';
+const spacer = '<div style="height:200vh"></div>';
+
+async function clickFixture(html: string, mode: "browse" | "granted" | "approved") {
+  const fixture = await visit(html, {
+    classifyClick: () => (mode === "approved" ? "send" : mode),
+  });
+  const go = mode === "approved" ? (await fixture.approve()).go : (await fixture.c.observe())("go");
+  return { ...fixture, go };
+}
+
+async function watchInput(page: Page) {
+  for (const frame of page.frames()) {
+    await frame.evaluate(() => {
+      for (const type of ["pointermove", "pointerdown", "pointerup", "click"])
+        document.addEventListener(
+          type,
+          () => {
+            if (window.top) window.top.document.title += type;
+          },
+          true,
+        );
+    });
+  }
+}
+
+for (const mode of ["browse", "granted", "approved"] as const) {
+  test(`${mode} clicks a wrapped link whose centre is between fragments`, async () => {
+    const { c, go, page, sent, url } = await clickFixture(
+      '<div style="font:16px/30px monospace;width:190px">Lorem ipsum abc <a href="/send" data-testid="go">Go now</a></div>',
+      mode,
+    );
+    const gap = await page.locator("a").evaluate((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return (
+        el.getClientRects().length > 1 &&
+        !el.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+      );
+    });
+    expect(gap).toBe(true);
+    const start = performance.now();
+    await c.click(go);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(page.url()).toBe(`${url}/send`);
+    expect(sent).toEqual(["GET"]);
+  }, 15000);
+
+  test(`${mode} scrolls past a fixed overlay across the viewport centre`, async () => {
+    const { c, page, go } = await clickFixture(
+      `${spacer}${button}${spacer}<div style="position:fixed;top:40%;height:20%;width:100%" onclick="document.title='overlay'"></div>`,
+      mode,
+    );
+    const start = performance.now();
+    await c.click(go);
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(await page.title()).toBe("1");
+  }, 15000);
+
+  test(`${mode} follows a covered button that moves below the fold when uncovered`, async () => {
+    const { page, go, clickAfterChange } = await clickFixture(
+      `<div id="gap"></div>${button}${cover}`,
+      mode,
+    );
+    const start = performance.now();
+    const result = await clickAfterChange(go, () =>
+      page.evaluate(() => {
+        setTimeout(() => {
+          document.getElementById("cover")?.remove();
+          document.getElementById("gap")?.style.setProperty("height", "200vh");
+        }, 250);
+      }),
+    );
+    expect(result).toBeUndefined();
+    expect(performance.now() - start).toBeLessThan(3000);
+    expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
+    expect(await page.title()).toBe("1");
+  }, 15000);
+
+  test(`${mode} refuses a permanently covered button without input or session loss`, async () => {
+    const { c, page, go, s } = await clickFixture(button + cover, mode);
+    await watchInput(page);
+    const result = await c.click(go).catch((e) => e);
+    expect(result).toBeInstanceOf(Error);
+    expect(codeOf(result)).not.toBe("outcome_unknown");
+    expect(s.state).toBe("running");
+    expect(await page.title()).toBe("");
+  }, 15000);
+}
+
+const compose = `<form><textarea name="message">Hello</textarea>
+  <span id="counter">1 online</span>${button.replace("<button", '<button type="button"')}</form>`;
+
+for (const change of [
+  "becomes enabled",
+  "gains a CSS class",
+  "sees an unrelated token rotate",
+  "sees a form counter increment",
+]) {
+  test(`one approval suffices when Send ${change}`, async () => {
+    const html =
+      change === "becomes enabled" ? compose.replace("<button", "<button disabled") : compose;
+    const { page, s, go, clickAfterChange } = await clickFixture(
+      `<input type="hidden" name="token" value="one">${html}`,
+      "approved",
+    );
+    const result = await clickAfterChange(go, () =>
+      page.evaluate((change) => {
+        const send = document.querySelector("button");
+        if (!send) throw Error("Missing Send");
+        if (change === "becomes enabled") send.disabled = false;
+        if (change === "gains a CSS class") send.classList.add("active");
+        if (change === "sees an unrelated token rotate") {
+          const token = document.querySelector("input");
+          if (!token) throw Error("Missing token");
+          token.value = "two";
+        }
+        if (change === "sees a form counter increment") {
+          const counter = document.getElementById("counter");
+          if (!counter) throw Error("Missing counter");
+          counter.textContent = "2 online";
+        }
+      }, change),
+    );
+    expect(result).toBeUndefined();
+    expect(s.pending).toBeUndefined();
+    expect(await page.title()).toBe("1");
+  });
+}
+
+test("an approved non-submit button needs fresh review for an edited message", async () => {
+  const { go, c, page, clickAfterChange } = await clickFixture(compose, "approved");
+  const result = await clickAfterChange(go, () =>
+    page.locator("textarea").evaluate((el: HTMLTextAreaElement) => {
+      el.value = "A different message";
+    }),
+  );
+  expect(await page.title()).toBe("");
+  await expectFreshReview(c, result);
+  expect(await page.title()).toBe("");
+});
+
+for (const mode of ["browse", "granted"] as const) {
+  test(`${mode} refuses a changed same-site href until a fresh observation`, async () => {
+    const { go, page, c, url, sent, clickAfterChange } = await clickFixture(
+      '<a data-testid="go" href="/first">Read</a>',
+      mode,
+    );
+    const result = await clickAfterChange(go, () =>
+      page.locator("a").evaluate((el: HTMLAnchorElement) => {
+        el.href = "/send";
+      }),
+    );
+    expect(sent).toEqual([]);
+    expect(page.url()).toBe(`${url}/`);
+    expect(codeOf(result)).toBe("stale_snapshot");
+    await c.click((await c.observe())("go"));
+    expect(sent).toEqual(["GET"]);
+  });
+}
+
+test("an inspected button is stale if the isolated world remembers another node", async () => {
+  const { go, page, clickAfterChange } = await clickFixture(
+    `${button}<button>Send</button>`,
+    "approved",
+  );
+  // Replace only the isolated world's reviewed identity. The original handle is still
+  // connected with unchanged facts, so neither detachment nor a digest change can refuse it.
+  const result = await clickAfterChange(go, () =>
+    page.locator("button").last().locator("poolnode=review").textContent(),
+  );
+  expect(await page.title()).toBe("");
+  expect(codeOf(result)).toBe("stale_snapshot");
+});
+
+for (const mode of ["approved", "granted", "hover"] as const) {
+  for (const outer of [true, false]) {
+    if (outer && mode === "hover") continue;
+    for (const reason of ["abort", "takeover"]) {
+      const where = outer ? "an outer-frame" : "a same-frame";
+      test(`${mode} behind ${where} cover stops on ${reason} without input or session loss`, async () => {
+        const { s, id, go, page } = await clickFixture(
+          spacer + (outer ? childButton : button) + cover,
+          mode === "hover" ? "browse" : mode,
+        );
+        const cancel = new AbortController();
+        const action = { kind: mode === "hover" ? "hover" : "click", ref: go };
+        const retryWindow = 1500;
+        page.setDefaultTimeout(retryWindow);
+        await watchInput(page);
+        const running = s
+          .run(agent, { tabId: id, generation: 0, action }, cancel.signal)
+          .catch((e) => e);
+        // Wait for the action to scroll the target into view behind the cover.
+        const covered = await page.waitForFunction(() => {
+          const box = document.querySelector("button,iframe")?.getBoundingClientRect();
+          return (
+            box && scrollY > 0 && document.elementFromPoint(box.x + 5, box.y + 5)?.id === "cover"
+          );
+        });
+        await covered.dispose();
+        const waiting = await Promise.race([
+          running.then(() => false),
+          Bun.sleep(200).then(() => true),
+        ]);
+        expect(waiting).toBe(true);
+        expect(await page.title()).toBe("");
+        const transfer = reason === "takeover" ? s.takeover(id) : undefined;
+        if (!transfer) cancel.abort();
+        await page
+          .evaluate(() => document.getElementById("cover")?.remove())
+          .catch((error) => {
+            if (!page.isClosed()) throw error;
+          });
+        const result = await running;
+        expect(codeOf(result)).not.toBe("outcome_unknown");
+        expect(s.state).toBe("running");
+        if (transfer) {
+          await transfer;
+          expect(s.tabs[0]?.ownership.controller).toBe("human");
+        }
+        // A rejected operation must not leave a pending pointer retry behind.
+        await Bun.sleep(retryWindow);
+        expect(await page.title()).toBe("");
+        expect(result).toBeInstanceOf(Error);
+      }, 15000);
+    }
+  }
+}
+
+test("one approval clicks an unchanged button only once", async () => {
+  const { c, page, approve } = await visit(button);
+  const { go } = await approve();
+  expect(await c.click(go)).toBeUndefined();
+  await expect(c.click(go)).rejects.toMatchObject({ code: "approval_required" });
+  expect(await page.title()).toBe("1");
+});
+
+test("a browse link can change its same-site href on mousedown", async () => {
+  const { c, page, url, sent } = await visit(
+    '<a data-testid="go" href="/first" onmousedown="this.href=\'/send\'">Go</a>',
+    { classifyClick: () => "browse" },
+  );
+  expect(await c.click((await c.observe())("go"))).toBeUndefined();
+  expect(page.url()).toBe(`${url}/send`);
+  expect(sent).toEqual(["GET"]);
+});
 
 for (const abort of [true, false]) {
   const outcome = abort ? "cancelled on abort at handle resolution" : "denied without abort";

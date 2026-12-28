@@ -25,18 +25,21 @@ export function clearMenu(page: Page) {
 }
 const stale = () => new Refusal("stale", "Open the menu again");
 
+export function editsPage({ kind }: HumanInput) {
+  return ["keyDown", "keyUp", "text", "paste", "select"].includes(kind);
+}
+
 export async function sendInput(page: Page, input: HumanInput, onEdit: () => void) {
   const { mouse, keyboard } = page;
+  // Selections are checked against the live menu before committing the edit.
+  if (input.kind !== "select" && editsPage(input)) onEdit();
   switch (input.kind) {
     case "keyDown":
-      onEdit();
       return keyboard.down(input.key);
     case "keyUp":
-      onEdit();
       return keyboard.up(input.key);
     case "text":
     case "paste":
-      onEdit();
       return keyboard.insertText(input.text);
     case "options":
     case "select": {

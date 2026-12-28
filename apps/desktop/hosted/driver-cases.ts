@@ -6,6 +6,8 @@ import { DestinationChanged } from "../../../packages/browser-runtime/destinatio
 import type { PageEvent } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDriver } from "./driver.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { observations } from "./observe.ts";
 
 export async function checkDriver(
   root: string,
@@ -68,6 +70,60 @@ export async function checkDriver(
     assert.equal(wc.getURL(), `${source}/review/final`);
     await review("blocked");
     console.log("PASS hosted reviewed clicks and redirects");
+    for (const change of ["submit", "rename", "unchanged"]) {
+      await go("/article");
+      await wc.executeJavaScript(`document.body.innerHTML =
+        '<form id="post" method="post" action="/send" onsubmit="return false"></form>' +
+        '<button data-testid="send" onclick="document.title+=1">Send</button>'; document.title = ""`);
+      const target = await ref("send");
+      const approved = await page.inspectClick(0, target);
+      if (change === "submit")
+        await wc.executeJavaScript("get('send').setAttribute('form','post')");
+      if (change === "rename") await wc.executeJavaScript("get('send').textContent='Delete'");
+      const result = await page.activate(0, target, approved);
+      if (change === "submit") assert.equal(result?.changed.method, "post");
+      if (change === "rename") assert.equal(result?.changed.name, "Delete");
+      if (change === "unchanged") assert.equal(result, null);
+      assert.equal(await wc.executeJavaScript("document.title"), change === "unchanged" ? "1" : "");
+    }
+    for (const change of ["main", "roundtrip", "removed", "other", "read", "child"]) {
+      await go("/article");
+      await wc.executeJavaScript(`new Promise(done => {
+        document.body.innerHTML = '<button data-testid="keep">Keep</button><button data-testid="other">Other</button>';
+        document.body.onclick = () => document.title = "Clicked";
+        const f = document.createElement("iframe");
+        f.onload = () => done(true);
+        f.src = "/form";
+        document.body.append(f);
+      })`);
+      const view = await run({ kind: "snapshot" });
+      assert(view && typeof view === "object" && "elements" in view);
+      const keep = view.elements.find((e) => e.testId === "keep");
+      const other = view.elements.find((e) => e.testId === "other");
+      assert(keep && other);
+      await page.inspectClick(0, keep.ref);
+      await wc.executeJavaScript(`new Promise(done => {
+        const w = ${change === "main" || change === "roundtrip" ? "window" : "frames[0]"};
+        w.addEventListener("hashchange", () => done(true), {once:true});
+        w.location.hash = "changed";
+      })`);
+      if (change === "roundtrip") {
+        await wc.executeJavaScript("history.replaceState({}, '', location.pathname)");
+        assert.equal(wc.getURL(), view.url);
+      }
+      if (change === "removed") await wc.executeJavaScript("get('keep').remove()");
+      if (change === "other") await assert.rejects(page.activate(0, other.ref), stale);
+      if (change === "read") await page.diagnostics();
+      if (change === "child") assert.equal(await page.activate(0, keep.ref), null);
+      await assert.rejects(page.activate(0, keep.ref), stale);
+      assert.equal(wc.getTitle() === "Clicked", change === "child", change);
+    }
+    console.log("PASS hosted click survives only unrelated iframe navigation for one action");
+    const observed = observations(wc);
+    const button = (await observed.snapshot()).elements.find((e) => e.testId === "keep");
+    assert(button);
+    observed.retain(button.ref, wc.getURL() + "#different");
+    assert.throws(() => observed.consume(button.ref), stale);
     await go("/article");
     assert.deepEqual(events.at(-1), { type: "navigation", origin: url });
     const link = await ref("findings-link");
@@ -119,7 +175,12 @@ export async function checkDriver(
     assert(Buffer.isBuffer(await run({ kind: "screenshot", fullPage: true })));
     await wc.executeJavaScript('get("step-2").hidden=false');
     await run({ kind: "select", ref: await ref("workshop"), value: "birds" });
+    await wc.executeJavaScript('console.log("check", location.href + "?private#token")');
+    const log = await page.diagnostics();
+    assert(log?.console.some((e) => e.text === "check " + url + "/form"));
+    assert(log?.network.some((e) => e.url === url + "/form" && e.status === 200));
     await page.setControl(1, true);
+    assert.equal(await page.diagnostics(), undefined);
     await assert.rejects(page.inspectClick(0, link), stale);
     await assert.rejects(page.activate(0, link, original), stale);
     await assert.rejects(run({ kind: "snapshot" }), stale);
@@ -129,6 +190,7 @@ export async function checkDriver(
     await page.humanInput(1, { kind: "text", text: "private-canary" });
     await wc.executeJavaScript('get("error").textContent=get("name").value');
     await page.setControl(2, false);
+    assert.equal(await page.diagnostics(), undefined);
     generation = 2;
     await assert.rejects(run({ kind: "text" }), stale);
     await ref("name");

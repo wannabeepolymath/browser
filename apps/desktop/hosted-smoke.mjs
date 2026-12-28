@@ -1,9 +1,9 @@
 // Run with bun apps/desktop/hosted-smoke.mjs on macOS.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import executablePath from "electron";
@@ -47,6 +47,16 @@ function networkFixtures() {
     ...local,
     fetch(req, server) {
       const { pathname } = new URL(req.url);
+      if (pathname === "/pipe")
+        return new Response(
+          `<!doctype html><link rel="icon" href="data:,">
+          <button data-testid="purchase">Buy</button>
+          <a data-testid="cross" href="${fixture.url}/article">Article</a>
+          <a data-testid="link" href="/review/after">Next</a>
+          <img width="100" height="100" alt="Map" usemap="#m" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'/%3E">
+          <map name="m"><area data-testid="area" shape="rect" coords="0,0,100,100" href="/review/area" alt="Area"></map>`,
+          { headers: { "Content-Type": "text/html" } },
+        );
       if (pathname.startsWith("/review/")) {
         reviewed.push(`${req.method} ${pathname}`);
         if (pathname === "/review/redirect") return Response.redirect("/review/final", 307);
@@ -157,12 +167,42 @@ const closed = once(probe, "close");
 const samples = [];
 const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
+const pipe = process.argv.includes("--pipe");
+const children = join(dir, "pids");
+const failure = Promise.withResolvers();
+let stage = "desktop probe";
+const watchdog = setTimeout(
+  () => failure.reject(Error(`Hosted smoke timed out during ${stage}`)),
+  120000,
+);
+const wait = (task) => Promise.race([task, failure.promise]);
+async function waitForLoad() {
+  stage = "load wait (one-minute load must be at most 40)";
+  while (loadavg()[0] > 40) await wait(Bun.sleep(2500));
+}
+function recordChildren() {
+  if (pipe && existsSync(children))
+    for (const id of readFileSync(children, "utf8").trim().split("\n"))
+      if (Number(id) > 1) pids.add(Number(id));
+}
+probe.stdin.on("error", failure.reject);
+let monitor;
 console.log("Bun, Swift, profile", process.pid, probe.pid, dir);
 try {
   assert(
-    await Promise.race([once(lines, "line"), closed.then(() => false)]),
+    await wait(Promise.race([once(lines, "line"), closed.then(() => false)])),
     "Desktop probe failed",
   );
+  if (pipe) {
+    const { baseline } = await wait(import("./pipe-child.ts"));
+    await waitForLoad();
+    stage = "headless baseline";
+    const { pid, results } = await wait(baseline(fixture.url, source.url.origin));
+    await wait(gone([pid]));
+    process.env.POOL_BASELINE = results;
+    await waitForLoad();
+  }
+  stage = "Electron";
   const child = Bun.spawn(
     [
       executablePath,
@@ -170,6 +210,7 @@ try {
       ...(process.argv.includes("--empty") ? ["--empty"] : []),
       ...(process.argv.includes("--policy") ? ["--policy"] : []),
       ...(process.argv.includes("--driver") ? ["--driver"] : []),
+      ...(pipe ? ["--pipe"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
@@ -195,29 +236,29 @@ try {
     },
   );
   console.log(Date.now(), "Electron", child.pid);
-  lines.on("line", (line) => {
-    const sample = JSON.parse(line);
-    samples.push(sample);
-    if (child.exitCode === null) {
-      child.stdin.write(`${sample.clipboard}\n`);
-      child.stdin.flush();
+  lines.on("line", async (line) => {
+    try {
+      const sample = JSON.parse(line);
+      samples.push(sample);
+      if (!pipe && !process.argv.includes("--driver") && child.exitCode === null) {
+        child.stdin.write(`${sample.clipboard}\n`);
+        await child.stdin.flush();
+      }
+    } catch (error) {
+      failure.reject(error);
     }
   });
   pids.add(child.pid);
-  const timeout = setTimeout(() => {
-    console.error(Date.now(), "Watchdog fired", child.pid);
-    child.kill("SIGKILL");
-  }, 60000);
-  const monitor = setInterval(() => {
+  monitor = setInterval(() => {
     for (const pid of tree(child.pid)) pids.add(pid);
   }, 1000);
-  const status = await child.exited;
+  const status = await wait(child.exited);
   clearInterval(monitor);
-  clearTimeout(timeout);
+  stage = "teardown";
   console.log(Date.now(), "Electron exit", status, "tracked PIDs", [...pids]);
   assert.equal(probe.exitCode, null, "Desktop probe stopped early");
   probe.stdin.end("stop");
-  assert.equal((await closed)[0], 0);
+  assert.equal((await wait(closed))[0], 0);
   assert(samples.length > 2, "Insufficient desktop samples");
   for (const { front, windows } of samples) {
     assert.notEqual(front, child.pid, "Electron became frontmost");
@@ -235,7 +276,16 @@ try {
       "GET /review/blocked",
     ]);
   }
-  assert.equal(status, 0);
+  if (pipe) {
+    assert.equal(child.signalCode, "SIGKILL");
+    const ids = readFileSync(children, "utf8").trim().split("\n").map(Number);
+    assert.equal(ids.length, 4);
+    await wait(gone(ids));
+    for (const [i, mode] of ["normal", "unsolicited", "eof", "killed"].entries())
+      assert.equal(Number(readFileSync(join(dir, `${mode}.passed`), "utf8")), ids[i]);
+    assert.deepEqual(reviewed, ["GET /review/area", "GET /review/after"]);
+    console.log("PASS driver pipe, classification, request counts and desktop death");
+  } else assert.equal(status, 0);
   assert.equal(downloadCount(), before);
   if (hint) {
     console.log("Preconnect TCP connections", connections);
@@ -253,14 +303,45 @@ try {
     ])
       expected.push(`GET /policy/${name}`);
     assert.deepEqual(hits.sort(), expected.sort());
-  } else if (process.argv.includes("--drafts") || process.argv.includes("--driver"))
+  } else if (pipe || process.argv.includes("--drafts") || process.argv.includes("--driver"))
     assert.deepEqual(hits, []);
   else if (!process.argv.includes("--empty")) checkSink(hits);
+  await wait(gone([...pids]));
+} catch (error) {
+  clearInterval(monitor);
+  recordChildren();
+  // A failed baseline may not have returned its PID. Pipe children can also
+  // outlive Electron. Verify recorded orphans before signalling a reused PID.
+  const live = new Set(tree(process.pid).slice(1));
+  for (const line of execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split(
+    "\n",
+  )) {
+    const pid = Number.parseInt(line, 10);
+    if (
+      pids.has(pid) &&
+      (line.includes(dir) || line.includes(join(import.meta.dir, "pipe-child.ts")))
+    )
+      live.add(pid);
+  }
+  for (const pid of live) {
+    pids.add(pid);
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch (cause) {
+      if (cause.code !== "ESRCH") throw cause;
+    }
+  }
+  await gone([...live]);
+  throw error;
 } finally {
-  if (raw) raw.stop(true);
-  if (hint) hint.stop(true);
-  probe.stdin.end();
-  await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);
-  await gone([...pids]);
-  rmSync(dir, { recursive: true, force: true });
+  clearTimeout(watchdog);
+  clearInterval(monitor);
+  try {
+    if (raw) raw.stop(true);
+    if (hint) hint.stop(true);
+    probe.stdin.end();
+    await Promise.all([fixture.close(), source.stop(true), sink.stop(true)]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
