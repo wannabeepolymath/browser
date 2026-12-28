@@ -1307,6 +1307,40 @@ test("sidebar exposes only the task summary and safe watch labels", async () => 
   await control.close();
 });
 
+test("the Agents page and sidebar prioritize owner attention and put recent history last", async () => {
+  const { control } = await connected();
+  const state = control.state(true);
+  await control.close();
+  const data = state.centre;
+  const card = data?.cards[0];
+  if (!data || !card) throw Error("Missing task");
+  const states = [
+    "cancelled",
+    "running",
+    "paused",
+    "completed",
+    "running",
+    "human_controlled",
+    "waiting_approval",
+    "failed",
+  ] as const;
+  const cards = states.map((state, i) => ({
+    ...card,
+    state,
+    id: String(i),
+    tabs: [],
+    lastAt: 1000 + i,
+    live: !["completed", "cancelled", "failed"].includes(state),
+  }));
+  const centre = { ...data, cards };
+  const ordered = model.orderedTasks(centre);
+  const ids = ["6", "5", "1", "4", "2", "7", "3", "0"];
+  expect(ordered.map((c) => c.id)).toEqual(ids);
+  expect(model.sidebarTasks({ ...state, centre }, 2000).map((g) => g.id)).toEqual(ids);
+  expect(model.orderedTasks({ ...centre, cards: ordered })).toEqual(ordered);
+  expect(cards[0]?.id).toBe("0");
+});
+
 test("recently finished groups expire without dropping task history", async () => {
   const { control } = await connected();
   const state = control.state(true);

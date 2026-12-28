@@ -23,6 +23,7 @@ import {
   engineUnavailable,
   forwardInput,
   group,
+  orderedTasks,
   pageEvidence,
   pending,
   permissionReady,
@@ -1414,13 +1415,15 @@ export function Agents({ state }: { state: AgentState }) {
   const activeTasks = data?.cards.some(
     (card) => card.live && ["Working", "Needs you", "Paused"].includes(taskStatus(card, data)),
   );
-  const cards = data?.cards.filter(
-    (t) =>
-      filter === "All tasks" ||
-      taskStatus(t, data) === filter ||
-      t.tabs.includes(selected) ||
-      t.tabs.some((tab) => data.held[tab] !== undefined),
-  );
+  const cards =
+    data &&
+    orderedTasks(data).filter(
+      (t) =>
+        filter === "All tasks" ||
+        taskStatus(t, data) === filter ||
+        t.tabs.includes(selected) ||
+        t.tabs.some((tab) => data.held[tab] !== undefined),
+    );
   return (
     <article className="agents">
       <div className="agent-row agent-heading">
