@@ -55,6 +55,7 @@ export async function external(socketPath, launch) {
     assert.equal(await page.evaluate((id) => window.pool.agent("pause", id), id), false);
     assert.equal((await agent.session_status({ sessionId: id })).task.state, "running");
     assert.equal(await page.locator("[data-task]").count(), 0);
+    assert.equal(await page.locator(".agent-groups, .watch-dock").count(), 0);
     await page.evaluate(() => window.pool.send("command", "stopAgents"));
     for (let i = 0; i < 100 && (await agent.session_list()).length; i++) await delay(25);
     assert.equal((await agent.session_list()).length, 0);
@@ -120,6 +121,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       .locator(".agent-link")
       .getByText(/1 running/)
       .waitFor();
+    const group = page.locator(`[data-agent-task="${sessionId}"]`);
+    await group.getByText("Working", { exact: true }).waitFor();
+    await page.locator(".agent-link").getByText("Working").waitFor();
     assert.equal(await action("pause", sessionId), false);
     await page.locator(".agent-link").click();
     const card = page.locator(`[data-task="${sessionId}"]`);
@@ -141,6 +145,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       action: { kind: "goto", url: `${site}/form` },
     });
     const preview = card.getByRole("region", { name: "Page preview" });
+    const dock = preview.locator(".watch-dock");
+    const row = group.locator(`[data-watch="${tabId}"]`);
     const live = async () => {
       await preview.getByText("Live", { exact: true }).waitFor();
       assert.ok(await preview.getByRole("img").evaluate((img) => img.naturalWidth > 0));
@@ -154,6 +160,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await shortcut(false);
     await button("Watch tab 1", card).click();
     await live();
+    await dock.getByText("Working").waitFor();
     await shortcut(true);
     await preview.locator("img").dispatchEvent("error");
     await preview.getByText("Preview unavailable").waitFor();
@@ -208,7 +215,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal(await remote("handback", period), false);
     await button("Watch tab 2", card).click();
     await live();
-    await take.click();
+    await button("Take over", dock).click();
+    await dock.getByText("You’re driving").waitFor();
+    await group.getByText("You’re driving").waitFor();
+    await button("Hand back to agent", dock).waitFor();
     await preview.getByText("You’re in control", { exact: true }).waitFor();
     assert.equal(
       await remote("human_input", { ...period, input: { kind: "text", text: "late" } }),
@@ -387,6 +397,14 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await assert.rejects(run({ kind: "click", ref: nextOrder }), { code: "approval_required" });
     const expiring = await agent.approval_request({ sessionId });
     await approve.waitFor();
+    await group.getByText("Needs you").waitFor();
+    await page.locator(".agent-link").getByText("Needs you").waitFor();
+    await row.click();
+    await dock.getByText("Needs you").waitFor();
+    assert.equal(await dock.getByRole("button", { name: /approve|reject/i }).count(), 0);
+    await button("Review", dock).click();
+    assert.ok(await approvals.evaluate((el) => el === document.activeElement));
+    await button("Close preview", card).click();
     await approvals.waitFor({ state: "detached", timeout: 8000 });
     assert.equal(await action("approve_once", expiring.approvalId), false);
     assert.equal((await agent.approval_status(expiring)).status, "denied");
@@ -577,7 +595,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await always.waitFor();
     assert.ok((await always.innerText()).includes(site));
     assert.equal(await action("always_allow", grantRequest.approvalId), false);
-    await always.click();
+    await always.scrollIntoViewIfNeeded();
+    await always.click({ scroll: "none" });
     await changes.getByText(/Permission created/).waitFor();
     const granted = approvals.getByText(/Permission granted/);
     await granted.waitFor();
@@ -682,8 +701,13 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await page.getByLabel("Filter tasks").selectOption("All tasks");
     await button("Resume", card).click();
     await card.locator(".agent-status").getByText("Running").waitFor();
-    await button("Stop", card).click();
+    await row.click();
+    await live();
+    await button("Stop", dock).click();
     await card.locator(".agent-status").getByText("Stopped").waitFor();
+    await dock.waitFor({ state: "detached" });
+    await group.getByText("Stopped").waitFor();
+    console.log("PASS task groups, watch dock, review link, control transfer and stop");
     async function draft() {
       await button("Add sign-in").click();
       await page.getByLabel("Sign-in name").fill("Unfinished");
