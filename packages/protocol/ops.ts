@@ -232,6 +232,7 @@ const selectOption = z.object({
 const subscription = z.strictObject({ subscriptionId: id });
 export const previewFrame = subscription.extend({
   tabId: id,
+  host: z.string().nullish(),
   base64: z.string(),
   timestamp: z.number(),
   viewportWidth: dimension,

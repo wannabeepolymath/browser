@@ -43,7 +43,13 @@ import {
 } from "lucide-react";
 import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { agentMark, type SidebarTask, taskSummary } from "./agent-model";
+import {
+  agentMark,
+  type SidebarTask,
+  taskSummary,
+  type WatchFrame,
+  watchLabel,
+} from "./agent-model";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
@@ -576,6 +582,7 @@ function AgentGroups({
 
 function Browser() {
   const [selected, setSelected] = useState("");
+  const [frame, setFrame] = useState<WatchFrame | null>(null);
   const [expanded, expand] = useState(false);
   const [panel, setPanel] = useState(true);
   const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
@@ -1021,7 +1028,7 @@ function Browser() {
               {mode !== "address" && watched && (
                 <span id="watch-label" className="address-display truncate">
                   <span className="watch-marker">Agent tab</span>
-                  <bdi>{watched.label}</bdi>
+                  <bdi>{watchLabel(watched.id, watched.label, frame)}</bdi>
                 </span>
               )}
               {mode !== "address" && web(tab.url) && !tab.error && !tab.crashed && (
@@ -1145,7 +1152,7 @@ function Browser() {
             <img className="palette-still" alt="" src={still.src} />
           )}
           <WatchContext.Provider
-            value={s.private ? null : { selected, select, stage, panel, setPanel }}
+            value={s.private ? null : { selected, select, stage, panel, setPanel, frame, setFrame }}
           >
             <Library key={tab.id + tab.url} state={s} tab={tab} />
           </WatchContext.Provider>

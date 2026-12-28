@@ -1,6 +1,6 @@
 import { Globe2, type LucideIcon } from "lucide-react";
 import { createContext, type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
-import { activation } from "./agent-model";
+import { activation, type WatchFrame } from "./agent-model";
 import { type Bridge, type Command, promptDelay } from "./contract";
 
 declare global {
@@ -9,6 +9,8 @@ declare global {
   }
 }
 export const WatchContext = createContext<{
+  frame: WatchFrame | null;
+  setFrame: (frame: WatchFrame | null) => void;
   selected: string;
   stage: boolean;
   panel: boolean;

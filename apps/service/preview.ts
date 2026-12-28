@@ -33,9 +33,19 @@ export function previews(send: (frame: PreviewFrame) => void) {
         ({ data, ...meta }) => {
           const stream = streams.get(subscriptionId);
           if (!stream) return;
+          // ponytail: The label follows the next frame. For instant changes, send a
+          // navigation update on this subscription.
+          const origin = browser.origin(tabId);
+          const host = origin && URL.parse(origin)?.host;
           return new Promise<void>((resolve) => {
             stream.ack = resolve;
-            send({ ...meta, tabId, subscriptionId, base64: data.toString("base64") });
+            send({
+              ...meta,
+              tabId,
+              host: host || null,
+              subscriptionId,
+              base64: data.toString("base64"),
+            });
           });
         },
       );
