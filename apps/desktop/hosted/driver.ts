@@ -1,4 +1,6 @@
 import type { Action } from "@pool/protocol";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type {
   PageDriver,
   PageEvent,
@@ -186,7 +188,7 @@ async function adapt(
       check(generation);
       return control.agent(async () => {
         elements.main(ref);
-        const { area, ...facts } = await page.driver.clickTarget(ref);
+        const { area, ...facts } = await page.driver.clickTarget(ref, checkPending);
         check(generation);
         elements.retain(ref, facts.url, facts);
         return policyFacts(facts);
@@ -198,14 +200,17 @@ async function adapt(
         const retained = elements.consume(ref);
         try {
           elements.main(ref);
-          const target = await page.driver.clickTarget(ref);
+          const deadline = performance.now() + actionTimeout;
+          const target = await page.driver.clickTarget(ref, checkPending, deadline);
           check(generation);
-          const input = page.driver.pointer(ref, target.area, checkPending);
+          const input = page.driver.pointer(ref, target.area, checkPending, "click", deadline);
+          let pressed = false;
           const dispatch = () =>
             input.dispatch(() => {
               check(generation);
               effect?.();
               beforeDispatch?.();
+              pressed = true;
             });
           if (!expected) {
             if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
@@ -233,6 +238,11 @@ async function adapt(
             },
             check: () => check(generation),
             expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
+          }).catch((error) => {
+            // Reviewed dispatch assumes a press was sent. Area resolution can fail before it.
+            if (!pressed && error.code === "outcome_unknown")
+              throw new Refusal("denied", "Target unavailable");
+            throw error;
           });
           return result && { changed: policyFacts(result.changed) };
         } finally {

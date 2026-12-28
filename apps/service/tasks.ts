@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import {
   type AgentSession,
   type ClickInfo,
-  DestinationChanged,
   type HostedDriver,
   type HumanInput,
   Runtime,
@@ -444,6 +443,7 @@ export async function createHost(
           !s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
       )
         throw new Fault("not_owner");
+      // A new site grant can cover this click without invoking the one-shot approval hook.
       if (approved && s.review === approved) reviewStatus(s, "consumed");
       // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
       // request, so guaranteeing one site-side effect needs site-declared idempotency.
@@ -465,8 +465,6 @@ export async function createHost(
       });
       event(s.task, { ...fields, outcome: code });
       const review = s.browser.pending;
-      if (approved && s.review === approved && error instanceof DestinationChanged)
-        reviewStatus(s, "consumed");
       if (code === "approval_required" && review && live.has(s.task.id)) {
         requestApproval(s, review, tabId);
       }
@@ -534,6 +532,7 @@ export async function createHost(
           // Taking over a sibling tab also suspends reads across this session.
           checkWait: () => running(s),
           onCancelTooLate: (signal) => late.add(signal),
+          onApprovalConsumed: () => reviewStatus(s, "consumed"),
           onReviewChanged: (url, info) => {
             s.grantableOrigin = grantableOrigin(url, info);
           },

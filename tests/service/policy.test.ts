@@ -77,3 +77,55 @@ for (const [input, expected] of [
     }
   });
 }
+
+function destinationReview(destination: string, ...privateValues: string[]) {
+  return formatReview(
+    { ...click, destination, url: click.site, testId: null, area: false, summary: "", payload: "" },
+    click.name,
+    privateValues,
+    () => "digest",
+  );
+}
+
+const shop = "https://shop.example";
+const order = `${shop}/order/493`;
+for (const value of [order, "shop.example/order"]) {
+  test(`approval destination masks the path in a private value spanning the origin: ${value}`, () => {
+    const facts = destinationReview(order, value);
+    const shown = facts.maskedDestination ?? facts.destination;
+    expect(new URL(shown).origin).toBe(shop);
+    expect(shown).not.toContain("order");
+    if (value === order) expect(shown).not.toContain("493");
+    expect(facts.destination).toBe(order);
+  });
+}
+
+test("approval destination keeps public paths and masks path-only values", () => {
+  expect(destinationReview(order).maskedDestination).toBeUndefined();
+  expect(destinationReview(order, "shop.example").maskedDestination ?? order).toBe(order);
+  expect(destinationReview(order, "493").maskedDestination).toBe(`${shop}/order/…`);
+});
+
+for (const [suffix, value] of [
+  ["/orders@other.example/confirm", "/orders"],
+  ["/orders@other.example/confirm", "/"],
+  ["/orders?name@other.example/confirm", "?"],
+  ["/orders#name@other.example/confirm", "#"],
+  [":8443/orders@other.example/confirm", "/orders"],
+  [":8443/orders/confirm", "/orders"],
+] as const) {
+  test(`approval destination preserves the site when masking ${value} in ${suffix}`, () => {
+    const destination = shop + suffix;
+    const { maskedDestination } = destinationReview(destination, value);
+    const shown = maskedDestination ?? destination;
+    if (value === "/orders") expect(shown).not.toContain("orders");
+    expect(new URL(shown).origin).toBe(new URL(destination).origin);
+  });
+}
+
+test("approval destination keeps the port and public path around a private order number", () => {
+  const site = `${shop}:8443`;
+  const { maskedDestination } = destinationReview(`${site}/orders/493/confirm`, "493");
+  expect(maskedDestination).toBe(`${site}/orders/…/confirm`);
+  expect(new URL(String(maskedDestination)).origin).toBe(site);
+});
