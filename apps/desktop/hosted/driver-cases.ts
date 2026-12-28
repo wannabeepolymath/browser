@@ -175,7 +175,12 @@ export async function checkDriver(
     assert(Buffer.isBuffer(await run({ kind: "screenshot", fullPage: true })));
     await wc.executeJavaScript('get("step-2").hidden=false');
     await run({ kind: "select", ref: await ref("workshop"), value: "birds" });
+    await wc.executeJavaScript('console.log("check", location.href + "?private#token")');
+    const log = await page.diagnostics();
+    assert(log?.console.some((e) => e.text === "check " + url + "/form"));
+    assert(log?.network.some((e) => e.url === url + "/form" && e.status === 200));
     await page.setControl(1, true);
+    assert.equal(await page.diagnostics(), undefined);
     await assert.rejects(page.inspectClick(0, link), stale);
     await assert.rejects(page.activate(0, link, original), stale);
     await assert.rejects(run({ kind: "snapshot" }), stale);
@@ -185,6 +190,7 @@ export async function checkDriver(
     await page.humanInput(1, { kind: "text", text: "private-canary" });
     await wc.executeJavaScript('get("error").textContent=get("name").value');
     await page.setControl(2, false);
+    assert.equal(await page.diagnostics(), undefined);
     generation = 2;
     await assert.rejects(run({ kind: "text" }), stale);
     await ref("name");
