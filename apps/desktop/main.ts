@@ -9,6 +9,7 @@ import {
   type MenuItemConstructorOptions as Item,
   ipcMain,
   Menu,
+  Notification,
   protocol,
   safeStorage,
   session,
@@ -74,6 +75,7 @@ import {
   type WindowState,
   web,
 } from "./model";
+import { type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
@@ -128,11 +130,43 @@ function updateChanged() {
 let quitting = false;
 const control = new Control(
   app.getAppPath(),
-  refresh,
+  () => {
+    const { centre, status } = control.state(true);
+    if (centre && status === "connected") notify(centre);
+    refresh();
+  },
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
 );
+let mode: Mode = "needed";
+const records: Notice[] = [];
+const notify = notifications({
+  now: Date.now,
+  mode: () => mode,
+  // ponytail: count the whole focused list as visible. Track card intersections
+  // if users need alerts for filtered or scrolled-away tasks.
+  watching: (id) =>
+    [...windows].some(
+      (w) =>
+        w.win.isFocused() &&
+        w.tabs.active.url === "browzer://agents/" &&
+        (!w.watchingTask || w.watchingTask === id),
+    ),
+  schedule: hidden ? (flush) => Object.assign(app, { flushNotifications: flush }) : setTimeout,
+  show: hidden
+    ? (notice) => records.push(notice)
+    : ({ title, body, taskId }) => {
+        const notice = new Notification({ title, body, silent: true });
+        notice.once("click", () => {
+          const w = focused() ?? new Shell();
+          w.reveal = { taskId, token: newId() };
+          w.run("agents");
+          w.win.show();
+        });
+        notice.show();
+      },
+});
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
 function updateTakeover() {
@@ -346,6 +380,8 @@ class Shell {
   }
   find = "";
   findRequest: { wc: WebContents; id: number; result?: State["findResult"] } | undefined;
+  watchingTask: string | null = null;
+  reveal: State["agents"]["reveal"];
   approvalList = "";
   previewKey = "";
   private paletteCapture: symbol | undefined;
@@ -444,7 +480,11 @@ class Shell {
       agents.groups = sidebarTasks(agents);
     }
     if (this.tabs.active.url !== "browzer://agents/") agents.centre = null;
-    if (!agents.centre) void control.preview.stop(this);
+    if (!agents.centre) {
+      this.watchingTask = null;
+      this.reveal = undefined;
+      void control.preview.stop(this);
+    } else if (this.reveal) agents.reveal = this.reveal;
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
     if (list !== this.approvalList) {
       this.approvalList = list;
@@ -452,6 +492,7 @@ class Shell {
     }
     const data: State = {
       agents,
+      notifications: mode,
       update: updates.state,
       ...this.tabs.state,
       undoClear: this.tabs.undo,
@@ -1082,6 +1123,14 @@ class Shell {
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
+      case "watchingTask":
+        if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
+        return;
+      case "notifications":
+        if (!canImport(this)) return;
+        regular.store.set("notifications", a[1]);
+        mode = a[1];
+        return refresh();
       case "prefs":
         // A stale settings window cannot bring back a retired suggestion.
         a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
@@ -1391,6 +1440,9 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
+  const saved = regular.store.get("notifications");
+  if (saved === "everything" || saved === "off") mode = saved;
+  if (hidden) Object.assign(app, { notifications: records });
   const smoke = app as { updateRequests?: number };
   if (hidden) smoke.updateRequests = 0;
   updates = updater(

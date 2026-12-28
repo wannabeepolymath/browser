@@ -872,6 +872,14 @@ try {
     assert.equal(await visible(), false);
     console.log("PASS hidden Settings reports updates unavailable with zero requests");
   }
+  if (process.env.BROWZER_NOTIFY_SMOKE) {
+    await exerciseAgents(page, app, socketPath, menu);
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (process.env.BROWZER_UPDATE_SMOKE) {
     await app.evaluate(({ Menu }) =>
       Menu.getApplicationMenu().getMenuItemById("checkUpdates").click(),

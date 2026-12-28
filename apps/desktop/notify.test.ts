@@ -3,111 +3,138 @@ import type { Approval, Card, Centre } from "./agent-model";
 import { type Mode, type Notice, notifications } from "./notify";
 
 const task = {
-  id: "a", agent: { id: "helper" }, objective: "Book seats", state: "running",
-  tabs: ["tab"], handoffs: [], currentOrigin: "https://example.com/account?private=yes",
-  live: true, humanSignIn: false, recent: [], start: 1, lastAt: 2, revision: 1, tail: 1,
-} satisfies Card;
+  id: "a",
+  agent: { id: "helper" },
+  objective: "Book seats",
+  state: "running",
+  tabs: ["tab"],
+  handoffs: [] as Card["handoffs"],
+  currentOrigin: "https://example.com/account?private=yes",
+  live: true,
+} as Card;
 const approval: Approval = {
-  id: "request", status: "pending", expiresAt: 60000,
+  id: "request",
+  status: "pending",
+  expiresAt: 60000,
   review: {
-    taskId: task.id, agentId: "helper", operation: "submit", grantableOrigin: null,
+    taskId: task.id,
+    agentId: "helper",
+    operation: "submit",
+    grantableOrigin: null,
     destination: "https://example.com/checkout?token=secret",
-    actionLabel: "Confirm private booking", details: '["Name: Ada Lovelace","private page text"]',
+    actionLabel: "Confirm private booking",
+    details: '["Name: Ada Lovelace","private page text"]',
   },
 };
-const approved = "Needs your approval to submit on example.com";
-const signIn = "Needs you to sign in to example.com";
 const failed = { ...task, state: "failed", live: false } as const;
 const done = { ...failed, state: "completed", result: "private page text" } as const;
-
-function setup(initial: Card[] = []) {
+function setup() {
   const shown: Notice[] = [];
   const timers: (() => void)[] = [];
   const prefs = { mode: "needed" as Mode, visible: "", now: 0 };
   const update = notifications({
-    mode: () => prefs.mode, watching: (id) => id === prefs.visible,
-    show: (n) => shown.push(n), now: () => prefs.now,
-    schedule: (flush, ms) => { expect(ms).toBe(5000); timers.push(flush); },
+    mode: () => prefs.mode,
+    watching: (id) => id === prefs.visible,
+    show: (n) => shown.push(n),
+    now: () => prefs.now,
+    schedule: (flush, ms) => {
+      expect(ms).toBe(5000);
+      timers.push(flush);
+    },
   });
   function read(cards: Card[], approvals: Approval[] = []) {
     update({ cards, approvals, agents: [{ id: "helper", name: "Scout" }] } as Centre);
   }
-  read(initial);
-  const flush = () => { for (const run of timers.splice(0)) run(); return shown.splice(0); };
-  return { read, prefs, timers, flush, shown };
+  function check(body?: string, title = "Book seats") {
+    for (const run of timers.splice(0)) run();
+    expect(shown.splice(0)).toEqual(body ? [{ title, body, taskId: task.id }] : []);
+  }
+  return { read, prefs, timers, check, shown };
 }
-const single = (body: string, title = task.objective) => [{ title, body, taskId: task.id }];
 
-test("one pending review, safe host and operation only, until a new request", () => {
-  const { read, flush } = setup();
+test("pending approval uses only host and operation, once per request", () => {
+  const { read, check, prefs } = setup();
   read([task], [approval]);
-  expect(flush()).toEqual(single(approved));
+  check("Needs your approval to submit on example.com");
   read([task], [{ ...approval }]);
-  expect(flush()).toEqual([]);
-  read([task], [{ ...approval, id: "next", review: { ...approval.review, destination: "invalid" } }]);
-  expect(flush()).toEqual(single("Needs your approval to submit"));
-});
-
-test("routine activity, generic handoffs and cancellation stay quiet, sign-in uses only the site", () => {
-  const { read, flush } = setup();
-  const ask = (reason: string) => ({ ...task, handoffs: [{ at: 3, agent: false, text: "", request: { tabId: "tab", reason } }] });
-  for (const card of [task, ask("Review the booking"), { ...task, state: "cancelled" } as const]) {
-    read([card]);
-    expect(flush()).toEqual([]);
-  }
-  read([ask("Please sign in with my private account")]);
-  expect(flush()).toEqual(single(signIn));
-  read([{ ...task, state: "waiting_auth", objective: "" }]);
-  expect(flush()).toEqual(single(signIn, "Scout"));
-  read([{ ...ask("Log in"), tabs: ["tab", "other"] }]);
-  expect(flush()).toEqual(single("Needs you to sign in"));
-});
-
-test("old history stays quiet, failures and uncertain outcomes alert by default, success is opt-in", () => {
-  const { read, prefs, flush } = setup([failed]);
-  expect(flush()).toEqual([]);
-  read([task]);
-  read([failed]);
-  expect(flush()).toEqual(single("Task failed"));
-  read([{ ...failed, state: "outcome_unknown" }]);
-  expect(flush()).toEqual(single("Stopped: the outcome is unknown. Check before retrying."));
-  read([done]);
-  expect(flush()).toEqual([]);
-  prefs.mode = "everything";
-  read([task]);
-  read([done]);
-  expect(flush()).toEqual(single("Finished"));
-});
-
-test("off and visible tasks are suppressed at arrival and delivery, resolved requests drop out", () => {
-  for (const when of ["before", "during"]) {
-    for (const change of [{ mode: "off" }, { visible: task.id }]) {
-      const { read, prefs, flush } = setup();
-      if (when === "before") Object.assign(prefs, change);
-      read([task], [approval]);
-      Object.assign(prefs, when === "during" ? change : { mode: "needed", visible: "" });
-      expect(flush()).toEqual([]);
-      read([task], [approval]);
-      expect(flush()).toEqual([]);
-    }
-  }
-  const { read, prefs, flush } = setup();
+  check();
+  const review = { ...approval.review, destination: "invalid" };
+  read([task], [{ ...approval, id: "next", review }]);
+  check("Needs your approval to submit");
   read([task], [approval]);
   read([task]);
-  expect(flush()).toEqual([]);
+  check();
+  read([task], [approval]);
+  read([done]);
+  check();
   read([task], [approval]);
   prefs.now = approval.expiresAt;
-  expect(flush()).toEqual([]);
+  check();
 });
 
-test("a fixed five-second batch opens Agents, a single alert opens its task", () => {
-  const { read, prefs, timers, shown, flush } = setup();
+test("sign-in, routine activity, cancellation, old history, failures and opt-in success", () => {
+  const { read, prefs, check } = setup();
+  const ask = (reason: string) => ({
+    ...task,
+    handoffs: [{ at: 3, agent: false, text: "", request: { tabId: "tab", reason } }],
+  });
+  const stopped: Card = { ...task, state: "cancelled" };
+  for (const card of [failed, task, ask("Check booking"), stopped, done]) {
+    read([card]);
+    check();
+  }
+  read([ask("Please sign in with my private account")]);
+  check("Needs you to sign in to example.com");
+  read([{ ...task, state: "waiting_auth", objective: "" }]);
+  check("Needs you to sign in to example.com", "Scout");
+  read([{ ...ask("Log in"), tabs: ["tab", "other"] }]);
+  check("Needs you to sign in");
+  read([failed]);
+  check("Task failed");
+  read([{ ...failed, state: "outcome_unknown" }]);
+  check("Stopped: the outcome is unknown. Check before retrying.");
+  prefs.mode = "everything";
+  read([done]);
+  check("Finished");
+});
+
+test("off and visible tasks stay quiet at arrival and delivery without replay", () => {
+  for (const change of [{ mode: "off" }, { visible: task.id }]) {
+    const { read, prefs, check } = setup();
+    Object.assign(prefs, change);
+    read([task], [approval]);
+    Object.assign(prefs, { mode: "needed", visible: "" });
+    check();
+    read([task], [approval]);
+    check();
+    read([failed]);
+    Object.assign(prefs, change);
+    check();
+  }
+});
+
+test("one five-second batch opens Agents, the next single alert opens its task", () => {
+  const { read, prefs, timers, shown, check } = setup();
   prefs.visible = "other";
+  read([]);
+  expect(timers).toHaveLength(0);
   read([failed]);
   read([failed, { ...failed, id: "b", agent: { id: "second" } }]);
   expect(timers).toHaveLength(1);
   expect(shown).toEqual([]);
-  expect(flush()).toEqual([{ title: "2 agents need you", body: "Open Agents to review", taskId: null }]);
+  timers.shift()?.();
+  expect(shown.pop()).toEqual({
+    title: "2 agents need you",
+    body: "Open Agents to review",
+    taskId: null,
+  });
+  prefs.mode = "everything";
+  read([done, { ...done, id: "b", agent: { id: "second" } }]);
+  timers.shift()?.();
+  expect(shown.pop()?.title).toBe("2 agent updates");
+  read([failed, { ...failed, id: "b" }]);
+  timers.shift()?.();
+  expect(shown.pop()?.title).toBe("2 agent updates");
   read([task], [approval]);
-  expect(flush()).toEqual(single(approved));
+  check("Needs your approval to submit on example.com");
 });
