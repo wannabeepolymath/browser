@@ -99,7 +99,7 @@ function description(name: Unary) {
     case "approval_request":
       return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":
-      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. Only approved permits the reviewed action once. Stop on denied or consumed. Denied can include expiry and gives no reason.";
+      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. Only approved permits the reviewed action once. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. Denied can include expiry and gives no reason.";
     case "handoff_request":
       return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":

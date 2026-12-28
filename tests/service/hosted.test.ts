@@ -81,10 +81,10 @@ function fake(engine: "hosted" | "headless") {
                 : action.kind === "text"
                   ? this.read()
                   : "Visit",
-            inspectClick: async () => ({
+            inspectClick: async (_, ref) => ({
               url,
               site: url,
-              name: "Book visit",
+              name: ref === "submit" ? "Submit details" : "Book visit",
               destination: url,
               testId: null,
               details: "09:00",
@@ -93,7 +93,7 @@ function fake(engine: "hosted" | "headless") {
               link: false,
               method: "post",
               implicitWrite: false,
-              nameConsequence: "purchase",
+              nameConsequence: ref === "submit" ? "submit" : "purchase",
               payment: false,
               password: false,
             }),
@@ -694,6 +694,28 @@ for (const reason of ["expired", "rejected"]) {
     }
   });
 }
+
+test("always allow then approve once consumes the approval on a successful submit", async () => {
+  await start();
+  const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const click = () =>
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "submit" } });
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+  const approval = await c.approval_request({ sessionId });
+  await human.grant_create({
+    agentId: c.agentId,
+    operation: "submit",
+    resources: [url],
+    reusable: true,
+    expiresAt: Date.now() + 60000,
+  });
+  expect((await c.approval_status(approval)).status).toBe("pending");
+  await human.approval_decide({ ...approval, decision: "approve_once" });
+  await click();
+  expect(desktop.clicks).toBe(1);
+  expect((await c.approval_status(approval)).status).toBe("consumed");
+});
 
 test.each([false, true])(
   "hosted takeover and one-shot approval with loss during dispatch %s",

@@ -46,6 +46,7 @@ export type Options = {
   identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
   checkWait?: () => void;
   onCancelTooLate?: (signal: AbortSignal) => void;
+  onApprovalConsumed?: () => void;
   onReviewChanged?: (url: string, info: ClickInfo) => void;
   onFileChooser?: (request: FileRequest) => void;
   viewport?: { width: number; height: number };
@@ -781,6 +782,11 @@ export class AgentSession {
             actionLabel: info.name.slice(0, 160),
           };
           this.#approvals.require(review, Date.now());
+          try {
+            this.options.onApprovalConsumed?.();
+          } catch {
+            // A reporting failure must not interrupt an already authorized attempt.
+          }
           if (!info.link && !info.submits) this.#reserved = check;
           const result = await page.activate(
             generation,
