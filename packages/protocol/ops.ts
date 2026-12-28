@@ -280,6 +280,7 @@ export const operations = {
     z.union([
       ok,
       z.string(),
+      z.object({ met: z.boolean() }),
       z.object({ base64: z.string() }),
       z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
       z.custom<Observation>((v) => v !== null && typeof v === "object" && !Array.isArray(v)),

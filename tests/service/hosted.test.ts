@@ -20,6 +20,7 @@ function fake() {
     available: true,
     origins: [] as readonly string[],
     clicks: 0,
+    read: async () => "Visit",
     loseOnClick: false,
     disconnect() {
       this.available = false;
@@ -50,7 +51,9 @@ function fake() {
             execute: async (_, action) =>
               action.kind === "snapshot"
                 ? { url, title: "Visit", text: "Book", truncated: false, elements: [] }
-                : "Visit",
+                : action.kind === "text"
+                  ? this.read()
+                  : "Visit",
             inspectClick: async () => ({
               url,
               site: url,
@@ -115,6 +118,162 @@ afterEach(async () => {
   await human?.close();
   await service?.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test.each(["headless", "hosted"] as const)(
+  "text waits use visible reads in order on %s",
+  async (engine) => {
+    await start();
+    const { id: sessionId } = await c.session_create({ engine });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const driver = engine === "hosted" ? desktop : headless;
+    const read = spyOn(driver, "read");
+    const request = { tabId, generation: 0 };
+    const wait = (text: string, timeoutMs?: number) =>
+      c.action_run({ ...request, action: { kind: "wait", text, timeoutMs } });
+    expect(await c.action_run({ ...request, action: { kind: "wait", ms: 0 } })).toBeNull();
+    expect(read).not.toHaveBeenCalled();
+    expect(await wait("isi", 1000)).toEqual({ met: true });
+    expect(read).toHaveBeenCalledTimes(1);
+    const secret = "Order U2459";
+    read.mockResolvedValueOnce("Loading").mockResolvedValueOnce(secret);
+    const changed = wait(secret);
+    const queued = c.action_run({ ...request, action: { kind: "text" } });
+    expect(await changed).toEqual({ met: true });
+    expect(await queued).toBe("Visit");
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(await wait("visit", 40)).toEqual({ met: false });
+    await Bun.sleep(300);
+    expect(read).toHaveBeenCalledTimes(5);
+    const history = await human.events_list({ taskId: sessionId });
+    expect(history.filter((e) => e.kind === "wait")).toHaveLength(8);
+    expect(JSON.stringify(history)).not.toContain(secret);
+    using db = new Database(join(dir, "pool.sqlite"));
+    expect(JSON.stringify(db.query("SELECT * FROM actions").all())).not.toContain(secret);
+  },
+);
+
+test("text wait validates mutually exclusive inputs and bounds", async () => {
+  await start();
+  const { id: sessionId } = await c.session_create();
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const wait = (args: object) =>
+    c.action_run({ tabId, generation: 0, action: { kind: "wait", ...args } as never });
+  const text = "x".repeat(1024);
+  headless.read = async () => text;
+  for (const args of [
+    {},
+    { text: "" },
+    { text: `${text}x` },
+    { text, ms: 0 },
+    { text, ms: -1 },
+    { ms: 0, timeoutMs: 1 },
+    { text, timeoutMs: 0 },
+    { text, timeoutMs: 1.5 },
+    { text, timeoutMs: 30001 },
+    { text, url },
+  ])
+    await expect(wait(args)).rejects.toMatchObject({ code: "invalid_request" });
+  expect(await wait({ text, timeoutMs: 30000 })).toEqual({ met: true });
+});
+
+test.each(["takeover", "stop", "pause", "close", "abort", "timeout"])(
+  "text wait releases a stalled read on %s",
+  async (reason) => {
+    await start();
+    const { id: sessionId } = await c.session_create(hosted);
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const stalled = Promise.withResolvers<string>();
+    const read = spyOn(desktop, "read").mockReturnValueOnce(stalled.promise);
+    const controller = new AbortController();
+    const action = {
+      kind: "wait",
+      text: "Visit",
+      timeoutMs: reason === "timeout" ? 100 : 30000,
+    } as const;
+    const waiting = c
+      .action_run({ tabId, generation: 0, action }, controller.signal)
+      .catch((e) => e.code);
+    await until(() => read.mock.calls.length > 0);
+    const startTime = performance.now();
+    try {
+      if (reason === "takeover") {
+        const { settled, generation } = await human.takeover({ tabId });
+        expect(settled).toBeTrue();
+        await expect(c.action_run({ tabId, generation, action })).rejects.toMatchObject({
+          code: "not_owner",
+        });
+        const back = await human.handback({ tabId, generation });
+        await expect(
+          c.action_run({ tabId, generation: back.generation, action }),
+        ).rejects.toMatchObject({ code: "stale_snapshot" });
+        await c.action_run({ tabId, generation: back.generation, action: { kind: "snapshot" } });
+        expect(await c.action_run({ tabId, generation: back.generation, action })).toEqual({
+          met: true,
+        });
+      } else if (reason === "stop") await c.stop_task({ taskId: sessionId });
+      else if (reason === "pause") await c.session_pause({ sessionId });
+      else if (reason === "close") await c.tab_close({ tabId });
+      else if (reason === "abort") controller.abort();
+      expect(await waiting).toEqual(reason === "timeout" ? { met: false } : "cancelled");
+      expect(performance.now() - startTime).toBeLessThan(2000);
+      if (reason === "pause") {
+        await c.session_resume({ sessionId });
+        const { generation } = await c.control_status({ tabId });
+        expect(await c.action_run({ tabId, generation, action })).toEqual({ met: true });
+      }
+    } finally {
+      stalled.resolve("Visit");
+    }
+  },
+  3500,
+);
+
+test.each(["before poll", "during read"])(
+  "text wait rechecks policy when approval is requested %s",
+  async (stage) => {
+    await start();
+    const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const other = await c.tab_create({ sessionId });
+    const read = spyOn(desktop, "read");
+    const pending = Promise.withResolvers<string>();
+    if (stage === "during read") read.mockReturnValueOnce(pending.promise);
+    const waiting = c
+      .action_run({
+        tabId,
+        generation: 0,
+        action: { kind: "wait", text: "Booked", timeoutMs: 1500 },
+      })
+      .catch((e) => e.code);
+    await until(() => read.mock.calls.length > 0);
+    await expect(
+      c.action_run({ tabId: other.id, generation: 0, action: { kind: "click", ref: "book" } }),
+    ).rejects.toMatchObject({ code: "approval_required" });
+    pending.resolve("Booked");
+    expect(await waiting).toBe("cancelled");
+    expect(read).toHaveBeenCalledTimes(1);
+  },
+);
+
+test("text wait obeys the same session pause as a direct read during sibling takeover", async () => {
+  await start();
+  const { id: sessionId } = await c.session_create();
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const other = await c.tab_create({ sessionId });
+  const read = spyOn(headless, "read").mockResolvedValueOnce("Loading");
+  const tab = { tabId, generation: 0 };
+  const waiting = c
+    .action_run({ ...tab, action: { kind: "wait", text: "Visit", timeoutMs: 1500 } })
+    .catch((e) => e.code);
+  await until(() => read.mock.calls.length > 0);
+  const period = await human.takeover({ tabId: other.id });
+  const direct = () => c.action_run({ ...tab, action: { kind: "text" } });
+  await expect(direct()).rejects.toMatchObject({ code: "session_paused" });
+  expect(await waiting).toBe("session_paused");
+  expect(read).toHaveBeenCalledTimes(1);
+  await human.handback({ tabId: other.id, generation: period.generation });
+  expect(await direct()).toBe("Visit");
 });
 
 test("revoking a sign-in stops only its agent’s matching sessions and explains why", async () => {
@@ -466,6 +625,9 @@ test("CLI and MCP select hosted and explain unavailable in-app diagnostics", asy
       const {
         result: { id: tabId },
       } = await call("tab_create", { sessionId });
+      expect(
+        await call("action_run", { tabId, generation: 0, action: { kind: "wait", text: "Visit" } }),
+      ).toMatchObject({ result: { met: true } });
       const response = await call("diagnostics", { tabId });
       if (engine === "hosted")
         expect(response).toMatchObject({
