@@ -649,7 +649,9 @@ export class AgentSession {
     const { page } = tab;
     const textWait = action.kind === "wait" && "text" in action;
     const mode =
-      ["snapshot", "text", "screenshot"].includes(action.kind) || textWait ? "read" : "browse";
+      ["snapshot", "text", "table", "screenshot"].includes(action.kind) || textWait
+        ? "read"
+        : "browse";
     const check = () => {
       cancel?.throwIfAborted();
       this.#running(check);

@@ -2,14 +2,27 @@ import { Refusal } from ".";
 
 type Waiter = () => void;
 
+const presets = {
+  "battery-saver": { tasks: 2, pages: 8 },
+  balanced: { tasks: 5, pages: 20 },
+  performance: { tasks: 8, pages: 32 },
+};
+
+export class UnknownPreset extends Error {}
+
 // FIFO within each priority. An admitted operation keeps the slot until it releases it.
 export class Slots {
   #humans: Waiter[] = [];
   #ordinary: Waiter[] = [];
   #humanStreak = 0;
+  private readonly capacity: number;
   constructor(private available: number) {
     if (!Number.isSafeInteger(available) || available < 1)
       throw new RangeError("Slot capacity must be a positive safe integer");
+    this.capacity = available;
+  }
+  get occupied() {
+    return this.available < this.capacity;
   }
   tryAcquire() {
     if (!this.available) return;
@@ -55,9 +68,38 @@ export class Scheduler {
   readonly tasks: Slots;
   readonly pages: Slots;
   readonly screenshots: Slots;
-  constructor({ tasks = 5, pages = 20, screenshots = 2 } = {}) {
+  readonly preset: keyof typeof presets;
+  readonly limits;
+  #high = false;
+  constructor(
+    {
+      preset = "balanced",
+      tasks,
+      pages,
+      screenshots = 2,
+    }: {
+      preset?: string;
+      tasks?: number;
+      pages?: number;
+      screenshots?: number;
+    } = {},
+    private sampleLoad: () => number = () => 0,
+  ) {
+    if (!Object.hasOwn(presets, preset))
+      throw new UnknownPreset("BROWZER_PRESET must be battery-saver, balanced or performance.");
+    this.preset = preset as keyof typeof presets;
+    tasks ??= presets[this.preset].tasks;
+    pages ??= presets[this.preset].pages;
+    this.limits = { tasks, pages, screenshots };
     this.tasks = new Slots(tasks);
     this.pages = new Slots(pages);
     this.screenshots = new Slots(screenshots);
+  }
+
+  pressureHolding() {
+    const load = this.sampleLoad();
+    // Allow a short backlog, then wait for demand to fall to one job per core.
+    this.#high = this.#high ? load > 1 : load >= 1.5;
+    return this.#high;
   }
 }

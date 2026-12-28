@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TableResult } from "@browzer/protocol";
 import type { WebContents } from "electron";
 import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 import type { HumanInput, SelectOption } from "../../../packages/browser-runtime/input";
@@ -8,6 +9,7 @@ import * as dom from "../../../packages/browser-runtime/isolated.ts";
 import { Refusal } from "../../../packages/core/index.ts";
 
 type Facts = {
+  [key: `table:${number}`]: TableResult | null;
   info: { tag: string; testId: string | null };
   playwright: dom.ReviewTarget;
   submitReview: dom.ReviewTarget;
@@ -224,7 +226,7 @@ export function observations(wc: WebContents) {
     throw new Refusal("stale", "Open the menu again");
   }
 
-  async function query(frame: Frame, key: "mark" | "private") {
+  async function query(frame: Frame, key: "mark" | "private" | "tables") {
     const { result } = await send(
       "Runtime.evaluate",
       {
@@ -394,6 +396,28 @@ export function observations(wc: WebContents) {
       return { facts: target.facts, expire: () => snapshot.delete(ref) };
     },
     secrets: async () => privateValues(await worlds()),
+    async table(ref?: string, offset = 0) {
+      const snapshot = refs;
+      const contexts = await worlds();
+      const frame = contexts[0];
+      if (!frame) throw stale();
+      top = frame.frameId;
+      const raw = ref ? await facts(main(ref), `table:${offset}`) : await query(frame, "tables");
+      if (!raw) throw new Refusal("invalid_request", "The referenced element is not a table.");
+      const result = dom.cleanTable(raw, await privateValues(contexts), snapshot);
+      if ("tables" in result) {
+        const { root } = await send("DOM.getDocument", { depth: 0 });
+        const doc = { ...frame, backendNodeId: root.backendNodeId };
+        for (const { ref } of result.tables) {
+          const lookup = "function(k){return browzer.query(this,k)}";
+          const backendNodeId = await call(doc, lookup, ref, undefined, undefined, true);
+          if (!backendNodeId) throw stale();
+          snapshot.set(ref, { ...frame, backendNodeId });
+        }
+      }
+      if (snapshot !== refs) throw stale();
+      return result;
+    },
     async text(ref?: string) {
       let value: string;
       if (ref) value = await call(main(ref), "function(){return this.innerText}", null, ref);

@@ -95,6 +95,20 @@ export function inputMessage(issues: z.core.$ZodIssue[]) {
 }
 
 const timestamp = z.int().nonnegative();
+export const tableResult = z.union([
+  z.strictObject({
+    tables: z.array(z.strictObject({ ref: id, caption: z.string(), total: timestamp })),
+  }),
+  z.strictObject({
+    columns: z.array(z.string()),
+    rows: z.array(z.array(z.string())),
+    total: timestamp,
+    offset: timestamp,
+    truncated: z.boolean(),
+    nextOffset: timestamp.optional(),
+  }),
+]);
+export type TableResult = z.infer<typeof tableResult>;
 const empty = z.strictObject({});
 const ok = z.null();
 const agent = z.object({ id });
@@ -239,6 +253,8 @@ const status = z.object({
   hostedAvailable: z.boolean().default(false),
   engine,
   pid: z.int().positive(),
+  preset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
+  pressureHolding: z.boolean().default(false),
   limits,
   counts: z.object({ connections: timestamp, sessions: timestamp, tabs: timestamp }),
 });
@@ -367,6 +383,7 @@ export const operations = {
       z.object({ met: z.boolean() }),
       z.object({ base64: z.string() }),
       z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
+      tableResult,
       z.custom<Observation>((v) => v !== null && typeof v === "object" && !Array.isArray(v)),
     ]),
     "consequential",

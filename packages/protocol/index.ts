@@ -116,6 +116,11 @@ export const actionRequest = z.strictObject({
     }),
     z.strictObject({ kind: z.literal("snapshot"), ref: ref.optional().describe(hints.ref) }),
     z.strictObject({
+      kind: z.literal("table"),
+      ref: ref.optional(),
+      offset: z.int().nonnegative().optional().describe("Zero-based data row index."),
+    }),
+    z.strictObject({
       kind: z.literal("text"),
       ref: ref.optional().describe(hints.ref),
       offset: z

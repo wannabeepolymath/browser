@@ -15,6 +15,7 @@ import type { Action, Observation } from "../packages/protocol";
 import { type Client, connect } from "../packages/sdk";
 import { openStore } from "../packages/storage";
 import { client, until } from "./client";
+import { startFixtureServer } from "./fixtures/server";
 
 // Run via bun apps/desktop/hosted-smoke.mjs --click-contract.
 function hostedContract() {
@@ -421,6 +422,79 @@ describe("transaction approval", () => {
       await service?.close();
     } finally {
       if (directory) rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("table reads page through spans, preserve refs and omit field values", async () => {
+    const server = await startFixtureServer();
+    try {
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [server.url],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const { id: tabId } = await caller.tab_create({ sessionId });
+      const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+      await run({ kind: "goto", url: `${server.url}/tables` });
+      const view = (await run({ kind: "snapshot" })) as Observation;
+      const ref = (id: string) => view.elements.find((e) => e.testId === id)?.ref ?? "";
+      await run({ kind: "fill", ref: ref("note"), value: "typed-canary" });
+      const list = await run({ kind: "table" });
+      assert(list && typeof list === "object" && "tables" in list);
+      expect(list.tables.map((t) => [t.caption, t.total])).toEqual([
+        ["Region Area Area", 2],
+        ["", 1],
+        ["", 1],
+        ["", 1],
+        ["Log", 150],
+      ]);
+      const read = async (ref: string, offset = 0) => {
+        const page = await run({ kind: "table", ref, offset });
+        assert(page && typeof page === "object" && "rows" in page);
+        expect(JSON.stringify(page).length).toBeLessThanOrEqual(16000);
+        return page;
+      };
+      const [, nested, grid, aria, log] = list.tables;
+      assert(nested && grid && aria && log);
+      expect(await read(ref("regions"))).toEqual({
+        columns: ["Region", "Area", "Area"],
+        rows: [
+          ["North", "Coast", "Coast"],
+          ["North", "Port", "Bay"],
+        ],
+        offset: 0,
+        total: 2,
+        truncated: false,
+      });
+      expect((await read(ref("regions"), 1)).rows).toEqual([["North", "Port", "Bay"]]);
+      expect(await read(grid.ref)).toMatchObject({ columns: [], rows: [["OK"]] });
+      expect((await read(aria.ref)).rows).toEqual([["One"]]);
+      expect((await read(nested.ref)).rows).toEqual([["Bay"]]);
+      const first = await read(log.ref);
+      expect(first).toMatchObject({
+        columns: ["ID", "Notes"],
+        total: 150,
+        offset: 0,
+        truncated: true,
+        nextOffset: first.rows.length,
+      });
+      const last = await read(log.ref, first.nextOffset);
+      expect([...first.rows, ...last.rows]).toEqual(
+        Array.from({ length: 150 }, (_, i) => [String(i + 1), "note ".repeat(36).trim()]),
+      );
+      expect(last.rows[99 - last.offset]?.[0]).toBe("100");
+      expect(last.rows.at(-1)?.[0]).toBe("150");
+      expect(last).toMatchObject({ total: 150, truncated: false });
+      await expect(read(ref("title"))).rejects.toThrow("The referenced element is not a table.");
+      await run({ kind: "table" });
+      await expect(read(grid.ref)).rejects.toMatchObject({ code: "stale_snapshot" });
+      await run({ kind: "snapshot" });
+      for (const kind of ["table", "text"] as const)
+        await expect(run({ kind, ref: ref("regions") })).rejects.toMatchObject({
+          code: "stale_snapshot",
+        });
+    } finally {
+      await human.stop_all();
+      await server.close();
     }
   });
 

@@ -2,9 +2,10 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
-import { homedir } from "node:os";
+import os, { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { HostedDriver } from "@browzer/browser-runtime";
+import { Scheduler, UnknownPreset } from "@browzer/core";
 import {
   type ActionRequest,
   type Agent,
@@ -23,7 +24,7 @@ import { openStore } from "@browzer/storage";
 import { devDependencies } from "../../package.json";
 import { MigrationError, moveData } from "../../packages/storage/rename";
 import { previews } from "./preview";
-import { type AdmissionLimits, codeOf, createHost, Fault, type Principal } from "./tasks";
+import { codeOf, createHost, Fault, type Principal } from "./tasks";
 
 class AlreadyRunning extends Error {}
 class UnsupportedRuntime extends Error {}
@@ -37,7 +38,9 @@ export function checkServiceRuntime(version: string) {
 }
 
 type Options = {
-  limits?: AdmissionLimits;
+  limits?: { tasks?: number; pages?: number };
+  preset?: string;
+  sampleLoad?: () => number;
   socketPath?: string;
   controlToken?: string | undefined;
   graceMs?: number;
@@ -55,8 +58,16 @@ function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault)
   return { jsonrpc: "2.0", id, error: { code: number, message: code, data } };
 }
 
+// ponytail: load misses memory pressure. macOS free RAM excludes reclaimable cache;
+// add native pressure notifications if we need to detect memory-only contention.
+const loadPerCore = () => (os.loadavg()[0] ?? 0) / os.availableParallelism();
+
 export async function startService({
   limits,
+  preset = process.env.BROWZER_PRESET ?? "balanced",
+  // ponytail: background jobs can keep load high indefinitely. Measure foreground
+  // latency before using this signal to limit parallel work in the other presets.
+  sampleLoad = preset === "battery-saver" ? loadPerCore : undefined,
   socketPath = process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock"),
   controlToken,
   graceMs = 30000,
@@ -65,6 +76,7 @@ export async function startService({
   downloads,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
+  const scheduler = new Scheduler({ ...limits, preset }, sampleLoad);
   const dir = dirname(socketPath);
   const previous = dir === join(homedir(), ".browzer") ? join(homedir(), ".pool") : undefined;
   if (previous) moveData(previous, dir);
@@ -362,9 +374,9 @@ export async function startService({
       notify,
       count,
       track,
+      scheduler,
       hosted,
       downloads,
-      limits,
     );
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -393,7 +405,9 @@ if (import.meta.main) {
   } catch (error) {
     if (!(error instanceof AlreadyRunning)) {
       console.error(
-        error instanceof UnsupportedRuntime || error instanceof MigrationError
+        error instanceof UnsupportedRuntime ||
+          error instanceof UnknownPreset ||
+          error instanceof MigrationError
           ? error.message
           : "Browzer service startup failed. Check the service lock and directory permissions.",
       );

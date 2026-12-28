@@ -31,13 +31,21 @@ test("startup busy without a capacity detail keeps generic advice", () => {
   });
 });
 
-test("only text accepts non-negative integer offsets", () => {
+test("text and table accept non-negative integer offsets", () => {
   const valid = (action: object) =>
     actionRequest.safeParse({ tabId: "tab", generation: 0, action }).success;
-  for (const offset of [0, 16000]) expect(valid({ kind: "text", ref: "r1", offset })).toBeTrue();
-  for (const offset of [-1, 0.5, "1"]) expect(valid({ kind: "text", offset })).toBeFalse();
+  for (const kind of ["text", "table"]) {
+    for (const offset of [0, 16000]) expect(valid({ kind, ref: "r1", offset })).toBeTrue();
+    for (const offset of [-1, 0.5, "1"]) expect(valid({ kind, offset })).toBeFalse();
+  }
   expect(valid({ kind: "snapshot", offset: 0 })).toBeFalse();
   expect(valid({ kind: "snapshot", ref: "r1" })).toBeTrue();
+});
+
+test("table continuation counts rows", async () => {
+  const more = { truncated: true, nextOffset: 2 };
+  const result = { columns: [], rows: [["A"]], total: 3, offset: 1, ...more };
+  expect((await actionResult(result)).structuredContent).toEqual({ result, ...more });
 });
 
 test("text and snapshots retain usable data and flag truncation", async () => {
