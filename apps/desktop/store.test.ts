@@ -55,3 +55,52 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("profile hints survive restart and retire independently on import, connection or dismissal", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-hints-"));
+  try {
+    execFileSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `
+      import {Store} from './store.ts'
+      import {defaults, preferences} from './model.ts'
+      import assert from "node:assert/strict"
+      const path=process.argv[1]
+      const s=new Store(path)
+      const entry={url:"https://example.com/guide",title:"Guide",folder:"Travel"}
+      const p={...defaults}
+      s.updateHints(p,false)
+      assert.deepEqual(p.hints,["import","agents"])
+      s.visit(entry)
+      s.updateHints(p,false)
+      assert.deepEqual(p.hints,["import","agents"])
+      s.updateHints({...defaults},false)
+      assert.deepEqual(s.get("prefs").hints,[])
+      const linked={...p}
+      s.updateHints(linked,true)
+      assert.deepEqual(linked.hints,["import"])
+      await s.importData({rows:[entry],skipped:0},{rows:[],skipped:0})
+      s.updateHints(p,false)
+      assert.deepEqual(p.hints,["agents"])
+      s.undo(s.runs[0].id)
+      s.updateHints(p,false)
+      assert.deepEqual(p.hints,["agents"])
+      s.set("prefs",{...p,hints:[]})
+      s.db.close()
+      const reopened=new Store(path)
+      const saved=preferences.parse(reopened.get("prefs"))
+      reopened.updateHints(saved,false)
+      assert.deepEqual(saved.hints,[])
+      reopened.db.close()
+    `,
+        join(dir, "db"),
+      ],
+      { cwd: import.meta.dir },
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

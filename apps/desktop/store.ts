@@ -3,7 +3,7 @@ import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
 import type { ImportRows, ImportRun } from "./import";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
-import { web } from "./model.ts";
+import { type Preferences, web } from "./model.ts";
 
 export class Store {
   db: DatabaseSync;
@@ -24,6 +24,21 @@ export class Store {
   }
   set(key: string, value: unknown) {
     this.db.prepare("INSERT OR REPLACE INTO kv VALUES(?,?)").run(key, JSON.stringify(value));
+  }
+  updateHints(prefs: Preferences, connected: boolean) {
+    if (prefs.hints?.length === 0) return;
+    // Earlier profiles didn't retain import provenance.
+    const hints: NonNullable<Preferences["hints"]> =
+      prefs.hints ??
+      (this.db.prepare("SELECT 1 FROM bookmarks UNION ALL SELECT 1 FROM history LIMIT 1").get()
+        ? []
+        : ["import", "agents"]);
+    const remaining = hints.filter((h) =>
+      h === "agents" ? !connected : !this.runs.some((r) => r.imported),
+    );
+    if (remaining.length === prefs.hints?.length) return;
+    prefs.hints = remaining;
+    this.set("prefs", prefs);
   }
   visit({ url, title }: Entry) {
     if (web(url)) this.db.prepare("INSERT INTO history VALUES(?,?,?)").run(url, title, Date.now());

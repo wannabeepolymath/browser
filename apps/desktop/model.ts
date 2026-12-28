@@ -41,6 +41,7 @@ export const preferences = z.strictObject({
   layout: z.enum(["vertical", "horizontal"]),
   startup: z.enum(["restore", "new"]),
   bar: z.boolean(),
+  hints: z.array(z.enum(["import", "agents"])).optional(),
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
