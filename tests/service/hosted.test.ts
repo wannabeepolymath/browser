@@ -20,6 +20,7 @@ import { startService } from "../../apps/service";
 import * as downloads from "../../apps/service/download";
 import { type AgentSession, type Options, Runtime } from "../../packages/browser-runtime";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
+import { Refusal } from "../../packages/core";
 import { type Client, connect } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
 import { until } from "../client";
@@ -41,6 +42,7 @@ function fake(engine: "hosted" | "headless") {
     clicks: 0,
     read: async () => "Visit",
     loseOnClick: false,
+    prepareClick: undefined as (() => Promise<void>) | undefined,
     disconnect() {
       this.available = false;
       for (const lose of sessions) lose();
@@ -96,6 +98,7 @@ function fake(engine: "hosted" | "headless") {
               password: false,
             }),
             activate: async (_, _ref, _expected, before) => {
+              if (this.prepareClick) await this.prepareClick();
               before?.();
               this.clicks++;
               if (this.loseOnClick) this.disconnect();
@@ -613,6 +616,85 @@ test("mixed engines share admission and release slots after hosted loss", async 
   for (let i = 1; i < limits.tasks; i++) await c.session_create();
   expect((await human.tasks_list()).find((t) => t.id === s.id)?.state).toBe("failed");
 });
+
+async function booking(decision: "approve_once" | "reject" = "approve_once") {
+  await start();
+  const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
+  const { id: tabId } = await c.tab_create({ sessionId });
+  const click = () =>
+    c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } });
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+  const approval = await c.approval_request({ sessionId });
+  await human.approval_decide({ ...approval, decision });
+  const status = async () => (await c.approval_status(approval)).status;
+  const { expiresAt } = await c.approval_status(approval);
+  return { click, status, expiresAt, approval, sessionId };
+}
+
+test("booking approval is consumed throughout an attempt spanning expiry", async () => {
+  const { click, status, expiresAt } = await booking();
+  const started = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  desktop.prepareClick = () => {
+    started.resolve();
+    return ready.promise;
+  };
+  const clock = spyOn(Date, "now").mockReturnValue(expiresAt - 1);
+  const attempt = click();
+  try {
+    await started.promise;
+    const before = await status();
+    clock.mockReturnValue(expiresAt + 1);
+    const after = await status();
+    ready.resolve();
+    await attempt;
+    expect(desktop.clicks).toBe(1);
+    expect([before, after, await status()]).toEqual(["consumed", "consumed", "consumed"]);
+  } finally {
+    ready.resolve();
+    clock.mockRestore();
+  }
+});
+
+test("booking approval is consumed when preparation finds the target unavailable", async () => {
+  const { click, status, approval, sessionId } = await booking();
+  desktop.prepareClick = async () => {
+    throw new Refusal("denied", "Target unavailable");
+  };
+  await expect(click()).rejects.toMatchObject({ code: "permission_denied" });
+  const after = await status();
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+  expect(await c.approval_request({ sessionId })).not.toEqual(approval);
+  expect(desktop.clicks).toBe(0);
+  expect(after).toBe("consumed");
+});
+
+test("booking approval is consumed after a successful click", async () => {
+  const { click, status } = await booking();
+  await click();
+  expect(await status()).toBe("consumed");
+  expect(desktop.clicks).toBe(1);
+});
+
+for (const reason of ["expired", "rejected"]) {
+  test(`booking approval ${reason} before retry cannot authorize a press`, async () => {
+    const { click, status, expiresAt } = await booking(
+      reason === "rejected" ? "reject" : "approve_once",
+    );
+    const clock = spyOn(Date, "now");
+    try {
+      if (reason === "expired") clock.mockReturnValue(expiresAt + 1);
+      expect(await status()).toBe("denied");
+      await expect(click()).rejects.toMatchObject({
+        code: reason === "expired" ? "approval_required" : "permission_denied",
+      });
+      expect(desktop.clicks).toBe(0);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+}
+
 test.each([false, true])(
   "hosted takeover and one-shot approval with loss during dispatch %s",
   async (loss) => {
