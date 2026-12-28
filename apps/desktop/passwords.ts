@@ -4,9 +4,14 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { exportPasswordCsv, importPasswords, parsePasswordCsv } from "./password-csv";
-import type { Login, Vault, VaultCrypto, VaultEntry } from "./vault";
+import { type Login, type Vault, type VaultCrypto, type VaultEntry, vaultOrigin } from "./vault";
 
 const request = z.union([
+  z.strictObject({ op: z.literal("never-saved") }),
+  z.strictObject({
+    op: z.literal("allow-saving"),
+    origin: z.string().refine((origin) => vaultOrigin(origin) === origin),
+  }),
   z.strictObject({ op: z.literal("list"), q: z.string().optional() }),
   z.strictObject({ op: z.enum(["reveal", "remove"]), id: z.uuid() }),
   z.strictObject({ op: z.literal("update"), id: z.uuid(), password: z.string().min(1) }),
@@ -16,6 +21,7 @@ export type PasswordRequest = z.infer<typeof request>;
 export type PasswordEntry = Omit<VaultEntry, "createdAt">;
 export type PasswordReply =
   | { entries: PasswordEntry[] }
+  | { origins: string[] }
   | { password: string }
   | { ok: true }
   | { cancelled: true }
@@ -53,6 +59,11 @@ export function passwordsHandler({ vault, auth, pickCsv, saveCsv }: Options) {
     }
     try {
       switch (action.op) {
+        case "never-saved":
+          return { origins: await vault.neverSaved() };
+        case "allow-saving":
+          await vault.setNeverSave(action.origin, false);
+          return { ok: true };
         case "list": {
           const q = action.q?.toLowerCase() ?? "";
           const entries = (await vault.list())

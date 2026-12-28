@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { DatabaseSync } from "node:sqlite";
+import { answerLogin, offerLogin, type PendingLogin, pendingLogins } from "./login";
 import { importPasswords, parsePasswordCsv } from "./password-csv";
 import { openVault, type VaultCrypto } from "./vault";
 
@@ -119,6 +120,84 @@ test("reveal returns the exact saved password after one owner check", async () =
   const { handle, id, checked } = await fixture();
   expect(await handle({ op: "reveal", id })).toStrictEqual({ password: login.password });
   checked();
+});
+
+test("Settings lists never-save sites without decrypting or prompting and still protects Reveal", async () => {
+  const { handle, vault, id, calls, reasons } = await fixture();
+  await vault.setNeverSave(login.origin, true);
+  await vault.setNeverSave(other.origin, true);
+  const sites = await handle({ op: "never-saved" });
+  expect(sites).toStrictEqual({ origins: [other.origin, login.origin] });
+  expect(JSON.stringify(sites)).not.toMatch(/Emi-user|fake-horse/);
+  expect(calls).toEqual([]);
+  expect(await handle({ op: "list" })).toStrictEqual({
+    entries: [{ id, origin: login.origin, username: login.username, modifiedAt: 1000 }],
+  });
+  expect(reasons).toEqual([]);
+  expect(await handle({ op: "reveal", id })).toStrictEqual({ password: login.password });
+  expect(reasons).toHaveLength(1);
+});
+
+test("allow-saving reverses Never for one site and restores Save offers without changing logins", async () => {
+  const { handle, vault, id, reasons } = await fixture();
+  const { origin } = login;
+  const binding = { windowId: 7, tabId: crypto.randomUUID(), origin, generation: 3 };
+  const pending = pendingLogins<PendingLogin>(() => 1000);
+  const deps = { vault, pending, auth: async () => false };
+  const submit = () =>
+    offerLogin(deps, binding, { username: other.username, password: other.password });
+  const initial = await submit();
+  if (!initial) throw new Error("Missing initial Save offer");
+  expect(await answerLogin(deps, initial.id, binding, "never")).toStrictEqual({ ok: true });
+  await vault.setNeverSave(other.origin, true);
+  expect(await submit()).toBeUndefined();
+
+  expect(await handle({ op: "allow-saving", origin })).toStrictEqual({ ok: true });
+  expect(await handle({ op: "never-saved" })).toStrictEqual({ origins: [other.origin] });
+  expect(await submit()).toStrictEqual({
+    id: expect.any(String),
+    origin,
+    username: other.username,
+    op: "save",
+  });
+  expect(reasons).toEqual([]);
+  expect(await vault.list()).toHaveLength(1);
+  expect(await vault.password(id)).toBe(login.password);
+});
+
+test("allow-saving for an unlisted origin succeeds without changing a different port", async () => {
+  const { handle, vault, calls } = await fixture();
+  const port = `${login.origin}:8443`;
+  await vault.setNeverSave(port, true);
+  expect(await handle({ op: "allow-saving", origin: login.origin })).toStrictEqual({ ok: true });
+  expect(await handle({ op: "never-saved" })).toStrictEqual({ origins: [port] });
+  expect(await handle({ op: "allow-saving", origin: port })).toStrictEqual({ ok: true });
+  expect(await handle({ op: "never-saved" })).toStrictEqual({ origins: [] });
+  expect(calls).toEqual([]);
+});
+
+test("allow-saving requires a canonical HTTPS origin and refuses malformed requests unchanged", async () => {
+  const { handle, vault, calls } = await fixture();
+  await vault.setNeverSave(login.origin, true);
+  const op = "allow-saving";
+  for (const origin of [
+    "http://shop.example",
+    "https://Emi-user:fake-horse@shop.example",
+    "https://SHOP.example",
+    "https://shop.example:443",
+    "https://shop.example/",
+    "https://shop.example/login",
+    "https://shop.example?account=Emi-user",
+    "https://shop.example#account",
+    "not a site",
+    123,
+  ]) {
+    expect(await handle({ op, origin })).toStrictEqual({ error: "invalid_request" });
+    expect(await vault.neverSave(login.origin)).toBeTrue();
+  }
+  expect(await handle({ op, origin: login.origin })).toStrictEqual({ ok: true });
+  expect(await vault.neverSave(login.origin)).toBeFalse();
+  expect(calls).toEqual([]);
 });
 
 test("reveal reports an unavailable vault after approval", async () => {

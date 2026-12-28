@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
-import { engines, home, internal, pages, type Tab } from "./model";
+import { engines, home, internal, loadFailure, pages, type Tab } from "./model";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
 
@@ -233,6 +233,7 @@ function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
 
 function PasswordSection() {
   const [entries, setEntries] = useState<PasswordEntry[]>();
+  const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
   const [message, report] = useState("");
   const [busy, wait] = useState(false);
@@ -247,6 +248,10 @@ function PasswordSection() {
   }, []);
   useEffect(() => {
     void load();
+    void passwordRequest({ op: "never-saved" }).then((result) => {
+      if ("origins" in result) setSites(result.origins);
+      if ("error" in result) report(passwordErrors[result.error]);
+    });
   }, [load]);
   async function run(action: PasswordRequest) {
     wait(true);
@@ -261,6 +266,11 @@ function PasswordSection() {
           ? `Import stopped because encryption is unavailable. ${result.imported} imported.`
           : `${result.imported} imported · ${result.duplicates} ${result.duplicates === 1 ? "duplicate" : "duplicates"} · ${result.skipped} skipped`,
       );
+    }
+    if ("ok" in result && action.op === "allow-saving") {
+      setSites((sites) => sites.filter((origin) => origin !== action.origin));
+      wait(false);
+      return;
     }
     if ("ok" in result)
       report(
@@ -374,6 +384,22 @@ function PasswordSection() {
             )}
           </div>
         ))}
+        {sites.length > 0 && (
+          <>
+            <h2>Sites where Pool never offers to save</h2>
+            {sites.map((origin) => (
+              <div className="row" key={origin}>
+                <SiteIcon url={origin} />
+                <span className="flex-1 truncate" title={origin}>
+                  {origin}
+                </span>
+                <button type="button" onClick={() => run({ op: "allow-saving", origin })}>
+                  Remove
+                </button>
+              </div>
+            ))}
+          </>
+        )}
       </fieldset>
     </section>
   );
@@ -509,16 +535,26 @@ function bytes(n: number) {
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const history = useHistory(q, t.url === "pool://history/");
-  if (t.error || t.crashed)
+  if (t.error || t.crashed) {
+    const failure = loadFailure(t);
     return (
-      <div className="center">
-        <h1>{t.crashed ? "This tab stopped responding" : "Couldn’t open this page"}</h1>
-        <p className="subtle">{t.error}</p>
-        <button className="primary" type="button" onClick={() => run("reload")}>
-          Reload
-        </button>
+      <div className="center text-center">
+        <h1>{failure.heading}</h1>
+        {failure.advice && (
+          <>
+            <p className="max-w-full wrap-anywhere select-text">{t.url}</p>
+            <p>{failure.advice}</p>
+          </>
+        )}
+        <small>{t.error}</small>
+        {failure.reload && (
+          <button className="primary" type="button" onClick={() => run("reload")}>
+            {failure.reload}
+          </button>
+        )}
       </div>
     );
+  }
   if (!internal(t.url)) return null;
   if (t.url === "pool://agents/") return <Agents state={s.agents} />;
   if (t.url === home)
@@ -662,7 +698,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               <div className="flex-1 min-w-0">
                 <strong className="block truncate">{d.name}</strong>
                 <span className="subtle capitalize">
-                  {d.state} · {bytes(d.received)}
+                  {d.state === "interrupted" ? (
+                    <span className="warning font-semibold">{d.state}</span>
+                  ) : (
+                    d.state
+                  )}{" "}
+                  · {bytes(d.received)}
                   {d.total > 0 && d.received !== d.total ? ` of ${bytes(d.total)}` : ""}
                 </span>
                 {["progressing", "paused"].includes(d.state) && (

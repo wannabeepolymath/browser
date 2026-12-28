@@ -19,19 +19,19 @@ import {
   activity,
   type Card,
   type Centre,
-  cardGroup,
   engineMessages,
   engineUnavailable,
   forwardInput,
   group,
-  labels,
+  pageEvidence,
   pending,
+  permissionReady,
   point,
   type Recent,
-  reviewText,
   siteAccess,
   siteDuration,
   siteGranted,
+  statuses,
   taskName,
   taskStatus,
   watchSteps,
@@ -45,12 +45,12 @@ const agentName = (data: Centre, id: string) =>
   data.agents.find((a) => a.id === id)?.name || "Agent";
 const operation = { purchase: "Make a purchase", delete: "Delete", submit: "Submit", send: "Send" };
 const grants = { ...operation, identity: "Use sign-in", upload: "Upload file" };
-const destination = {
-  download_export: "Save a download from",
-  purchase: "Make a purchase at",
-  delete: "Delete from",
-  submit: "Submit to",
-  send: "Send to",
+const consequence = {
+  download_export: "This saves a file to your Mac.",
+  purchase: "This may make a purchase.",
+  delete: "This may delete data.",
+  submit: "This may submit a form.",
+  send: "This may send information.",
 };
 
 function elapsed(card: Card, now: number) {
@@ -77,9 +77,8 @@ function Review({
 }) {
   const { armed, guard } = arming;
   const { review, expiresAt, id } = request;
-  const { text, digest } = reviewText(review.details);
+  const { text, digest } = pageEvidence(review);
   const site = siteAccess(request);
-  const saving = review.operation === "download_export";
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -100,23 +99,40 @@ function Review({
           Agent’s stated goal · <bdi>{objective}</bdi>
         </p>
       )}
-      <p className="mt-3 text-[15px] font-semibold">
-        {destination[review.operation]} <bdi>{URL.parse(review.destination)?.origin}</bdi>
-      </p>
-      <bdi className="block mt-1 font-mono">{saving ? review.actionLabel : review.destination}</bdi>
-      {!saving && review.actionLabel && (
-        <p className="subtle mt-2">
-          Press “<bdi>{review.actionLabel}</bdi>”
-        </p>
-      )}
-      <p className="subtle mt-3">
-        {request.folder ? `Save to ${request.folder}/` : "From the page"}
-      </p>
-      <div className="review-detail" dir="auto">
-        {text}
+      <div className="agent-row mt-3">
+        <strong className="review-action">
+          {review.operation === "download_export"
+            ? "Save"
+            : review.actionLabel
+              ? "Press"
+              : operation[review.operation]}
+          {review.actionLabel && (
+            <>
+              {" "}
+              “<bdi>{review.actionLabel}</bdi>”
+            </>
+          )}
+        </strong>
+        <bdi>{URL.parse(review.destination)?.host || review.destination}</bdi>
       </div>
+      <p className="mt-1">{consequence[review.operation]}</p>
+      <p className="subtle mt-3 mb-1">
+        {request.folder ? `Save to ${request.folder}/` : "From the page"}
+        {!text && " · No additional details"}
+      </p>
+      {text && (
+        <div className="review-detail" dir="auto">
+          {text}
+        </div>
+      )}
+      {review.operation === "purchase" && (
+        <p className="mb-2">Pool can’t confirm the amount. Check the page before approving.</p>
+      )}
       <details className="subtle mb-2">
         <summary>Review details</summary>
+        <p>
+          Destination · <bdi>{review.destination}</bdi>
+        </p>
         <p>
           Agent ID · <code>{review.agentId}</code>
         </p>
@@ -222,16 +238,17 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   }
   return (
     <ol aria-label="Task activity">
-      <li className="subtle">
-        Task ID · <code>{id}</code>
-      </li>
       {events.map((e, i) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: the log is append-only and timestamps can coincide.
         <li className="agent-row" key={`${e.at}-${i}`}>
-          <time className="subtle">{at(e.at)}</time>
           <bdi>{activity(e)}</bdi>
+          <time className="subtle ml-auto">{at(e.at)}</time>
         </li>
       ))}
+      <li className="subtle">
+        Task ID · <code>{id}</code>
+        {card.engine === "headless" && " · Headless"}
+      </li>
     </ol>
   );
 }
@@ -243,7 +260,7 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
-type WatchedTask = { card: Card; data: Centre; act: Act; reviews?: React.ReactNode };
+type WatchedTask = { card: Card; data: Centre; act: Act; reviews?: React.ReactNode[] | undefined };
 
 function WatchDock({
   task,
@@ -261,6 +278,10 @@ function WatchDock({
   const latest = card.recent[0];
   const watch = useContext(WatchContext);
   const panel = watch?.stage && watch.panel;
+  useLayoutEffect(() => {
+    if (panel && review?.id)
+      document.getElementById(`review-${review.id}`)?.scrollIntoView({ block: "nearest" });
+  }, [panel, review?.id]);
   const dock = (
     <fieldset className="watch-dock" aria-label="Watch controls">
       <div className="dock-summary">
@@ -275,12 +296,12 @@ function WatchDock({
           </span>
         </div>
         {!panel && (latest || driving) && (
-          <div className="subtle truncate">
+          <div className="dock-progress truncate">
             {driving ? "You took control" : latest && <SummaryLine row={latest} />}
           </div>
         )}
       </div>
-      {review && (
+      {review && !panel && (
         <button
           className="secondary"
           type="button"
@@ -290,7 +311,7 @@ function WatchDock({
               target?.focus({ preventScroll: true });
               target?.scrollIntoView({ block: "start" });
             }
-            if (watch?.stage && !panel) {
+            if (watch?.stage) {
               watch.setPanel(true);
               requestAnimationFrame(focusReview);
             } else focusReview();
@@ -319,13 +340,17 @@ function WatchDock({
             <bdi>{card.objective}</bdi>
           </h2>
         )}
-        <Timeline card={card} steps />
         {task.reviews}
+        <Timeline card={card} steps />
       </div>
+      {driving && <p className="subtle px-4 py-2 text-xs">{handback}</p>}
       {dock}
     </section>
   );
 }
+
+const handback =
+  "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays.";
 
 function LiveView({
   tabId,
@@ -549,15 +574,19 @@ function LiveView({
   }, [docked]);
   const guidance =
     generation === null && !held
-      ? "Take over to interact with this page. The agent can’t watch while you’re in control."
-      : "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays.";
+      ? "Take over to interact with this page. The agent can’t watch while you’re driving."
+      : handback;
   const transferButton = status === "Live" && login === undefined && (
     <button
       ref={ready ? take : undefined}
       aria-label={task && ready ? "Take over" : undefined}
       title={guidance}
       type="button"
-      className="primary ml-auto"
+      className={
+        watch?.stage && watch.panel && task?.reviews?.length
+          ? "secondary ml-auto"
+          : "primary ml-auto"
+      }
       disabled={busy}
       onClick={transfer}
     >
@@ -579,11 +608,11 @@ function LiveView({
             {status !== "Live" || generation === null
               ? status
               : focused && !retry
-                ? "You’re in control"
+                ? "You’re driving"
                 : "Input paused"}
           </span>
-          {status === "Live" && generation === null && !held && login === undefined && (
-            <span className="subtle font-normal">Agent in control</span>
+          {driving && task && (
+            <span className="subtle font-normal">Address hidden during takeover</span>
           )}
         </div>
         {watch?.stage && (
@@ -738,10 +767,10 @@ function RecentActivity({ card }: { card: Card }) {
       <summary className="flex items-start justify-between gap-3 cursor-pointer">
         <SummaryLine row={latest} />
         <span className="flex items-center gap-1 shrink-0 text-[var(--accent)]">
-          Recent activity <ChevronDown size={14} className="group-open:rotate-180" />
+          Recent steps <ChevronDown size={14} className="group-open:rotate-180" />
         </span>
       </summary>
-      <ol aria-label="Recent activity">
+      <ol aria-label="Recent steps">
         {previous.map((row, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: static labels can share a timestamp.
           <li className="agent-row" key={i}>
@@ -767,7 +796,7 @@ function Task({
   data: Centre;
   act: Act;
   now: number;
-  reviews?: React.ReactNode;
+  reviews?: React.ReactNode[] | undefined;
   selected: string;
   select: (tabId: string) => void;
 }) {
@@ -782,7 +811,7 @@ function Task({
     if (generation === undefined) return null;
     return (
       <div key={tabId} className="agent-row mt-2">
-        <span>You’re in control of tab {card.tabs.indexOf(tabId) + 1}</span>
+        <span>You’re driving tab {card.tabs.indexOf(tabId) + 1}</span>
         <button
           className="primary"
           type="button"
@@ -817,20 +846,23 @@ function Task({
   )?.review.destination;
   const stopped = ["Failed", "Finished"].includes(group(state));
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
-  const displayedControl = state === "human_controlled" && controlled;
+  const status = taskStatus(card, data);
   return (
     <section className="agent-card" data-task={id}>
       <div className="agent-row">
         <strong>
-          <bdi>{agentName(data, card.agent.id)}</bdi>
+          <bdi>{taskName(card, data)}</bdi>
         </strong>
-        {!displayedControl && (
-          <span className="agent-status" data-group={cardGroup(card)}>
-            {card.handoffs.length ? "Waiting on you" : labels[state]}
-          </span>
-        )}
+        <span className="agent-status" data-group={status}>
+          {status}
+        </span>
       </div>
       <p className="subtle mt-1">
+        {card.objective && (
+          <>
+            <bdi>{agentName(data, card.agent.id)}</bdi> ·{" "}
+          </>
+        )}
         {live && tabs && !controlled && state !== "human_controlled" ? (
           <>
             <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi> ·{" "}
@@ -842,19 +874,15 @@ function Task({
           </>
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
-        {card.engine && ` · ${card.engine === "hosted" ? "In app" : "Headless"}`}
+        {card.engine === "hosted" && " · In app"}
       </p>
-      {card.objective && (
-        <p className="mt-2">
-          <bdi>{card.objective}</bdi>
-        </p>
-      )}
       {card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
         </p>
       )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
+      {state === "failed" && <p className="warning">Task failed.</p>}
       {state === "outcome_unknown" && (
         <p className="warning">
           Pool could not confirm whether this went through. Check the site before retrying.
@@ -892,7 +920,7 @@ function Task({
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
-          {open ? "Hide activity" : "View activity"}
+          {open ? "Hide activity log" : "Full activity log"}
         </button>
         {live && (
           <button
@@ -914,8 +942,12 @@ function Task({
   );
 }
 
-function Identities({ data, act }: { data: Centre; act: Act }) {
-  const [adding, add] = useState(false);
+type SignInForm = { adding: boolean; add: (show: boolean) => void };
+function Identities({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
+  const name = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (adding) name.current?.focus();
+  }, [adding]);
   const [active, watch] = useState(false);
   const [busy, wait] = useState(false);
   const [deletion, confirm] = useState<{ id: string; error?: string } | null>(null);
@@ -975,7 +1007,13 @@ function Identities({ data, act }: { data: Centre; act: Act }) {
         >
           <label>
             Sign-in name
-            <input className="field block mt-1 w-full" required maxLength={80} name="name" />
+            <input
+              className="field block mt-1 w-full"
+              ref={name}
+              required
+              maxLength={80}
+              name="name"
+            />
           </label>
           <label>
             Start URL
@@ -1138,7 +1176,10 @@ function revokeWarning(data: Centre, grant: Centre["grants"][number]) {
   return count ? `Revoking will stop ${count} ${count === 1 ? "task" : "tasks"}.` : null;
 }
 
-function Grants({ data, act }: { data: Centre; act: Act }) {
+function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
+  const [agent, chooseAgent] = useState("");
+  const [resource, chooseResource] = useState("");
+  const available = data.identities.filter((i) => i.id !== data.signIn?.identityId);
   const [creating, create] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
@@ -1149,7 +1190,11 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           <button
             type="button"
             className="secondary agent-row ml-auto"
-            onClick={() => create(true)}
+            onClick={() => {
+              chooseAgent("");
+              chooseResource("");
+              create(true);
+            }}
           >
             <Plus size={14} /> New permission
           </button>
@@ -1178,7 +1223,13 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
         >
           <label>
             Agent
-            <select className="block w-full mt-1" name="agent" required>
+            <select
+              className="block w-full mt-1"
+              name="agent"
+              required
+              value={agent}
+              onChange={(e) => chooseAgent(e.target.value)}
+            >
               <option value="">Choose an agent</option>
               {data.agents.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1189,17 +1240,31 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
           </label>
           <label>
             Saved sign-in
-            <select className="block w-full mt-1" required name="resource">
+            <select
+              className="block w-full mt-1"
+              required
+              name="resource"
+              value={resource}
+              onChange={(e) => chooseResource(e.target.value)}
+            >
               <option value="">Choose a sign-in</option>
-              {data.identities
-                .filter((i) => i.id !== data.signIn?.identityId)
-                .map((i) => (
-                  <option value={i.id} key={i.id}>
-                    {i.name} · {i.allowedSites.join(", ")}
-                  </option>
-                ))}
+              {available.map((i) => (
+                <option value={i.id} key={i.id}>
+                  {i.name} · {i.allowedSites.join(", ")}
+                </option>
+              ))}
             </select>
           </label>
+          {!available.length && !data.signIn && (
+            <div className="agent-row subtle">
+              No saved sign-ins yet.
+              {!adding && (
+                <button type="button" className="link" onClick={() => add(true)}>
+                  Add sign-in
+                </button>
+              )}
+            </div>
+          )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
           </label>
@@ -1208,7 +1273,17 @@ function Grants({ data, act }: { data: Centre; act: Act }) {
             <button type="button" className="secondary" onClick={() => create(false)}>
               Cancel
             </button>
-            <button type="submit" className="primary" disabled={busy}>
+            <button
+              type="submit"
+              className="primary"
+              disabled={
+                !permissionReady(
+                  data.agents.find((a) => a.id === agent)?.id ?? "",
+                  available.find((i) => i.id === resource)?.id ?? "",
+                  busy,
+                )
+              }
+            >
               Create permission
             </button>
           </div>
@@ -1262,6 +1337,7 @@ export function Agents({ state }: { state: AgentState }) {
       ? layout + [...data.approvals, ...data.grants].map((a) => a.id).join(",")
       : "",
   );
+  const [adding, add] = useState(false);
   const [filter, setFilter] = useState("All tasks");
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
@@ -1321,10 +1397,13 @@ export function Agents({ state }: { state: AgentState }) {
         />
       </>
     );
+  const activeTasks = data?.cards.some(
+    (card) => card.live && ["Working", "Needs you", "Paused"].includes(taskStatus(card, data)),
+  );
   const cards = data?.cards.filter(
     (t) =>
       filter === "All tasks" ||
-      cardGroup(t) === filter ||
+      taskStatus(t, data) === filter ||
       t.tabs.includes(selected) ||
       t.tabs.some((tab) => data.held[tab] !== undefined),
   );
@@ -1335,7 +1414,7 @@ export function Agents({ state }: { state: AgentState }) {
         {status === "connected" && !!data?.agents.length && (
           <button
             type="button"
-            className="secondary warning agent-row"
+            className={activeTasks ? "secondary warning agent-row" : "link subtle agent-row"}
             title="Command or Control + Option or Alt + Shift + ."
             onClick={() => run("stopAgents")}
           >
@@ -1392,7 +1471,7 @@ export function Agents({ state }: { state: AgentState }) {
           </div>
         ) : (
           <>
-            {!!data.approvals.length && <h2>Waiting on you</h2>}
+            {!!data.approvals.length && <h2>Needs you</h2>}
             {reviews}
             <section className="task-list">
               <div className="agent-row task-heading">
@@ -1402,15 +1481,7 @@ export function Agents({ state }: { state: AgentState }) {
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 >
-                  {[
-                    "All tasks",
-                    "Running",
-                    "Waiting on you",
-                    "Paused",
-                    "Recovering",
-                    "Finished",
-                    "Failed",
-                  ].map((f) => (
+                  {["All tasks", ...statuses].map((f) => (
                     <option key={f}>{f}</option>
                   ))}
                 </select>
@@ -1432,7 +1503,7 @@ export function Agents({ state }: { state: AgentState }) {
                 />
               ))}
             </section>
-            <Grants data={data} act={act} />
+            <Grants data={data} act={act} adding={adding} add={add} />
             {!!data.changes.length && (
               <details
                 className="agent-card mt-6"
@@ -1460,7 +1531,9 @@ export function Agents({ state }: { state: AgentState }) {
             )}
           </>
         ))}
-      {status === "connected" && data && <Identities data={data} act={act} />}
+      {status === "connected" && data && (
+        <Identities data={data} act={act} adding={adding} add={add} />
+      )}
     </article>
   );
 }

@@ -38,7 +38,7 @@
   --field: color-mix(in srgb, var(--ink) 5%, var(--paper));
   --tint: color-mix(in srgb, var(--accent) 12%, var(--paper));
   --tile: light-dark(#ffffff54, #ffffff10);
-  --selected: light-dark(#ffffffb8, #ffffff24);
+  --selected: light-dark(#ffffffb8, #ffffff31);
   --shadow: 0 1px 2px #071c2514, 0 0 0 0.5px #071c2514;
 }
 .shell {
@@ -189,32 +189,41 @@ aside .icon[data-active="true"] {
 }
 .tidy::before {
   content: "";
+  order: 1;
   height: 1px;
   background: var(--edge);
   flex: 1;
 }
 .tidy button {
+  order: 2;
   min-height: 28px;
-  padding-inline: 9px;
+  padding-inline: 7px;
   background: var(--tile);
   font-weight: 550;
 }
-[data-compact="true"] .tidy {
+[data-compact="true"] .tidy,
+.horizontal .tidy {
+  flex-direction: column;
   gap: 0;
+}
+[data-compact="true"] .tidy::before,
+.horizontal .tidy::before {
+  display: none;
 }
 :where([data-compact="true"]) .tidy button {
   width: 100%;
   padding-inline: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 .horizontal .tidy {
-  margin: 0 5px;
+  margin: 0;
+  justify-content: center;
+  line-height: 15px;
 }
-.horizontal .tidy::before {
-  height: 18px;
-  width: 1px;
-  flex: none;
+:where(.horizontal) .tidy button {
+  min-height: 22px;
 }
 .tab[data-stale="true"]:not(:hover, :focus-within) {
   color: var(--muted);
@@ -399,9 +408,15 @@ header,
   display: flex;
   min-width: 0;
   padding: 3px;
+  flex: 1;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 3px;
+}
+.horizontal .tabs > * {
+  width: calc((100% + 6px) / var(--slots, 1) - 6px);
+  scroll-snap-align: start;
 }
 .horizontal .tab {
-  width: 174px;
   height: 31px;
 }
 .horizontal .workspaces {
@@ -712,6 +727,8 @@ article h2 {
   width: 100%;
   min-width: 0;
   color: var(--ink);
+}
+.page-search input:focus-visible {
   outline: none;
 }
 .hints {
@@ -748,9 +765,6 @@ article .row:has(.site-icon, .lucide-file-text) {
 }
 article .row:has(.site-icon) .field {
   max-width: 31%;
-}
-article .row:has(.site-icon) .field:not(:hover, :focus) {
-  background: transparent;
 }
 article .row time {
   font-size: var(--detail-size);
@@ -978,7 +992,7 @@ strong {
   padding: 5px 0;
   gap: 12px;
 }
-.agent-card ol:is([aria-label="Task activity"], [aria-label="Recent activity"]) .agent-row {
+.agent-card ol:is([aria-label="Task activity"], [aria-label="Recent steps"]) .agent-row {
   align-items: baseline;
   flex-wrap: nowrap;
 }
@@ -1002,15 +1016,15 @@ strong {
   background: color-mix(in srgb, currentColor 8%, transparent);
   border-radius: 6px;
 }
-.agent-status[data-group="Running"],
+.agent-status[data-group="Working"],
 .agent-card .link:not(.warning) {
   color: var(--accent);
 }
 .warning,
-.agent-status[data-group="Failed"] {
+.agent-status[data-group="Stopped"] {
   color: light-dark(#9a3929, #ffa795);
 }
-.agent-status[data-group="Waiting on you"],
+.agent-status[data-group="Needs you"],
 .review-icon {
   color: light-dark(#835108, #f3cb7b);
 }
@@ -1020,6 +1034,10 @@ strong {
   margin-bottom: 12px;
   border-left: 3px solid light-dark(#ac7422, #f3cb7b);
   background: var(--field);
+}
+.agent-card .agent-row .review-action {
+  font-size: 17px;
+  letter-spacing: -0.02em;
 }
 .review-detail {
   margin-block: 4px 12px;
@@ -1031,7 +1049,7 @@ strong {
   border-radius: var(--control-radius);
 }
 
-/* Owner tabs and agent groups share one scroll area. */
+/* Personal tabs scroll independently, leaving agent controls in reach. */
 .sidebar-list {
   overflow: auto;
   scrollbar-width: none;
@@ -1039,7 +1057,11 @@ strong {
   padding: 0 2px 3px;
 }
 .agent-groups {
-  margin-top: 12px;
+  flex: none;
+  overflow: auto;
+  max-height: calc(100dvh - 300px);
+  scrollbar-width: thin;
+  margin-top: 4px;
   border-top: 1px solid var(--edge);
   padding-top: 8px;
 }
@@ -1066,6 +1088,16 @@ strong {
   height: 32px;
   padding-inline: 12px 8px;
 }
+[data-compact="true"] .agent-groups :is(.group-title, bdi, .task-status) {
+  display: none;
+}
+[data-compact="true"] .agent-groups section:not(:has(button)) {
+  display: none;
+}
+[data-compact="true"] .agent-groups [data-watch] {
+  justify-content: center;
+  padding: 0;
+}
 .agent-groups [aria-current="page"] {
   background: var(--selected);
   box-shadow: var(--shadow);
@@ -1076,9 +1108,6 @@ strong {
   color: var(--muted);
   font-size: var(--detail-size);
   font-weight: 500;
-}
-.agent-link .task-status {
-  float: right;
 }
 [data-status="Needs you"] {
   color: light-dark(#82400b, #ffcb89);
@@ -1162,6 +1191,12 @@ main:has(.watch-dock) {
     0 0 0 1px var(--edge),
     0 5px 18px #071c251f;
 }
+.watch-view > .watch-dock {
+  background: light-dark(color-mix(in srgb, var(--bg) 38%, white), var(--paper));
+  box-shadow:
+    0 0 0 1px var(--edge),
+    0 5px 20px #071c2529;
+}
 .dock-summary {
   flex: 1;
   min-width: 0;
@@ -1172,6 +1207,10 @@ main:has(.watch-dock) {
   font-weight: 600;
   font-size: var(--body-size);
   margin-bottom: 2px;
+}
+.dock-progress {
+  color: var(--ink);
+  line-height: 1.5;
 }
 .dock-summary .task-status {
   margin-left: 0;
@@ -1314,7 +1353,7 @@ main:has(.agent-panel) {
   background: var(--accent);
 }
 .panel-content .review {
-  margin: 12px 0 0;
+  margin: 0 0 12px;
   padding: 12px;
   scroll-margin: 12px;
 }
@@ -1353,14 +1392,8 @@ main:has(.agent-panel) {
   margin-left: auto;
 }
 @media (max-width: 1050px) {
-  .body:has(.agent-panel) {
-    margin-right: var(--frame);
-  }
-  .agent-panel {
-    inset: 46px 0 0 auto;
-    box-shadow:
-      0 0 0 1px var(--edge),
-      -8px 6px 30px #071c2526;
+  .body:has(.agent-panel) .watch-marker {
+    display: none;
   }
 }
 
@@ -1440,14 +1473,17 @@ main:has(.agent-panel) {
 }
 
 .login-row {
-  height: 32px;
+  min-height: 32px;
   padding-block: 2px;
   box-shadow: inset 0 -1px var(--hover);
   font-size: var(--detail-size);
   overflow: auto;
 }
-.login-row > span {
-  max-height: 100%;
+.login-row :is(bdi, strong) {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  vertical-align: bottom;
 }
 .tray.login-row button[type="button"] {
   height: 28px;

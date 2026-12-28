@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { createServer } from "node:http";
 import { createServer as https } from "node:https";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { connect } from "@pool/sdk";
 import executablePath from "electron";
 import { _electron } from "playwright-core";
 import { exerciseAgents, external, gone, tree } from "./agent-smoke.mjs";
@@ -188,7 +189,9 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 const captures = process.env.POOL_LOGIN_CAPTURES;
+const headless = captures && process.env.POOL_LOGIN_HEADLESS;
 const flags = [];
+let posts = 0;
 const origins = [];
 if (captures) {
   const key = join(dir, "key.pem");
@@ -219,14 +222,33 @@ if (captures) {
   flags.push(
     `--ignore-certificate-errors-spki-list=${createHash("sha256").update(spki).digest("base64")}`,
   );
-  let count = 0;
+  if (headless) {
+    // Mirror only the installed shell's relative Playwright path inside this temporary run.
+    const wrapper = join(dir, "engines", ...headless.split(sep).slice(-3));
+    mkdirSync(dirname(wrapper), { recursive: true });
+    writeFileSync(
+      wrapper,
+      `#!/bin/sh
+echo "$$" > "$POOL_SMOKE_DIR/headless.pid"
+exec "$POOL_LOGIN_HEADLESS" "$@" "${flags[0]}"
+`,
+      { mode: 0o700 },
+    );
+  }
   for (let i = 0; i < 2; i++) {
     const site = https(tls, (req, res) => {
-      if (req.method === "POST") return res.writeHead(303, { Location: `/?done=${++count}` }).end();
+      if (req.method === "POST") return res.writeHead(303, { Location: `/?done=${++posts}` }).end();
       res.setHeader("Content-Type", "text/html");
       res.end(`<!doctype html><title>Example sign in</title>
-        <form method="post" action="/session"><input type="email" autocomplete="username">
-        <input type="password" autocomplete="current-password"><button>Sign in</button></form>`);
+        <form method="post" action="/session"><input type="email" data-testid="username" aria-label="Email" autocomplete="username">
+        <input type="password" data-testid="password" aria-label="Password" autocomplete="current-password"><button data-testid="submit">Sign in</button></form>
+        <p id="status"></p><script>
+          function check() {
+            document.getElementById("status").textContent =
+              !window.pool && [...document.querySelectorAll("input")].every(input=>!input.value) ? "Empty fields" : "Populated";
+          }
+          check(); if (${!!headless}) addEventListener("input",check);
+        </script>`);
     });
     await new Promise((resolve) => site.listen(0, "127.0.0.1", resolve));
     server.on("close", () => site.close());
@@ -234,24 +256,30 @@ if (captures) {
   }
 }
 
+function watchLogins() {
+  window.canaryHits = 0;
+  const check = (text) => {
+    if (text.includes("fake-canary-")) window.leaked = true;
+  };
+  window.pool.subscribe((state) => {
+    const text = JSON.stringify(state);
+    check(text);
+    window.canaryHits += text.split("fake-canary-owner-vault-4").length - 1;
+    if (window.checkExclusion && (state.canFill || state.fill || state.login))
+      window.offered = true;
+    if (Array.isArray(state.fill))
+      window.pick = state.fill.find((a) => a.username === "ada@example.test")?.id;
+  });
+  new MutationObserver(() => check(document.body.innerHTML)).observe(document.body, {
+    subtree: true,
+    childList: true,
+    characterData: true,
+    attributes: true,
+  });
+}
 async function exerciseLogins(page, cmd) {
   await smokePasswords();
-  await page.evaluate(() => {
-    const check = (text) => {
-      if (text.includes("fake-canary-")) window.leaked = true;
-    };
-    window.pool.subscribe((state) => {
-      check(JSON.stringify(state));
-      if (Array.isArray(state.fill))
-        window.pick = state.fill.find((a) => a.username === "ada@example.test")?.id;
-    });
-    new MutationObserver(() => check(document.body.innerHTML)).observe(document.body, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-    });
-  });
+  await page.evaluate(watchLogins);
   const tray = page.locator(".tray.login-row");
   const button = (name) => tray.getByRole("button", { name, exact: true });
   const owner = (value) =>
@@ -294,6 +322,7 @@ async function exerciseLogins(page, cmd) {
   let username;
   let count = 0;
   async function submit(value, how = "click", chrome = page) {
+    count = posts;
     await site.locator("input[type=email]").fill(username);
     const field = site.locator("input[type=password]").first();
     await field.fill(`fake-canary-${value}`);
@@ -304,6 +333,102 @@ async function exerciseLogins(page, cmd) {
       await delay(180);
       assert.equal(await chrome.locator(".tray.login-row").count(), 0);
     }
+  }
+  if (headless) {
+    const canary = "fake-canary-owner-vault-4";
+    const origin = new URL(origins[0]).origin;
+    username = "ada@example.test";
+    await submit("owner-vault-4");
+    await button("Save").click();
+    await tray.waitFor({ state: "detached" });
+    async function fillSaved() {
+      await open();
+      assert.equal(await picker.locator("bdi").count(), 1);
+      assert.ok(await empty());
+      await picker.getByText("ada@example.test").click();
+      await closed();
+      assert.ok(
+        await site.evaluate((secret) => document.forms[0].elements[1].value === secret, canary),
+      );
+      await site.evaluate(() => document.forms[0].reset());
+    }
+    await fillSaved();
+    console.log("PASS owner key and explicit fill");
+    username = "other@example.test";
+    for (const theme of ["light", "dark"]) {
+      await submit("first");
+      await button("Never for this site").click();
+      await tray.waitFor({ state: "detached" });
+      await submit("first", "silent");
+      await fillSaved();
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      const section = page.getByRole("region", { name: "Passwords" });
+      const heading = section.getByRole("heading", {
+        name: "Sites where Pool never offers to save",
+      });
+      const capture = async (state) => {
+        await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await delay(160);
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(captures, `${theme}-${state}.png`) });
+      };
+      await heading.waitFor();
+      await section.getByText(origin, { exact: true }).waitFor();
+      await capture("before");
+      await section.getByRole("button", { name: "Remove", exact: true }).click();
+      await heading.waitFor({ state: "detached" });
+      assert.equal(await section.getByText(origin, { exact: true }).count(), 0);
+      await section.getByText("ada@example.test").waitFor();
+      await capture("after");
+      await cmd("close");
+      await submit("first");
+      await button("Save").waitFor();
+      await button("Dismiss").click();
+      await tray.waitFor({ state: "detached" });
+      console.log("PASS", theme, "Never suppresses offers, filling works, Remove restores offers");
+    }
+    async function excluded(chrome) {
+      await chrome.evaluate(() => window.pool.send("fill", "open"));
+      await delay(200);
+      assert.equal(await key(chrome).count(), 0);
+      assert.equal(await chrome.locator(".login-row").count(), 0);
+      assert.ok(!(await chrome.evaluate(() => window.offered)));
+    }
+    await cmd("agents");
+    await page.locator("article.agents").waitFor();
+    await page.evaluate(() => {
+      window.checkExclusion = true;
+    });
+    const reports = await agentLogins(page, origin, excluded);
+    const opened = app.waitForEvent("window", { timeout: 5000 });
+    await cmd("private");
+    const priv = await opened;
+    await priv.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    await priv.evaluate(watchLogins);
+    await priv.evaluate(() => {
+      window.checkExclusion = true;
+    });
+    site = await visit(priv, origins[0]);
+    await excluded(priv);
+    assert.ok(await empty());
+    await submit("private", "silent", priv);
+    await excluded(priv);
+    console.log("PASS private, no key, no vault fill, no offer after POST");
+    const counts = { chrome: 0 };
+    for (const chrome of [page, priv]) {
+      assert.ok(!(await chrome.evaluate(() => window.leaked)));
+      counts.chrome += await chrome.evaluate(() => window.canaryHits);
+    }
+    for (const [name, values] of Object.entries(reports)) {
+      assert.ok(values.length);
+      counts[name] = JSON.stringify(values).split(canary).length - 1;
+      console.log(name, values.length);
+    }
+    console.log("Canary counts", counts);
+    assert.ok(Object.values(counts).every((n) => n === 0));
+    return;
   }
   for (const theme of ["light", "dark"]) {
     username = theme === "light" ? "ada@example.test" : "lee@example.test";
@@ -324,6 +449,15 @@ async function exerciseLogins(page, cmd) {
     await page.getByRole("button", { name: "Back", exact: true }).waitFor();
     await page.waitForFunction(() => !document.querySelector(".login-row .primary")?.disabled);
     await capture("save");
+    assert.ok(
+      await tray.locator("bdi, strong").evaluateAll((words) =>
+        words.every((word) => {
+          const range = document.createRange();
+          range.selectNodeContents(word);
+          return range.getClientRects().length === 1;
+        }),
+      ),
+    );
     await button("Save").click();
     await tray.waitFor({ state: "detached" });
     await cmd("settings");
@@ -493,6 +627,115 @@ async function exerciseLogins(page, cmd) {
   );
 }
 
+// Run against the desktop's private service. Only the fixture receives a form POST.
+async function agentLogins(page, origin, excluded) {
+  const agent = await connect({ name: "Login checks", socketPath });
+  const reports = { observations: [], events: [], diagnostics: [] };
+  try {
+    const { pid, hostedAvailable } = await agent.status();
+    const shell = Number(readFileSync(join(dir, "headless.pid"), "utf8"));
+    console.log("Service and headless PIDs", pid, shell);
+    assert.ok(tree(app.process().pid).includes(pid) && tree(pid).includes(shell));
+    assert.ok(hostedAvailable);
+    for (const engine of ["headless", "hosted"]) {
+      const { id: sessionId } = await agent.session_create({ engine, localOrigins: [origin] });
+      const { id: tabId, ownership } = await agent.tab_create({ sessionId });
+      let generation = ownership.generation;
+      const run = async (action) => {
+        const result = await agent.action_run({ tabId, generation, action });
+        reports.observations.push(result);
+        return result;
+      };
+      await run({ kind: "goto", url: origin });
+      const card = page.locator(`[data-task="${sessionId}"]`);
+      await card.getByRole("button", { name: "Watch tab 1", exact: true }).click();
+      const preview = card.getByRole("region", { name: "Page preview" });
+      await preview.getByText("Live", { exact: true }).waitFor();
+      const snapshot = await run({ kind: "snapshot" });
+      assert.equal(new URL(snapshot.url).origin, origin);
+      const ref = (name) => snapshot.elements.find((e) => e.testId === name).ref;
+      // Ordinary agent fill accepts a literal value. It cannot request a saved login.
+      await assert.rejects(run({ kind: "fill", ref: ref("password") }), {
+        code: "invalid_request",
+      });
+      await excluded(page);
+      assert.ok((await run({ kind: "text" })).includes("Empty fields"));
+      await run({ kind: "fill", ref: ref("username"), value: "agent@example.test" });
+      await run({ kind: "fill", ref: ref("password"), value: "synthetic-agent" });
+      const click = () => run({ kind: "click", ref: ref("submit") });
+      await assert.rejects(click(), { code: "approval_required" });
+      const before = posts;
+      const request = await agent.approval_request({ sessionId });
+      const approve = page.getByRole("button", { name: "Approve once", exact: true }).first();
+      // Scrolling the review resets its arming delay.
+      await approve.scrollIntoViewIfNeeded();
+      await page.locator(".review .primary:enabled").first().waitFor();
+      await approve.click({ scroll: "none" });
+      await approve.waitFor({ state: "detached", timeout: 3000 });
+      assert.equal((await agent.approval_status({ ...request, waitMs: 1500 })).status, "approved");
+      await click();
+      await submitted(before);
+      await excluded(page);
+      await run({ kind: "snapshot" });
+      reports.diagnostics.push(await agent.diagnostics({ tabId }));
+      console.log("PASS", engine, "same origin, no key, no vault fill, no offer after POST");
+      if (engine === "hosted") {
+        await preview.getByRole("button", { name: "Take over", exact: true }).click();
+        const back = preview.getByRole("button", { name: "Hand back to agent", exact: true });
+        await back.waitFor();
+        const human = await agent.control_status({ tabId });
+        assert.equal(human.controller, "human");
+        await excluded(page);
+        const points = await app.evaluate(({ BrowserWindow }, origin) => {
+          const wc = BrowserWindow.getAllWindows().find((w) =>
+            w.webContents.getURL().startsWith(`${origin}/`),
+          ).webContents;
+          return wc.executeJavaScript(`[...document.forms[0].elements].map(e=>{
+            const {x,y}=e.getBoundingClientRect();return {x:x+8,y:y+8,empty:!e.value}
+          })`);
+        }, origin);
+        assert.ok(points.every((p) => p.empty));
+        const input = async (input) =>
+          assert.notEqual(
+            await page.evaluate((args) => window.pool.remote("human_input", args), {
+              tabId,
+              generation: human.generation,
+              input,
+            }),
+            false,
+          );
+        const prior = posts;
+        for (const [i, { x, y }] of points.entries()) {
+          for (const kind of ["down", "up"]) await input({ kind, x, y });
+          if (i < 2)
+            await input({ kind: "text", text: i ? "synthetic-owner" : "human@example.test" });
+        }
+        await submitted(prior);
+        await excluded(page);
+        await back.click();
+        await preview.getByRole("button", { name: "Take over", exact: true }).waitFor();
+        generation = (await agent.control_status({ tabId })).generation;
+        await run({ kind: "snapshot" });
+        await assert.rejects(agent.diagnostics({ tabId }), { code: "permission_denied" });
+        console.log(
+          "PASS takeover, no key, no vault fill, no offer after POST, diagnostics blocked after human input",
+        );
+      }
+      await agent.session_close({ sessionId });
+      const events = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+      assert.ok(events.length);
+      reports.events.push(...events);
+    }
+    return reports;
+  } finally {
+    await agent.close();
+  }
+}
+async function submitted(before) {
+  for (let i = 0; posts === before && i < 80; i++) await delay(50);
+  assert.equal(posts, before + 1);
+}
+
 // Only this process must stay in the background. The owner can switch apps.
 function watchFocus(pid) {
   if (process.platform !== "darwin") return () => {};
@@ -515,7 +758,11 @@ async function launch() {
   app = await _electron.launch({
     executablePath,
     args: [".", "--use-fake-device-for-media-stream", "--disable-audio-output", ...flags],
-    env: { ...process.env, POOL_SMOKE_DIR: dir },
+    env: {
+      ...process.env,
+      POOL_SMOKE_DIR: dir,
+      ...(headless && { PLAYWRIGHT_BROWSERS_PATH: join(dir, "engines") }),
+    },
     timeout: 15000,
   });
   console.log("PID", app.process().pid, dir);
@@ -627,6 +874,13 @@ try {
     await cmd("bookmarks");
     await page.getByLabel("Folder for Research").waitFor();
     await page.getByLabel("Folder for Reading").waitFor();
+    assert.ok(
+      await page
+        .locator('input[placeholder="Add folder"]')
+        .evaluateAll((fields) =>
+          fields.every((field) => getComputedStyle(field).backgroundColor !== "rgba(0, 0, 0, 0)"),
+        ),
+    );
     await cmd("close");
     await button("Undo").click();
     await button("Undo").waitFor({ state: "detached" });
@@ -1133,6 +1387,15 @@ try {
   await menu("Y", "History");
   await page.locator("article .link").first().waitFor();
   await page.getByLabel("Search history").fill("libr");
+  assert.ok(
+    await page
+      .getByLabel("Search history")
+      .evaluate(
+        (input) =>
+          getComputedStyle(input).outlineStyle === "none" &&
+          getComputedStyle(input.parentElement).outlineStyle === "solid",
+      ),
+  );
   await page.waitForFunction(() =>
     document.querySelector("article .link")?.textContent.includes("Local library"),
   );
@@ -1145,6 +1408,12 @@ try {
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
   await page.locator("article select").nth(2).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();
+  await page.waitForFunction(() => {
+    const strip = document.querySelector(".horizontal .tabs");
+    const bounds = strip.getBoundingClientRect();
+    const active = strip.querySelector('[data-active="true"]').getBoundingClientRect();
+    return active.left >= bounds.left && active.right <= bounds.right;
+  });
   await page.locator("article select").nth(3).selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
   await menu("K", "Command Palette…");
@@ -1219,7 +1488,8 @@ try {
     await ids(stale),
     aged.map((t) => t.id),
   );
-  await restored.locator(".tidy").getByText("Clear", { exact: true }).click();
+  await restored.locator(".tidy").getByText("Idle for 12h+").waitFor();
+  await restored.getByRole("button", { name: "Close 2 older tabs", exact: true }).click();
   await restored.getByText("Cleared 2 tabs").waitFor();
   assert.deepEqual(
     await ids(restored.locator(".tab")),
