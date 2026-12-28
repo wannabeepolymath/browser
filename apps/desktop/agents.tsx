@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   TriangleAlert,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   type AgentState,
   type Approval,
@@ -29,9 +29,11 @@ import {
   siteAccess,
   siteDuration,
   siteGranted,
+  taskName,
+  taskStatus,
 } from "./agent-model";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
-import { run, useArming } from "./ui";
+import { run, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
 const at = (ms: number) => new Date(ms).toLocaleTimeString();
@@ -81,7 +83,7 @@ function Review({
     if (!(await act(choice, id))) setBusy(false);
   }
   return (
-    <section aria-label="Approval" className="agent-card review">
+    <section aria-label="Approval" className="agent-card review" id={`review-${id}`} tabIndex={-1}>
       <div className="agent-row">
         <ShieldCheck className="review-icon" size={17} />
         <strong>
@@ -212,11 +214,67 @@ type Choices = {
   items: NonNullable<Output<"human_input">>;
 };
 
+type WatchedTask = { card: Card; data: Centre; act: Act };
+
+function WatchDock({
+  task,
+  driving,
+  children,
+}: {
+  task: WatchedTask;
+  driving: boolean;
+  children: React.ReactNode;
+}) {
+  const { card, data, act } = task;
+  const name = taskName(card, data);
+  const review = data.approvals.find((a) => a.review.taskId === card.id);
+  const status = driving && !review ? "You’re driving" : taskStatus(card, data);
+  const latest = card.recent[0];
+  return (
+    <fieldset className="watch-dock" aria-label="Watch controls">
+      <div className="dock-summary">
+        <div className="group-title">
+          <bdi className="truncate" title={name}>
+            {name}
+          </bdi>
+          <span className="task-status" data-status={status}>
+            {status}
+          </span>
+        </div>
+        {(latest || driving) && (
+          <div className="subtle truncate">
+            {driving ? "You took control" : latest && <SummaryLine row={latest} />}
+          </div>
+        )}
+      </div>
+      {review && (
+        <button
+          className="secondary"
+          type="button"
+          onClick={() => {
+            const card = document.getElementById(`review-${review.id}`);
+            card?.focus({ preventScroll: true });
+            card?.scrollIntoView({ block: "start" });
+          }}
+        >
+          Review
+        </button>
+      )}
+      <button type="button" className="secondary" onClick={() => act("stop", card.id)}>
+        <CircleStop size={14} /> Stop
+      </button>
+      {children}
+    </fieldset>
+  );
+}
+
 function LiveView({
   tabId,
   login,
   held,
+  task,
 }: {
+  task?: WatchedTask | null;
   tabId: string;
   login?: number;
   held?: React.ReactNode;
@@ -309,8 +367,10 @@ function LiveView({
     say("");
     if (generation === null) {
       const result = await window.pool.remote("takeover", { tabId });
-      if (typeof result === "number") control(result);
-      else say("Couldn’t take control. Try again.");
+      if (typeof result === "number") {
+        if (task) preview.current?.scrollIntoView({ block: "start" });
+        control(result);
+      } else say("Couldn’t take control. Try again.");
     } else {
       if (await window.pool.remote("handback", { tabId, generation })) control(null);
       else retrying(true);
@@ -420,8 +480,27 @@ function LiveView({
       request(null);
     };
   }, [tabId, generation, status, busy, retry]);
+  const preview = useRef<HTMLElement>(null);
+  const docked = !!task;
+  const driving = generation !== null;
+  useLayoutEffect(() => {
+    if (docked) preview.current?.scrollIntoView({ block: "start" });
+  }, [docked]);
+  const transferButton = status === "Live" && login === undefined && (
+    <button
+      ref={ready ? take : undefined}
+      aria-label={task && ready ? "Take over" : undefined}
+      type="button"
+      className="primary ml-auto"
+      disabled={busy}
+      onClick={transfer}
+    >
+      {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
+      {task && ready && <kbd>⌘⌥⇧T</kbd>}
+    </button>
+  );
   return (
-    <section aria-label="Page preview" className="mt-3">
+    <section ref={preview} aria-label="Page preview" className="mt-3 watch-view">
       {(status !== "Live" || generation === null) && held}
       <div className="agent-row preview-bar">
         <div
@@ -441,17 +520,7 @@ function LiveView({
             <span className="subtle font-normal">Agent in control</span>
           )}
         </div>
-        {status === "Live" && login === undefined && (
-          <button
-            ref={ready ? take : undefined}
-            type="button"
-            className="primary ml-auto"
-            disabled={busy}
-            onClick={transfer}
-          >
-            {busy ? "Changing control…" : generation === null ? "Take over" : "Hand back to agent"}
-          </button>
-        )}
+        {!task && transferButton}
         {!watching && (
           <button
             type="button"
@@ -537,6 +606,11 @@ function LiveView({
             ? "Take over to interact with this page. The agent can’t watch while you’re in control."
             : "The agent can’t watch you. When you hand back, Pool masks edited fields, but the agent can see what the site displays."}
         </p>
+      )}
+      {task && (
+        <WatchDock task={task} driving={driving}>
+          {transferButton}
+        </WatchDock>
       )}
       <button
         ref={surface}
@@ -625,6 +699,7 @@ function Task({
   select: (tabId: string) => void;
 }) {
   const { id, state, live } = card;
+  const docked = useContext(WatchContext) && card.tabs.includes(selected);
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
   const [failed, failure] = useState(false);
@@ -713,7 +788,12 @@ function Task({
       )}
       {card.tabs.map((tab) => tab !== selected && held(tab))}
       {card.tabs.includes(selected) && (
-        <LiveView key={selected} tabId={selected} held={held(selected)} />
+        <LiveView
+          key={selected}
+          tabId={selected}
+          held={held(selected)}
+          task={docked ? { card, data, act } : null}
+        />
       )}
       <div className="agent-row mt-3">
         <button
@@ -733,7 +813,7 @@ function Task({
             {state === "paused" ? "Resume" : "Pause"}
           </button>
         )}
-        {!stopped && (
+        {!stopped && !docked && (
           <button type="button" className="secondary warning" onClick={() => act("stop", id)}>
             Stop
           </button>
@@ -1086,7 +1166,8 @@ export function Agents({ state }: { state: AgentState }) {
     data?.approvals.length ? [...data.approvals, ...data.grants].map((a) => a.id).join(",") : "",
   );
   const [filter, setFilter] = useState("All tasks");
-  const [selected, select] = useState("");
+  const [local, setLocal] = useState("");
+  const { selected, select } = useContext(WatchContext) ?? { selected: local, select: setLocal };
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
   const [error, setError] = useState<AgentAction[0] | null>(null);

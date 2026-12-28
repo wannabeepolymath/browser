@@ -14,6 +14,7 @@ import {
   type WebContents,
   WebContentsView,
 } from "electron";
+import { sidebarTasks } from "./agent-model";
 import {
   type Action,
   action,
@@ -218,7 +219,9 @@ class Shell {
     if (!wc || wc.isDestroyed()) return;
     this.layout();
     const { store, prefs, folder, privateMode } = this.profile;
-    const agents = control.state(this.tabs.active.url === "pool://agents/");
+    const agents = control.state(true);
+    if (!privateMode) agents.groups = sidebarTasks(agents);
+    if (this.tabs.active.url !== "pool://agents/") agents.centre = null;
     if (!agents.centre) void control.preview.stop(this);
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
     if (list !== this.approvalList) {
