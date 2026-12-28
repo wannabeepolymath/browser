@@ -326,7 +326,10 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               undefined,
               signal,
             ),
-          diagnostics: () => call({ ...page, op: "diagnostics" }, empty),
+          diagnostics: () =>
+            call({ ...page, op: "diagnostics" }, (r) =>
+              r && typeof r === "object" && "console" in r ? r : empty(r),
+            ),
           close: () => call({ ...page, op: "closePage" }, empty),
           async preview(options, frame) {
             const subscriptionId = crypto.randomUUID();

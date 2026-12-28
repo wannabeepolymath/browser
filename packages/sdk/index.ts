@@ -26,7 +26,6 @@ export class PoolError extends Error {
   readonly code: ErrorCode;
   readonly approvalId: string | undefined;
   readonly capacity?: ErrorDetails["capacity"];
-  readonly reason?: ErrorDetails["reason"];
   constructor(code: ErrorCode, approvalId?: string) {
     super(code);
     this.code = code;

@@ -61,7 +61,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. In-app diagnostics are unavailable. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
+      return "Start an isolated session. The default engine is headless. Hosted requires status.hostedAvailable and supports only localOrigins and dialogs=dismiss. Omit identity, identityId and viewport. If hostedAvailable is false, ask the owner to open Pool and check the control centre before restarting the service, which stops all tasks. Keep task.id for progress and completion. After verifying success, finish with task_complete.";
     case "session_close":
       return "Cancel unfinished work and close the session. This records the task as cancelled. Use task_complete for successful work.";
     case "task_complete":
@@ -122,11 +122,6 @@ function build(getService: typeof open) {
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof PoolError)) return failure("busy", extra);
-      if (error.reason === "hosted_diagnostics")
-        return failure(error.code, {
-          ...extra,
-          message: "Diagnostics are not available for in-app sessions yet.",
-        });
       if (error.approvalId) extra.approvalId = error.approvalId;
       return failure(error.code, extra, error.capacity);
     }

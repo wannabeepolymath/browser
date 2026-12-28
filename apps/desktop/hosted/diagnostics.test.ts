@@ -12,7 +12,7 @@ async function page(session = hostedDiagnostics()) {
     },
   });
   const wc = Object.assign(new EventEmitter(), { debugger: client, isDestroyed: () => false });
-  const read = await session.watch(wc as unknown as WebContents, () => human);
+  const logs = await session.watch(wc as unknown as WebContents, () => human);
   const emit = (method: string, data: object, target = "") =>
     client.emit("message", {}, method, data, target);
   const log = (value: string) =>
@@ -25,7 +25,8 @@ async function page(session = hostedDiagnostics()) {
     });
   return {
     commands,
-    read,
+    logs,
+    read: () => logs?.read(),
     log,
     emit,
     request,
@@ -83,6 +84,7 @@ test("diagnostics copy only sanitized messages and matched, completed requests",
 
 test("foreign sessions, unmatched events and raw objects do not enter the log", async () => {
   const { read, emit, request } = await page();
+  emit("Runtime.exceptionThrown", { exceptionDetails: { text: "Uncaught" } });
   emit("Runtime.consoleAPICalled", {
     type: "log",
     args: [{ type: "object", value: { secret: "private" } }],
@@ -144,6 +146,61 @@ test("each list retains the last 100 entries and caps URLs and messages", async 
   expect(copy.console[0]?.text).toBe("1" + "x".repeat(1023));
   expect(copy.errors[0]).toBe(copy.console[0]?.text);
   expect(copy.network[0]?.url).toBe(("https://shop.test/1" + "x".repeat(2100)).slice(0, 2048));
+});
+
+test("a queued handback cannot reopen a newer takeover or complete a pre-takeover request", async () => {
+  const { logs, read, emit, log, request } = await page();
+  log("agent");
+  request(url);
+  logs?.pause(3);
+  logs?.pause(1);
+  logs?.resume(2);
+  expect(read()).toBeUndefined();
+  emit("Runtime.consoleAPICalled", {
+    timestamp: Date.now() + 5,
+    type: "log",
+    args: [{ type: "string", value: "private" }],
+  });
+  logs?.resume(4);
+  emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
+  expect(read()).toEqual({ console: [{ type: "log", text: "agent" }], errors: [], network: [] });
+});
+
+test("handback excludes fractional timestamps in the cutoff millisecond and invalid times", async () => {
+  const { logs, emit, read } = await page();
+  logs?.pause(1);
+  const during = Date.now() + 0.75;
+  logs?.resume(2);
+  for (const timestamp of [during, Infinity, undefined, Date.now() + 1]) {
+    emit("Runtime.exceptionThrown", {
+      timestamp,
+      exceptionDetails: { exception: { type: "boolean", value: false } },
+    });
+    emit("Network.requestWillBeSent", {
+      requestId: "a",
+      timestamp: 1,
+      wallTime: timestamp && timestamp / 1000,
+      request: { url, method: "GET" },
+    });
+    emit("Network.loadingFinished", { requestId: "a", timestamp: 2 });
+  }
+  expect(read()?.errors).toEqual(["false"]);
+  expect(read()?.network).toHaveLength(1);
+});
+
+test("special primitives match Playwright's console previews and thrown values", async () => {
+  const { emit, read } = await page();
+  const args = [
+    { type: "number", unserializableValue: "-0" },
+    { type: "number", unserializableValue: "Infinity" },
+    { type: "bigint", unserializableValue: "52n", description: "52n" },
+    { type: "symbol", description: "Symbol(probe)" },
+  ];
+  emit("Runtime.consoleAPICalled", { type: "log", args });
+  for (const exception of args)
+    emit("Runtime.exceptionThrown", { exceptionDetails: { exception } });
+  expect(read()?.console[0]?.text).toBe("0 Infinity undefined Symbol(probe)");
+  expect(read()?.errors).toEqual(["-0", "Infinity", "52n", "Symbol(probe)"]);
 });
 
 test("pointer-only control hides reads and events until handback", async () => {

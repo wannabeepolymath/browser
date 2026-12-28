@@ -35,6 +35,40 @@ const frame = {
   },
 } as const;
 
+test("diagnostics replies admit only bounded logs with sanitized network URLs", () => {
+  const accepts = (result: object, dispatched = false) =>
+    fromDesktop.schema.safeParse({ v: 1, id: "c", dispatched, result }).success;
+  const text = "x".repeat(1024);
+  const url = "http://127.0.0.1:9000/".padEnd(2048, "a");
+  const line = { type: "log", text };
+  const entry = { url, method: "GET", status: null, durationMs: 5, failure: text };
+  const log = { console: [line], errors: [text], network: [entry] };
+  expect(accepts(log)).toBe(true);
+  expect(accepts(log, true)).toBe(false);
+  for (const [key, rows] of Object.entries(log)) {
+    expect(accepts({ ...log, [key]: Array(100).fill(rows[0]) })).toBe(true);
+    expect(accepts({ ...log, [key]: Array(101).fill(rows[0]) })).toBe(false);
+  }
+  expect(accepts({ ...log, downloads: [] })).toBe(false);
+  expect(accepts({ ...log, errors: [`${text}!`] })).toBe(false);
+  for (const extra of [{ args: [] }, { text: `${text}!` }])
+    expect(accepts({ ...log, console: [{ ...line, ...extra }] })).toBe(false);
+  const network = (extra: object) => accepts({ ...log, network: [{ ...entry, ...extra }] });
+  expect(network({ url: "data:", status: 200, failure: null })).toBe(true);
+  expect(network({ headers: {} })).toBe(false);
+  expect(network({ failure: `${text}!` })).toBe(false);
+  for (const raw of [
+    `${url}x`,
+    `${"a".repeat(2048)}:`,
+    "data:,private",
+    "http://user@127.0.0.1/",
+    "http://127.0.0.1/?secret",
+    "http://127.0.0.1/#secret",
+    "invalid",
+  ])
+    expect(network({ url: raw })).toBe(false);
+});
+
 test("split handshake, split UTF-8 and coalesced messages in both directions", () => {
   const received: unknown[] = [];
   const save = (value: unknown) => received.push(value);

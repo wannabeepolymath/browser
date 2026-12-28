@@ -1,0 +1,237 @@
+import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import type { WebContents } from "electron";
+import type { SessionDriver } from "../../packages/browser-runtime/driver";
+import { until } from "../../tests/client";
+import { driverClient } from "./driver-client";
+import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
+import { driverEndpoint } from "./hosted/endpoint";
+import { takeover } from "./hosted/takeover";
+
+const original = { default: require("electron") };
+afterAll(() => {
+  mock.module("electron", () => original);
+});
+mock.module("electron", () => ({ BrowserWindow: class {}, session: {} }));
+const windows = await import("./hosted/windows");
+const { hostedDriver } = await import("./hosted/driver");
+
+const url = "http://127.0.0.1:9000/";
+function simulatedPage() {
+  const debuggerClient = Object.assign(new EventEmitter(), { async sendCommand() {} });
+  const wc = Object.assign(new EventEmitter(), {
+    debugger: debuggerClient,
+    isDestroyed: () => false,
+  });
+  const elements = {
+    discard() {},
+    reset() {},
+    subframes: () => new Map<string, string>().keys(),
+    async menu() {
+      return [];
+    },
+    markInput: async () => undefined,
+  };
+  const control = takeover(wc as unknown as WebContents, elements);
+  const emit = (name: string, data: object) => debuggerClient.emit("message", {}, name, data, "");
+  return {
+    window: { webContents: wc, elements, control, ...control },
+    emit,
+    log(value: string, timestamp = Date.now(), type = "log") {
+      emit("Runtime.consoleAPICalled", { timestamp, type, args: [{ type: "string", value }] });
+    },
+    request(path: string, wallTime = Date.now() / 1000, method = "GET") {
+      emit("Network.requestWillBeSent", {
+        requestId: path,
+        timestamp: 1,
+        wallTime,
+        request: { url: url + path, method },
+      });
+      emit("Network.loadingFinished", { requestId: path, timestamp: 2 });
+    },
+  };
+}
+
+let cleanup: () => Promise<void>;
+afterEach(async () => {
+  await cleanup();
+  mock.restore();
+});
+
+async function pipe() {
+  const requests = new PassThrough(),
+    replies = new PassThrough({ highWaterMark: 1 });
+  const client = driverClient(requests);
+  let next: ReturnType<typeof simulatedPage>;
+  spyOn(windows, "createHostedSession").mockReturnValue({
+    openPage: async () => next.window,
+    destroy: async () => {},
+  } as unknown as ReturnType<typeof windows.createHostedSession>);
+  const fail = () => {
+    throw Error("broken pipe");
+  };
+  const endpoint = driverEndpoint(replies, fail, hostedDriver);
+  const received = Promise.withResolvers<void>();
+  requests.on(
+    "data",
+    pipeReader(
+      fromService,
+      () => {},
+      (call) => {
+        endpoint.receive(call);
+        if (call.op === "setControl" && call.human) received.resolve();
+      },
+      fail,
+    ),
+  );
+  replies.on(
+    "data",
+    pipeReader(fromDesktop, () => {}, client.receive, fail),
+  );
+  requests.write("ready\n");
+  replies.write("token\n");
+  cleanup = async () => {
+    replies.resume();
+    client.close(true);
+    await endpoint.close();
+  };
+  const session = () => client.session([], fail);
+  const first = await session();
+  async function open(owner: SessionDriver = first) {
+    next = simulatedPage();
+    return { ...next, page: await owner.openPage(() => {}) };
+  }
+  return { ...(await open()), replies, received: received.promise, open, session };
+}
+
+async function blockedTakeover() {
+  const p = await pipe();
+  p.log("before");
+  p.request("before");
+  p.replies.pause();
+  const read = p.page.diagnostics();
+  await until(() => p.replies.readableLength > 0 && p.replies.writableNeedDrain);
+  const taking = p.page.setControl(1, true);
+  await p.received;
+  p.log("during");
+  p.request("during");
+  p.replies.resume();
+  const [snapshot] = await Promise.all([read, taking]);
+  return { ...p, snapshot };
+}
+
+const before = {
+  console: [{ type: "log", text: "before" }],
+  errors: [],
+  network: [{ url: url + "before", method: "GET", status: null, durationMs: 1000, failure: null }],
+};
+
+test("a cloned diagnostics reply still arrives unchanged during takeover", async () => {
+  expect((await blockedTakeover()).snapshot).toEqual(before);
+});
+
+test("takeover hides console and requests while a prior reply blocks the pipe", async () => {
+  const { page } = await blockedTakeover();
+  await page.setControl(2, false);
+  expect(await page.diagnostics()).toEqual(before);
+});
+
+test("handback filters delayed messages and requests by their time of origin", async () => {
+  const p = await pipe();
+  await p.page.setControl(1, true);
+  const during = Date.now();
+  await until(() => Date.now() > during);
+  await p.page.setControl(2, false);
+  const returned = Date.now();
+  await until(() => Date.now() > returned);
+  // Runtime uses epoch milliseconds, Network.wallTime uses epoch seconds.
+  p.log("late", during);
+  p.request("late", during / 1000);
+  p.log("agent");
+  p.request("agent");
+  const log = await p.page.diagnostics();
+  expect({
+    console: log?.console.map((e) => e.text),
+    network: log?.network.map((e) => e.url),
+  }).toEqual({ console: ["agent"], network: [url + "agent"] });
+});
+
+test("handback withholds a console message with no timestamp", async () => {
+  const p = await pipe();
+  await p.page.setControl(1, true);
+  await p.page.setControl(2, false);
+  p.emit("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "unknown" }] });
+  expect((await p.page.diagnostics())?.console).toEqual([]);
+});
+
+test("agent logs and requests stay on their page and resume immediately after handback", async () => {
+  const p = await pipe();
+  const sibling = await p.open();
+  sibling.log("sibling");
+  sibling.request("sibling");
+  p.log("before");
+  p.request("before");
+  expect(await p.page.diagnostics()).toEqual(before);
+  await p.page.setControl(1, true);
+  await p.page.setControl(2, false);
+  const after = Date.now() + 1;
+  p.log("after", after);
+  p.request("after", after / 1000);
+  const log = await p.page.diagnostics();
+  expect(log?.console.map((e) => e.text)).toEqual(["before", "after"]);
+  expect(log?.network.map((e) => e.url)).toEqual([url + "before", url + "after"]);
+});
+
+test("typing permanently stops this session including sibling and future pages", async () => {
+  const p = await pipe();
+  const sibling = await p.open(),
+    other = await p.open(await p.session());
+  other.log("before");
+  other.request("before");
+  sibling.log("buffered");
+  await p.page.setControl(1, true);
+  expect((await sibling.page.diagnostics())?.console).toHaveLength(1);
+  await p.page.humanInput(1, { kind: "text", text: "private" });
+  await p.page.setControl(2, false);
+  for (const tab of [p, sibling, await p.open()]) {
+    tab.log("later");
+    expect(await tab.page.diagnostics()).toBeUndefined();
+  }
+  expect(await other.page.diagnostics()).toEqual(before);
+});
+
+test("diagnostics preserve null, undefined and thrown strings", async () => {
+  const p = await pipe();
+  p.emit("Runtime.consoleAPICalled", {
+    type: "log",
+    args: [{ type: "object", subtype: "null", value: null }, { type: "undefined" }],
+  });
+  p.emit("Runtime.exceptionThrown", {
+    exceptionDetails: { exception: { type: "string", value: "oops" } },
+  });
+  expect(await p.page.diagnostics()).toEqual({
+    console: [{ type: "log", text: "null undefined" }],
+    errors: ["oops"],
+    network: [],
+  });
+});
+
+test.each(["method", "type"])("diagnostics bound the returned %s", async (field) => {
+  const p = await pipe();
+  const long = "X".repeat(65536);
+  if (field === "method") p.request("visit", undefined, long);
+  else p.log("ok", undefined, long);
+  const log = await p.page.diagnostics();
+  const value = field === "method" ? log?.network[0]?.method : log?.console[0]?.type;
+  expect(value?.length).toBeGreaterThan(0);
+  expect(value?.length).toBeLessThanOrEqual(64);
+  if (field === "method") expect(value).toBe(long.slice(0, value?.length));
+});
+
+test("a full history of long methods remains readable through the pipe", async () => {
+  const p = await pipe();
+  const method = "X".repeat(170000);
+  for (let i = 0; i < 100; i++) p.request(String(i), undefined, method);
+  expect((await p.page.diagnostics())?.network).toHaveLength(100);
+});

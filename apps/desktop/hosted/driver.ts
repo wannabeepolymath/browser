@@ -23,7 +23,10 @@ type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"
 type Receive = (event: PageEvent) => void;
 type Effect = (dispatch?: boolean) => void;
 
-export type HostedPageDriver = PageDriver & { discardClick?(): void };
+export type HostedPageDriver = PageDriver & {
+  discardClick?(): void;
+  pauseDiagnostics?(generation: number): void;
+};
 
 async function adapt(
   page: Page,
@@ -104,9 +107,9 @@ async function adapt(
       })
       .toPNG();
   };
-  // Only the pipe supplies an effect callback. Its diagnostics reply is still empty.
-  const read = effect ? undefined : await logs.watch(wc, control.human);
+  const diagnostics = await logs.watch(wc, control.human);
   return {
+    pauseDiagnostics: (generation) => diagnostics?.pause(generation),
     discardClick: elements.discard,
     async execute(generation, action) {
       elements.discard();
@@ -147,9 +150,13 @@ async function adapt(
       const old = control.owner().generation;
       if (generation === old && human === control.human()) return check(generation);
       check(generation - 1);
-      if (human) await page.takeover();
-      else if (control.human()) await page.handback(old, checkPending);
-      else control.transferAgent();
+      if (human) {
+        diagnostics?.pause(generation);
+        await page.takeover();
+      } else if (control.human()) {
+        await page.handback(old, checkPending);
+        diagnostics?.resume(generation);
+      } else control.transferAgent();
       check(generation);
     },
     async humanInput(generation, input) {
@@ -168,7 +175,7 @@ async function adapt(
     },
     async diagnostics() {
       elements.discard();
-      return read?.();
+      return diagnostics?.read();
     },
     close: page.destroy,
     async inspectClick(generation, ref) {

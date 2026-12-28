@@ -37,6 +37,12 @@ export async function checkPipe(root: string, dir: string) {
       app.once("web-contents-created", (_, wc) => {
         const send = wc.debugger.sendCommand.bind(wc.debugger);
         wc.debugger.sendCommand = async (method, params, session) => {
+          // Let the child read and close a sibling before the very first edit reaches Chromium.
+          if (method === "Input.insertText") {
+            held = Promise.withResolvers<void>();
+            writeFileSync(join(dir, "editing"), "");
+            await held.promise;
+          }
           const data = await send(method, params, session);
           if (
             huge &&
@@ -78,7 +84,7 @@ export async function checkPipe(root: string, dir: string) {
             return;
           }
           endpoint.receive(message);
-          if (message.op === "cancel") held?.resolve();
+          if (message.op === "cancel" || message.op === "closePage") held?.resolve();
         },
         fail,
       ),
