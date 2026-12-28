@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "@pool/sdk";
+import { Client, StdioClientTransport } from "../mcp/test-client.ts";
 
 const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
 
@@ -427,6 +428,108 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await agent.session_close({ sessionId: first.sessionId });
     await agent.session_close({ sessionId: second.sessionId });
     console.log("PASS private service startup and approval re-arming on list and position changes");
+    async function hostedSession() {
+      const mcp = new Client(
+        { name: "In-app shopper", version: "1" },
+        { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+      );
+      const transport = new StdioClientTransport({
+        command: bun,
+        args: ["--no-install", join(import.meta.dirname, "../cli/index.ts"), "mcp"],
+        env: { POOL_SOCKET: socketPath },
+      });
+      const call = async (name, args = {}) => {
+        const { isError, structuredContent: data } = await mcp.callTool({ name, arguments: args });
+        if (isError) throw Object.assign(new Error(name), data);
+        return data.result;
+      };
+      const watcher = await app.evaluateHandle(({ app, BrowserWindow }) => {
+        const windows = BrowserWindow.getAllWindows();
+        let shown = windows.some((window) => window.isVisible());
+        const show = () => {
+          shown = true;
+        };
+        for (const window of windows) window.on("show", show);
+        const created = (_, window) => {
+          windows.push(window);
+          window.on("show", show);
+        };
+        app.on("browser-window-created", created);
+        return () => {
+          app.off("browser-window-created", created);
+          for (const window of windows) if (!window.isDestroyed()) window.off("show", show);
+          return shown;
+        };
+      });
+      try {
+        await mcp.connect(transport);
+        assert.ok(transport.pid);
+        const status = await call("status");
+        assert.equal(status.pid, pid);
+        assert.equal(status.hostedAvailable, true);
+        const { id: sessionId } = await call("session_create", {
+          engine: "hosted",
+          localOrigins: [site],
+        });
+        const card = page.locator(`[data-task="${sessionId}"]`);
+        await card.getByText(/· In app/).waitFor();
+        assert.equal(
+          (await call("session_list")).find((s) => s.id === sessionId)?.engine,
+          "hosted",
+        );
+        const { id: tabId, ownership } = await call("tab_create", { sessionId });
+        let generation = ownership.generation;
+        const run = (action) => call("action_run", { tabId, generation, action });
+        await run({ kind: "goto", url: `${site}/shop` });
+        const ref = await observe(run);
+        await run({ kind: "click", ref: ref("add-book") });
+        const checkout = () => run({ kind: "click", ref: ref("checkout") });
+        await assert.rejects(checkout(), { code: "approval_required" });
+        const request = await call("approval_request", { sessionId });
+        await approvals.getByText("Press “Checkout”").waitFor();
+        await approve.click();
+        await approvals.waitFor({ state: "detached" });
+        await checkout();
+        assert.equal((await call("approval_status", request)).status, "consumed");
+        assert.ok((await observe(run))("card"));
+        // Add hosted diagnostics coverage here before human takeover.
+        await button("Watch tab 1", card).click();
+        const preview = card.getByRole("region", { name: "Page preview" });
+        await preview.getByText("Live", { exact: true }).waitFor();
+        await button("Take over", preview).click();
+        const back = button("Hand back to agent", preview);
+        await back.waitFor();
+        const human = await call("control_status", { tabId });
+        assert.equal(human.controller, "human");
+        assert.ok(human.generation > generation);
+        await back.click();
+        await button("Take over", preview).waitFor();
+        const returned = await call("control_status", { tabId });
+        assert.deepEqual(returned.controller, ownership.controller);
+        assert.ok(returned.generation > human.generation);
+        generation = returned.generation;
+        const scroll = () => run({ kind: "scroll", x: 0, y: 10 });
+        await assert.rejects(scroll(), { code: "stale_snapshot" });
+        assert.ok((await observe(run))("card"));
+        await scroll();
+        await call("tab_close", { tabId });
+        assert.deepEqual(await call("tab_list", { sessionId }), []);
+        await call("session_close", { sessionId });
+        assert.deepEqual(await call("session_list"), []);
+      } finally {
+        const child = transport.pid;
+        try {
+          await mcp.close();
+          if (child) await gone([child]);
+        } finally {
+          const shown = await watcher.evaluate((stop) => stop());
+          await watcher.dispose();
+          assert.equal(shown, false, "A window was shown during the in-app session");
+        }
+      }
+    }
+    await hostedSession();
+    console.log("PASS hosted MCP session, approval, preview, takeover, handback and close");
     const notes = await agent.session_create(shop);
     const note = await agent.tab_create({ sessionId: notes.id });
     const edit = (action) => agent.action_run({ tabId: note.id, generation: 0, action });
