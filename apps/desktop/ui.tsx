@@ -17,6 +17,7 @@ export const WatchContext = createContext<{
   panel: boolean;
   setPanel: (open: boolean) => void;
   narrow: boolean;
+  clipped: boolean;
   select: (tabId: string, full?: boolean) => void;
 } | null>(null);
 

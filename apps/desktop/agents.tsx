@@ -5,6 +5,7 @@ import {
   ChevronDown,
   CircleStop,
   Eye,
+  Minus,
   MonitorOff,
   MousePointer2,
   Plus,
@@ -230,18 +231,35 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
     };
   }, [id, revision]);
   const list = useRef<HTMLOListElement>(null);
+  const follow = useRef(true);
   useLayoutEffect(() => {
     const node = list.current;
-    if (node && events.length) node.scrollTop = node.scrollHeight;
+    if (!node || !events.length) return;
+    const reveal = () => {
+      if (follow.current) node.scrollTop = node.scrollHeight;
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(node);
+    reveal();
+    return () => observer.disconnect();
   }, [events]);
   if (steps) {
     const rows = watchSteps(events);
     return (
-      <ol ref={list} aria-label="Task steps" className="task-steps">
-        {rows.map(({ row, failed, pending }, i) => (
+      <ol
+        ref={list}
+        aria-label="Task steps"
+        className="task-steps"
+        onScroll={({ currentTarget: node }) => {
+          follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
+        }}
+      >
+        {rows.map(({ row, failed, pending, declined }, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: events may share a timestamp.
           <li key={`${row.at}-${i}`}>
-            {failed ? (
+            {declined ? (
+              <Minus size={13} />
+            ) : failed ? (
               <TriangleAlert size={13} />
             ) : pending || i === rows.length - 1 ? (
               <span className="step-dot" />
@@ -596,6 +614,7 @@ function LiveView({
   const preview = useRef<HTMLElement>(null);
   const docked = !!task && !watch?.stage;
   const driving = generation !== null;
+  const frameHost = task && watchLabel(tabId, "", watch?.frame);
   useLayoutEffect(() => {
     if (docked) preview.current?.scrollIntoView({ block: "start" });
   }, [docked]);
@@ -638,7 +657,8 @@ function LiveView({
                 ? "You’re driving"
                 : "Input paused"}
           </span>
-          {driving && task && !watchLabel(tabId, "", watch?.frame) && (
+          {frameHost && watch?.clipped && <bdi className="subtle font-normal">· {frameHost}</bdi>}
+          {driving && task && !frameHost && (
             <span className="subtle font-normal truncate">Address hidden during takeover</span>
           )}
         </div>
@@ -649,7 +669,7 @@ function LiveView({
             className="link ml-auto"
             onClick={() => watch.select("")}
           >
-            Close
+            Close preview
           </button>
         )}
         {!task && transferButton}
@@ -744,6 +764,7 @@ function LiveView({
         ref={surface}
         type="button"
         aria-label="Agent page"
+        data-driving={!!task && driving && status === "Live"}
         aria-disabled={generation === null}
         tabIndex={generation === null ? -1 : 0}
         className="preview-page flex w-full items-center justify-center overflow-hidden bg-[var(--field)]"

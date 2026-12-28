@@ -1399,6 +1399,17 @@ for (const [kind, detail, expected] of stepWording) {
   });
 }
 
+test("the declined or expired mark comes from the event, never the agent’s text", () => {
+  const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+  const steps = model.watchSteps([
+    { ...base, operation: "approval_denied" },
+    { ...base, operation: "approval_approved" },
+    { ...base, operation: "task_progress", message: "Approval declined or expired" },
+  ]);
+  expect(steps[0]?.row.text).toBe("Approval declined or expired");
+  expect(steps.map((s) => s.declined)).toEqual([true, false, false]);
+});
+
 test("watch steps pair actions in order without exposing human events or claiming failed work completed", () => {
   const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
   const click = { ...base, operation: "action_run", kind: "click", actionId: "a" };

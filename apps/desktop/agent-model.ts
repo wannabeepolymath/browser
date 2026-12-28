@@ -264,7 +264,7 @@ export function watchSteps(events: ServiceEvent[]) {
     if (!row) return [];
     const failed = !!e.outcome && e.outcome !== "completed";
     const pending = e.operation === "action_run" && !e.outcome;
-    return [{ row, failed, pending }];
+    return [{ row, failed, pending, declined: e.operation === "approval_denied" }];
   });
 }
 
