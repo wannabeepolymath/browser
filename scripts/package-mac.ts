@@ -26,7 +26,8 @@ async function packageMac(stage: string) {
   const dir = join(stage, "app");
   const service = join(stage, "service");
   const bun = resolve(import.meta.dir, "../node_modules/.bin/bun");
-  const playwright = dirname(require.resolve("playwright-core/package.json"));
+  // Resolve from the desktop workspace, which declares it: the root may not have it hoisted.
+  const playwright = dirname(Bun.resolveSync("playwright-core/package.json", desktop));
 
   await $`${bun} run bundle`.cwd(desktop);
   await mkdir(dir);

@@ -86,11 +86,12 @@ export async function release(
         git("ls-remote", "origin", "refs/heads/main") === `${head}\trefs/heads/main`,
     );
   clean();
-  step("Export APPLE_ID and APPLE_TEAM_ID", () => Boolean(apple && team));
+  step("Export APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD", () =>
+    Boolean(apple && team && env.APPLE_APP_PASSWORD),
+  );
   const password = profile ? undefined : env.APPLE_APP_PASSWORD;
   if (profile) log("Notarization will use a stored profile.");
-  else if (password) log("Notarization will answer Apple's prompt with the exported password.");
-  else log("Notarization requires a password typed by hand at Apple's prompt.");
+  else log("Notarization will answer Apple's prompt with the exported password.");
   const id = step("Check Developer ID", () => identity(team ?? "", exec));
   step("Install Xcode with notarytool", () => exec("xcrun", "notarytool", "--version"));
   step(
@@ -124,7 +125,6 @@ export async function release(
     const auth = profile
       ? ["--keychain-profile", profile]
       : ["--apple-id", apple ?? "", "--team-id", team ?? ""];
-    if (!profile && !password) log("Enter the app-specific password at Apple's secure prompt.");
     const args = ["submit", file, "--wait", "--output-format", "json", ...auth];
     const logHint = (id: string) =>
       Error(`Fetch submission log with xcrun notarytool log ${id} ${auth.join(" ")}`);
