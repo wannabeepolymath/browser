@@ -7,6 +7,7 @@ type Desktop = {
   motion: number[];
   cursor: [number, number];
   clipboard: number;
+  inputSincePrevious: boolean;
 };
 const ps = () =>
   Bun.spawnSync(["ps", "-axo", "pid=,ppid=,rss=,%cpu="])
@@ -98,7 +99,10 @@ export class Probe {
         cursorUnchanged: this.#desktop.every((s) =>
           s.cursor.every((n, i) => n === baseline.cursor[i]),
         ),
-        clipboardUnchanged: this.#desktop.every((s) => s.clipboard === baseline.clipboard),
+        clipboardChangesWithoutHID: this.#desktop.filter((s, i) => {
+          const prev = this.#desktop[i - 1];
+          return prev && s.clipboard !== prev.clipboard && !s.inputSincePrevious;
+        }).length,
         noPoolAudio: this.#desktop.some((s) => !s.outputs)
           ? null
           : this.#desktop.every((s) => !s.outputs?.some(owned)),

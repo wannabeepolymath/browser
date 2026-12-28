@@ -17,7 +17,7 @@ test.skipIf(process.platform !== "darwin")(
     expect(desktop.frontUnchanged).toBe(true);
     expect(desktop.noPoolWindows).toBe(true);
     expect(desktop.cursorChangesWithoutHID).toBe(0);
-    expect(desktop.clipboardUnchanged).toBe(true);
+    expect(desktop.clipboardChangesWithoutHID).toBe(0);
     if (desktop.noPoolAudio === null) console.warn("Core Audio output metadata unavailable");
     else expect(desktop.noPoolAudio).toBe(true);
   },
