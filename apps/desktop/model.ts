@@ -148,6 +148,21 @@ export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
     reload: "Reload",
   };
 }
+export function paletteHint(group: "Tabs" | "Commands" | "Bookmarks" | "History") {
+  return group === "Tabs" ? "Switch to tab" : group === "Commands" ? "Run" : "Open";
+}
+export type FindResult = { query: string; current: number; total: number };
+export function findCount(query: string, result?: FindResult) {
+  if (!query || result?.query !== query) return "";
+  return result.total ? `${result.current} of ${result.total}` : "No matches";
+}
+export function exportMessage(partial?: { omitted: number; exported: number }) {
+  if (!partial?.omitted) return "Passwords exported.";
+  const { exported, omitted } = partial;
+  const written = exported === 1 ? "1 password" : `${exported} passwords`;
+  const skipped = omitted === 1 ? "1 saved login" : `${omitted} saved logins`;
+  return `${skipped} couldn't be read on this Mac and ${omitted === 1 ? "was" : "were"} left out. Exported ${written}.`;
+}
 export function olderTabsLabel(count: number) {
   return `Close ${count} older ${count === 1 ? "tab" : "tabs"}`;
 }

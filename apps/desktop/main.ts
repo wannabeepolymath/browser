@@ -324,6 +324,7 @@ class Shell {
     }
   }
   find = "";
+  findRequest: { wc: WebContents; id: number; result?: State["findResult"] } | undefined;
   approvalList = "";
   previewKey = "";
   private paletteCapture: symbol | undefined;
@@ -443,6 +444,8 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (this.findRequest?.wc === wc && this.findRequest.result)
+      data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
     if (this.fillRow) data.fill = this.fillRow;
     if (this.login?.offer) data.login = this.login.offer;
@@ -515,6 +518,22 @@ class Shell {
     const wc = view.webContents;
     const { store } = this.profile;
     wc.audioMuted = t.muted;
+    wc.on("found-in-page", (_, result) => {
+      const request = this.findRequest;
+      if (
+        !result.finalUpdate ||
+        request?.wc !== wc ||
+        this.page !== wc ||
+        request.id !== result.requestId
+      )
+        return;
+      request.result = {
+        query: this.find,
+        current: result.activeMatchOrdinal,
+        total: result.matches,
+      };
+      this.paint();
+    });
     // Electron gives us neither a gesture flag nor the opening frame. Consume
     // one trusted main-frame click, matching the exact link if its referrer is absent.
     let clicked: string | undefined;
@@ -610,6 +629,8 @@ class Shell {
     });
     wc.on("did-start-navigation", (e) => {
       if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
+      if (e.isMainFrame && !e.isSameDocument && this.findRequest?.wc === wc)
+        this.findRequest = undefined;
       if (e.isMainFrame) leave(e.url);
       if (e.isMainFrame) clicked = undefined;
       if (e.isMainFrame && this.pending?.wc === wc) {
@@ -781,12 +802,22 @@ class Shell {
     }
   }
   search(direction: string) {
-    if (!this.find || direction === "stop") this.page?.stopFindInPage("clearSelection");
-    else
-      this.page?.findInPage(this.find, {
-        forward: direction !== "previous",
-        findNext: direction === "start",
-      });
+    const wc = this.page;
+    if (!wc) return;
+    const previous = this.findRequest?.wc;
+    if (previous && previous !== wc && !previous.isDestroyed())
+      previous.stopFindInPage("clearSelection");
+    if (!this.find || direction === "stop") {
+      this.findRequest = undefined;
+      wc.stopFindInPage("clearSelection");
+      this.paint();
+      return;
+    }
+    const id = wc.findInPage(this.find, {
+      forward: direction !== "previous",
+      findNext: direction === "start",
+    });
+    this.findRequest = { wc, id };
   }
   run(command: Command) {
     const { tabs, profile } = this;

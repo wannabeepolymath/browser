@@ -194,6 +194,9 @@ aside .icon[data-active="true"] {
   background: var(--edge);
   flex: 1;
 }
+.tidy:has([role="status"])::before {
+  order: -1;
+}
 .tidy button {
   order: 2;
   min-height: 28px;
@@ -526,8 +529,8 @@ header .icon[data-active="true"] .lucide-star {
 .results button {
   width: 100%;
   display: flex;
-  justify-content: space-between;
-  gap: 24px;
+  align-items: center;
+  gap: 10px;
   padding: 8px 12px;
 }
 .results small {
@@ -1500,10 +1503,16 @@ main:has(.agent-panel) {
   color: var(--muted);
 }
 .palette .results > button[type="button"] {
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
   height: 36px;
+}
+.palette .action-hint {
+  margin-left: auto;
+  flex: none;
+  color: var(--accent);
+  font-weight: 550;
+}
+.palette :is(kbd, .ml-auto) + .action-hint {
+  margin-left: 0;
 }
 .palette kbd {
   margin-left: auto;

@@ -54,9 +54,11 @@ import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
   colours,
+  findCount,
   home,
   internal,
   olderTabsLabel,
+  paletteHint,
   type Space,
   type Tab,
   tabList,
@@ -220,7 +222,7 @@ function Strip({
   }
   const ids = stale.map((t) => t.id);
   const count = undo?.count;
-  const cleared = `Cleared ${count} ${count === 1 ? "tab" : "tabs"}`;
+  const closed = `Closed ${count} ${count === 1 ? "tab" : "tabs"}`;
   return (
     <nav ref={nav} aria-label="Tabs" className="tabs">
       {rows(ordered.slice(0, ordered.length - stale.length))}
@@ -228,8 +230,8 @@ function Strip({
         <div className="tidy">
           {undo ? (
             <>
-              {!collapsed && <span role="status">{cleared}</span>}
-              <button type="button" title={cleared} onClick={() => send("undoClear", undo.id)}>
+              {!collapsed && <span role="status">{closed} ·</span>}
+              <button type="button" title={closed} onClick={() => send("undoClear", undo.id)}>
                 {collapsed ? <Undo2 size={15} aria-label="Undo" /> : "Undo"}
               </button>
             </>
@@ -400,9 +402,9 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
       {Array.isArray(row) ? (
         <>
           <span className="subtle shrink-0">Fill password for</span>
-          <div className="flex flex-1 overflow-x-auto">
+          <div className="flex flex-1 gap-1 overflow-x-auto">
             {row.map(({ id, username }) => (
-              <button type="button" key={id} onClick={() => send("fill", id)}>
+              <button type="button" className="secondary" key={id} onClick={() => send("fill", id)}>
                 <bdi>{username || "Saved login"}</bdi>
               </button>
             ))}
@@ -491,7 +493,7 @@ const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
   mute: [VolumeX],
 };
 
-function PaletteRow({ item }: { item: Suggestion }) {
+function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }) {
   if (item.group === "Commands") {
     const [Graphic, shortcut] = hints[item.command] ?? [Cmd];
     return (
@@ -512,7 +514,9 @@ function PaletteRow({ item }: { item: Suggestion }) {
       )}
       <span className="truncate">{item.label}</span>
       {!internal(item.url) && host && <small className="subtle truncate">{host}</small>}
-      {item.group === "Tabs" && <small className="subtle truncate ml-auto">{item.detail}</small>}
+      {(item.group === "Tabs" || !palette) && (
+        <small className="subtle truncate ml-auto">{item.detail}</small>
+      )}
     </>
   );
 }
@@ -633,6 +637,10 @@ function Browser() {
   const content = useRef<HTMLElement>(null);
   const space = s?.spaces.find((w) => w.id === s.current);
   const tab = space?.tabs.find((t) => t.id === space.active);
+  const target = mode === "find" && !tab?.loading ? tab?.id : undefined;
+  useEffect(() => {
+    if (target) send("find", needle, "start");
+  }, [target, needle]);
   const q = value.trim().toLowerCase();
   const editing = mode === "address" || mode === "palette";
   const history = useHistory(q, editing && !!q);
@@ -903,13 +911,9 @@ function Browser() {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => choose(i)}
           >
-            {palette ? (
-              <PaletteRow item={item} />
-            ) : (
-              <>
-                <span className="truncate">{item.label}</span>
-                <small className="truncate">{item.detail}</small>
-              </>
+            <SuggestionRow item={item} palette={palette} />
+            {palette && i === index && (
+              <small className="action-hint">{paletteHint(item.group)}</small>
             )}
           </button>
         </Fragment>
@@ -1160,14 +1164,14 @@ function Browser() {
               placeholder="Find in page"
               value={needle}
               maxLength={1024}
-              onChange={(e) => {
-                find(e.target.value);
-                send("find", e.target.value, "start");
-              }}
+              onChange={(e) => find(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") send("find", needle, e.shiftKey ? "previous" : "next");
               }}
             />
+            <small role="status" className="tabular-nums">
+              {findCount(needle, s.findResult)}
+            </small>
             <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
             <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
             <Icon label="Close find" icon={X} click={dismiss} />
