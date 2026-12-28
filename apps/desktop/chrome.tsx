@@ -54,9 +54,11 @@ import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
   colours,
+  findCount,
   home,
   internal,
   olderTabsLabel,
+  paletteHint,
   type Space,
   type Tab,
   tabList,
@@ -128,9 +130,12 @@ function Strip({
     if (!strip || !order) return;
     const selected = strip.querySelector(`[data-tab="${space.active}"]`);
     const reveal = () => selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (!strip.closest(".horizontal")) {
+    const column = strip.closest(".sidebar-list");
+    if (column) {
+      const observer = new ResizeObserver(reveal);
+      observer.observe(column);
       reveal();
-      return;
+      return () => observer.disconnect();
     }
     const fit = () => {
       // Reserve an integral number of slots, including the divider when present.
@@ -217,7 +222,7 @@ function Strip({
   }
   const ids = stale.map((t) => t.id);
   const count = undo?.count;
-  const cleared = `Cleared ${count} ${count === 1 ? "tab" : "tabs"}`;
+  const closed = `Closed ${count} ${count === 1 ? "tab" : "tabs"}`;
   return (
     <nav ref={nav} aria-label="Tabs" className="tabs">
       {rows(ordered.slice(0, ordered.length - stale.length))}
@@ -225,8 +230,8 @@ function Strip({
         <div className="tidy">
           {undo ? (
             <>
-              {!collapsed && <span role="status">{cleared}</span>}
-              <button type="button" title={cleared} onClick={() => send("undoClear", undo.id)}>
+              {!collapsed && <span role="status">{closed} ·</span>}
+              <button type="button" title={closed} onClick={() => send("undoClear", undo.id)}>
                 {collapsed ? <Undo2 size={15} aria-label="Undo" /> : "Undo"}
               </button>
             </>
@@ -397,9 +402,9 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
       {Array.isArray(row) ? (
         <>
           <span className="subtle shrink-0">Fill password for</span>
-          <div className="flex flex-1 overflow-x-auto">
+          <div className="flex flex-1 gap-1 overflow-x-auto">
             {row.map(({ id, username }) => (
-              <button type="button" key={id} onClick={() => send("fill", id)}>
+              <button type="button" className="secondary" key={id} onClick={() => send("fill", id)}>
                 <bdi>{username || "Saved login"}</bdi>
               </button>
             ))}
@@ -488,7 +493,7 @@ const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
   mute: [VolumeX],
 };
 
-function PaletteRow({ item }: { item: Suggestion }) {
+function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }) {
   if (item.group === "Commands") {
     const [Graphic, shortcut] = hints[item.command] ?? [Cmd];
     return (
@@ -509,7 +514,9 @@ function PaletteRow({ item }: { item: Suggestion }) {
       )}
       <span className="truncate">{item.label}</span>
       {!internal(item.url) && host && <small className="subtle truncate">{host}</small>}
-      {item.group === "Tabs" && <small className="subtle truncate ml-auto">{item.detail}</small>}
+      {(item.group === "Tabs" || !palette) && (
+        <small className="subtle truncate ml-auto">{item.detail}</small>
+      )}
     </>
   );
 }
@@ -540,8 +547,20 @@ function AgentGroups({
   selected: string;
   watch: (tabId: string) => void;
 }) {
+  const nav = useRef<HTMLElement>(null);
+  const order = groups.flatMap((g) => g.tabs.map((tab) => tab.id)).join(",");
+  useLayoutEffect(() => {
+    const list = nav.current;
+    if (!list || !selected || !order) return;
+    const row = list.querySelector('[aria-current="page"]');
+    const reveal = () => row?.scrollIntoView({ block: "nearest" });
+    const observer = new ResizeObserver(reveal);
+    observer.observe(list);
+    reveal();
+    return () => observer.disconnect();
+  }, [selected, order]);
   return (
-    <nav aria-label="Agent tasks" className="agent-groups">
+    <nav ref={nav} aria-label="Agent tasks" className="agent-groups">
       {groups.map(({ id, name, status, tabs }) => (
         <section key={id} data-agent-task={id} aria-label={name}>
           <div className="group-title">
@@ -618,6 +637,10 @@ function Browser() {
   const content = useRef<HTMLElement>(null);
   const space = s?.spaces.find((w) => w.id === s.current);
   const tab = space?.tabs.find((t) => t.id === space.active);
+  const target = mode === "find" && !tab?.loading ? tab?.id : undefined;
+  useEffect(() => {
+    if (target) send("find", needle, "start");
+  }, [target, needle]);
   const q = value.trim().toLowerCase();
   const editing = mode === "address" || mode === "palette";
   const history = useHistory(q, editing && !!q);
@@ -678,6 +701,20 @@ function Browser() {
     tab?.url === "pool://agents/" && selected && s?.agents.centre
       ? groups.flatMap((g) => g.tabs).find((t) => t.id === selected)
       : null;
+  const label = useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useLayoutEffect(() => {
+    const node = label.current;
+    if (!frame || !node || mode === "address") {
+      setClipped(!!frame);
+      return;
+    }
+    const measure = () => setClipped(node.scrollWidth > node.clientWidth);
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    measure();
+    return () => observer.disconnect();
+  }, [frame, mode]);
   const stage =
     expanded &&
     s?.agents.status === "connected" &&
@@ -874,13 +911,9 @@ function Browser() {
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => choose(i)}
           >
-            {palette ? (
-              <PaletteRow item={item} />
-            ) : (
-              <>
-                <span className="truncate">{item.label}</span>
-                <small className="truncate">{item.detail}</small>
-              </>
+            <SuggestionRow item={item} palette={palette} />
+            {palette && i === index && (
+              <small className="action-hint">{paletteHint(item.group)}</small>
             )}
           </button>
         </Fragment>
@@ -961,17 +994,19 @@ function Browser() {
             )}
           </nav>
           <Workspaces s={s} space={space} compact={compact} />
-          <div className="sidebar-list">{strip}</div>
-          {!!groups.length && (
-            <AgentGroups
-              groups={groups}
-              selected={selected}
-              watch={(id) => {
-                select(id, true);
-                if (tab.url !== "pool://agents/") run("agents");
-              }}
-            />
-          )}
+          <div className="sidebar-lists">
+            <div className="sidebar-list">{strip}</div>
+            {!!groups.length && (
+              <AgentGroups
+                groups={groups}
+                selected={selected}
+                watch={(id) => {
+                  select(id, true);
+                  if (tab.url !== "pool://agents/") run("agents");
+                }}
+              />
+            )}
+          </div>
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
@@ -1021,7 +1056,7 @@ function Browser() {
             <AddressSecurity tab={tab} />
             <div className="address-text">
               {mode !== "address" && watched && (
-                <span id="watch-label" className="address-display truncate">
+                <span ref={label} id="watch-label" className="address-display truncate">
                   <span className="watch-marker">Agent tab</span>
                   <bdi>{watchLabel(watched.id, watched.label, frame)}</bdi>
                 </span>
@@ -1129,14 +1164,14 @@ function Browser() {
               placeholder="Find in page"
               value={needle}
               maxLength={1024}
-              onChange={(e) => {
-                find(e.target.value);
-                send("find", e.target.value, "start");
-              }}
+              onChange={(e) => find(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") send("find", needle, e.shiftKey ? "previous" : "next");
               }}
             />
+            <small role="status" className="tabular-nums">
+              {findCount(needle, s.findResult)}
+            </small>
             <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
             <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
             <Icon label="Close find" icon={X} click={dismiss} />
@@ -1147,7 +1182,11 @@ function Browser() {
             <img className="palette-still" alt="" src={still.src} />
           )}
           <WatchContext.Provider
-            value={s.private ? null : { selected, select, stage, panel, setPanel, frame, setFrame }}
+            value={
+              s.private
+                ? null
+                : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
+            }
           >
             <Library key={tab.id + tab.url} state={s} tab={tab} />
           </WatchContext.Provider>

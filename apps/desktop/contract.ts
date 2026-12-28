@@ -9,7 +9,14 @@ import { z } from "zod";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
-import { colours, type Preferences, preferences, type WindowState, web } from "./model";
+import {
+  colours,
+  type FindResult,
+  type Preferences,
+  preferences,
+  type WindowState,
+  web,
+} from "./model";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 
 export const chromeURL = "pool://chrome/";
@@ -73,6 +80,7 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   paletteStill?: string;
+  findResult?: FindResult;
   undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
   agents: AgentState;

@@ -264,7 +264,7 @@ export function watchSteps(events: ServiceEvent[]) {
     if (!row) return [];
     const failed = !!e.outcome && e.outcome !== "completed";
     const pending = e.operation === "action_run" && !e.outcome;
-    return [{ row, failed, pending }];
+    return [{ row, failed, pending, declined: e.operation === "approval_denied" }];
   });
 }
 
@@ -326,6 +326,11 @@ export function agentMark(status?: string) {
     case "You’re driving":
       return "cursor";
   }
+}
+
+// The renderer receives the approval’s task ID, not its action request or tab ID.
+export function approvalTab(tabs: string[]) {
+  return tabs.length === 1 ? tabs[0] : undefined;
 }
 
 export function taskStatus(card: Card, data: Centre) {
@@ -413,7 +418,7 @@ export function taskSummary(
   const count = (label: string) => groups.filter((g) => g.status === label).length;
   // The service counts held tasks as waiting, and may have a pending review before its card.
   const waiting = Math.max(count("Needs you"), totalWaiting - count("You’re driving"));
-  const summary = ["You’re driving", "Working", "Needs you", "Paused"].flatMap((label) => {
+  const summary = ["Needs you", "You’re driving", "Working", "Paused"].flatMap((label) => {
     const n =
       label === "Needs you"
         ? waiting
