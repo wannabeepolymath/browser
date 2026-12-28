@@ -863,6 +863,25 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  async function checkUpdates() {
+    await page
+      .getByRole("region", { name: "Updates", exact: true })
+      .getByText("Unavailable in a development run", { exact: true })
+      .waitFor();
+    assert.equal(await app.evaluate(({ app }) => app.updateRequests), 0);
+    assert.equal(await visible(), false);
+    console.log("PASS hidden Settings reports updates unavailable with zero requests");
+  }
+  if (process.env.BROWZER_UPDATE_SMOKE) {
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu().getMenuItemById("checkUpdates").click(),
+    );
+    await checkUpdates();
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (captures) {
     await exerciseLogins(page, cmd);
     await exit();
@@ -1462,6 +1481,8 @@ try {
   );
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
+  await cmd("checkUpdates");
+  await checkUpdates();
   await importSection(page);
   await nativeAction("Change…", ["command", "directory"]);
   console.log("PASS custom download path and native folder and Finder requests");

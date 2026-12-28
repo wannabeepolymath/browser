@@ -21,6 +21,7 @@ import type { ImportReply, ImportRequest } from "./import";
 import { engines, exportMessage, home, internal, loadFailure, pages, type Tab } from "./model";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
+import { updateMessage } from "./update-message";
 
 export function useHistory(q: string, enabled: boolean) {
   const [entries, set] = useState<Visit[]>([]);
@@ -460,6 +461,84 @@ function RevealPassword({
   );
 }
 
+function Updates({ state: { update, private: privateMode } }: { state: State }) {
+  const { status, configured, version } = update;
+  const unavailable = status === "unavailable";
+  const staged = status === "ready" || status === "later" || status === "waiting";
+  const busy = ["checking", "downloading", "verifying", "waiting"].includes(status);
+  const check = ["current", "idle", "unavailable"].includes(status) || busy;
+  const act = window.browzer.update;
+  return (
+    <section aria-label="Updates">
+      <h2>Updates</h2>
+      <div className="row">
+        <div className="flex-1">
+          Browzer {version}
+          <div className="subtle" role="status">
+            {updateMessage(update)}
+          </div>
+        </div>
+        {!staged && (
+          <button type="button" disabled={unavailable || busy} onClick={() => run("checkUpdates")}>
+            {check ? "Check for updates" : "Retry"}
+          </button>
+        )}
+        {!privateMode && staged && status !== "later" && (
+          <button type="button" onClick={() => act("later")}>
+            Later
+          </button>
+        )}
+        {!privateMode && staged && !busy && (
+          <button type="button" className="primary" onClick={() => act("restart")}>
+            Restart to update
+          </button>
+        )}
+      </div>
+      {!unavailable &&
+        (privateMode ? (
+          <p className="subtle">Manage updates in a regular window.</p>
+        ) : (
+          <details open={status === "needsToken" || status === "rejected"}>
+            <summary>GitHub token{configured && " · Configured"}</summary>
+            <p className="subtle">
+              Use a fine-grained token for wannabeepolymath/browser with read-only access to
+              Contents.
+            </p>
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const input = e.currentTarget.querySelector("input");
+                if (!input || busy || staged) return;
+                act("token", input.value.trim());
+                input.value = "";
+              }}
+            >
+              <input
+                type="password"
+                className="field min-w-0 flex-1"
+                aria-label="GitHub token"
+                placeholder={configured ? "Replace token" : "Paste token"}
+                autoComplete="off"
+                required
+                maxLength={512}
+                pattern="[!-~]+"
+                disabled={busy || staged}
+              />
+              <button type="submit" disabled={busy || staged}>
+                Save
+              </button>
+              {configured && (
+                <button type="button" disabled={busy} onClick={() => act("remove")}>
+                  Remove
+                </button>
+              )}
+            </form>
+          </details>
+        ))}
+    </section>
+  );
+}
 let showImport = false;
 function Settings({ state: s }: { state: State }) {
   useLayoutEffect(() => {
@@ -472,6 +551,7 @@ function Settings({ state: s }: { state: State }) {
   const p = s.prefs;
   return (
     <>
+      <Updates state={s} />
       <h2>Browsing</h2>
       {(
         [

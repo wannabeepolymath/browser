@@ -391,6 +391,12 @@ export const operations = {
   identity_list: op("human", empty, identity.array(), "readOnly"),
   identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
 
+  service_hold: op(
+    "human",
+    z.strictObject({ hold: z.boolean() }),
+    z.object({ sessions: timestamp }),
+    "consequential",
+  ),
   service_shutdown: op("human", empty, ok, "consequential"),
   status: op("anyone", empty, status, "readOnly"),
   stop_task: op("anyone", byTask, ok, "consequential"),

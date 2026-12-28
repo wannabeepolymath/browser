@@ -19,6 +19,31 @@ for (const status of ["connected", "external", "starting", "disconnected"]) {
   });
 }
 
+test("restart checks keep admission held until cancellation on the same service", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const calls: boolean[] = [];
+  let sessions = 1;
+  const client = {
+    service_hold: async ({ hold }: { hold: boolean }) => {
+      calls.push(hold);
+      return { sessions };
+    },
+  };
+  expect(await control.canRestart()).toBeFalse();
+  Object.assign(control, { status: "external", client });
+  expect(await control.canRestart()).toBeFalse();
+  await control.cancelRestart();
+  Object.assign(control, { status: "connected" });
+  expect(await control.canRestart()).toBeFalse();
+  sessions = 0;
+  expect(await control.canRestart()).toBeTrue();
+  await control.cancelRestart();
+  expect(calls).toEqual([true, true, false]);
+  const pending = control.canRestart();
+  Object.assign(control, { client: undefined });
+  expect(await pending).toBeFalse();
+});
+
 test("takeover shortcut requires the focused window’s ready live agent preview", () => {
   const owner = {};
   const view = { owner, tabId: "tab", generation: null };

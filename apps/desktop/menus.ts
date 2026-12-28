@@ -55,6 +55,7 @@ export function menus(
         label: "Browzer",
         submenu: [
           settings,
+          { ...item("Check for Updates…", "checkUpdates"), id: "checkUpdates" },
           sep,
           { role: "hide" },
           { role: "hideOthers" },
