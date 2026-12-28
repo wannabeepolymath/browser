@@ -55,13 +55,18 @@ export async function external(socketPath, launch) {
     assert.equal(await page.evaluate((id) => window.pool.agent("pause", id), id), false);
     assert.equal((await agent.session_status({ sessionId: id })).task.state, "running");
     assert.equal(await page.locator("[data-task]").count(), 0);
+    await page.evaluate(() => window.pool.send("command", "stopAgents"));
+    for (let i = 0; i < 100 && (await agent.session_list()).length; i++) await delay(25);
+    assert.equal((await agent.session_list()).length, 0);
+    assert.equal((await agent.status()).pid, service.pid);
+    const next = await agent.session_create();
     await page.getByText("Stop all tasks and restart service").click();
     await page
-      .locator(`[data-task="${id}"] .agent-status`)
+      .locator(`[data-task="${next.id}"] .agent-status`)
       .getByText("Stopped")
       .waitFor({ timeout: 12000 });
     await agent.close();
-    console.log("PASS external service stays uncontrolled until explicit stop and restart");
+    console.log("PASS external service allows emergency stop and stays external until restart");
     return page;
   } finally {
     if (service.exitCode === null && !service.signalCode) service.kill();

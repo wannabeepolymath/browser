@@ -1,0 +1,167 @@
+import type { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
+import type { SafeStorage } from "electron";
+
+export type Login = { origin: string; username: string; password: string };
+
+export type VaultCrypto = Pick<
+  SafeStorage,
+  "isAsyncEncryptionAvailable" | "encryptStringAsync" | "decryptStringAsync"
+>;
+
+export type VaultEntry = Omit<Login, "password"> & {
+  id: string;
+  createdAt: number;
+  modifiedAt: number;
+};
+
+export type Vault = {
+  save(login: Login): Promise<{ status: "saved" | "exists"; id: string }>;
+  list(page?: string): Promise<VaultEntry[]>;
+  password(id: string): Promise<string | undefined>;
+  update(id: string, password: string): Promise<void>;
+  remove(id: string): Promise<void>;
+  neverSave(origin: string): Promise<boolean>;
+  setNeverSave(origin: string, enabled: boolean): Promise<void>;
+};
+
+export function vaultOrigin(page: string) {
+  const url = URL.parse(page);
+  return url?.protocol === "https:" && !url.username && !url.password ? url.origin : undefined;
+}
+
+function failure(code: string) {
+  return Object.assign(new Error(code), { code });
+}
+
+async function protect<T>(operation: () => Promise<T>, code = "unavailable") {
+  try {
+    return await operation();
+  } catch {
+    // Provider errors can include the original secret.
+    throw failure(code);
+  }
+}
+
+type EntryRow = Omit<VaultEntry, "username"> & { username: Uint8Array };
+
+export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => number): Vault {
+  function transaction<T>(run: () => T) {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  transaction(() =>
+    db.exec(`
+    CREATE TABLE IF NOT EXISTS passwords(
+      id TEXT PRIMARY KEY, origin TEXT NOT NULL, username BLOB NOT NULL, password BLOB NOT NULL,
+      createdAt INTEGER NOT NULL, modifiedAt INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS passwords_origin ON passwords(origin);
+    CREATE TABLE IF NOT EXISTS never_save(origin TEXT PRIMARY KEY);
+  `),
+  );
+
+  async function available() {
+    if (!(await protect(() => provider.isAsyncEncryptionAvailable()))) throw failure("unavailable");
+  }
+  const encrypt = (text: string) => protect(() => provider.encryptStringAsync(text));
+  const decrypt = (bytes: Uint8Array) =>
+    protect(
+      async () => (await provider.decryptStringAsync(Buffer.from(bytes))).result,
+      "undecryptable",
+    );
+
+  async function entries(page?: string) {
+    await available();
+    const columns = "SELECT id, origin, username, createdAt, modifiedAt FROM passwords";
+    const rows =
+      page === undefined
+        ? db.prepare(columns).all()
+        : db.prepare(`${columns} WHERE origin=?`).all(vaultOrigin(page) ?? null);
+    const entries: VaultEntry[] = [];
+    for (const row of rows as EntryRow[]) {
+      const username = await decrypt(row.username).catch(() => undefined);
+      if (username !== undefined) entries.push({ ...row, username });
+    }
+    return entries;
+  }
+
+  async function change(id: string, action: "remove" | { password: string }) {
+    await available();
+    const row = db.prepare("SELECT username, password FROM passwords WHERE id=?").get(id);
+    if (!row) return;
+    const { username, password } = row as { username: Uint8Array; password: Uint8Array };
+    await decrypt(username);
+    await decrypt(password);
+    // Only change the exact ciphertext that we verified was readable.
+    const where = "WHERE id=? AND username=? AND password=?";
+    const result =
+      action === "remove"
+        ? db.prepare(`DELETE FROM passwords ${where}`).run(id, username, password)
+        : db
+            .prepare(`UPDATE passwords SET password=?, modifiedAt=? ${where}`)
+            .run(await encrypt(action.password), now(), id, username, password);
+    if (!result.changes) throw failure("conflict");
+  }
+
+  return {
+    async save({ origin: page, username, password }) {
+      const origin = vaultOrigin(page);
+      if (!origin) throw failure("invalid_origin");
+      await available();
+      const candidates = db.prepare(
+        "SELECT id, username FROM passwords WHERE origin=? ORDER BY id",
+      );
+      // Crypto is async. Recheck the snapshot under the write lock instead of holding
+      // a transaction open on the shared Store connection across awaits.
+      for (;;) {
+        const rows = candidates.all(origin);
+        let unreadable = false;
+        for (const row of rows) {
+          const name = await decrypt(row.username as Uint8Array).catch(() => undefined);
+          if (name === undefined) unreadable = true;
+          else if (name === username) return { status: "exists", id: String(row.id) };
+        }
+        // An unreadable username could be this account. Don't insert a duplicate.
+        if (unreadable) throw failure("undecryptable");
+        const userBytes = await encrypt(username);
+        const passwordBytes = await encrypt(password);
+        const id = crypto.randomUUID();
+        const inserted = transaction(() => {
+          if (!isDeepStrictEqual(rows, candidates.all(origin))) return false;
+          const time = now();
+          const insert = db.prepare("INSERT INTO passwords VALUES(?,?,?,?,?,?)");
+          insert.run(id, origin, userBytes, passwordBytes, time, time);
+          return true;
+        });
+        if (inserted) return { status: "saved", id };
+      }
+    },
+    list: entries,
+    async password(id) {
+      await available();
+      const row = db.prepare("SELECT password FROM passwords WHERE id=?").get(id);
+      return row ? decrypt(row.password as Uint8Array) : undefined;
+    },
+    update: (id, password) => change(id, { password }),
+    remove: (id) => change(id, "remove"),
+    async neverSave(page) {
+      return !!db.prepare("SELECT 1 FROM never_save WHERE origin=?").get(vaultOrigin(page) ?? null);
+    },
+    async setNeverSave(page, enabled) {
+      const origin = vaultOrigin(page);
+      if (!origin) throw failure("invalid_origin");
+      await available();
+      if (enabled) db.prepare("INSERT OR IGNORE INTO never_save VALUES(?)").run(origin);
+      else db.prepare("DELETE FROM never_save WHERE origin=?").run(origin);
+    },
+  };
+}

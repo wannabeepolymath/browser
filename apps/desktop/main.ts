@@ -55,6 +55,8 @@ import { Profile } from "./profile";
 
 delete process.env.POOL_CONTROL_TOKEN;
 const hidden = process.env.POOL_SMOKE_DIR;
+// Keep the native page inside the same frame as the toolbar (--frame in style.css).
+const pageInset = 8;
 if (hidden) {
   if (process.platform === "darwin") {
     app.setActivationPolicy("accessory");
@@ -204,8 +206,10 @@ class Shell {
     if (view) {
       const { width, height } = this.win.getContentBounds();
       const { x, y } = this.bounds;
-      view.setVisible(y > 0 && height > y && width > x);
-      view.setBounds({ x, y, width: Math.max(1, width - x), height: Math.max(1, height - y) });
+      const right = width - pageInset;
+      const bottom = height - pageInset;
+      view.setVisible(y > 0 && bottom > y && right > x);
+      view.setBounds({ x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) });
     }
   }
   paint(signal?: Signal) {
@@ -294,6 +298,7 @@ class Shell {
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
+    view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
     const { store } = this.profile;

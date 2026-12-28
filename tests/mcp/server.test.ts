@@ -1,6 +1,8 @@
-import { Database } from "bun:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { cli } from "../../apps/cli/setup";
 import { Client, StdioClientTransport } from "../../apps/mcp/test-client";
 import { startService } from "../../apps/service";
@@ -28,6 +30,8 @@ function env(socketPath: string) {
     POOL_SOCKET: socketPath,
     POOL_CONTROL_TOKEN: controlToken,
     POOL_RESUME_TOKEN: "never-use",
+    // An accidental service launch from MCP must never find a browser.
+    PLAYWRIGHT_BROWSERS_PATH: dirname(socketPath),
   };
 }
 
@@ -50,28 +54,51 @@ async function ok<K extends Operation>(c: Client, name: K, args: Record<string, 
 }
 
 test("modern tools describe every public operation and its identifiers before connecting", async () => {
-  const c = await modern("/unused");
+  const c = await modern(join(tmpdir(), `unused-${crypto.randomUUID()}.sock`));
   try {
     expect(c.getProtocolEra()).toBe("modern");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
+    const annotations = {
+      session_create: "add",
+      session_status: "read",
+      session_list: "read",
+      session_pause: "destructive",
+      session_resume: "add",
+      session_close: "destructive",
+      tab_create: "add",
+      tab_list: "read",
+      tab_close: "destructive",
+      diagnostics: "read",
+      download_export: "add",
+      action_run: "web",
+      approval_request: "read",
+      approval_status: "read",
+      handoff_request: "add",
+      control_status: "read",
+      task_progress: "add",
+      task_complete: "destructive",
+      status: "read",
+    };
+    expect(Object.keys(annotations).sort()).toEqual(expected);
     for (const t of tools) {
-      const op = operations[t.name as Operation];
       expect(t.description).not.toBe(t.name.replaceAll("_", " "));
       expect(t.description?.split(" ").length).toBeGreaterThan(5);
       for (const key of t.inputSchema.required ?? []) {
         if (key.endsWith("Id") || key === "generation") expect(t.description).toContain(key);
       }
+      const effect = annotations[t.name as keyof typeof annotations];
       expect(t.annotations).toMatchObject({
-        readOnlyHint: op.readOnly,
-        destructiveHint: op.consequential,
-        openWorldHint: t.name === "action_run",
+        readOnlyHint: effect === "read",
+        destructiveHint: effect === "destructive" || effect === "web",
+        openWorldHint: effect === "web",
       });
       expect(t.inputSchema.type).toBe("object");
       expect(t.outputSchema?.type).toBe("object");
     }
     const tool = (name: string) => tools.find((t) => t.name === name);
     const create = tool("session_create")?.description;
+    expect(create).toContain("Pool app");
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
@@ -92,7 +119,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(action?.inputSchema.properties?.generation).toMatchObject({
       description: expect.stringMatching(/ownership.generation.*control_status/),
     });
+    expect(action?.outputSchema?.properties).toHaveProperty("nextOffset");
     const schema = JSON.stringify(action?.inputSchema);
+    expect(schema).toContain("nextOffset");
     for (const phrase of [
       "case-sensitive",
       "immediately",
@@ -115,7 +144,7 @@ describe("MCP over stdio", () => {
   let human: Agent;
   let c: Client;
   beforeAll(async () => {
-    dir = mkdtempSync("/tmp/pool-mcp-");
+    dir = mkdtempSync(join(tmpdir(), "pool-mcp-"));
     socketPath = `${dir}/pool.sock`;
     site = await startFixtureServer();
     service = await startService({ socketPath, controlToken, graceMs: 500, approvalMs: 1500 });
@@ -208,9 +237,9 @@ describe("MCP over stdio", () => {
     }
   });
 
-  async function page(client: Client, path: string) {
+  async function page(client: Client, path: string, origin = site.url) {
     const { id: sessionId, task } = await ok(client, "session_create", {
-      localOrigins: [site.url],
+      localOrigins: [origin],
     });
     const {
       id: tabId,
@@ -218,7 +247,7 @@ describe("MCP over stdio", () => {
     } = await ok(client, "tab_create", { sessionId });
     const run = (action: Action) => ok(client, "action_run", { tabId, generation, action });
     const raw = (action: Action) => call(client, "action_run", { tabId, generation, action });
-    await run({ kind: "goto", url: site.url + path });
+    await run({ kind: "goto", url: origin + path });
     async function snapshot() {
       const value = (await run({ kind: "snapshot" })) as Observation;
       return (id: string) => {
@@ -229,6 +258,34 @@ describe("MCP over stdio", () => {
     }
     return { task, tabId, sessionId, generation, run, raw, snapshot };
   }
+
+  test("text continues through a long page and a cut snapshot explains how to narrow it", async () => {
+    const text = Array.from({ length: 5000 }, (_, i) => `row-${i}`).join(" ");
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(`<main>${text}</main>`, { headers: { "Content-Type": "text/html" } }),
+    });
+    try {
+      const p = await page(c, "/", server.url.origin);
+      for (const offset of [0, 16000, 32000, text.length + 1]) {
+        const response = await p.raw({ kind: "text", ...(offset && { offset }) });
+        const truncated = offset + 16000 < text.length;
+        expect(response.structuredContent).toEqual({
+          result: text.slice(offset, offset + 16000),
+          truncated,
+          ...(truncated && { nextOffset: offset + 16000 }),
+        });
+      }
+      expect((await p.raw({ kind: "snapshot" })).structuredContent).toMatchObject({
+        truncated: true,
+        notice: expect.stringMatching(/narrower ref/i),
+      });
+    } finally {
+      await server.stop(true);
+    }
+  });
 
   test("same labels have different principals and explicit ids isolate interleaved calls", async () => {
     const other = await modern(socketPath);
@@ -420,26 +477,93 @@ describe("MCP over stdio", () => {
   });
 });
 
-async function coldStart(count: number) {
-  const dir = mkdtempSync("/tmp/pool-cold-");
-  const socketPath = `${dir}/pool.sock`;
-  const clients: Promise<Client>[] = [];
+test("MCP waits for Pool without starting a service and retries on the same connection", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-cold-"));
+  const socketPath = join(dir, "pool.sock");
+  let service: Awaited<ReturnType<typeof startService>> | undefined;
+  let client: Client | undefined;
+  try {
+    client = await modern(socketPath);
+    const start = performance.now();
+    const response = await call(client, "status");
+    const elapsed = performance.now() - start;
+    expect(response.isError).toBeTrue();
+    expect(rpcError.parse(response.structuredContent)).toMatchObject({
+      code: "engine_unavailable",
+      message: expect.stringMatching(/Pool is not open.*owner.*open the Pool app.*retry/i),
+    });
+    expect(elapsed).toBeGreaterThanOrEqual(4500);
+    expect(elapsed).toBeLessThan(7500);
+    // Even a failed standalone launch would have created service.lock.
+    expect(readdirSync(dir)).toEqual([]);
+
+    const retry = call(client, "status");
+    await Bun.sleep(200);
+    service = await startService({ socketPath, controlToken });
+    expect((await retry).structuredContent).toEqual({
+      result: expect.objectContaining({ healthy: true, pid: process.pid }),
+    });
+    const owner = await connect({ name: "owner", socketPath, controlToken });
+    try {
+      await owner.session_create();
+      expect(await ok(client, "session_list")).toEqual([]);
+    } finally {
+      await owner.close();
+    }
+  } finally {
+    await client?.close();
+    await service?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+test("a late handshake cannot extend the MCP startup deadline or leave a client open", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-late-"));
+  const socketPath = join(dir, "pool.sock");
+  let peer: Socket | undefined;
+  const server = createServer((socket) => {
+    peer = socket;
+    socket.resume();
+  });
+  let client: Client | undefined;
+  try {
+    client = await modern(socketPath);
+    const start = performance.now();
+    const response = call(client, "status");
+    await Bun.sleep(2000);
+    server.listen(socketPath);
+    expect((await response).structuredContent).toMatchObject({ code: "engine_unavailable" });
+    expect(performance.now() - start).toBeLessThan(6500);
+    const result = { connectionId: crypto.randomUUID(), agentId: "agent", resumeToken: "resume" };
+    peer?.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n`);
+    await until(() => peer?.destroyed === true);
+  } finally {
+    peer?.destroy();
+    server.close();
+    await client?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12000);
+
+test("MCP uses an explicitly started standalone service", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pool-standalone-"));
+  const socketPath = join(dir, "pool.sock");
+  let client: Client | undefined;
   let pid: number | undefined;
   try {
-    // Hold the shared read lock that another SQLite opener briefly needs during startup.
-    using reader = count > 1 ? new Database(`${dir}/service.lock`) : undefined;
-    reader?.run("BEGIN");
-    reader?.query("SELECT * FROM sqlite_master").all();
-    for (let i = 0; i < count; i++) clients.push(modern(socketPath));
-    const connected = await Promise.all(clients);
-    // A failed caller must not race cleanup against another caller still launching the service.
-    const starts = await Promise.allSettled(connected.map((client) => call(client, "status")));
-    const first = starts.map((result) => {
-      if (result.status === "rejected") throw result.reason;
-      return result.value;
+    const child = Bun.spawn([process.execPath, cli, "--json", "service", "start"], {
+      env: {
+        ...process.env,
+        POOL_SOCKET: socketPath,
+        POOL_CONTROL_TOKEN: "",
+        POOL_RESUME_TOKEN: "",
+      },
+      stdout: "pipe",
     });
-    const notices = first.filter((r) => JSON.stringify(r.structuredContent).includes("Started"));
-    expect(notices).toHaveLength(1);
+    expect(await child.exited).toBe(0);
+    const status = operations.status.output.parse(await new Response(child.stdout).json());
+    pid = status.pid;
+    expect(pid).toBeGreaterThan(1);
     const duplicate = Bun.spawn([process.execPath, "apps/service/index.ts"], {
       env: env(socketPath),
       stderr: "pipe",
@@ -447,43 +571,21 @@ async function coldStart(count: number) {
     });
     expect(await duplicate.exited).toBe(0);
     expect(await new Response(duplicate.stderr).text()).toBe("");
-    clients.push(modern(socketPath));
-    for (const client of await Promise.all(clients))
-      expect((await call(client, "status")).structuredContent).not.toHaveProperty("notice");
-    const probe = await connect({ name: "probe", socketPath, controlToken });
-    try {
-      pid = (await probe.status()).pid;
-      for (const result of first)
-        expect(result.structuredContent).toMatchObject({ result: { healthy: true, pid } });
-      await expect(probe.agents_list()).rejects.toMatchObject({ code: "unauthorized" });
-    } finally {
-      await probe.close();
-    }
+    client = await modern(socketPath);
+    expect(await ok(client, "status")).toMatchObject({
+      pid,
+      healthy: true,
+      hostedAvailable: false,
+    });
+    const { id } = await ok(client, "session_create");
+    expect(await ok(client, "session_list")).toMatchObject([{ id }]);
+    await ok(client, "session_close", { sessionId: id });
   } finally {
-    try {
-      if (pid === undefined && existsSync(socketPath)) {
-        const probe = await connect({ name: "cleanup", socketPath });
-        pid = (await probe.status().finally(() => probe.close())).pid;
-      }
-      if (pid !== undefined && existsSync(socketPath)) {
-        process.kill(pid, "SIGTERM");
-        await until(() => !existsSync(socketPath));
-      }
-    } finally {
-      await Promise.allSettled(clients.map(async (client) => (await client).close()));
-      rmSync(dir, { recursive: true, force: true });
+    await client?.close();
+    if (pid && pid > 1 && existsSync(socketPath)) {
+      process.kill(pid, "SIGTERM");
+      await until(() => !existsSync(socketPath));
     }
+    rmSync(dir, { recursive: true, force: true });
   }
-}
-
-test(
-  "cold start announces the detached service once and strips inherited credentials",
-  () => coldStart(1),
-  30000,
-);
-
-test(
-  "four simultaneous cold starts share a single service and announcement",
-  () => coldStart(4),
-  30000,
-);
+}, 30000);

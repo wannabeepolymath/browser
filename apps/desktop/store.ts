@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
+import type { ImportRows } from "./import";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { web } from "./model.ts";
 
@@ -26,6 +27,40 @@ export class Store {
   visit({ url, title }: Entry) {
     if (web(url)) this.db.prepare("INSERT INTO history VALUES(?,?,?)").run(url, title, Date.now());
   }
+  importData(bookmarks: ImportRows<Bookmark>, history: ImportRows<Visit>) {
+    const bookmarkUrls: string[] = [];
+    const historyRowIds: number[] = [];
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const save = this.db.prepare("INSERT OR IGNORE INTO bookmarks VALUES(?,?,?)");
+      for (const { url, title, folder } of bookmarks.rows) {
+        if (web(url) && save.run(url, title, folder).changes) bookmarkUrls.push(url);
+      }
+      if (history.rows.length) {
+        // EXCEPT scans Pool's unindexed FTS history once, keeping only incoming keys in memory.
+        const keys = this.db.prepare(`
+          SELECT value->>'url' AS url, value->>'time' AS time FROM json_each(?)
+          EXCEPT SELECT url, time FROM history
+        `);
+        const missing = new Set(
+          keys.all(JSON.stringify(history.rows)).map((r) => `${r.time}:${r.url}`),
+        );
+        const visit = this.db.prepare("INSERT INTO history VALUES(?,?,?)");
+        for (const { url, title, time } of history.rows) {
+          if (web(url) && missing.delete(`${time}:${url}`))
+            historyRowIds.push(Number(visit.run(url, title, time).lastInsertRowid));
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    const imported = bookmarkUrls.length + historyRowIds.length;
+    const skipped =
+      bookmarks.skipped + history.skipped + bookmarks.rows.length + history.rows.length - imported;
+    return { imported, skipped, bookmarkUrls, historyRowIds };
+  }
   search(input: string) {
     const terms = input
       .match(/[\p{L}\p{N}]+/gu)
@@ -34,7 +69,7 @@ export class Store {
       .join(" ");
     return this.db
       .prepare(
-        `SELECT url,title,time FROM history ${terms ? "WHERE history MATCH ?" : ""} ORDER BY rowid DESC LIMIT 500`,
+        `SELECT url,title,time FROM history ${terms ? "WHERE history MATCH ?" : ""} ORDER BY time DESC, rowid DESC LIMIT 500`,
       )
       .all(...(terms ? [terms] : [])) as Visit[];
   }

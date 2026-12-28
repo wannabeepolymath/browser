@@ -1148,7 +1148,12 @@ test("handback masks copies before truncation and releases the next registration
       }),
     ]),
   });
-  expect(await back.text()).not.toContain("Orchid");
+  const masked = String(await back.text());
+  expect(masked).not.toContain("Orchid");
+  // This offset would land inside the private name if slicing happened before masking.
+  expect(await back.run({ kind: "text", offset: masked.indexOf("…0123456789") + 1 })).toBe(
+    "0123456789",
+  );
   await expect(back.run({ kind: "screenshot" })).rejects.toMatchObject({ code: "denied" });
   await back.click((await back.observe())("next"));
   await h.page.waitForURL("**/form?step=2");

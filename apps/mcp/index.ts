@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import {
   type CallToolResult,
   CLIENT_INFO_META_KEY,
@@ -17,43 +16,29 @@ async function open(info?: Implementation, resumeToken?: string) {
     name: info?.name.slice(0, 256) || "MCP",
     version: info?.version.slice(0, 256) || undefined,
   };
-  // Only a cold start can launch a service. A replacement may still be binding the socket.
-  let started = false;
-  if (!resumeToken) {
+  // The app may still be binding its socket. Bound the whole wait, including a late handshake.
+  const deadline = AbortSignal.timeout(5000);
+  const elapsed = new Promise<void>((resolve) =>
+    deadline.addEventListener("abort", () => resolve()),
+  );
+  while (!deadline.aborted) {
+    const pending = connect({ ...label, resumeToken });
     try {
-      return { client: await connect(label), started: false };
-    } catch {
-      const proc = Bun.spawn(
-        [
-          process.execPath,
-          "--no-install",
-          join(import.meta.dir, "../cli/index.ts"),
-          "service",
-          "start",
-        ],
-        {
-          env: { ...process.env, POOL_CONTROL_TOKEN: "", POOL_RESUME_TOKEN: "" },
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        },
-      );
-      started = (await proc.exited) === 0;
-    }
-  }
-  const until = Date.now() + (started ? 0 : 10000);
-  for (;;) {
-    try {
-      return { client: await connect({ ...label, resumeToken }), started };
+      const client = await Promise.race([pending, elapsed]);
+      if (client) return client;
+      void pending.then((late) => late.close()).catch(() => {});
+      break;
     } catch (error) {
       if (resumeToken && error instanceof PoolError && error.code === "unauthorized") {
         resumeToken = undefined;
         continue;
       }
-      if (Date.now() >= until) throw new PoolError("busy");
       await Bun.sleep(100);
     }
   }
+  throw Object.assign(new PoolError("engine_unavailable"), {
+    message: "Pool is not open. Ask the owner to open the Pool app, then retry.",
+  });
 }
 
 type Unary = Exclude<Operation, "events_subscribe">;
@@ -61,7 +46,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session (headless by default). Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity and identityId. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
+      return "Start an isolated session (headless by default). Approvals need the Pool app. Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity and identityId. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
     case "session_list":
       return "List your live sessions and task states. Use each result[].id as sessionId for tab_list or session_status.";
     case "session_status":
@@ -91,7 +76,7 @@ function description(name: Unary) {
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
-        "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content and subject to truncation.",
+        "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content. If truncated, repeat with offset set to nextOffset.",
         approvalAdvice,
       ].join(" ");
     case "download_export":
@@ -130,16 +115,15 @@ function build(getService: typeof open) {
       const info =
         (req.envelope as Record<string, Implementation> | undefined)?.[CLIENT_INFO_META_KEY] ??
         server.server.getClientVersion();
-      const service = await getService(info);
+      const client = await getService(info);
       signal.throwIfAborted();
-      if (service.started) {
-        extra.notice =
-          "Started the local browser service. Human approvals require the desktop app to own the service.";
-        service.started = false;
-      }
       // registerTool validates with the same operation's input schema before dispatch.
-      const result = await service.client[name](args as never, signal);
-      if (name === "action_run") return await actionResult(result as Output<"action_run">, extra);
+      const result = await client[name](args as never, signal);
+      if (name === "action_run" && "action" in args)
+        return await actionResult(
+          result as Output<"action_run">,
+          args.action.kind === "text" ? args.action.offset : undefined,
+        );
       if (name === "handoff_request" && "tabId" in args)
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
       if (name === "approval_status" && (result as Output<"approval_status">).status === "denied")
@@ -174,7 +158,7 @@ function build(getService: typeof open) {
             const params = { progressToken, progress: ++progress };
             void req.notify({ method: "notifications/progress", params }).catch(() => {});
           }, 1000);
-    // Include cold startup and image encoding in the deadline, even if the socket stalls.
+    // Include connection setup and image encoding in the deadline, even if the socket stalls.
     const deadline = new AbortController();
     const signal = AbortSignal.any([req.signal, deadline.signal]);
     const timeout = setTimeout(() => deadline.abort(), 48000);
@@ -200,7 +184,10 @@ function build(getService: typeof open) {
     const outputSchema = z.object({
       result: name === "action_run" ? actionOutput : op.output,
       notice: z.string().optional(),
-      ...(name === "action_run" && { truncated: z.boolean().optional() }),
+      ...(name === "action_run" && {
+        truncated: z.boolean().optional(),
+        nextOffset: z.int().nonnegative().optional(),
+      }),
       ...(name === "handoff_request" && { pending: z.literal(true), tabId: z.string() }),
     });
     server.registerTool(
@@ -211,7 +198,9 @@ function build(getService: typeof open) {
         outputSchema,
         annotations: {
           readOnlyHint: op.readOnly,
-          destructiveHint: op.consequential,
+          // Pausing can cancel pending work. Export only adds a new file and never overwrites.
+          destructiveHint:
+            name === "session_pause" || (op.consequential && name !== "download_export"),
           openWorldHint: name === "action_run",
         },
       },
@@ -222,16 +211,18 @@ function build(getService: typeof open) {
 }
 
 export async function serve() {
+  delete process.env.POOL_CONTROL_TOKEN;
+  delete process.env.POOL_RESUME_TOKEN;
   let connection: ReturnType<typeof open> | undefined;
   let resumeToken: string | undefined;
   function getService(info?: Implementation) {
     connection ??= open(info, resumeToken)
-      .then((service) => {
-        resumeToken = service.client.resumeToken;
-        void service.client.closed.then(() => {
+      .then((client) => {
+        resumeToken = client.resumeToken;
+        void client.closed.then(() => {
           connection = undefined;
         });
-        return service;
+        return client;
       })
       .catch((error) => {
         connection = undefined;
@@ -249,5 +240,5 @@ export async function serve() {
     process.once("SIGTERM", resolve);
   });
   await handle.close();
-  await connection?.then(({ client }) => client.close()).catch(() => {});
+  await connection?.then((client) => client.close()).catch(() => {});
 }

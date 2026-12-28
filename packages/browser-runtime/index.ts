@@ -712,6 +712,12 @@ export class AgentSession {
             throw Error("Page closed");
           });
           return;
+        case "text": {
+          // Both drivers mask private values before we apply the offset.
+          const { offset, ...read } = action;
+          const value = await page.execute(generation, read, check, undefined, signal);
+          return typeof value === "string" ? value.slice(offset) : value;
+        }
         case "snapshot": {
           const snapshot = await page.execute(generation, action);
           tab.control.observed(agent, generation);

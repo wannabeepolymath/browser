@@ -307,7 +307,8 @@ export const operations = {
     ]),
     "consequential",
   ),
-  approval_request: op("agent", bySession, byApproval),
+  // This only looks up a pending approval created by a previous action.
+  approval_request: op("agent", bySession, byApproval, "readOnly"),
   approval_status: op(
     "agent",
     byApproval.extend({ waitMs }),

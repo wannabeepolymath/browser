@@ -114,7 +114,16 @@ export const actionRequest = z.strictObject({
       absent: z.boolean().optional().describe(hints.absent),
       timeoutMs: z.int().min(1).max(30000).optional().describe(hints.timeoutMs),
     }),
-    z.strictObject({ kind: z.enum(["snapshot", "text"]), ref: ref.optional().describe(hints.ref) }),
+    z.strictObject({ kind: z.literal("snapshot"), ref: ref.optional().describe(hints.ref) }),
+    z.strictObject({
+      kind: z.literal("text"),
+      ref: ref.optional().describe(hints.ref),
+      offset: z
+        .int()
+        .nonnegative()
+        .optional()
+        .describe("Continue reading the same page or ref from nextOffset (UTF-16 units)."),
+    }),
     z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
     z.strictObject({
       kind: z.enum(["fill", "select"]),
