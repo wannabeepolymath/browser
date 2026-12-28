@@ -650,6 +650,7 @@ function Task({
           </>
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
+        {card.engine && ` · ${card.engine === "hosted" ? "In app" : "Headless"}`}
       </p>
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "outcome_unknown" && (

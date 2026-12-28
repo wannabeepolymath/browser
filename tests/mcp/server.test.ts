@@ -376,13 +376,21 @@ describe("MCP over stdio", () => {
 async function coldStart(count: number) {
   const dir = mkdtempSync("/tmp/pool-cold-");
   const socketPath = `${dir}/pool.sock`;
-  // Hold the shared read lock that another SQLite opener briefly needs during startup.
-  const reader = count > 1 ? new Database(`${dir}/service.lock`) : undefined;
-  reader?.run("BEGIN");
-  reader?.query("SELECT * FROM sqlite_master").all();
-  const clients = await Promise.all(Array.from({ length: count }, () => modern(socketPath)));
+  const clients: Promise<Client>[] = [];
+  let pid: number | undefined;
   try {
-    const first = await Promise.all(clients.map((client) => call(client, "status")));
+    // Hold the shared read lock that another SQLite opener briefly needs during startup.
+    using reader = count > 1 ? new Database(`${dir}/service.lock`) : undefined;
+    reader?.run("BEGIN");
+    reader?.query("SELECT * FROM sqlite_master").all();
+    for (let i = 0; i < count; i++) clients.push(modern(socketPath));
+    const connected = await Promise.all(clients);
+    // A failed caller must not race cleanup against another caller still launching the service.
+    const starts = await Promise.allSettled(connected.map((client) => call(client, "status")));
+    const first = starts.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     const notices = first.filter((r) => JSON.stringify(r.structuredContent).includes("Started"));
     expect(notices).toHaveLength(1);
     const duplicate = Bun.spawn([process.execPath, "apps/service/index.ts"], {
@@ -392,12 +400,12 @@ async function coldStart(count: number) {
     });
     expect(await duplicate.exited).toBe(0);
     expect(await new Response(duplicate.stderr).text()).toBe("");
-    clients.push(await modern(socketPath));
-    for (const client of clients)
+    clients.push(modern(socketPath));
+    for (const client of await Promise.all(clients))
       expect((await call(client, "status")).structuredContent).not.toHaveProperty("notice");
     const probe = await connect({ name: "probe", socketPath, controlToken });
     try {
-      const { pid } = await probe.status();
+      pid = (await probe.status()).pid;
       for (const result of first)
         expect(result.structuredContent).toMatchObject({ result: { healthy: true, pid } });
       await expect(probe.agents_list()).rejects.toMatchObject({ code: "unauthorized" });
@@ -405,16 +413,19 @@ async function coldStart(count: number) {
       await probe.close();
     }
   } finally {
-    reader?.close();
-    await Promise.all(clients.map((client) => client.close()));
-    if (existsSync(socketPath)) {
-      const probe = await connect({ name: "cleanup", socketPath });
-      const { pid } = await probe.status();
-      await probe.close();
-      process.kill(pid, "SIGTERM");
-      await until(() => !existsSync(socketPath));
+    try {
+      if (pid === undefined && existsSync(socketPath)) {
+        const probe = await connect({ name: "cleanup", socketPath });
+        pid = (await probe.status().finally(() => probe.close())).pid;
+      }
+      if (pid !== undefined && existsSync(socketPath)) {
+        process.kill(pid, "SIGTERM");
+        await until(() => !existsSync(socketPath));
+      }
+    } finally {
+      await Promise.allSettled(clients.map(async (client) => (await client).close()));
+      rmSync(dir, { recursive: true, force: true });
     }
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 
