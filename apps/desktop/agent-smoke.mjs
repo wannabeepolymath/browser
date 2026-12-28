@@ -328,6 +328,22 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       .first()
       .waitFor();
     await live();
+    const watchLabel = page.locator("#watch-label");
+    await watchLabel.getByText("Agent tab").waitFor();
+    await watchLabel.getByText("Tab 2").waitFor();
+    const [width, cardWidth, top, natural] = await preview
+      .getByRole("img")
+      .evaluate((img) => [
+        img.width,
+        img.closest("main").clientWidth,
+        img.getBoundingClientRect().top - img.parentElement.getBoundingClientRect().top,
+        img.naturalWidth,
+      ]);
+    assert.ok(
+      Math.abs(width - cardWidth) <= 2 && Math.abs(top) <= 1 && width <= natural,
+      JSON.stringify({ width, cardWidth, top, natural }),
+    );
+    assert.ok(await preview.locator(".preview-bar").evaluate((el) => el.clientHeight <= 32));
     await page.keyboard.press("Escape");
     await panel.waitFor({ state: "detached" });
     await live();
@@ -340,6 +356,8 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     console.log("PASS sidebar opens task panel, goal, timeline, Escape, takeover and handback");
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
+    await watchLabel.waitFor({ state: "detached" });
+    assert.equal(await page.getByLabel("Address or search").inputValue(), "pool://agents/");
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
@@ -739,6 +757,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await card.locator(".agent-status").getByText("Running").waitFor();
     await row.click();
     await live();
+    await watchLabel.getByText(new URL(site).host).waitFor();
+    const location = page.getByLabel("Address or search");
+    await location.focus();
+    assert.equal(await location.inputValue(), "pool://agents/");
+    await location.blur();
+    await watchLabel.waitFor();
     await button("Stop", dock).click();
     await card.locator(".agent-status").getByText("Stopped").waitFor();
     await dock.waitFor({ state: "detached" });
