@@ -9,6 +9,7 @@ import { until } from "../../tests/client";
 import { driverClient } from "./driver-client";
 import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
+import { observations } from "./hosted/observe";
 import { takeover } from "./hosted/takeover";
 
 const original = { default: require("electron") };
@@ -145,6 +146,40 @@ for (const state of ["destroyed", "failed", "closed", "alive", "gone"]) {
       await session.close();
       expect(slots.tasks.tryAcquire()).toBeFunction();
     }
+  });
+}
+
+for (const read of ["diagnostics", "snapshot"]) {
+  test(`a ${read} read between inspection and activation after child navigation`, async () => {
+    const { window, emit } = (await pipe()).prepare();
+    const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "Cart" });
+    const replies: Record<string, object> = {
+      "Page.getFrameTree": { frameTree: { frame: { id: "main" } } },
+      "Page.createIsolatedWorld": { executionContextId: 1 },
+      "Runtime.evaluate": { result: { value: "[]" } },
+      "Accessibility.getFullAXTree": {
+        nodes: [{ backendDOMNodeId: 2, role: { value: "button" }, name: { value: "Keep" } }],
+      },
+      "DOM.resolveNode": { object: { objectId: "button" } },
+      "Runtime.callFunctionOn": { result: { value: '{"tag":"button","testId":"keep"}' } },
+    };
+    Object.assign(wc.debugger, { sendCommand: async (method: string) => replies[method] });
+    const elements = observations(wc as unknown as WebContents);
+    const driver = {
+      clickTarget: async () => ({ url }),
+      pointer: () => ({ dispatch: async (before: () => void) => before() }),
+    };
+    Object.assign(window, { elements, driver, snapshot: elements.snapshot });
+    const page = await hostedDriver("", {}).openPage(() => {});
+    const [button] = (await elements.snapshot()).elements;
+    if (!button) throw Error("missing button");
+    await page.inspectClick(0, button.ref);
+    emit("Page.navigatedWithinDocument", { frameId: "child" });
+    if (read === "diagnostics") {
+      await page.diagnostics();
+      expect(await page.activate(0, button.ref)).toBeNull();
+    } else await page.execute(0, { kind: "snapshot" });
+    await expect(page.activate(0, button.ref)).rejects.toMatchObject({ code: "stale" });
   });
 }
 

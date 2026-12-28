@@ -86,7 +86,7 @@ export async function checkDriver(
       if (change === "unchanged") assert.equal(result, null);
       assert.equal(await wc.executeJavaScript("document.title"), change === "unchanged" ? "1" : "");
     }
-    for (const change of ["main", "roundtrip", "removed", "other", "read", "child"]) {
+    for (const change of ["main", "roundtrip", "removed", "other", "text", "read", "child"]) {
       await go("/article");
       await wc.executeJavaScript(`new Promise(done => {
         document.body.innerHTML = '<button data-testid="keep">Keep</button><button data-testid="other">Other</button>';
@@ -113,10 +113,12 @@ export async function checkDriver(
       }
       if (change === "removed") await wc.executeJavaScript("get('keep').remove()");
       if (change === "other") await assert.rejects(page.activate(0, other.ref), stale);
+      if (change === "text") await run({ kind: "text" });
       if (change === "read") await page.diagnostics();
-      if (change === "child") assert.equal(await page.activate(0, keep.ref), null);
+      const clicks = change === "child" || change === "read";
+      if (clicks) assert.equal(await page.activate(0, keep.ref), null);
       await assert.rejects(page.activate(0, keep.ref), stale);
-      assert.equal(wc.getTitle() === "Clicked", change === "child", change);
+      assert.equal(wc.getTitle() === "Clicked", clicks, change);
     }
     console.log("PASS hosted click survives only unrelated iframe navigation for one action");
     const observed = observations(wc);
