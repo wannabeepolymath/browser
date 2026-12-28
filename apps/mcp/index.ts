@@ -70,6 +70,8 @@ function description(name: Unary) {
       return "Show the user a brief milestone during multi-step work. Omit sensitive details and page content.";
     case "action_run":
       return `Run one action. Use snapshot for refs. For kind=wait, supply ms for a fixed delay or text for a case-sensitive visible substring with optional timeoutMs (default 5000, max 30000). Text waits return {met:false} on timeout. Wait for each click result before sending another action. ${approvalAdvice} Verify success on the site. A click alone cannot confirm a download.`;
+    case "download_export":
+      return "Save a completed headless download to Downloads/Pool before task completion. Use its downloadId from diagnostics. On approval_required poll approval_status. Only if approved, repeat once with the same arguments plus approvalId.";
     case "approval_request":
       return "Recover a pending approval ID by sessionId only if the original response was lost. If you have an approvalId, use approval_status.";
     case "approval_status":
@@ -122,6 +124,9 @@ function build(getService: typeof open) {
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof PoolError)) return failure("busy", extra);
+      if (name === "download_export" && error.code === "approval_required")
+        return failure(error.code, { approvalId: error.approvalId, message: description(name) });
+      if (error.message !== error.code) return failure(error.code, { message: error.message });
       if (error.approvalId) extra.approvalId = error.approvalId;
       return failure(error.code, extra, error.capacity);
     }

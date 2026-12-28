@@ -40,6 +40,7 @@ type Options = {
   graceMs?: number;
   approvalMs?: number;
   hosted?: HostedDriver;
+  downloads?: string | undefined;
 };
 type Peer = Principal & { id: string; token: string };
 type Id = number | string;
@@ -57,6 +58,7 @@ export async function startService({
   graceMs = 30000,
   approvalMs = 60000,
   hosted,
+  downloads,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
   const dir = dirname(socketPath);
@@ -340,7 +342,8 @@ export async function startService({
     rmSync(socketPath, { force: true });
     store = openStore(join(dir, "pool.sqlite"));
     store.recoverAfterRestart();
-    host = await createHost(store, dir, approvalMs, notify, () => sockets.size, track, hosted);
+    const count = () => sockets.size;
+    host = await createHost(store, dir, approvalMs, notify, count, track, hosted, downloads);
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);

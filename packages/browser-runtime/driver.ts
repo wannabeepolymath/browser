@@ -65,6 +65,7 @@ export interface PageDriver {
     signal?: AbortSignal,
   ): Promise<void>;
   preview(options: PreviewOptions, onFrame: FrameHandler): Promise<() => Promise<void>>;
+  download?(id: string): { guid: string; origin: string; name: string; bytes: number } | undefined;
   diagnostics(): Promise<Diagnostics | undefined>;
   close(): Promise<void>;
 }

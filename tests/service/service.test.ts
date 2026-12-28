@@ -77,7 +77,13 @@ describe("service", () => {
     dir = mkdtempSync("/tmp/pool-service-");
     socketPath = `${dir}/pool.sock`;
     site = await startFixtureServer();
-    service = await startService({ socketPath, controlToken, graceMs: 700, approvalMs: 700 });
+    service = await startService({
+      socketPath,
+      controlToken,
+      graceMs: 700,
+      approvalMs: 700,
+      downloads: dir,
+    });
     human = await connect({ ...options, socketPath, controlToken });
   });
   afterEach(async () => {
@@ -917,15 +923,33 @@ describe("service", () => {
     await p.run({ kind: "click", ref: (await p.observe())("download") });
     await until(async () => (await log()).downloads?.[0]?.state === "completed");
     const result = await log();
-    expect(result.downloads).toEqual([{ state: "completed", name: "sample.txt", bytes: 22 }]);
+    expect(result.downloads).toEqual([
+      { state: "completed", name: "sample.txt", bytes: 22, downloadId: expect.any(String) },
+    ]);
+    const downloadId = result.downloads?.[0]?.downloadId;
+    if (!downloadId) throw Error("No download id");
+    const request = { ...tab, generation: 0, downloadId };
+    await refused(b.download_export({ ...request, tabId: other.tabId }), "permission_denied");
+    await refused(a.download_export(request), "approval_required");
+    const approval = await a.approval_request({ sessionId: p.sessionId });
+    await human.approval_decide({ ...approval, decision: "approve_once" });
+    const saved = await a.download_export({ ...request, ...approval });
+    expect(saved.path).toBe(`${dir}/Pool/sample.txt`);
+    expect(await Bun.file(saved.path).text()).toEqual(
+      await (await fetch(`${site.url}/files/small.txt`)).text(),
+    );
     expect(JSON.stringify(result)).not.toContain("agent-task-");
     await refused(b.diagnostics(tab), "tab_not_found");
     expect((await b.diagnostics({ tabId: other.tabId })).downloads).toBeUndefined();
     const period = await take(tab);
     await refused(log(), "not_owner");
     await key(period, "ArrowDown");
-    await human.handback(period);
+    const back = await human.handback(period);
     await refused(log(), "permission_denied");
+    await refused(
+      a.download_export({ ...request, generation: back.generation }),
+      "permission_denied",
+    );
   });
 
   test("loopback is explicit, links and GET searches run freely, diagnostics stay private", async () => {

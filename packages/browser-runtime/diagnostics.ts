@@ -29,7 +29,7 @@ export const message = (s: string) =>
     .replace(/https?:\/\/[^\s]+/gi, (url) => (URL.canParse(url) ? sanitized(url) : "[url]"))
     .slice(0, maxMessage);
 
-type Transfer = { tab: symbol; record: DownloadEvidence };
+type Transfer = { tab: symbol; record: DownloadEvidence; origin: string; name: string };
 const downloads = new WeakMap<BrowserContext, Map<string, Transfer>>();
 
 export function diagnostics(page: Page, visible: () => boolean) {
@@ -51,7 +51,12 @@ export function diagnostics(page: Page, visible: () => boolean) {
           .slice(0, maxDownloadName) || "download";
       const oldest = recent.keys().next();
       if (recent.size >= maxDownloads && !oldest.done) recent.delete(oldest.value);
-      recent.set(guid, { tab, record: { name, bytes: 0, state: "in_progress" } });
+      recent.set(guid, {
+        tab,
+        origin: new URL(page.url()).origin,
+        name: suggestedFilename,
+        record: { name, bytes: 0, state: "in_progress" },
+      });
     });
     cdp.on("Page.downloadProgress", ({ guid, state, receivedBytes }) => {
       const item = recent.get(guid);
@@ -60,6 +65,8 @@ export function diagnostics(page: Page, visible: () => boolean) {
         recent.delete(guid);
         return;
       }
+      if (state === "completed") item.record.downloadId ??= crypto.randomUUID();
+      else delete item.record.downloadId;
       item.record.bytes = receivedBytes;
       item.record.state =
         state === "completed" ? state : state === "canceled" ? "cancelled" : "in_progress";
@@ -103,6 +110,12 @@ export function diagnostics(page: Page, visible: () => boolean) {
   page.on("requestfinished", finish);
   page.on("requestfailed", finish);
   return {
+    download(id: string) {
+      if (log && visible())
+        for (const [guid, { tab: owner, record, origin, name }] of recent)
+          if (owner === tab && record.downloadId === id && record.state === "completed")
+            return { guid, origin, name, bytes: record.bytes };
+    },
     read() {
       if (!log) return;
       const records = [...recent.values()]

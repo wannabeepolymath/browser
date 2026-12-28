@@ -8,6 +8,7 @@ function start(controlToken: string) {
   const options = {
     controlToken,
     hosted: desktop,
+    downloads: process.env.POOL_DOWNLOADS,
     ...(process.env.POOL_SMOKE_DIR ? { approvalMs: 5000 } : {}),
   };
   service = startService(options);

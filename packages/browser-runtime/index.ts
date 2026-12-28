@@ -478,6 +478,20 @@ export class AgentSession {
   origin(id: string) {
     return this.#tab(id).origin;
   }
+  download(tabId: string, id: string) {
+    return this.#tab(tabId).page.download?.(id);
+  }
+  reviewExport(review: Extract<Review, { operation: "download_export" }>, retry: boolean) {
+    this.#running();
+    if (!retry) this.#approvals = new Approvals();
+    try {
+      this.#approvals.require(review, Date.now());
+    } catch (error) {
+      if (retry) throw new Refusal("denied", "Export approval expired");
+      this.#state = transition(this.#state, "waiting_approval");
+      throw error;
+    }
+  }
   async diagnostics(id: string) {
     const log = await this.#tab(id).page.diagnostics();
     if (!log)
@@ -598,9 +612,11 @@ export class AgentSession {
   reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
       throw new Refusal("denied", "Review changed");
-    this.#rejected = this.pending;
-    if (explicit)
-      this.#declined.set(JSON.stringify([review.agentId, review.details]), review.operation);
+    if (review.operation !== "download_export") {
+      this.#rejected = this.pending;
+      if (explicit)
+        this.#declined.set(JSON.stringify([review.agentId, review.details]), review.operation);
+    }
     this.#approvals = new Approvals();
     this.#state = transition(this.#state, "running");
   }

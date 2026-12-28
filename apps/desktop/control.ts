@@ -208,6 +208,7 @@ export class Control {
     private root: string,
     private changed: () => void,
     private socketPath = defaultSocketPath(),
+    private downloads?: string,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -271,7 +272,7 @@ export class Control {
     // successfully bound this socket signals readiness on our private pipe.
     const bun = join(this.root, "../../node_modules/.bin/bun");
     const child = spawn(bun, [join(this.root, "service-child.ts")], {
-      env: { ...process.env, POOL_SOCKET: socketPath },
+      env: { ...process.env, POOL_SOCKET: socketPath, POOL_DOWNLOADS: this.downloads },
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.child = child;

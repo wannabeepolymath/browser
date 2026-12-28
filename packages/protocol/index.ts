@@ -57,11 +57,16 @@ export type Grant = {
 export type Review = {
   taskId: string;
   agentId: string;
-  request: ActionRequest;
-  operation: Consequence;
   destination: string;
   details: string;
-};
+} & (
+  | { operation: Consequence; request: ActionRequest }
+  | {
+      operation: "download_export";
+      request: { tabId: string; generation: number; downloadId: string };
+      actionLabel: string;
+    }
+);
 export type Approval = { review: Review; expiresAt: number };
 export type ElementInfo = { ref: string; tag: string; label: string; testId: string | null };
 export type Observation = {

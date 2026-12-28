@@ -86,6 +86,7 @@ const control = new Control(
   app.getAppPath(),
   refresh,
   hidden ? join(hidden, "agents", "pool.sock") : undefined,
+  app.getPath("downloads"),
 );
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
