@@ -1,0 +1,165 @@
+"""Synchronous client for Browzer's local agent service.
+
+README
+    from browzer import connect
+    with connect("reader") as client:
+        print(client.session_list())
+"""
+
+import json
+import os
+import socket
+from time import monotonic
+
+
+_OPERATIONS = """
+    session_create session_status session_list session_pause session_resume session_close
+    tab_create tab_list tab_close diagnostics download_export action_run
+    approval_request approval_status handoff_request control_status
+    task_progress task_complete status stop_task stop_all
+""".split()
+_MAX_REQUEST = 1024 * 1024
+_MAX_RESPONSE = 16 * _MAX_REQUEST
+
+
+class BrowzerError(Exception):
+    def __init__(self, code, message=None, **details):
+        self.code = code
+        self.message = message or code
+        self.__dict__.update(details)
+        super().__init__(self.message)
+
+
+def connect(name, socket_path=None):
+    """Open one agent connection. Use one client per concurrent worker."""
+    if socket_path is None:
+        socket_path = os.getenv("BROWZER_SOCKET", os.path.expanduser("~/.browzer/service.sock"))
+    return _Client(name, os.fspath(socket_path))
+
+
+class _Client:
+    def __init__(self, name, path, resume_token=None):
+        self._name = name
+        self._path = path
+        self._sequence = 0
+        self._buffer = bytearray()
+        self._socket = socket.socket(socket.AF_UNIX)
+        try:
+            self._socket.settimeout(5)
+            self._socket.connect(path)
+            hello = {"name": name}
+            if resume_token is not None:
+                hello["resumeToken"] = resume_token
+            info = self._call("hello", hello)
+            self.agentId = info["agentId"]
+            self.connectionId = info["connectionId"]
+            self.resumeToken = info["resumeToken"]
+        except (OSError, KeyError, TypeError) as exc:
+            self._socket.close()
+            raise BrowzerError("cancelled") from exc
+        except BaseException:
+            self._socket.close()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        if self._socket.fileno() == -1:
+            return
+        # The service makes the resume token available when it observes disconnect.
+        try:
+            self._socket.shutdown(socket.SHUT_WR)
+            self._socket.settimeout(5)
+            self._socket.recv(1)
+        except OSError:
+            pass
+        finally:
+            self._socket.close()
+
+    def reconnect(self):
+        """Return a new client. Call session_resume explicitly for paused sessions."""
+        self.close()
+        return _Client(self._name, self._path, self.resumeToken)
+
+    def act(self, tab, kind, **fields):
+        """After handback, set tab["ownership"] = client.control_status(tabId=tab["id"])."""
+        return self.action_run(
+            tabId=tab["id"],
+            generation=tab["ownership"]["generation"],
+            action={"kind": kind, **fields},
+        )
+
+    def _read(self, deadline):
+        start = 0
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            end = self._buffer.find(b"\n", start)
+            if end > _MAX_RESPONSE or (end < 0 and len(self._buffer) > _MAX_RESPONSE):
+                raise ValueError("response too large")
+            if end >= 0:
+                line = self._buffer[:end]
+                del self._buffer[:end + 1]
+                return json.loads(line)
+            start = len(self._buffer)
+            self._socket.settimeout(remaining)
+            chunk = self._socket.recv(65536)
+            if not chunk:
+                raise ConnectionError("incomplete response")
+            self._buffer.extend(chunk)
+
+    def _call(self, method, params):
+        if self._socket.fileno() == -1:
+            raise BrowzerError("cancelled")
+        self._sequence += 1
+        request = {"jsonrpc": "2.0", "id": self._sequence, "method": method, "params": params}
+        try:
+            line = json.dumps(request, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+            encoded = line.encode()
+        except (TypeError, ValueError) as exc:
+            raise BrowzerError("invalid_request") from exc
+        if len(encoded) > _MAX_REQUEST:
+            raise BrowzerError("invalid_request")
+
+        timeout = 5 if method == "hello" else 45
+        deadline = monotonic() + timeout
+        try:
+            self._socket.settimeout(timeout)
+            self._socket.sendall(encoded + b"\n")
+            while True:
+                reply = self._read(deadline)
+                if reply["jsonrpc"] != "2.0":
+                    raise ValueError("unexpected JSON-RPC version")
+                # ponytail: for event subscriptions, route notifications by params.id here.
+                if reply.get("id") != self._sequence:
+                    continue
+                if "error" in reply:
+                    raise BrowzerError(**reply["error"]["data"])
+                return reply["result"]
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._socket.close()
+            action = params.get("action") if method == "action_run" else None
+            if isinstance(action, dict) and action.get("kind") == "click":
+                code = "outcome_unknown"
+            elif method in ("action_run", "tab_create"):
+                code = "action_failed"
+            else:
+                code = "cancelled"
+            raise BrowzerError(code) from exc
+
+
+def _operation(name):
+    def call(self, **params):
+        return self._call(name, params)
+
+    call.__name__ = name
+    return call
+
+
+for _name in _OPERATIONS:
+    setattr(_Client, _name, _operation(_name))
