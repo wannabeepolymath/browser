@@ -112,10 +112,15 @@ export class Elements {
       await result.dispose();
     }
   }
-  inspector(node: ElementHandle<Element>, ref: string, signal: AbortSignal) {
+  async requestSubmit(ref: string) {
+    // Return a count in the isolated world. A navigation can destroy the context
+    // before Playwright adopts a returned element handle.
+    if ((await this.#refs.get(ref)?.locator("poolnode=requestSubmit").count()) !== 1) throw stale();
+  }
+  inspector(node: ElementHandle<Element>, ref: string, signal: AbortSignal, submit = false) {
     // A sibling navigation expires agent refs, but this click still owns its node.
     const refs = this.#refs;
-    return (recheck = false) => this.#clickTarget(node, ref, refs, recheck, signal);
+    return (recheck = false) => this.#clickTarget(node, ref, refs, recheck, signal, submit);
   }
   async #clickTarget(
     node: ElementHandle<Element>,
@@ -123,11 +128,13 @@ export class Elements {
     refs: Map<string, Locator>,
     recheck: boolean,
     signal: AbortSignal,
+    submit: boolean,
   ) {
     const locator = refs.get(ref);
     if (!locator) throw stale();
     // Recompute the accessible name in Playwright's isolated world on every retry.
-    const [accessible] = (await locator.ariaSnapshotJSON({
+    const resolved = submit ? locator.locator("poolnode=submitted") : locator;
+    const [accessible] = (await resolved.ariaSnapshotJSON({
       mode: "ai",
       depth: 1,
       signal,
@@ -137,7 +144,14 @@ export class Elements {
     // any new agent refs. A renamed element may receive a new Playwright id.
     await this.page.ariaSnapshotJSON({ mode: "ai", signal });
     if (refs.get(ref) !== locator) throw stale();
-    const result = await node.$(recheck ? "poolnode=recheck" : "poolnode=playwright");
+    const key = submit
+      ? recheck
+        ? "submitRecheck"
+        : "submitReview"
+      : recheck
+        ? "recheck"
+        : "playwright";
+    const result = await node.$(`poolnode=${key}`);
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: ReviewTarget;
     try {
@@ -145,7 +159,7 @@ export class Elements {
     } finally {
       await result.dispose();
     }
-    if (accessible?.ref && !ref.endsWith(`-${accessible.ref}`)) {
+    if (!submit && accessible?.ref && !ref.endsWith(`-${accessible.ref}`)) {
       const updated = this.page.getByRef(accessible.ref);
       if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
     }

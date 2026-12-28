@@ -91,7 +91,37 @@ export function isolated() {
       }
     }
   }
-  function target(node: Element) {
+  function sensitive(e: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) {
+    return (
+      e.type === "password" ||
+      e.type === "file" ||
+      /(?:^|\s)cc-/i.test(e.autocomplete) ||
+      /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id)
+    );
+  }
+  const implicitField = (e: Element): e is HTMLInputElement =>
+    e instanceof HTMLInputElement &&
+    /^(text|search|tel|url|email|password|date|month|week|time|datetime-local|number)$/.test(
+      e.type,
+    );
+  const submitButton = (e: Element | null): e is HTMLButtonElement | HTMLInputElement =>
+    (e instanceof HTMLButtonElement || e instanceof HTMLInputElement) &&
+    (e.type === "submit" || e.type === "image");
+  function submitTarget(source: Element) {
+    if (!source.isConnected || !enabled(source)) return null;
+    if (source instanceof HTMLElement && edited.has(source)) return null;
+    if (source.matches("a[*|href],area[href]") || submitButton(source)) return source;
+    if (!implicitField(source) || sensitive(source) || !source.form) return null;
+    const form = source.form;
+    // form.elements omits image submitters. Include external form= controls in tree order.
+    const tree = source.getRootNode() as Document | ShadowRoot;
+    for (const el of tree.querySelectorAll<HTMLInputElement | HTMLButtonElement>("button,input")) {
+      if (el.form === form && submitButton(el)) return enabled(el) ? el : null;
+    }
+    return Array.from(form.elements).filter(implicitField).length === 1 ? source : null;
+  }
+  let submission: { source: Element; node: Element } | undefined;
+  function target(node: Element, implicit = false) {
     const linkSelector = "a[*|href],area[href]";
     const link = node.closest(linkSelector);
     const activation = node.closest(`button,input,label,${linkSelector}`);
@@ -104,11 +134,11 @@ export function isolated() {
     let method = "",
       target = "";
     let submitter: [string, string] | undefined;
-    if (
-      (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
-      control.form &&
-      (control.type === "submit" || control.type === "image")
-    ) {
+    if (implicit && node instanceof HTMLInputElement && node.form) {
+      destination = node.form.action;
+      method = node.form.method;
+      target = node.form.target;
+    } else if (submitButton(control) && control.form) {
       const form = control.form;
       submitter = [control.name, control.value];
       destination = control.hasAttribute("formaction") ? control.formAction : form.action;
@@ -148,12 +178,8 @@ export function isolated() {
           : e instanceof HTMLInputElement && e.files
             ? Array.from(e.files, (f) => f.name)
             : [e.value];
-      const sensitive =
-        e.type === "password" ||
-        e.type === "file" ||
-        /(?:^|\s)cc-/i.test(e.autocomplete) ||
-        /^(card|card[-_ ]?number|cvv|cvc)$/i.test(e.name || e.id);
-      if (sensitive) masked.push(...values.filter(Boolean));
+      const privateField = sensitive(e);
+      if (privateField) masked.push(...values.filter(Boolean));
       // Mask echoes from the whole document, but bind only the transaction's fields.
       if (
         container instanceof HTMLFormElement && e.form
@@ -163,13 +189,14 @@ export function isolated() {
         continue;
       const toggle = e instanceof HTMLInputElement && (e.type === "checkbox" || e.type === "radio");
       fields.push([label, values, toggle && e.checked]);
-      if (sensitive) continue;
+      if (privateField) continue;
       pairs.push(
         `${label}: ${values.join(", ")}${toggle ? (e.checked ? " (checked)" : " (unchecked)") : ""}`,
       );
     }
     return {
       area: node instanceof HTMLAreaElement,
+      implicit,
       url: location.href,
       testId: node.getAttribute("data-testid"),
       destination,
@@ -268,6 +295,21 @@ export function isolated() {
       return el?.isConnected ? el : null;
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key === "submit") {
+      const node = submitTarget(root);
+      submission = node ? { source: root, node } : undefined;
+      return node;
+    }
+    if (key === "submitted") return submission?.source === root ? submission.node : null;
+    const submitting = key === "submitReview" || key === "submitRecheck" || key === "requestSubmit";
+    if (submitting && (submission?.node !== root || submitTarget(submission.source) !== root))
+      return null;
+    if (key === "requestSubmit") {
+      if (root !== reviewed || !implicitField(root) || !root.form) return null;
+      submission = undefined;
+      HTMLFormElement.prototype.requestSubmit.call(root.form);
+      return metadata(true);
+    }
     if (key === "info")
       return metadata({
         tag: root.localName,
@@ -292,15 +334,15 @@ export function isolated() {
     if (key === "same") return root === reviewed ? root : null;
     if (key === "hit") return root === reviewed ? hit(root) : null;
     if (key.startsWith("frame:")) return hit(root, JSON.parse(key.slice(6)));
-    if (key === "playwright") {
+    if (key === "playwright" || key === "submitReview") {
       point = undefined;
       window.addEventListener("pointermove", moved, { capture: true, once: true });
     }
-    if (key === "recheck" && root !== reviewed) return null;
+    if ((key === "recheck" || key === "submitRecheck") && root !== reviewed) return null;
     // Image maps have no layout box and skip the normal hit test.
     if (key === "recheck" && root instanceof HTMLAreaElement && !enabled(root)) return null;
     reviewed = root;
-    return metadata(target(root));
+    return metadata(target(root, submitting && implicitField(root)));
   }
   return {
     enabled,
@@ -335,6 +377,7 @@ export function redact(text: string, values: string[]) {
 
 export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "nameConsequence"> & {
   area: boolean;
+  implicit?: boolean;
   url: string;
   testId: string | null;
   summary: string;

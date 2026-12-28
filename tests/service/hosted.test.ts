@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import {
   existsSync,
   mkdirSync,
@@ -1266,4 +1266,50 @@ test("approval wait ignores a newer pending review in the same session", async (
   const old = await c.approval_status({ approvalId, waitMs: 30000 }, AbortSignal.timeout(1000));
   expect(old.status).toBe("denied");
   expect(await human.approvals_list()).toHaveLength(1);
+});
+
+describe("submit service", () => {
+  async function field() {
+    await start();
+    const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const submit = (generation = 0) =>
+      c.action_run({ tabId, generation, action: { kind: "submit", ref: "book" } });
+    return { sessionId, tabId, submit };
+  }
+
+  test("refuses the wrong generation and refuses the agent during takeover", async () => {
+    const { tabId, submit } = await field();
+    await expect(submit(1)).rejects.toMatchObject({ code: "stale_snapshot" });
+    const { generation } = await human.takeover({ tabId });
+    await expect(submit(generation)).rejects.toMatchObject({ code: "not_owner" });
+    const back = await human.handback({ tabId, generation });
+    await expect(submit(back.generation)).rejects.toMatchObject({ code: "stale_snapshot" });
+    expect(desktop.clicks).toBe(0);
+  });
+
+  for (const available of [true, false]) {
+    test(`a purchase approval covers one submit attempt when available=${available}`, async () => {
+      const { submit, sessionId } = await field();
+      await expect(submit()).rejects.toMatchObject({ code: "approval_required" });
+      const approval = await c.approval_request({ sessionId });
+      const [pending] = await human.approvals_list();
+      expect(pending?.review).toMatchObject({
+        operation: "purchase",
+        request: { action: { kind: "submit", ref: "book" } },
+      });
+      await human.approval_decide({ ...approval, decision: "approve_once" });
+      if (available) expect(await submit()).toBeNull();
+      else {
+        desktop.prepareClick = async () => {
+          throw new Refusal("denied", "Target unavailable");
+        };
+        await expect(submit()).rejects.toMatchObject({ code: "permission_denied" });
+      }
+      expect((await c.approval_status(approval)).status).toBe("consumed");
+      await expect(submit()).rejects.toMatchObject({ code: "approval_required" });
+      expect(await c.approval_request({ sessionId })).not.toEqual(approval);
+      expect(desktop.clicks).toBe(available ? 1 : 0);
+    });
+  }
 });
