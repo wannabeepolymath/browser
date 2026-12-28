@@ -43,6 +43,7 @@ type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
   localOrigins?: readonly string[];
   identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
+  checkWait?: () => void;
   onCancelTooLate?: (signal: AbortSignal) => void;
   onReviewChanged?: (url: string, info: ClickInfo) => void;
   onFileChooser?: (request: FileRequest) => void;
@@ -623,10 +624,13 @@ export class AgentSession {
     const { tabId, generation, action } = parsed.data;
     const tab = this.#tab(tabId);
     const { page } = tab;
-    const mode = ["snapshot", "text", "screenshot"].includes(action.kind) ? "read" : "browse";
+    const textWait = action.kind === "wait" && "text" in action;
+    const mode =
+      ["snapshot", "text", "screenshot"].includes(action.kind) || textWait ? "read" : "browse";
     const check = () => {
       cancel?.throwIfAborted();
       this.#running(check);
+      if (textWait) this.options.checkWait?.();
       tab.control.check(agent, generation, mode);
       if (tab.needsObservation && action.kind !== "snapshot")
         throw new Refusal("stale", "Observe after handback");
@@ -646,6 +650,39 @@ export class AgentSession {
           check();
           break;
         case "wait":
+          if (textWait) {
+            // A text read may still be pending in the driver at timeout or takeover.
+            // Release the queue promptly and never use a late result.
+            const end = new AbortController();
+            const polling = AbortSignal.any([signal, end.signal]);
+            const stopped = new Promise<void>((resolve) =>
+              polling.addEventListener("abort", () => resolve(), { once: true }),
+            );
+            const poll = async () => {
+              for (;;) {
+                polling.throwIfAborted();
+                check();
+                const value = await page.execute(
+                  generation,
+                  { kind: "text" },
+                  check,
+                  undefined,
+                  polling,
+                );
+                polling.throwIfAborted();
+                check();
+                if (typeof value === "string" && value.includes(action.text)) return true;
+                await delay(250, undefined, { signal: polling });
+              }
+            };
+            try {
+              const met = await bounded(Promise.race([poll(), stopped]), action.timeoutMs ?? 5000);
+              signal.throwIfAborted();
+              return { met: met === true };
+            } finally {
+              end.abort();
+            }
+          }
           await delay(action.ms, undefined, { signal: tab.closed.signal }).catch(() => {
             // Closing a page interrupts the wait independently of caller cancellation.
             throw Error("Page closed");

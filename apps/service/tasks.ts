@@ -388,13 +388,15 @@ export async function createHost(
         ? s.review
         : undefined;
     const id = uuid();
-    // Keep typed values and navigation query strings out of persisted action history.
+    // Keep awaited text, typed values and navigation query strings out of action history.
     const request =
       "value" in action
         ? { ...input, action: { ...action, value: "" } }
         : action.kind === "goto"
           ? { ...input, action: { ...action, url: new URL(action.url).origin } }
-          : input;
+          : action.kind === "wait" && "text" in action
+            ? { ...input, action: { ...action, text: "…" } }
+            : input;
     store.actions.create({
       id,
       taskId: s.task.id,
@@ -514,6 +516,8 @@ export async function createHost(
           localOrigins: localOrigins ?? [],
           ...(viewport && { viewport }),
           ...(identity && { identity }),
+          // Taking over a sibling tab also suspends reads across this session.
+          checkWait: () => running(s),
           onCancelTooLate: (signal) => late.add(signal),
           onReviewChanged: (url, info) => {
             s.grantableOrigin = grantableOrigin(url, info);

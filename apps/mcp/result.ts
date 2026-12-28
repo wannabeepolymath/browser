@@ -46,6 +46,7 @@ const limit = 16000;
 export const actionOutput = z.union([
   z.null(),
   z.string().max(limit),
+  z.object({ met: z.boolean() }),
   z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
   z.object({
     url: z.string(),
@@ -92,7 +93,7 @@ export async function actionResult(value: Output<"action_run">, extra = {}) {
   if (value === null) return reply({ result: null, ...extra });
   if (typeof value === "string")
     return reply({ result: value.slice(0, limit), truncated: value.length > limit, ...extra });
-  if ("sourceOrigin" in value) return reply({ result: value, ...extra });
+  if ("sourceOrigin" in value || "met" in value) return reply({ result: value, ...extra });
   if (!("base64" in value)) return reply({ ...snapshot(value), ...extra });
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();
