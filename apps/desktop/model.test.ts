@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { action, chromeURL, decision, query, requested, sameSite, trusted } from "./contract";
+import {
+  action,
+  canImport,
+  chromeURL,
+  decision,
+  query,
+  requested,
+  sameSite,
+  trusted,
+} from "./contract";
 import { destination, external, home, resolve, restore, snapshot, Tabs, web } from "./model";
 
 const url = "https://example.com/";
@@ -188,4 +197,16 @@ test("validated preferences, bookmark and permission changes", () => {
     expect(action.safeParse(valid).success).toBeTrue();
     expect(action.safeParse(invalid).success).toBeFalse();
   }
+});
+
+test("only trusted regular settings windows can import", () => {
+  const settings = (url: string, privateMode = false) => ({
+    profile: { privateMode },
+    tabs: { active: { url } },
+  });
+  expect(canImport(settings("pool://settings/"))).toBeTrue();
+  expect(canImport(settings("pool://settings/", true))).toBeFalse();
+  expect(canImport(settings("https://example.org/"))).toBeFalse();
+  expect(canImport(settings("pool://agents/"))).toBeFalse();
+  expect(canImport(undefined)).toBeFalse();
 });

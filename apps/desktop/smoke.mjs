@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,33 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "pool-hidden-"));
 const socketPath = join(dir, "agents", "pool.sock");
 const folder = mkdtempSync(join(dir, "downloads-"));
+const fixture = join(dir, "Google", "Chrome", "Default");
+mkdirSync(fixture, { recursive: true });
+const leaf = (name) => ({ type: "url", name, url: `https://example.org/${name}` });
+writeFileSync(
+  join(fixture, "Bookmarks"),
+  JSON.stringify({
+    roots: {
+      bar: {
+        type: "folder",
+        children: [leaf("Reading"), { type: "folder", name: "Work", children: [leaf("Research")] }],
+      },
+    },
+  }),
+);
+const visits = new DatabaseSync(join(fixture, "History"));
+visits.exec(`CREATE TABLE urls(id INTEGER PRIMARY KEY,url TEXT,title TEXT);
+ CREATE TABLE visits(url INTEGER,visit_time INTEGER);
+ INSERT INTO urls VALUES(1,'https://example.org/research','Research');
+ WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<2448)
+ INSERT INTO visits SELECT 1,13344473600124000+n*1000 FROM t;`);
+visits.close();
+async function importSection(page) {
+  const section = page.getByRole("region", { name: "Import from another browser" });
+  await section.getByRole("combobox", { name: "Browser" }).selectOption("Chrome");
+  await section.getByText("Latest 100,000 visits").waitFor();
+  return section;
+}
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
@@ -130,6 +157,59 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Pool");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.POOL_IMPORT_CAPTURES) {
+    const list = () => page.evaluate(() => window.pool.browserImport({ op: "list" }));
+    assert.ok((await list()).error);
+    await cmd("settings");
+    const section = await importSection(page);
+    assert.deepEqual((await list()).browsers, ["Chrome"]);
+    const capture = async (name) => {
+      await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await delay(150);
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(process.env.POOL_IMPORT_CAPTURES, `${name}.png`) });
+    };
+    const button = (name) => section.getByRole("button", { name, exact: true });
+    await capture("settings");
+    await button("Review import").click();
+    await section.getByText(/2,448 found/).waitFor();
+    await capture("preview");
+    await button("Cancel").click();
+    assert.deepEqual((await list()).runs, []);
+    await button("Review import").click();
+    await button("Import").click();
+    await section.getByText(/2,450 imported/).waitFor();
+    await capture("result");
+    await page.getByLabel("Show bookmarks bar").check();
+    await page.locator(".bar").getByText("Reading").waitFor();
+    assert.equal(await page.locator(".bar button").count(), 1);
+    await cmd("bookmarks");
+    await page.getByLabel("Folder for Research").waitFor();
+    await page.getByLabel("Folder for Reading").waitFor();
+    await cmd("close");
+    await button("Undo").click();
+    await button("Undo").waitFor({ state: "detached" });
+    assert.deepEqual((await list()).runs, []);
+    await cmd("private");
+    for (
+      let i = 0;
+      i < 100 && !app.windows().some((p) => p !== page && p.url() === "pool://chrome/");
+      i++
+    )
+      await delay(50);
+    const privatePage = app.windows().find((p) => p !== page && p.url() === "pool://chrome/");
+    await privatePage.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    await privatePage.evaluate(() => window.pool.send("command", "settings"));
+    await privatePage.getByRole("heading", { name: "Settings" }).waitFor();
+    assert.ok((await privatePage.evaluate(() => window.pool.browserImport({ op: "list" }))).error);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log(
+      "PASS hidden import preview, cancel, import, bar, library, Undo and private refusal",
+    );
+    process.exit(0);
+  }
   await exerciseAgents(page, app, socketPath, menu);
   await menu("S", "Toggle Sidebar");
   await page.locator('[data-compact="true"]').waitFor();
@@ -551,6 +631,7 @@ try {
   );
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
+  await importSection(page);
   await nativeAction("Change…", ["command", "directory"]);
   console.log("PASS custom download path and native folder and Finder requests");
   await page.getByRole("button", { name: "Reset", exact: true }).click();

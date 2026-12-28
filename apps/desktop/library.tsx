@@ -11,9 +11,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Agents } from "./agents";
 import type { Entry, State, Visit } from "./contract";
+import type { ImportReply, ImportRequest } from "./import";
 import { engines, home, internal, pages, type Tab } from "./model";
 import { Icon, run, send } from "./ui";
 
@@ -41,6 +42,176 @@ function Link({ entry }: { entry: Entry }) {
       <strong className="block truncate">{entry.title}</strong>
       <span className="block truncate subtle">{entry.url}</span>
     </button>
+  );
+}
+function ImportSection() {
+  const [data, set] = useState<ImportReply>({});
+  const [source, choose] = useState<NonNullable<ImportReply["browsers"]>[number]>();
+  const [dir, select] = useState("");
+  const [bookmarks, save] = useState(true);
+  const [history, visits] = useState(true);
+  const [busy, start] = useState("");
+  const [percent, progress] = useState(0);
+  const [retry, failed] = useState<ImportRequest>();
+  const { browsers, profiles, counts, runs, error } = data;
+  function reset() {
+    set({ browsers, profiles, runs });
+    failed(undefined);
+  }
+  const request = useCallback(async (q: ImportRequest) => {
+    start(q.op);
+    progress(0);
+    const result = await window.pool
+      .browserImport(q, progress)
+      .catch((): ImportReply => ({ error: "Couldn’t reach Pool." }));
+    if (q.op === "profiles") select(result.profiles?.[0]?.dir ?? "");
+    failed(result.error ? q : undefined);
+    set(({ browsers, profiles, runs }) => ({ browsers, profiles, runs, ...result }));
+    start("");
+  }, []);
+  useEffect(() => {
+    void request({ op: "list" });
+  }, [request]);
+  function choice(name: string, checked: boolean, toggle: (value: boolean) => void) {
+    const found = name === "History" ? counts?.visits : counts?.bookmarks;
+    const added = name === "History" ? counts?.newVisits : counts?.newBookmarks;
+    function change() {
+      toggle(!checked);
+      reset();
+    }
+    return (
+      <label className="row">
+        <span>
+          {name}
+          {name === "History" && <span className="subtle ml-2">Latest 100,000 visits</span>}
+        </span>
+        {checked && counts && (
+          <span className="ml-auto subtle">
+            {found?.toLocaleString()} found · {added?.toLocaleString()} new
+          </span>
+        )}
+        <input type="checkbox" checked={checked} onChange={change} />
+      </label>
+    );
+  }
+  function review() {
+    if (source)
+      void request({ op: counts ? "import" : "preview", browser: source, dir, bookmarks, history });
+  }
+  function profile(dir: string) {
+    select(dir);
+    reset();
+  }
+  const cancel = () => window.pool.browserImport({ op: "cancel" });
+  const disabled = counts ? !counts.newBookmarks && !counts.newVisits : !bookmarks && !history;
+  return (
+    <section aria-label="Import from another browser">
+      <h2>Import from another browser</h2>
+      <p className="subtle">
+        Sign-ins stay in your other browser. You’ll need to sign in again in Pool.
+      </p>
+      <fieldset disabled={!!busy}>
+        {browsers?.length === 0 ? (
+          <p className="subtle mt-3">No supported browsers found on this Mac.</p>
+        ) : (
+          <label className="row">
+            Browser
+            <select
+              value={source ?? ""}
+              onChange={(e) => {
+                const browser = browsers?.find((b) => b === e.target.value);
+                choose(browser);
+                set({ browsers, runs });
+                if (browser) void request({ op: "profiles", browser });
+              }}
+            >
+              <option value="" disabled>
+                Choose a browser
+              </option>
+              {browsers?.map((b) => (
+                <option key={b}>{b}</option>
+              ))}
+            </select>
+          </label>
+        )}
+        {source === "Arc" && <p className="subtle mt-2">Arc sidebar pins aren’t included.</p>}
+        {profiles?.length === 0 && (
+          <p className="subtle mt-3">No bookmarks or history found in {source}.</p>
+        )}
+        {source && profiles?.length ? (
+          <>
+            {profiles.length > 1 && (
+              <label className="row">
+                Profile
+                <select value={dir} onChange={(e) => profile(e.target.value)}>
+                  {profiles.map((p) => (
+                    <option key={p.dir} value={p.dir}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {choice("Bookmarks", bookmarks, save)}
+            {choice("History", history, visits)}
+            {!busy && !error && (
+              <div className="flex gap-3 items-center mt-3">
+                <button className="primary" type="button" disabled={disabled} onClick={review}>
+                  {counts ? "Import" : "Review import"}
+                </button>
+                {counts && (
+                  <button type="button" className="secondary" onClick={reset}>
+                    Cancel
+                  </button>
+                )}
+                {counts && disabled && <span className="subtle">Nothing new to import.</span>}
+              </div>
+            )}
+          </>
+        ) : null}
+      </fieldset>
+      <div aria-live="polite">
+        {busy && (
+          <div className="flex gap-3 items-center mt-3">
+            {busy === "import" ? "Importing…" : busy === "undo" ? "Undoing import…" : "Checking…"}
+            <progress
+              className="flex-1"
+              aria-label="Import progress"
+              value={percent || undefined}
+              max={100}
+            />
+            {["preview", "import"].includes(busy) && (
+              <button className="secondary" type="button" onClick={cancel}>
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+        {!busy && error && retry && (
+          <div className="row">
+            {error}
+            <button type="button" onClick={() => request(retry)}>
+              Retry
+            </button>
+          </div>
+        )}
+        {runs?.map((r) => (
+          <div key={r.id} className="row">
+            <span className="truncate">{r.label}</span>
+            <span className="ml-auto subtle">
+              {r.imported.toLocaleString()} imported · {r.skipped.toLocaleString()} skipped
+            </span>
+            <button
+              disabled={!!busy}
+              type="button"
+              onClick={() => request({ op: "undo", id: r.id })}
+            >
+              Undo
+            </button>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }
 function Settings({ state: s }: { state: State }) {
@@ -83,6 +254,7 @@ function Settings({ state: s }: { state: State }) {
           Change…
         </button>
       </div>
+      {!s.private && <ImportSection />}
       <h2>Site permissions</h2>
       {!s.grants.length && (
         <p className="subtle">No saved permissions. Sites must ask before they can get access.</p>

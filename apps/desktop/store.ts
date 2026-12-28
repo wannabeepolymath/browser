@@ -1,6 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
-import type { ImportRows } from "./import";
+import type { ImportRows, ImportRun } from "./import";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { web } from "./model.ts";
 
@@ -27,39 +28,86 @@ export class Store {
   visit({ url, title }: Entry) {
     if (web(url)) this.db.prepare("INSERT INTO history VALUES(?,?,?)").run(url, title, Date.now());
   }
-  importData(bookmarks: ImportRows<Bookmark>, history: ImportRows<Visit>) {
-    const bookmarkUrls: string[] = [];
-    const historyRowIds: number[] = [];
+  runs: (ImportRun & {
+    bookmarkUrls: string[];
+    historyRowIds: number[];
+  })[] = [];
+  private transaction(write: () => void) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      const save = this.db.prepare("INSERT OR IGNORE INTO bookmarks VALUES(?,?,?)");
-      for (const { url, title, folder } of bookmarks.rows) {
-        if (web(url) && save.run(url, title, folder).changes) bookmarkUrls.push(url);
-      }
-      if (history.rows.length) {
-        // EXCEPT scans Pool's unindexed FTS history once, keeping only incoming keys in memory.
-        const keys = this.db.prepare(`
-          SELECT value->>'url' AS url, value->>'time' AS time FROM json_each(?)
-          EXCEPT SELECT url, time FROM history
-        `);
-        const missing = new Set(
-          keys.all(JSON.stringify(history.rows)).map((r) => `${r.time}:${r.url}`),
-        );
-        const visit = this.db.prepare("INSERT INTO history VALUES(?,?,?)");
-        for (const { url, title, time } of history.rows) {
-          if (web(url) && missing.delete(`${time}:${url}`))
-            historyRowIds.push(Number(visit.run(url, title, time).lastInsertRowid));
-        }
-      }
+      write();
       this.db.exec("COMMIT");
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      if (this.db.isTransaction) this.db.exec("ROLLBACK");
       throw error;
     }
-    const imported = bookmarkUrls.length + historyRowIds.length;
-    const skipped =
-      bookmarks.skipped + history.skipped + bookmarks.rows.length + history.rows.length - imported;
-    return { imported, skipped, bookmarkUrls, historyRowIds };
+  }
+  undo(id: string) {
+    const run = this.runs.find((r) => r.id === id);
+    if (!run) return;
+    this.transaction(() => {
+      const remove = this.db.prepare("DELETE FROM bookmarks WHERE url=?");
+      for (const url of run.bookmarkUrls) remove.run(url);
+      const visit = this.db.prepare("DELETE FROM history WHERE rowid=?");
+      for (const row of run.historyRowIds) visit.run(row);
+    });
+    this.runs.splice(this.runs.indexOf(run), 1);
+  }
+  async importData(
+    bookmarks: ImportRows<Bookmark>,
+    history: ImportRows<Visit>,
+    progress = (_percent: number) => {},
+    preview = false,
+    label = "",
+  ) {
+    // Keep writes in short 1,000-visit transactions. Never hold a write transaction
+    // across a yield: unrelated tabs can write to this same connection.
+    const batch = 1000;
+    const urls = new Set(this.bookmarks.map((b) => b.url));
+    const fresh = bookmarks.rows.filter((b) => web(b.url) && !urls.has(b.url) && urls.add(b.url));
+    const keys = new Map<string, Visit>();
+    let scanned = 0;
+    for (const row of history.rows) {
+      if (++scanned % batch === 0) await yieldTurn().then(() => progress(0));
+      const key = `${row.time}:${row.url}`;
+      if (web(row.url) && !keys.has(key)) keys.set(key, row);
+    }
+    if (keys.size)
+      for (const row of this.db.prepare("SELECT time,url FROM history").iterate()) {
+        keys.delete(`${row.time}:${row.url}`);
+        if (++scanned % batch === 0) await yieldTurn().then(() => progress(0));
+      }
+    const visits = [...keys.values()];
+    const total = bookmarks.skipped + history.skipped + bookmarks.rows.length + history.rows.length;
+    const bookmarkUrls: string[] = preview ? fresh.map((b) => b.url) : [];
+    const historyRowIds: number[] = [];
+    const id = crypto.randomUUID();
+    const run = { id, label, imported: 0, skipped: 0, bookmarkUrls, historyRowIds };
+    if (!preview) {
+      const save = this.db.prepare("INSERT OR IGNORE INTO bookmarks VALUES(?,?,?)");
+      const insert = this.db.prepare("INSERT INTO history VALUES(?,?,?)");
+      this.runs.push(run);
+      try {
+        for (let i = 0; i < Math.max(1, visits.length); i += batch) {
+          await yieldTurn();
+          progress(Math.floor((100 * i) / Math.max(1, visits.length)));
+          this.transaction(() => {
+            for (const v of visits.slice(i, i + batch))
+              run.historyRowIds.push(Number(insert.run(v.url, v.title, v.time).lastInsertRowid));
+            if (i + batch >= visits.length)
+              for (const b of fresh)
+                if (save.run(b.url, b.title, b.folder).changes) run.bookmarkUrls.push(b.url);
+          });
+        }
+      } catch (error) {
+        this.undo(run.id);
+        throw error;
+      }
+    }
+    run.imported = bookmarkUrls.length + (preview ? visits.length : historyRowIds.length);
+    run.skipped = total - run.imported;
+    if (!preview && !run.imported) this.runs.pop();
+    return { imported: run.imported, skipped: run.skipped, bookmarkUrls, historyRowIds };
   }
   search(input: string) {
     const terms = input
@@ -76,12 +124,17 @@ export class Store {
   get bookmarks() {
     return this.db.prepare("SELECT * FROM bookmarks ORDER BY rowid DESC").all() as Bookmark[];
   }
+  private keep(url: string) {
+    for (const run of this.runs) run.bookmarkUrls = run.bookmarkUrls.filter((key) => key !== url);
+  }
   save({ url, title, folder }: Bookmark) {
-    if (web(url))
-      this.db.prepare("INSERT OR REPLACE INTO bookmarks VALUES(?,?,?)").run(url, title, folder);
+    if (!web(url)) return;
+    this.db.prepare("INSERT OR REPLACE INTO bookmarks VALUES(?,?,?)").run(url, title, folder);
+    this.keep(url);
   }
   remove(url: string) {
     this.db.prepare("DELETE FROM bookmarks WHERE url=?").run(url);
+    this.keep(url);
   }
   get grants() {
     return this.db.prepare("SELECT * FROM grants").all() as Grant[];
@@ -101,6 +154,7 @@ export class Store {
     return this.db.prepare("SELECT * FROM downloads ORDER BY rowid DESC").all() as Transfer[];
   }
   clear() {
+    for (const run of this.runs) run.historyRowIds.length = 0;
     this.db.exec(
       "DELETE FROM history; DELETE FROM grants; DELETE FROM downloads WHERE state NOT IN ('progressing','paused'); DELETE FROM kv WHERE key LIKE 'zoom:%' OR key='session'",
     );
