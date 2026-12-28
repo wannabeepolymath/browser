@@ -478,13 +478,20 @@ describe("transaction approval", () => {
         nextOffset: first.rows.length,
       });
       const last = await read(log.ref, first.nextOffset);
+      expect([...first.rows, ...last.rows]).toEqual(
+        Array.from({ length: 150 }, (_, i) => [String(i + 1), "note ".repeat(36).trim()]),
+      );
       expect(last.rows[99 - last.offset]?.[0]).toBe("100");
       expect(last.rows.at(-1)?.[0]).toBe("150");
       expect(last).toMatchObject({ total: 150, truncated: false });
       await expect(read(ref("title"))).rejects.toThrow("The referenced element is not a table.");
+      await run({ kind: "table" });
+      await expect(read(grid.ref)).rejects.toMatchObject({ code: "stale_snapshot" });
       await run({ kind: "snapshot" });
       for (const kind of ["table", "text"] as const)
-        await expect(run({ kind, ref: log.ref })).rejects.toMatchObject({ code: "stale_snapshot" });
+        await expect(run({ kind, ref: ref("regions") })).rejects.toMatchObject({
+          code: "stale_snapshot",
+        });
     } finally {
       await human.stop_all();
       await server.close();

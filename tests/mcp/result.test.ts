@@ -43,19 +43,9 @@ test("text and table accept non-negative integer offsets", () => {
 });
 
 test("table continuation counts rows", async () => {
-  const result = {
-    columns: [],
-    rows: [["A"]],
-    total: 3,
-    offset: 1,
-    truncated: true,
-    nextOffset: 2,
-  };
-  expect((await actionResult(result)).structuredContent).toEqual({
-    result,
-    truncated: true,
-    nextOffset: 2,
-  });
+  const more = { truncated: true, nextOffset: 2 };
+  const result = { columns: [], rows: [["A"]], total: 3, offset: 1, ...more };
+  expect((await actionResult(result)).structuredContent).toEqual({ result, ...more });
 });
 
 test("text and snapshots retain usable data and flag truncation", async () => {
