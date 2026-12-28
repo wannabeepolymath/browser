@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connect } from "@pool/sdk";
@@ -72,6 +73,84 @@ export async function external(socketPath, launch) {
   } finally {
     if (service.exitCode === null && !service.signalCode) service.kill();
     await gone(pids);
+  }
+}
+
+export async function exerciseWatchHost(page, agent, capture) {
+  for (const engine of ["headless", "hosted"]) {
+    const change = Promise.withResolvers();
+    const first = createServer(async (req, res) => {
+      if (req.url === "/next") return res.end(await change.promise);
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<p>Checking availability…</p>
+        <script>fetch('/next').then(r => r.text()).then(url => location.replace(url))</script>`);
+    });
+    const second = createServer((_, res) => {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.end(`<!doctype html><style>
+        body { background: #eff4f7; color: #19394b; font: 18px system-ui; padding: 8% }
+        main { background: white; padding: 40px; border-radius: 16px }
+        input { display: block; margin-top: 12px; padding: 10px; font: inherit }
+      </style><main>Field Station<h1>Coastal survey</h1><p>Saturday · 9:00 am</p>
+        <label>Contact name<input></label></main>`);
+    });
+    const listen = async (server) => {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      return `http://127.0.0.1:${server.address().port}`;
+    };
+    try {
+      const start = await listen(first);
+      const next = await listen(second);
+      const host = new URL(next).host;
+      const { id: sessionId } = await agent.session_create({
+        engine,
+        localOrigins: [start, next],
+        objective: "Check coastal survey availability",
+      });
+      const { id: tabId } = await agent.tab_create({ sessionId });
+      await agent.action_run({ tabId, generation: 0, action: { kind: "goto", url: start } });
+      const row = page.locator(`[data-watch="${tabId}"]`);
+      await row.click();
+      const label = page.locator("#watch-label");
+      const preview = page.getByRole("region", { name: "Page preview" });
+      await preview.getByText("Live", { exact: true }).waitFor();
+      await label.getByText(new URL(start).host, { exact: true }).waitFor();
+      change.resolve(`${next}/booking?private=1#contact`);
+      await label.getByText(host, { exact: true }).waitFor();
+      await capture?.(engine, "watching");
+      await preview.getByRole("button", { name: "Take over", exact: true }).click();
+      await preview.locator(".preview-bar").getByText(host, { exact: true }).waitFor();
+      await row.getByText("Tab 1", { exact: true }).waitFor();
+      assert.equal(await label.locator("bdi").textContent(), host);
+      await capture?.(engine, "takeover");
+      const owner = await agent.control_status({ tabId });
+      assert.equal(owner.controller, "human");
+      const replies = [
+        owner,
+        await agent.tab_list({ sessionId }),
+        await agent.session_status({ sessionId }),
+        await agent.session_list(),
+      ];
+      const events = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+      assert.ok(events.some((e) => e.operation === "takeover"));
+      assert.ok(!JSON.stringify([events, replies]).includes(host));
+      await preview.locator("img").dispatchEvent("error");
+      await preview.getByText("Preview unavailable").waitFor();
+      await label.getByText("Tab 1", { exact: true }).waitFor();
+      const back = preview.getByRole("button", { name: "Hand back to agent" });
+      await back.click();
+      await back.waitFor({ state: "detached" });
+      await agent.session_close({ sessionId });
+      await label.waitFor({ state: "detached" });
+      console.log("PASS", engine, "watch and takeover", start, "→", host, "private and cleared");
+    } finally {
+      change.resolve("");
+      for (const server of [first, second]) {
+        server.close();
+        server.closeAllConnections();
+      }
+    }
   }
 }
 
@@ -348,7 +427,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     );
     const watchLabel = page.locator("#watch-label");
     await watchLabel.getByText("Agent tab").waitFor();
-    await watchLabel.getByText("Tab 2").waitFor();
+    await watchLabel.getByText(new URL(site).host).waitFor();
     const [width, cardWidth, top, natural] = await preview
       .getByRole("img")
       .evaluate((img) => [
@@ -386,7 +465,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Take over", panel).click();
     await panel.getByText("You’re driving").waitFor();
     await panel.getByText(/Pool masks edited fields/).waitFor();
-    await preview.getByText("Address hidden during takeover").waitFor();
+    await preview.locator(".preview-bar").getByText(new URL(site).host).waitFor();
     assert.equal((await agent.control_status(other)).controller, "human");
     await button("Hand back to agent", panel).click();
     await button("Take over", panel).waitFor();
@@ -817,6 +896,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await dock.waitFor({ state: "detached" });
     await group.getByText("Stopped").waitFor();
     console.log("PASS task groups, watch dock, review link, control transfer and stop");
+    await exerciseWatchHost(page, agent);
     async function draft() {
       await button("Add sign-in").click();
       await page.getByLabel("Sign-in name").fill("Unfinished");
