@@ -2,6 +2,7 @@ import {
   agentText,
   type Input,
   type Output,
+  type PreviewFrame,
   type ServiceEvent,
   type TaskEvent,
   type TaskState,
@@ -384,6 +385,11 @@ export function sidebarTasks(state: AgentState, now = Date.now()) {
   });
 }
 export type SidebarTask = ReturnType<typeof sidebarTasks>[number];
+
+export type WatchFrame = Pick<PreviewFrame, "tabId" | "host">;
+export function watchLabel(tabId: string, fallback: string, frame?: WatchFrame | null) {
+  return frame?.tabId === tabId && frame.host ? frame.host : fallback;
+}
 
 export const statuses = [
   "Needs you",
