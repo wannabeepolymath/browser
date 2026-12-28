@@ -15,15 +15,29 @@ test("separate shell calls keep the same trial agent, session and tab", async ()
     const { BROWZER_SOCKET, origin, localOrigins } = JSON.parse(
       new TextDecoder().decode((await host.stdout.getReader().read()).value),
     );
-    const worker = Bun.spawn([...cmd, "serve", dir, "--name", "reader"], {
-      env: { ...process.env, BROWZER_SOCKET },
-    });
+    const env = { ...process.env, BROWZER_SOCKET };
+    const serve = [...cmd, "serve", dir, "--name", "reader"];
+    async function refused(args: string[], message: string) {
+      const child = Bun.spawn(args, { env, stderr: "pipe", timeout: 5000 });
+      expect(await child.exited).toBe(1);
+      expect((await new Response(child.stderr).text()).trim()).toBe(message);
+    }
+    const missing = "Worker is not running. Start serve first.";
+    await refused([...cmd, "call", dir, "status"], missing);
+    const first = Bun.spawn(serve, { env });
+    await first.stdout.getReader().read();
+    first.kill("SIGKILL");
+    await first.exited;
+    expect(existsSync(`${dir}/worker.sock`)).toBeTrue();
+    await refused([...cmd, "call", dir, "status"], missing);
+    const worker = Bun.spawn(serve, { env });
     try {
       const socket = new TextDecoder()
         .decode((await worker.stdout.getReader().read()).value)
         .trim();
       expect(socket).toBe(`${dir}/worker.sock`);
       expect(statSync(dir).mode & 0o777).toBe(0o700);
+      await refused(serve, "Worker is already running. Use call instead.");
       const { id: sessionId, task } = await call("session_create", { localOrigins });
       const tab = await call("tab_create", { sessionId });
       expect(tab).toMatchObject({ sessionId, ownership: { controller: task.agent } });
