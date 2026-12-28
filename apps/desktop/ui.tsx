@@ -1,7 +1,8 @@
-import { Globe2, type LucideIcon } from "lucide-react";
+import { Globe2, LockKeyhole, type LucideIcon, Shield, TriangleAlert } from "lucide-react";
 import { createContext, type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
 import { activation, type WatchFrame } from "./agent-model";
 import { type Bridge, type Command, promptDelay } from "./contract";
+import { internal, type Tab } from "./model";
 
 declare global {
   interface Window {
@@ -30,6 +31,32 @@ export function SiteIcon({ url }: { url: string }) {
   return (
     <span aria-hidden="true" className="site-icon" style={{ backgroundColor: tileColours[hue] }}>
       {host.charAt(0).toUpperCase()}
+    </span>
+  );
+}
+
+export function AddressSecurity({ tab }: { tab: Pick<Tab, "url" | "error" | "crashed"> }) {
+  if (tab.error || tab.crashed)
+    return (
+      <span className="security" aria-hidden="true">
+        <Shield size={14} />
+      </span>
+    );
+  const local = internal(tab.url);
+  const secure = tab.url.startsWith("https:");
+  const label = local ? "Internal page" : secure ? "HTTPS" : "Not secure";
+  return (
+    <span role="img" className="security" title={label} aria-label={label}>
+      {local ? (
+        <Shield size={14} />
+      ) : secure ? (
+        <LockKeyhole size={13} />
+      ) : (
+        <>
+          <TriangleAlert size={14} />
+          Not secure
+        </>
+      )}
     </span>
   );
 }
