@@ -478,52 +478,77 @@ test("an outer frame overlay receives no click and protects the iframe underneat
   expect(await page.title()).toBe("");
 });
 
-for (const phase of ["click", "hover"] as const) {
-  test(`aborting Playwright's ${phase} behind an outer overlay stops the pending input`, async () => {
-    const { s, id, page, c, approve } = await visit(
-      `<iframe srcdoc="<a href=/send data-testid=go onpointermove=parent.document.title+=1>Go</a>"></iframe>
-       <div id="cover" style="position:fixed;inset:0" onclick="document.title='overlay'"></div>`,
-      { classifyClick: () => (phase === "click" ? "browse" : "submit") },
+for (const kind of ["click", "hover"] as const) {
+  test(`aborting a browse ${kind} behind an outer overlay stops the pending input`, async () => {
+    const { s, id, page, go, sent } = await clickFixture(
+      `${spacer}<iframe srcdoc="<a href=/send data-testid=go>Go</a>"></iframe>${cover}`,
+      "browse",
     );
-    const started = Promise.withResolvers<void>();
-    onHandle(page, (node) => {
-      const send = node[phase].bind(node);
-      node[phase] = (options?: Parameters<Handle["click"]>[0]) => {
-        started.resolve();
-        return send(options);
-      };
-    });
-    const ref = phase === "click" ? (await c.observe())("go") : (await approve()).go;
+    await watchInput(page);
     const abort = new AbortController();
-    const action = { kind: "click", ref };
+    const action = { kind, ref: go };
     const result = s.run(agent, { tabId: id, generation: 0, action }, abort.signal).catch((e) => e);
-    await started.promise;
-    await Bun.sleep(75);
+    await (await page.waitForFunction(() => scrollY > 0)).dispose();
     abort.abort();
     await page.locator("#cover").evaluate((el) => el.remove());
     expect(await result).toMatchObject({ name: "AbortError" });
     expect(await page.title()).toBe("");
+    expect(sent).toEqual([]);
+    expect(s.state).toBe("running");
   });
 }
 
 test("twenty browse clicks survive a 300 ms host stall during each dispatch", async () => {
-  const { page, c } = await visit(button, { classifyClick: () => "browse" });
-  let stalls = 0;
-  onHandle(page, (node) => {
-    const click = node.click.bind(node);
-    node.click = async (options) => {
-      const result = click(options);
-      await Bun.sleep(10);
-      Bun.sleepSync(300);
-      stalls++;
-      return result;
-    };
+  const { page, c, go } = await clickFixture(
+    button.replace("<button", `<button onpointerdown="console.log('press')"`),
+    "browse",
+  );
+  let presses = 0;
+  page.on("console", (event) => {
+    if (event.text() !== "press") return;
+    presses++;
+    Bun.sleepSync(300);
   });
-  const go = (await c.observe())("go");
   for (let i = 0; i < 20; i++) await c.click(go);
-  expect(stalls).toBe(20);
+  expect(presses).toBe(20);
   expect(await page.title()).toBe("1".repeat(20));
 }, 30000);
+
+test("a tooltip and a rotating hidden token leave a formless Send approval valid", async () => {
+  const { go, page, clickAfterChange } = await clickFixture(
+    `<input type="hidden" value="old"><textarea>Hello</textarea><div id="tip">Hint</div>
+    ${button.replace("<button", `<button onmouseenter="this.setAttribute('aria-describedby','tip')"`)}`,
+    "approved",
+  );
+  const result = await clickAfterChange(go, () =>
+    page.locator("input").evaluate((e) => {
+      e.setAttribute("value", "new");
+    }),
+  );
+  expect(await page.locator("button").getAttribute("aria-describedby")).toBe("tip");
+  expect(result).toBeUndefined();
+  expect(await page.title()).toBe("1");
+});
+
+for (const scope of ["no form", "own form", "other form"]) {
+  test(`Send checks the edited message according to its owner (${scope})`, async () => {
+    const form = scope === "no form" ? "" : 'form="compose" type="button"';
+    const field = scope === "own form" ? 'form="compose"' : 'form="other"';
+    const { go, page, clickAfterChange } = await clickFixture(
+      `<form id="compose"></form><form id="other"></form><textarea ${field}>Hello</textarea>
+       ${button.replace("<button", `<button ${form}`)}`,
+      "approved",
+    );
+    const result = await clickAfterChange(go, () => page.locator("textarea").fill("Changed"));
+    if (scope === "other form") {
+      expect(result).toBeUndefined();
+      expect(await page.title()).toBe("1");
+    } else {
+      expect(result).toMatchObject({ code: "stale" });
+      expect(await page.title()).toBe("");
+    }
+  });
+}
 
 test("a click follows the same button when it moves after inspection", async () => {
   const { page, approve, clickAfterChange } = await visit(`<div>${button}</div>`);
