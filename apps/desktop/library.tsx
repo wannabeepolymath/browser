@@ -233,6 +233,7 @@ function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
 
 function PasswordSection() {
   const [entries, setEntries] = useState<PasswordEntry[]>();
+  const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
   const [message, report] = useState("");
   const [busy, wait] = useState(false);
@@ -247,6 +248,10 @@ function PasswordSection() {
   }, []);
   useEffect(() => {
     void load();
+    void passwordRequest({ op: "never-saved" }).then((result) => {
+      if ("origins" in result) setSites(result.origins);
+      if ("error" in result) report(passwordErrors[result.error]);
+    });
   }, [load]);
   async function run(action: PasswordRequest) {
     wait(true);
@@ -261,6 +266,11 @@ function PasswordSection() {
           ? `Import stopped because encryption is unavailable. ${result.imported} imported.`
           : `${result.imported} imported · ${result.duplicates} ${result.duplicates === 1 ? "duplicate" : "duplicates"} · ${result.skipped} skipped`,
       );
+    }
+    if ("ok" in result && action.op === "allow-saving") {
+      setSites((sites) => sites.filter((origin) => origin !== action.origin));
+      wait(false);
+      return;
     }
     if ("ok" in result)
       report(
@@ -374,6 +384,22 @@ function PasswordSection() {
             )}
           </div>
         ))}
+        {sites.length > 0 && (
+          <>
+            <h2>Sites where Pool never offers to save</h2>
+            {sites.map((origin) => (
+              <div className="row" key={origin}>
+                <SiteIcon url={origin} />
+                <span className="flex-1 truncate" title={origin}>
+                  {origin}
+                </span>
+                <button type="button" onClick={() => run({ op: "allow-saving", origin })}>
+                  Remove
+                </button>
+              </div>
+            ))}
+          </>
+        )}
       </fieldset>
     </section>
   );
