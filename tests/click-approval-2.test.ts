@@ -201,7 +201,7 @@ describe("stored approval", () => {
   let owner: Client, caller: Client;
   beforeAll(async () => {
     directory = mkdtempSync(join(tmpdir(), "click-"));
-    const socketPath = join(directory, "pool.sock");
+    const socketPath = join(directory, "browzer.sock");
     const controlToken = crypto.randomUUID();
     service = await startService({ socketPath, controlToken });
     owner = await connect({ name: "owner", socketPath, controlToken });
@@ -237,7 +237,7 @@ describe("stored approval", () => {
         });
         const [shown] = await owner.approvals_list();
         assert(shown);
-        const store = openStore(join(directory, "pool.sqlite"));
+        const store = openStore(join(directory, "browzer.sqlite"));
         try {
           const stored = store.approvals.get(shown.id);
           assert(stored);

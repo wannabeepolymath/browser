@@ -1,8 +1,8 @@
 {
-  "name": "@pool/core",
+  "name": "@browzer/core",
   "private": true,
   "exports": "./index.ts",
   "dependencies": {
-    "@pool/protocol": "workspace:*"
+    "@browzer/protocol": "workspace:*"
   }
 }

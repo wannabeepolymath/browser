@@ -16,7 +16,7 @@ window.addEventListener("auxclick", clicked, true);
 
 if (
   process.isMainFrame &&
-  process.argv.includes("--pool-owner") &&
+  process.argv.includes("--browzer-owner") &&
   location.protocol === "https:"
 ) {
   const edited = new WeakMap<HTMLInputElement, string>();

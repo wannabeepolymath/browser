@@ -1,8 +1,8 @@
 {
-  "name": "@pool/sdk",
+  "name": "@browzer/sdk",
   "private": true,
   "exports": "./index.ts",
   "dependencies": {
-    "@pool/protocol": "workspace:*"
+    "@browzer/protocol": "workspace:*"
   }
 }

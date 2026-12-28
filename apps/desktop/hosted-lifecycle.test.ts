@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { PassThrough } from "node:stream";
-import { type Client, connect } from "@pool/sdk";
-import { startService } from "@pool/service";
+import { type Client, connect } from "@browzer/sdk";
+import { startService } from "@browzer/service";
 import { Runtime } from "../../packages/browser-runtime";
 import type { PageDriver } from "../../packages/browser-runtime/driver";
 import { until } from "../../tests/client";
@@ -89,7 +89,7 @@ let cleanup: () => Promise<void>;
 afterEach(() => cleanup());
 
 async function start() {
-  const dir = mkdtempSync("/tmp/pool-lifecycle-");
+  const dir = mkdtempSync("/tmp/browzer-lifecycle-");
   const options = { socketPath: `${dir}/s`, controlToken: crypto.randomUUID() };
   const requests = new PassThrough(),
     replies = new PassThrough();
@@ -217,7 +217,7 @@ for (const orderly of [true, false]) {
   test(orderly
     ? "desktop quit cancels active hosted tasks"
     : "unexpected desktop EOF fails active hosted tasks", async () => {
-    const dir = mkdtempSync("/tmp/pool-quit-");
+    const dir = mkdtempSync("/tmp/browzer-quit-");
     const socketPath = `${dir}/s`,
       controlToken = crypto.randomUUID();
     // Exercise the real service-child stdin/exit handlers without launching Chromium.
@@ -228,7 +228,12 @@ for (const orderly of [true, false]) {
     `;
     const child = spawn(process.execPath, ["-e", script], {
       cwd: import.meta.dir,
-      env: { ...process.env, POOL_SOCKET: socketPath, TMPDIR: dir, PLAYWRIGHT_BROWSERS_PATH: dir },
+      env: {
+        ...process.env,
+        BROWZER_SOCKET: socketPath,
+        TMPDIR: dir,
+        PLAYWRIGHT_BROWSERS_PATH: dir,
+      },
     });
     const { pid } = child;
     const exited = once(child, "exit");
@@ -253,7 +258,7 @@ for (const orderly of [true, false]) {
     expect((await exited)[0]).toBe(0);
     await endpoint.close();
     expect(remote.pages).toBe(0);
-    using db = new Database(`${dir}/pool.sqlite`, { readonly: true });
+    using db = new Database(`${dir}/browzer.sqlite`, { readonly: true });
     const task = db.query("SELECT state FROM tasks WHERE id=?").get(sessionId);
     expect(task).toEqual({ state: orderly ? "cancelled" : "failed" });
   }, 15000);

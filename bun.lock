@@ -11,22 +11,22 @@
       },
     },
     "apps/cli": {
-      "name": "@pool/cli",
+      "name": "@browzer/cli",
       "bin": {
-        "pool": "./index.ts",
+        "browzer": "./index.ts",
       },
       "dependencies": {
-        "@pool/protocol": "workspace:*",
-        "@pool/sdk": "workspace:*",
-        "@pool/service": "workspace:*",
+        "@browzer/protocol": "workspace:*",
+        "@browzer/sdk": "workspace:*",
+        "@browzer/service": "workspace:*",
       },
     },
     "apps/desktop": {
-      "name": "@pool/desktop",
+      "name": "@browzer/desktop",
       "dependencies": {
-        "@pool/protocol": "workspace:*",
-        "@pool/sdk": "workspace:*",
-        "@pool/service": "workspace:*",
+        "@browzer/protocol": "workspace:*",
+        "@browzer/sdk": "workspace:*",
+        "@browzer/service": "workspace:*",
         "lucide-react": "1.96.0",
         "react": "19.3.1",
         "react-dom": "19.3.1",
@@ -42,11 +42,11 @@
       },
     },
     "apps/mcp": {
-      "name": "@pool/mcp",
+      "name": "@browzer/mcp",
       "dependencies": {
         "@modelcontextprotocol/server": "2.6.0",
-        "@pool/protocol": "workspace:*",
-        "@pool/sdk": "workspace:*",
+        "@browzer/protocol": "workspace:*",
+        "@browzer/sdk": "workspace:*",
         "sharp": "0.35.6",
         "zod": "4.6.7",
       },
@@ -55,44 +55,44 @@
       },
     },
     "apps/service": {
-      "name": "@pool/service",
+      "name": "@browzer/service",
       "dependencies": {
-        "@pool/browser-runtime": "workspace:*",
-        "@pool/core": "workspace:*",
-        "@pool/protocol": "workspace:*",
-        "@pool/storage": "workspace:*",
+        "@browzer/browser-runtime": "workspace:*",
+        "@browzer/core": "workspace:*",
+        "@browzer/protocol": "workspace:*",
+        "@browzer/storage": "workspace:*",
       },
     },
     "packages/browser-runtime": {
-      "name": "@pool/browser-runtime",
+      "name": "@browzer/browser-runtime",
       "dependencies": {
-        "@pool/core": "workspace:*",
-        "@pool/protocol": "workspace:*",
+        "@browzer/core": "workspace:*",
+        "@browzer/protocol": "workspace:*",
         "playwright-core": "1.65.2",
       },
     },
     "packages/core": {
-      "name": "@pool/core",
+      "name": "@browzer/core",
       "dependencies": {
-        "@pool/protocol": "workspace:*",
+        "@browzer/protocol": "workspace:*",
       },
     },
     "packages/protocol": {
-      "name": "@pool/protocol",
+      "name": "@browzer/protocol",
       "dependencies": {
         "zod": "4.6.7",
       },
     },
     "packages/sdk": {
-      "name": "@pool/sdk",
+      "name": "@browzer/sdk",
       "dependencies": {
-        "@pool/protocol": "workspace:*",
+        "@browzer/protocol": "workspace:*",
       },
     },
     "packages/storage": {
-      "name": "@pool/storage",
+      "name": "@browzer/storage",
       "dependencies": {
-        "@pool/protocol": "workspace:*",
+        "@browzer/protocol": "workspace:*",
       },
     },
   },
@@ -247,23 +247,23 @@
 
     "@parcel/watcher-win32-x64": ["@parcel/watcher-win32-x64@2.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-cA+/pXV2YkfxlIcXOQ5fSWqAzzPyD78/x5qbK/I0vUkrlYHA8TIz+MXjAbGouguKVSI4bOmkTSJ1/poVSsgt+A=="],
 
-    "@pool/browser-runtime": ["@pool/browser-runtime@workspace:packages/browser-runtime"],
+    "@browzer/browser-runtime": ["@browzer/browser-runtime@workspace:packages/browser-runtime"],
 
-    "@pool/cli": ["@pool/cli@workspace:apps/cli"],
+    "@browzer/cli": ["@browzer/cli@workspace:apps/cli"],
 
-    "@pool/core": ["@pool/core@workspace:packages/core"],
+    "@browzer/core": ["@browzer/core@workspace:packages/core"],
 
-    "@pool/desktop": ["@pool/desktop@workspace:apps/desktop"],
+    "@browzer/desktop": ["@browzer/desktop@workspace:apps/desktop"],
 
-    "@pool/mcp": ["@pool/mcp@workspace:apps/mcp"],
+    "@browzer/mcp": ["@browzer/mcp@workspace:apps/mcp"],
 
-    "@pool/protocol": ["@pool/protocol@workspace:packages/protocol"],
+    "@browzer/protocol": ["@browzer/protocol@workspace:packages/protocol"],
 
-    "@pool/sdk": ["@pool/sdk@workspace:packages/sdk"],
+    "@browzer/sdk": ["@browzer/sdk@workspace:packages/sdk"],
 
-    "@pool/service": ["@pool/service@workspace:apps/service"],
+    "@browzer/service": ["@browzer/service@workspace:apps/service"],
 
-    "@pool/storage": ["@pool/storage@workspace:packages/storage"],
+    "@browzer/storage": ["@browzer/storage@workspace:packages/storage"],
 
     "@tailwindcss/cli": ["@tailwindcss/cli@4.3.5", "", { "dependencies": { "@parcel/watcher": "2.6.0", "@tailwindcss/node": "4.3.5", "@tailwindcss/oxide": "4.3.5", "enhanced-resolve": "^5.24.5", "mri": "^1.2.0", "picocolors": "^1.1.1", "tailwindcss": "4.3.5" }, "bin": { "tailwindcss": "./dist/index.mjs" } }, "sha512-+evrrLZEgNPDXgdIxD6Zfc23WhSYZQeGwniO5u9M4zC92kbEtIjKd8l2QWeO7du8kl4gF8z7YArnUGHG4y2Jzg=="],
 

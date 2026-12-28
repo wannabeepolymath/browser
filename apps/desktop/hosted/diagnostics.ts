@@ -1,4 +1,4 @@
-import { maxDiagnosticLabel as maxLabel } from "@pool/protocol";
+import { maxDiagnosticLabel as maxLabel } from "@browzer/protocol";
 import type { WebContents } from "electron";
 import type { Diagnostics } from "../../../packages/browser-runtime/diagnostics";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.

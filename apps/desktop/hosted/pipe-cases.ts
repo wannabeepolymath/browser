@@ -20,7 +20,7 @@ export async function checkClicks(root: string) {
     ["test", "--timeout", "30000", "tests/click-contract.test.ts"],
     {
       cwd,
-      env: { ...process.env, POOL_HOSTED_CONTRACT: "1" },
+      env: { ...process.env, BROWZER_HOSTED_CONTRACT: "1" },
       stdio: ["ignore", "inherit", "inherit", "pipe", "pipe"],
     },
   );

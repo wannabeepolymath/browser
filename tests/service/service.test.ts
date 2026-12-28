@@ -74,8 +74,8 @@ describe("service", () => {
   }
 
   beforeAll(async () => {
-    dir = mkdtempSync("/tmp/pool-service-");
-    socketPath = `${dir}/pool.sock`;
+    dir = mkdtempSync("/tmp/browzer-service-");
+    socketPath = `${dir}/browzer.sock`;
     site = await startFixtureServer();
     service = await startService({
       socketPath,
@@ -143,7 +143,7 @@ describe("service", () => {
     const { id: sessionId } = await a.session_create();
     const one = await a.tab_create({ sessionId });
     const two = await a.tab_create({ sessionId });
-    const db = openStore(`${dir}/pool.sqlite`);
+    const db = openStore(`${dir}/browzer.sqlite`);
     try {
       expect(db.tabs.get(one.id)).toEqual(one);
       await a.tab_close({ tabId: one.id });
@@ -934,7 +934,7 @@ describe("service", () => {
     const approval = await a.approval_request({ sessionId: p.sessionId });
     await human.approval_decide({ ...approval, decision: "approve_once" });
     const saved = await a.download_export({ ...request, ...approval });
-    expect(saved.path).toBe(`${dir}/Pool/sample.txt`);
+    expect(saved.path).toBe(`${dir}/Browzer/sample.txt`);
     expect(await Bun.file(saved.path).text()).toEqual(
       await (await fetch(`${site.url}/files/small.txt`)).text(),
     );
@@ -1143,7 +1143,7 @@ describe("service", () => {
     await until(async () => (await events()).some((e) => e.operation === "tab_create" && e.human));
     const popup =
       (await events()).find((e) => e.operation === "tab_create" && e.human)?.tabId ?? "missing";
-    const store = openStore(`${dir}/pool.sqlite`);
+    const store = openStore(`${dir}/browzer.sqlite`);
     try {
       expect(store.tabs.get(popup)?.ownership.controller).toBe("human");
       await human.tab_close({ tabId: popup });
@@ -1231,7 +1231,7 @@ describe("service", () => {
     const { session, tab } = await human.identity_open(options);
     const period = { tabId: tab.id, generation: tab.ownership.generation };
     expect(tab.ownership.controller).toBe("human");
-    const db = openStore(`${dir}/pool.sqlite`);
+    const db = openStore(`${dir}/browzer.sqlite`);
     try {
       expect(db.sessions.get(session.id)?.held).toBe(true);
       await refused(human.identity_delete({ identityId }), "busy");
@@ -1407,7 +1407,7 @@ describe("service", () => {
     const s = await a.session_create();
     async function cli(args: string[], code = 0) {
       const proc = Bun.spawn(args, {
-        env: { ...process.env, POOL_SOCKET: socketPath, POOL_CONTROL_TOKEN: controlToken },
+        env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_CONTROL_TOKEN: controlToken },
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -1415,14 +1415,14 @@ describe("service", () => {
       expect(await proc.exited).toBe(code);
       return out;
     }
-    const pool = [process.execPath, "apps/cli/index.ts", "--json"];
-    expect(await cli([...pool, "service", "status"])).toMatchObject({ healthy: true });
-    expect(await cli([...pool, "tasks", "list"])).toContainEqual({
+    const browzer = [process.execPath, "apps/cli/index.ts", "--json"];
+    expect(await cli([...browzer, "service", "status"])).toMatchObject({ healthy: true });
+    expect(await cli([...browzer, "tasks", "list"])).toContainEqual({
       ...s.task,
       currentOrigin: null,
       humanSignIn: false,
     });
-    expect(await cli([...pool, "call", "approval_decide", "{}"], 1)).toEqual({
+    expect(await cli([...browzer, "call", "approval_decide", "{}"], 1)).toEqual({
       error: { code: "invalid_request" },
     });
     if (Bun.which("node")) {
@@ -1442,7 +1442,7 @@ describe("service", () => {
 });
 
 test("shutdown records disconnects even when the browser closes immediately", async () => {
-  const dir = mkdtempSync("/tmp/pool-close-");
+  const dir = mkdtempSync("/tmp/browzer-close-");
   try {
     // Isolate an uncaught socket event from the test runner.
     const script = `
@@ -1456,10 +1456,10 @@ test("shutdown records disconnects even when the browser closes immediately", as
       await client.close();
     `;
     const child = Bun.spawn([process.execPath, "-e", script], {
-      env: { ...process.env, POOL_SOCKET: `${dir}/pool.sock` },
+      env: { ...process.env, BROWZER_SOCKET: `${dir}/browzer.sock` },
     });
     expect(await child.exited).toBe(0);
-    const db = openStore(`${dir}/pool.sqlite`);
+    const db = openStore(`${dir}/browzer.sqlite`);
     try {
       expect(db.connections.list().map((c) => c.closed)).toEqual([true]);
     } finally {
@@ -1471,15 +1471,15 @@ test("shutdown records disconnects even when the browser closes immediately", as
 });
 
 test("SIGKILL after dispatch leaves one booking and an unknown outcome on restart", async () => {
-  const dir = mkdtempSync("/tmp/pool-restart-");
-  const socketPath = `${dir}/pool.sock`;
+  const dir = mkdtempSync("/tmp/browzer-restart-");
+  const socketPath = `${dir}/browzer.sock`;
   const controlToken = crypto.randomUUID();
   const site = await startFixtureServer();
   const env = {
     ...process.env,
     TMPDIR: dir,
-    POOL_SOCKET: socketPath,
-    POOL_CONTROL_TOKEN: controlToken,
+    BROWZER_SOCKET: socketPath,
+    BROWZER_CONTROL_TOKEN: controlToken,
   };
   const start = () =>
     Bun.spawn([process.execPath, "apps/service/index.ts"], {
@@ -1632,7 +1632,7 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
     expect(await recovered.service_shutdown()).toBeNull();
     expect(await child.exited).toBe(0);
     expect(existsSync(socketPath)).toBe(false);
-    const db = openStore(`${dir}/pool.sqlite`);
+    const db = openStore(`${dir}/browzer.sqlite`);
     try {
       expect(db.connections.get(recovered.connectionId)?.closed).toBe(true);
     } finally {
@@ -1651,8 +1651,8 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
 }, 30000);
 
 test("without a configured control token, public status works and human access stays disabled", async () => {
-  const dir = mkdtempSync("/tmp/pool-token-");
-  const socketPath = `${dir}/pool.sock`;
+  const dir = mkdtempSync("/tmp/browzer-token-");
+  const socketPath = `${dir}/browzer.sock`;
   const service = await startService({ socketPath });
   try {
     const c = await connect({ socketPath, name: "desktop", controlToken: crypto.randomUUID() });
@@ -1671,8 +1671,8 @@ test("without a configured control token, public status works and human access s
 }, 15000);
 
 test("browser exit retires idle sessions and distinguishes finished and in-flight clicks", async () => {
-  const dir = mkdtempSync("/tmp/pool-exit-");
-  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  const dir = mkdtempSync("/tmp/browzer-exit-");
+  const options = { socketPath: `${dir}/browzer.sock`, controlToken: crypto.randomUUID() };
   const posted = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const site = Bun.serve({
@@ -1698,7 +1698,7 @@ test("browser exit retires idle sessions and distinguishes finished and in-fligh
   });
   const service = await startService(options).finally(() => capture.mockRestore());
   const c = await connect({ ...options, name: "worker" });
-  const db = openStore(`${dir}/pool.sqlite`);
+  const db = openStore(`${dir}/browzer.sqlite`);
   try {
     async function prepare(testId: string) {
       const { id: sessionId } = await c.session_create({ localOrigins: [site.url.origin] });
@@ -1766,8 +1766,8 @@ test("browser exit retires idle sessions and distinguishes finished and in-fligh
 }, 30000);
 
 test("one approved click reaches the page once and stays completed across restart", async () => {
-  const dir = mkdtempSync("/tmp/pool-click-");
-  const options = { socketPath: `${dir}/pool.sock`, controlToken: crypto.randomUUID() };
+  const dir = mkdtempSync("/tmp/browzer-click-");
+  const options = { socketPath: `${dir}/browzer.sock`, controlToken: crypto.randomUUID() };
   const site = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,

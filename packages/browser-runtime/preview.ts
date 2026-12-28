@@ -1,4 +1,4 @@
-import { Refusal, Slots } from "@pool/core";
+import { Refusal, Slots } from "@browzer/core";
 import type { Page } from "playwright-core";
 
 export type PreviewOptions = { width: number; height: number; quality: number; priority?: number };

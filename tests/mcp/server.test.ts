@@ -27,9 +27,9 @@ const expected = Object.entries(operations)
   .sort();
 function env(socketPath: string) {
   return {
-    POOL_SOCKET: socketPath,
-    POOL_CONTROL_TOKEN: controlToken,
-    POOL_RESUME_TOKEN: "never-use",
+    BROWZER_SOCKET: socketPath,
+    BROWZER_CONTROL_TOKEN: controlToken,
+    BROWZER_RESUME_TOKEN: "never-use",
     // An accidental service launch from MCP must never find a browser.
     PLAYWRIGHT_BROWSERS_PATH: dirname(socketPath),
   };
@@ -98,7 +98,7 @@ test("modern tools describe every public operation and its identifiers before co
     }
     const tool = (name: string) => tools.find((t) => t.name === name);
     const create = tool("session_create")?.description;
-    expect(create).toContain("Pool app");
+    expect(create).toContain("Browzer app");
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
@@ -144,8 +144,8 @@ describe("MCP over stdio", () => {
   let human: Agent;
   let c: Client;
   beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), "pool-mcp-"));
-    socketPath = `${dir}/pool.sock`;
+    dir = mkdtempSync(join(tmpdir(), "browzer-mcp-"));
+    socketPath = `${dir}/browzer.sock`;
     site = await startFixtureServer();
     service = await startService({ socketPath, controlToken, graceMs: 500, approvalMs: 1500 });
     human = await connect({ socketPath, name: "human", controlToken });
@@ -477,9 +477,9 @@ describe("MCP over stdio", () => {
   });
 });
 
-test("MCP waits for Pool without starting a service and retries on the same connection", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-cold-"));
-  const socketPath = join(dir, "pool.sock");
+test("MCP waits for Browzer without starting a service and retries on the same connection", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "browzer-cold-"));
+  const socketPath = join(dir, "browzer.sock");
   let service: Awaited<ReturnType<typeof startService>> | undefined;
   let client: Client | undefined;
   try {
@@ -490,7 +490,7 @@ test("MCP waits for Pool without starting a service and retries on the same conn
     expect(response.isError).toBeTrue();
     expect(rpcError.parse(response.structuredContent)).toMatchObject({
       code: "engine_unavailable",
-      message: expect.stringMatching(/Pool is not open.*owner.*open the Pool app.*retry/i),
+      message: expect.stringMatching(/Browzer is not open.*owner.*open the Browzer app.*retry/i),
     });
     expect(elapsed).toBeGreaterThanOrEqual(4500);
     expect(elapsed).toBeLessThan(7500);
@@ -518,8 +518,8 @@ test("MCP waits for Pool without starting a service and retries on the same conn
 }, 30000);
 
 test("a late handshake cannot extend the MCP startup deadline or leave a client open", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-late-"));
-  const socketPath = join(dir, "pool.sock");
+  const dir = mkdtempSync(join(tmpdir(), "browzer-late-"));
+  const socketPath = join(dir, "browzer.sock");
   let peer: Socket | undefined;
   const server = createServer((socket) => {
     peer = socket;
@@ -546,17 +546,17 @@ test("a late handshake cannot extend the MCP startup deadline or leave a client 
 }, 12000);
 
 test("MCP uses an explicitly started standalone service", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-standalone-"));
-  const socketPath = join(dir, "pool.sock");
+  const dir = mkdtempSync(join(tmpdir(), "browzer-standalone-"));
+  const socketPath = join(dir, "browzer.sock");
   let client: Client | undefined;
   let pid: number | undefined;
   try {
     const child = Bun.spawn([process.execPath, cli, "--json", "service", "start"], {
       env: {
         ...process.env,
-        POOL_SOCKET: socketPath,
-        POOL_CONTROL_TOKEN: "",
-        POOL_RESUME_TOKEN: "",
+        BROWZER_SOCKET: socketPath,
+        BROWZER_CONTROL_TOKEN: "",
+        BROWZER_RESUME_TOKEN: "",
       },
       stdout: "pipe",
     });

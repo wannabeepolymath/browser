@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   app,
@@ -16,6 +16,7 @@ import {
   type WebContents,
   WebContentsView,
 } from "electron";
+import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
 import {
   type Action,
@@ -71,12 +72,13 @@ import {
   type WindowState,
   web,
 } from "./model";
+import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 
-delete process.env.POOL_CONTROL_TOKEN;
-const hidden = process.env.POOL_SMOKE_DIR;
+delete process.env.BROWZER_CONTROL_TOKEN;
+const hidden = process.env.BROWZER_SMOKE_DIR;
 // Keep the native page inside the same frame as the toolbar (--frame in style.css).
 const pageInset = 8;
 if (hidden) {
@@ -90,11 +92,18 @@ if (hidden) {
     console.error(error);
     app.exit(1);
   });
+} else {
+  const root = app.getPath("appData");
+  const profile = join(root, "Browzer");
+  moveData(join(root, storageName), profile);
+  mkdirSync(profile, { recursive: true, mode: 0o700 });
+  app.setPath("userData", profile);
+  app.setPath("sessionData", profile);
 }
 app.enableSandbox();
 app.commandLine.appendSwitch("disable-background-networking");
 protocol.registerSchemesAsPrivileged([
-  { scheme: "pool", privileges: { standard: true, secure: true, supportFetchAPI: true } },
+  { scheme: "browzer", privileges: { standard: true, secure: true, supportFetchAPI: true } },
 ]);
 const secure = {
   sandbox: true,
@@ -109,7 +118,7 @@ let quitting = false;
 const control = new Control(
   app.getAppPath(),
   refresh,
-  hidden ? join(hidden, "agents", "pool.sock") : undefined,
+  hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
 );
 let popup: ReturnType<typeof menus>;
@@ -340,7 +349,7 @@ class Shell {
       minWidth: 760,
       minHeight: 490,
       show: false,
-      title: "Pool",
+      title: "Browzer",
       titleBarStyle: "hidden",
       trafficLightPosition: { x: 17, y: 17 },
       backgroundColor: "#f4f5f2",
@@ -378,7 +387,7 @@ class Shell {
         this.profile.session.removeAllListeners("will-download");
         this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
         this.profile.session.setPermissionCheckHandler(() => false);
-        this.profile.session.protocol.unhandle("pool");
+        this.profile.session.protocol.unhandle("browzer");
         void this.profile.session.clearData();
       }
       if (!quitting && !privateMode) save();
@@ -422,7 +431,7 @@ class Shell {
       store.updateHints(prefs, !!agents.centre?.agents.length);
       agents.groups = sidebarTasks(agents);
     }
-    if (this.tabs.active.url !== "pool://agents/") agents.centre = null;
+    if (this.tabs.active.url !== "browzer://agents/") agents.centre = null;
     if (!agents.centre) void control.preview.stop(this);
     const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
     if (list !== this.approvalList) {
@@ -469,7 +478,7 @@ class Shell {
   ask(needs: Right[], done: (ok: boolean) => void, url = "") {
     const wc = this.page;
     if (!wc || this.pending || (!web(wc.getURL()) && !url)) return done(false);
-    const origin = web(wc.getURL()) ? new URL(wc.getURL()).origin : "Pool";
+    const origin = web(wc.getURL()) ? new URL(wc.getURL()).origin : "Browzer";
     const answer = url ? "ask" : decision(this.profile.store.grants, origin, needs);
     if (answer !== "ask") return done(answer === "allow");
     this.clearFill();
@@ -509,7 +518,7 @@ class Shell {
       webPreferences: {
         ...secure,
         session: this.profile.session,
-        additionalArguments: this.profile.privateMode ? [] : ["--pool-owner"],
+        additionalArguments: this.profile.privateMode ? [] : ["--browzer-owner"],
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
@@ -942,8 +951,8 @@ class Shell {
         void control.stopAll().catch(() => this.run("agents"));
         return;
       case "agents": {
-        const tab = tabs.current.tabs.find((t) => t.url === "pool://agents/");
-        if (!tab) return this.open("pool://agents/");
+        const tab = tabs.current.tabs.find((t) => t.url === "browzer://agents/");
+        if (!tab) return this.open("browzer://agents/");
         tabs.select(tab.id);
         break;
       }
@@ -951,7 +960,7 @@ class Shell {
       case "downloads":
       case "history":
       case "bookmarks":
-        return this.open(`pool://${command}/`);
+        return this.open(`browzer://${command}/`);
       case "menu":
         if (!hidden) popup().popup({ window: this.win });
         return;
@@ -1181,7 +1190,7 @@ ipcMain.handle("passwords", async (e, ...args) => {
           : (
               await dialog.showSaveDialog(w.win, {
                 filters,
-                defaultPath: "Pool passwords.csv",
+                defaultPath: "browzer passwords.csv",
               })
             ).filePath;
         if (!path || !active()) return false;
@@ -1241,7 +1250,7 @@ ipcMain.handle("history", (e, ...args) => {
 });
 ipcMain.handle("agent", (e, ...args) => {
   const w = sender(e);
-  if (!w || args.length !== 1 || w.tabs.active.url !== "pool://agents/") return false;
+  if (!w || args.length !== 1 || w.tabs.active.url !== "browzer://agents/") return false;
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
   if (
@@ -1253,7 +1262,7 @@ ipcMain.handle("agent", (e, ...args) => {
 });
 ipcMain.handle("remote", (e, ...args) => {
   const w = sender(e);
-  if (w?.tabs.active.url !== "pool://agents/" || args.length !== 1) return false;
+  if (w?.tabs.active.url !== "browzer://agents/" || args.length !== 1) return false;
   if (!hidden && (!w.win.isFocused() || !e.sender.isFocused())) return false;
   const request = remote.safeParse(args[0]);
   return (
@@ -1274,7 +1283,7 @@ ipcMain.handle("remote", (e, ...args) => {
 });
 ipcMain.on("preview", (e, ...args) => {
   const w = sender(e);
-  if (w?.tabs.active.url !== "pool://agents/" || args.length !== 2) return;
+  if (w?.tabs.active.url !== "browzer://agents/" || args.length !== 2) return;
   const [key, tabId] = args;
   if (!id.safeParse(key).success) return;
   if (tabId === null) {
@@ -1292,7 +1301,7 @@ ipcMain.on("preview", (e, ...args) => {
     if (
       w.previewKey === key &&
       !w.win.isDestroyed() &&
-      w.tabs.active.url === "pool://agents/" &&
+      w.tabs.active.url === "browzer://agents/" &&
       sender(e) === w
     )
       e.reply("preview", key, update);
@@ -1301,7 +1310,7 @@ ipcMain.on("preview", (e, ...args) => {
 ipcMain.handle("timeline", (e, ...args) => {
   const w = sender(e);
   const task = id.safeParse(args[0]);
-  return w?.tabs.active.url === "pool://agents/" && args.length === 1 && task.success
+  return w?.tabs.active.url === "browzer://agents/" && args.length === 1 && task.success
     ? control.timeline(task.data)
     : [];
 });
@@ -1321,14 +1330,16 @@ app.on("activate", () => {
   if (regular && !windows.size && !hidden) new Shell();
 });
 void app.whenReady().then(() => {
+  // Keep productName unchanged until Electron captures the existing macOS Keychain name.
+  app.setName("Browzer");
   const ui = session.fromPartition("chrome");
   ui.setPermissionRequestHandler((_, __, done) => done(false));
   ui.setPermissionCheckHandler(() => false);
   const csp =
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'";
   const html =
-    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Pool</title><link rel="stylesheet" href="/style.css"><body><div id="root"></div><script src="/chrome.js"></script></body></html>';
-  ui.protocol.handle("pool", ({ url }) => {
+    '<!doctype html><html lang="en"><meta charset="utf-8"><title>Browzer</title><link rel="stylesheet" href="/style.css"><body><div id="root"></div><script src="/chrome.js"></script></body></html>';
+  ui.protocol.handle("browzer", ({ url }) => {
     const headers = { "Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff" };
     if (url === chromeURL)
       return new Response(html, { headers: { ...headers, "Content-Type": "text/html" } });

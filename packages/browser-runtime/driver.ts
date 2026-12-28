@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
-import { Refusal } from "@pool/core";
-import type { Action, Observation } from "@pool/protocol";
+import { Refusal } from "@browzer/core";
+import type { Action, Observation } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import type { Diagnostics } from "./diagnostics";
 import type { FileRequest, HumanInput, SelectOption } from "./input";

@@ -1,4 +1,4 @@
-import { actionRequest, type Observation, type TaskState } from "@pool/protocol";
+import { actionRequest, type Observation, type TaskState } from "@browzer/protocol";
 import { z } from "zod";
 
 export const errorCode = z.enum([

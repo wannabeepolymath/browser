@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { passwordSmoke } from "./passwords";
 
 test("password test inputs require an injected provider and the active hidden temp profile", () => {
-  const dir = join(tmpdir(), "pool-hidden-example");
+  const dir = join(tmpdir(), "browzer-hidden-example");
   const unused = async () => {
     throw new Error("Unexpected crypto access");
   };

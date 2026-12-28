@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 // Use the same node:sqlite driver as the desktop store, in a disposable profile.
 function check(body: string) {
-  const dir = mkdtempSync(join(tmpdir(), "pool-import-"));
+  const dir = mkdtempSync(join(tmpdir(), "browzer-import-"));
   try {
     execFileSync(
       "node",
@@ -24,9 +24,9 @@ function check(body: string) {
         mkdirSync(profile)
         const path = join(profile, "History")
         const json = (name, value) => writeFileSync(join(root,name), JSON.stringify(value))
-        const store = new Store(join(root, "pool.sqlite"))
-        const site = "https://example.org/pool"
-        const invalid = ["pool://settings/", "file:///tmp/a", "https://a:b@example.org/", "broken"]
+        const store = new Store(join(root, "browzer.sqlite"))
+        const site = "https://example.org/browzer"
+        const invalid = ["browzer://settings/", "file:///tmp/a", "https://a:b@example.org/", "broken"]
         ${body}
         store.db.close()
         `,
@@ -77,7 +77,7 @@ test("Chromium bookmark roots flatten nested folders, limit length and skip unsa
   `);
 });
 
-test("history reports missing, locked and corrupt files, preserves Pool and converts integer microseconds", () => {
+test("history reports missing, locked and corrupt files, preserves Browzer and converts integer microseconds", () => {
   check(`
     const unavailable = () => assert.rejects(() => readHistory(profile), {code:"HISTORY_UNAVAILABLE"})
     await unavailable()
@@ -110,13 +110,13 @@ test("history reports missing, locked and corrupt files, preserves Pool and conv
 
 test("imports preserve local edits, unique visits, timestamps, ordering and exact undo keys", () => {
   check(`
-    const local = {url:site,title:"Pool local",folder:"Keep"}
+    const local = {url:site,title:"Browzer local",folder:"Keep"}
     store.save(local)
     store.visit(local)
     const today = store.search("")[0]
-    const fresh = {url:site+"/other",title:"Pool new",folder:"Work"}
+    const fresh = {url:site+"/other",title:"Browzer new",folder:"Work"}
     const bookmarks = {rows:[{...local,title:"Replaced",folder:""},fresh,fresh],skipped:1}
-    const old = {url:site,title:"Pool old",time:1700000000123}
+    const old = {url:site,title:"Browzer old",time:1700000000123}
     const newer = {...old,time:old.time+1}
     const tied = {...old,url:fresh.url}
     const history = {rows:[newer,old,{...old,title:"Replaced"},tied,{...today,title:"Duplicate"}],skipped:2}
@@ -124,7 +124,7 @@ test("imports preserve local edits, unique visits, timestamps, ordering and exac
     assert.deepEqual(result,{imported:4,skipped:7,bookmarkUrls:[fresh.url],historyRowIds:[2,3,4]})
     assert.deepEqual(await store.importData(bookmarks,history),{imported:0,skipped:11,bookmarkUrls:[],historyRowIds:[]})
     assert.deepEqual(store.bookmarks.map(b=>({...b})),[fresh,local])
-    for (const q of ["","pool"]) assert.deepEqual(store.search(q).map(v=>({...v})),[{...today},newer,tied,old])
+    for (const q of ["","browzer"]) assert.deepEqual(store.search(q).map(v=>({...v})),[{...today},newer,tied,old])
     const unsafe = {rows:invalid.map(url=>({...local,url,time:123})),skipped:0}
     assert.deepEqual(await store.importData(unsafe,unsafe),{imported:0,skipped:8,bookmarkUrls:[],historyRowIds:[]})
   `);

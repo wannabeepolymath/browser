@@ -27,7 +27,7 @@ export function useHistory(q: string, enabled: boolean) {
   useEffect(() => {
     let valid = true;
     if (enabled)
-      void window.pool.history(q).then((rows) => {
+      void window.browzer.history(q).then((rows) => {
         if (valid) set(rows);
       });
     return () => {
@@ -66,9 +66,9 @@ function ImportSection() {
   const request = useCallback(async (q: ImportRequest) => {
     start(q.op);
     progress(0);
-    const result = await window.pool
+    const result = await window.browzer
       .browserImport(q, progress)
-      .catch((): ImportReply => ({ error: "Couldn’t reach Pool." }));
+      .catch((): ImportReply => ({ error: "Couldn’t reach Browzer." }));
     if (q.op === "profiles") select(result.profiles?.[0]?.dir ?? "");
     failed(result.error ? q : undefined);
     set(({ browsers, profiles, runs }) => ({ browsers, profiles, runs, ...result }));
@@ -107,13 +107,13 @@ function ImportSection() {
     select(dir);
     reset();
   }
-  const cancel = () => window.pool.browserImport({ op: "cancel" });
+  const cancel = () => window.browzer.browserImport({ op: "cancel" });
   const disabled = counts ? !counts.newBookmarks && !counts.newVisits : !bookmarks && !history;
   return (
     <section aria-label="Import from another browser">
       <h2>Import from another browser</h2>
       <p className="subtle">
-        Sign-ins stay in your other browser. You’ll need to sign in again in Pool.
+        Sign-ins stay in your other browser. You’ll need to sign in again in Browzer.
       </p>
       <fieldset disabled={!!busy}>
         {browsers?.length === 0 ? (
@@ -223,14 +223,14 @@ export const passwordErrors = {
   invalid_request: "Open Settings in a regular window.",
   auth_required: "Touch ID is required. It was cancelled or isn’t available right now.",
   auth_unavailable:
-    "Touch ID isn't available right now (for example with the lid closed). Pool needs it to show, change or export passwords.",
+    "Touch ID isn't available right now (for example with the lid closed). Browzer needs it to show, change or export passwords.",
   not_found: "This login is no longer saved.",
-  unavailable: "Pool can’t access saved passwords right now.",
+  unavailable: "Browzer can’t access saved passwords right now.",
   invalid_csv: "Choose a CSV file with URL, username and password columns.",
-  file_error: "Pool couldn’t open or save the file. Imports must be 5 MB or smaller.",
+  file_error: "Browzer couldn’t open or save the file. Imports must be 5 MB or smaller.",
 };
 function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
-  return window.pool.passwords(request).catch(() => ({ error: "unavailable" as const }));
+  return window.browzer.passwords(request).catch(() => ({ error: "unavailable" as const }));
 }
 
 function PasswordSection() {
@@ -393,7 +393,7 @@ function PasswordSection() {
         ))}
         {sites.length > 0 && (
           <>
-            <h2>Sites where Pool never offers to save</h2>
+            <h2>Sites where Browzer never offers to save</h2>
             {sites.map((origin) => (
               <div className="row" key={origin}>
                 <SiteIcon url={origin} />
@@ -541,7 +541,7 @@ function bytes(n: number) {
 }
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
-  const history = useHistory(q, t.url === "pool://history/");
+  const history = useHistory(q, t.url === "browzer://history/");
   if (t.error || t.crashed) {
     const failure = loadFailure(t);
     return (
@@ -563,7 +563,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   }
   if (!internal(t.url)) return null;
-  if (t.url === "pool://agents/") return <Agents state={s.agents} />;
+  if (t.url === "browzer://agents/") return <Agents state={s.agents} />;
   if (t.url === home)
     return (
       <div className="center">
@@ -572,7 +572,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <i />
           <i />
         </div>
-        <h1>{s.private ? "Private window" : "Pool"}</h1>
+        <h1>{s.private ? "Private window" : "Browzer"}</h1>
         {s.private && (
           <p className="subtle">History isn’t saved. Files you download stay on your Mac.</p>
         )}
@@ -624,7 +624,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     <article>
       <div className="page-heading">
         <h1>{pages[t.url]}</h1>
-        {t.url === "pool://history/" && (
+        {t.url === "browzer://history/" && (
           <label className="page-search">
             <Search size={15} />
             <input
@@ -638,8 +638,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           </label>
         )}
       </div>
-      {t.url === "pool://settings/" && <Settings state={s} />}
-      {t.url === "pool://history/" && (
+      {t.url === "browzer://settings/" && <Settings state={s} />}
+      {t.url === "browzer://history/" && (
         <>
           {!history.length && (
             <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
@@ -653,7 +653,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           ))}
         </>
       )}
-      {t.url === "pool://bookmarks/" && (
+      {t.url === "browzer://bookmarks/" && (
         <>
           {!s.bookmarks.length && <p className="subtle">Press ⌘D on a page to save it here.</p>}
           <datalist id="folders">
@@ -696,7 +696,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           ))}
         </>
       )}
-      {t.url === "pool://downloads/" && (
+      {t.url === "browzer://downloads/" && (
         <>
           {!s.downloads.length && <p className="subtle">No downloads yet.</p>}
           {s.downloads.map((d) => (

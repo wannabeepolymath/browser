@@ -1,12 +1,12 @@
 {
-  "name": "@pool/cli",
+  "name": "@browzer/cli",
   "private": true,
   "bin": {
-    "pool": "./index.ts"
+    "browzer": "./index.ts"
   },
   "dependencies": {
-    "@pool/protocol": "workspace:*",
-    "@pool/sdk": "workspace:*",
-    "@pool/service": "workspace:*"
+    "@browzer/protocol": "workspace:*",
+    "@browzer/sdk": "workspace:*",
+    "@browzer/service": "workspace:*"
   }
 }

@@ -1,5 +1,5 @@
-import type { ClickInfo } from "@pool/browser-runtime";
-import type { Consequence } from "@pool/protocol";
+import type { ClickInfo } from "@browzer/browser-runtime";
+import type { Consequence } from "@browzer/protocol";
 
 // ponytail: English names cannot reveal what a click handler does. GET links that write,
 // unnamed or non-English handlers and effects triggered by field edits can escape review.

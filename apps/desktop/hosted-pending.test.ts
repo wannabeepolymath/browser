@@ -4,8 +4,8 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { PassThrough, type Writable } from "node:stream";
-import { type Client, connect } from "@pool/sdk";
-import { startService } from "@pool/service";
+import { type Client, connect } from "@browzer/sdk";
+import { startService } from "@browzer/service";
 import { Runtime } from "../../packages/browser-runtime";
 import { until } from "../../tests/client";
 import { Control } from "./control";
@@ -154,7 +154,7 @@ function pipe() {
 
 async function start() {
   const p = pipe();
-  const dir = mkdtempSync("/tmp/pool-pending-");
+  const dir = mkdtempSync("/tmp/browzer-pending-");
   const options = { socketPath: `${dir}/s`, controlToken: crypto.randomUUID() };
   const headless = { available: true, session: async () => simulated().create("", {}) };
   const launch = spyOn(Runtime, "start").mockImplementation(
@@ -437,7 +437,7 @@ for (const [shutdown, action, state] of [
   ["unexpected EOF", "read", "failed"],
 ]) {
   test(`${shutdown} during pending ${action} records the hosted task state`, async () => {
-    const dir = mkdtempSync("/tmp/pool-pending-");
+    const dir = mkdtempSync("/tmp/browzer-pending-");
     const socketPath = `${dir}/s`,
       controlToken = crypto.randomUUID();
     const script = `
@@ -447,7 +447,12 @@ for (const [shutdown, action, state] of [
     `;
     const child = spawn(process.execPath, ["-e", script], {
       cwd: import.meta.dir,
-      env: { ...process.env, POOL_SOCKET: socketPath, TMPDIR: dir, PLAYWRIGHT_BROWSERS_PATH: dir },
+      env: {
+        ...process.env,
+        BROWZER_SOCKET: socketPath,
+        TMPDIR: dir,
+        PLAYWRIGHT_BROWSERS_PATH: dir,
+      },
     });
     const { pid } = child;
     const exited = once(child, "exit");
@@ -488,7 +493,7 @@ for (const [shutdown, action, state] of [
     else child.stdin.end();
     expect((await exited)[0]).toBe(0);
     expect(remote.failures).toBe(0);
-    using db = new Database(`${dir}/pool.sqlite`, { readonly: true });
+    using db = new Database(`${dir}/browzer.sqlite`, { readonly: true });
     const task = db.query("SELECT state FROM tasks WHERE id=?").get(sessionId);
     expect(task).toEqual({ state });
   }, 15000);

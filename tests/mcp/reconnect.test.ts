@@ -8,8 +8,8 @@ import { lines, maxRequestBytes } from "../../packages/protocol";
 
 for (const replace of [false, true]) {
   test(`MCP shares one reconnect after ${replace ? "service replacement" : "socket loss"} without replaying clicks`, async () => {
-    const dir = mkdtempSync("/tmp/pool-reconnect-");
-    const socketPath = `${dir}/pool.sock`;
+    const dir = mkdtempSync("/tmp/browzer-reconnect-");
+    const socketPath = `${dir}/browzer.sock`;
     const hellos: (string | undefined)[] = [];
     let clicks = 0;
     const service = createServer((socket) => {
@@ -58,7 +58,7 @@ for (const replace of [false, true]) {
         new StdioClientTransport({
           command: process.execPath,
           args: ["--no-install", cli, "mcp"],
-          env: { POOL_SOCKET: socketPath, PLAYWRIGHT_BROWSERS_PATH: dir },
+          env: { BROWZER_SOCKET: socketPath, PLAYWRIGHT_BROWSERS_PATH: dir },
         }),
       );
       expect(await call("diagnostics", { tabId: "tab" })).toMatchObject({

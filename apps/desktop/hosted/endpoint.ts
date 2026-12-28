@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
-import type { ErrorCode } from "@pool/protocol";
+import type { ErrorCode } from "@browzer/protocol";
 import type { ClickFacts, DriverAction } from "../../../packages/browser-runtime/driver";
 import type { HumanInput } from "../../../packages/browser-runtime/input";
 import type { PreviewOptions } from "../../../packages/browser-runtime/preview";
@@ -65,7 +65,7 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
       if (sessions.has(sessionId)) throw new Refusal("invalid_request", "Duplicate session");
       sessions.set(
         sessionId,
-        create(join(tmpdir(), `pool-hosted-${randomUUID()}`), {
+        create(join(tmpdir(), `browzer-hosted-${randomUUID()}`), {
           localOrigins: call.options.localOrigins ?? [],
           ...(call.options.viewport && { viewport: call.options.viewport }),
         }),

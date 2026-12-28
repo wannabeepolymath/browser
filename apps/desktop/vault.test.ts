@@ -10,7 +10,7 @@ import { openVault, type VaultCrypto } from "./vault";
 let dir: string;
 let store: Store;
 beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), "pool-vault-"));
+  dir = mkdtempSync(join(tmpdir(), "browzer-vault-"));
 });
 afterEach(() => store.db.close());
 afterAll(() => rmSync(dir, { recursive: true, force: true }));

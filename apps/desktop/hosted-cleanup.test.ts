@@ -34,7 +34,7 @@ function setup() {
   spyOn(fs, "mkdirSync").mockImplementation(() => undefined);
   const remove = spyOn(files, "rm").mockResolvedValue(undefined);
   const clear = spyOn(clipboard, "clearClipboard");
-  const host = createHostedSession(join(tmpdir(), `pool-sim-${crypto.randomUUID()}`));
+  const host = createHostedSession(join(tmpdir(), `browzer-sim-${crypto.randomUUID()}`));
   return { host, remove, clear };
 }
 

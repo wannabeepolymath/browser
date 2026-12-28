@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { homedir } from "node:os";
-import { type Client, PoolError } from "@pool/sdk";
+import { BrowzerError, type Client } from "@browzer/sdk";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
@@ -145,7 +145,7 @@ test("preview reports capacity refusal without exposing diagnostic details", asy
 });
 
 test("agent page and task states distinguish interruption, failure and a known outcome", () => {
-  expect(resolve("pool://agents", "DuckDuckGo")).toBe("pool://agents/");
+  expect(resolve("browzer://agents", "DuckDuckGo")).toBe("browzer://agents/");
   expect(labels.waiting_approval).toBe("Needs you");
   expect(labels.paused).toBe("Paused");
   expect(labels.recovering).toBe("Recovering");
@@ -318,7 +318,7 @@ async function connected(engine?: string, downloads?: string) {
 }
 
 const busy = async () => {
-  throw new PoolError("busy");
+  throw new BrowzerError("busy");
 };
 test("a refused handback, key or file cancellation rechecks control without replay", async () => {
   for (const op of ["handback", "human_input", "files_answer"] as const) {
@@ -360,7 +360,7 @@ test("a changed owner or stale generation ends input, a busy ownership check doe
     client.tab_list = original;
     if (stale) {
       client.human_input = async () => {
-        throw new PoolError("stale_snapshot");
+        throw new BrowzerError("stale_snapshot");
       };
       await input();
     } else {
@@ -523,7 +523,7 @@ test("a superseded menu offers the latest choices without replaying the old choi
     human_input: async ({ input }: { input: { kind: string; menuId?: string } }) => {
       calls.push(input.kind);
       if (input.kind === "options") return fresh;
-      if (input.menuId !== "new") throw new PoolError("stale_snapshot");
+      if (input.menuId !== "new") throw new BrowzerError("stale_snapshot");
       return null;
     },
   });
@@ -658,7 +658,7 @@ test("only the active chooser can open a dialog or receive its result", async ()
 });
 
 async function centreHtml(control: Control) {
-  Object.assign(globalThis, { window: { pool: {} } });
+  Object.assign(globalThis, { window: { browzer: {} } });
   try {
     const { Agents } = await import("./agents");
     return renderToStaticMarkup(createElement(Agents, { state: control.state(true) }));
@@ -801,7 +801,7 @@ test("older services look normal, a failed launch during sign-in offers a workin
     identity_create: async () => ({ id: "draft" }),
     identity_delete: async () => null,
     identity_open: async () => {
-      throw Object.assign(new PoolError("busy"), { code: "engine_unavailable" });
+      throw Object.assign(new BrowzerError("busy"), { code: "engine_unavailable" });
     },
   });
   await control.act(["sign_in", "Station", "https://station.test/login"]);
@@ -838,7 +838,7 @@ test("a saved sign-in retries only closing when the service is busy", async () =
     identity_save: async () => calls.push("save"),
     session_close: async () => {
       calls.push("close");
-      if (calls.length === 2) throw new PoolError("busy");
+      if (calls.length === 2) throw new BrowzerError("busy");
       Object.assign(client, { session_list: async () => [] });
     },
   });
@@ -864,7 +864,7 @@ test("a missed sign-in closure lets the rest of the centre refresh, unlike a bus
     session_list: async () => [],
     agents_list: async () => [{ id: "next", name: "New agent" }],
     tab_list: async () => {
-      throw new PoolError("session_not_found");
+      throw new BrowzerError("session_not_found");
     },
   });
   await refresh();
@@ -951,7 +951,7 @@ test("deleting a saved sign-in reports a busy hold and succeeds once released", 
       saved ? [{ id, name: "Station", allowedSites: ["https://station.test"] }] : [],
     identity_delete: async ({ identityId }: { identityId: string }) => {
       expect(identityId).toBe(id);
-      if (held) throw new PoolError("busy");
+      if (held) throw new BrowzerError("busy");
       saved = false;
     },
   });
@@ -1159,10 +1159,10 @@ test("current activity separates agent text from system messages and hides human
 });
 
 const folders = [
-  [`${homedir()}/Downloads`, "~/Downloads/Pool/"],
-  [`${homedir()}/Saved files`, "~/Saved files/Pool/"],
-  ["/Volumes/Archive", "/Volumes/Archive/Pool/"],
-  [`${homedir()}-other/Inbox`, `${homedir()}-other/Inbox/Pool/`],
+  [`${homedir()}/Downloads`, "~/Downloads/Browzer/"],
+  [`${homedir()}/Saved files`, "~/Saved files/Browzer/"],
+  ["/Volumes/Archive", "/Volumes/Archive/Browzer/"],
+  [`${homedir()}-other/Inbox`, `${homedir()}-other/Inbox/Browzer/`],
 ] as const;
 test.each(folders)("download export card uses %s", async (dir, expected) => {
   const { control, client, refresh } = await connected(undefined, dir);
@@ -1446,7 +1446,7 @@ test("full activity preserves unpaired events, states and approval history in or
   ]);
 });
 
-test("full activity distinguishes agent progress and handoffs from Pool and results", () => {
+test("full activity distinguishes agent progress and handoffs from Browzer and results", () => {
   const base = { type: "state", taskId: "t", state: "running", at: 1 } as const;
   const message = "Approval granted";
   const reason = "Check\n\u202ehttps://shop.example/order?secret=1";
@@ -1501,7 +1501,7 @@ test("watch steps pair actions in order without exposing human events or claimin
 });
 
 test("display preserves HTTP and the HTTPS host, port and exact path, icons follow the host", async () => {
-  Object.assign(globalThis, { window: { pool: {} } });
+  Object.assign(globalThis, { window: { browzer: {} } });
   try {
     const { AddressDisplay, SiteIcon } = await import("./ui");
     const display = (url: string) => renderToStaticMarkup(createElement(AddressDisplay, { url }));
@@ -1512,7 +1512,7 @@ test("display preserves HTTP and the HTTPS host, port and exact path, icons foll
     );
     expect(display(url)).not.toContain("https://");
     expect(display("http://books.test/")).toContain("http://books.test");
-    expect(display("pool://history/")).toBe("");
+    expect(display("browzer://history/")).toBe("");
     expect(tile(url)).toContain(">B</span>");
     expect(tile(url)).toEqual(tile("http://books.test/about"));
   } finally {
@@ -1521,7 +1521,7 @@ test("display preserves HTTP and the HTTPS host, port and exact path, icons foll
 });
 
 test("failed loads use an unlabelled shield while loaded pages keep their security state", async () => {
-  Object.assign(globalThis, { window: { pool: {} } });
+  Object.assign(globalThis, { window: { browzer: {} } });
   try {
     const { AddressSecurity } = await import("./ui");
     const indicator = (tab: { url: string; error?: string }) =>

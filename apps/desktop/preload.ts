@@ -39,4 +39,4 @@ const bridge: Bridge = {
     };
   },
 };
-contextBridge.exposeInMainWorld("pool", bridge);
+contextBridge.exposeInMainWorld("browzer", bridge);

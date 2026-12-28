@@ -1,5 +1,5 @@
-import { Refusal } from "@pool/core";
-import type { Action, Consequence, Observation } from "@pool/protocol";
+import { Refusal } from "@browzer/core";
+import type { Action, Consequence, Observation } from "@browzer/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
 import { type Aria, describe, formatReview, isolated, type ReviewTarget, redact } from "./isolated";
@@ -20,7 +20,7 @@ export type ClickInfo = {
   payment: boolean;
 };
 
-export const registered = selectors.register("poolnode", isolated, { contentScript: true });
+export const registered = selectors.register("browzernode", isolated, { contentScript: true });
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
@@ -35,8 +35,8 @@ export class Elements {
   #touched = false;
   async markInput(file?: ElementHandle) {
     this.#touched = true;
-    if (file) return (await file.$("poolnode=mark"))?.dispose();
-    await Promise.all(this.page.frames().map((f) => f.locator("poolnode=mark").textContent()));
+    if (file) return (await file.$("browzernode=mark"))?.dispose();
+    await Promise.all(this.page.frames().map((f) => f.locator("browzernode=mark").textContent()));
   }
   async privateValues(): Promise<string[]> {
     if (!this.#touched) return [];
@@ -45,7 +45,7 @@ export class Elements {
         .frames()
         .map(
           async (f) =>
-            JSON.parse(String(await f.locator("poolnode=private").textContent())) as string[],
+            JSON.parse(String(await f.locator("browzernode=private").textContent())) as string[],
         ),
     );
     return [...new Set(lists.flat())].sort((a, b) => b.length - a.length);
@@ -57,7 +57,7 @@ export class Elements {
     const refs = this.#refs;
     const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Aria[];
     if (!scope)
-      tree.push(...JSON.parse(String(await this.page.locator("poolnode=extras").textContent())));
+      tree.push(...JSON.parse(String(await this.page.locator("browzernode=extras").textContent())));
     const secrets = await this.privateValues();
     const info: Promise<void>[] = [];
     const observation = describe(
@@ -67,12 +67,12 @@ export class Elements {
       secrets,
       (ref, key, el) => {
         const locator = key.startsWith("x")
-          ? this.page.locator(`poolnode=${key}`)
+          ? this.page.locator(`browzernode=${key}`)
           : this.page.getByRef(key);
         refs.set(ref, locator);
         info.push(
           locator
-            .locator("poolnode=info")
+            .locator("browzernode=info")
             .textContent({ timeout: 750 })
             .then((data) => {
               if (data) {
@@ -100,7 +100,7 @@ export class Elements {
     return node as ElementHandle<Element>;
   }
   async paste(node: ElementHandle<Element>, clip: { origin: string; text: string } | undefined) {
-    const result = clip && (await node.$(`poolnode=paste:${encodeURIComponent(clip.text)}`));
+    const result = clip && (await node.$(`browzernode=paste:${encodeURIComponent(clip.text)}`));
     if (!result)
       throw new Refusal("denied", "Paste requires task text and a focused editable target");
     try {
@@ -115,7 +115,8 @@ export class Elements {
   async requestSubmit(ref: string) {
     // Return a count in the isolated world. A navigation can destroy the context
     // before Playwright adopts a returned element handle.
-    if ((await this.#refs.get(ref)?.locator("poolnode=requestSubmit").count()) !== 1) throw stale();
+    if ((await this.#refs.get(ref)?.locator("browzernode=requestSubmit").count()) !== 1)
+      throw stale();
   }
   inspector(node: ElementHandle<Element>, ref: string, signal: AbortSignal, submit = false) {
     // A sibling navigation expires agent refs, but this click still owns its node.
@@ -133,7 +134,7 @@ export class Elements {
     const locator = refs.get(ref);
     if (!locator) throw stale();
     // Recompute the accessible name in Playwright's isolated world on every retry.
-    const resolved = submit ? locator.locator("poolnode=submitted") : locator;
+    const resolved = submit ? locator.locator("browzernode=submitted") : locator;
     const [accessible] = (await resolved.ariaSnapshotJSON({
       mode: "ai",
       depth: 1,
@@ -151,7 +152,7 @@ export class Elements {
       : recheck
         ? "recheck"
         : "playwright";
-    const result = await node.$(`poolnode=${key}`);
+    const result = await node.$(`browzernode=${key}`);
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: ReviewTarget;
     try {
@@ -161,7 +162,7 @@ export class Elements {
     }
     if (!submit && accessible?.ref && !ref.endsWith(`-${accessible.ref}`)) {
       const updated = this.page.getByRef(accessible.ref);
-      if ((await updated.locator("poolnode=same").count()) === 1) refs.set(ref, updated);
+      if ((await updated.locator("browzernode=same").count()) === 1) refs.set(ref, updated);
     }
     if (!/^https?:/.test(target.destination)) throw new Refusal("denied", "External protocol");
     return {

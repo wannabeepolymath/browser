@@ -1,4 +1,4 @@
-import type { Consequence, Observation } from "@pool/protocol";
+import type { Consequence, Observation } from "@browzer/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.

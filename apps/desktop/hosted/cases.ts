@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Observation } from "@pool/protocol";
+import type { Observation } from "@browzer/protocol";
 
 export const actions = {
   form: ["textbox Full name", "textbox Email", "button Next"],

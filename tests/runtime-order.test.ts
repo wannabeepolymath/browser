@@ -754,7 +754,7 @@ test("an inspected button is stale if the isolated world remembers another node"
   // Replace only the isolated world's reviewed identity. The original handle is still
   // connected with unchanged facts, so neither detachment nor a digest change can refuse it.
   const result = await clickAfterChange(go, () =>
-    page.locator("button").last().locator("poolnode=review").textContent(),
+    page.locator("button").last().locator("browzernode=review").textContent(),
   );
   expect(await page.title()).toBe("");
   expect(codeOf(result)).toBe("stale_snapshot");

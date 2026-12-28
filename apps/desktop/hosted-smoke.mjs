@@ -168,7 +168,7 @@ const raw =
       },
     },
   });
-const dir = mkdtempSync(join(tmpdir(), "pool-hosted-"));
+const dir = mkdtempSync(join(tmpdir(), "browzer-hosted-"));
 const probe = spawn("swift", [join(import.meta.dir, "../../tests/desktop.swift")], {
   stdio: ["pipe", "pipe", "inherit"],
 });
@@ -209,7 +209,7 @@ try {
     stage = "headless baseline";
     const { pid, results } = await wait(baseline(fixture.url, source.url.origin));
     await wait(gone([pid]));
-    process.env.POOL_BASELINE = results;
+    process.env.BROWZER_BASELINE = results;
     await waitForLoad();
   }
   if (clicks) await waitForLoad();
@@ -235,12 +235,12 @@ try {
       env: {
         ...process.env,
         NODE_OPTIONS: "--experimental-transform-types",
-        POOL_SMOKE_DIR: dir,
-        POOL_FIXTURE: fixture.url,
-        POOL_RAW: raw ? `http://127.0.0.1:${raw.port}` : "",
-        POOL_HINT: hint ? `http://127.0.0.1:${hint.port}` : "",
-        POOL_SOURCE: source.url.origin,
-        POOL_SINK: sink.url.origin,
+        BROWZER_SMOKE_DIR: dir,
+        BROWZER_FIXTURE: fixture.url,
+        BROWZER_RAW: raw ? `http://127.0.0.1:${raw.port}` : "",
+        BROWZER_HINT: hint ? `http://127.0.0.1:${hint.port}` : "",
+        BROWZER_SOURCE: source.url.origin,
+        BROWZER_SINK: sink.url.origin,
       },
       stdin: "pipe",
       stdout: "inherit",

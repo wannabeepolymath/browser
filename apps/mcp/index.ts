@@ -1,3 +1,5 @@
+import { type Input, type Operation, type Output, operations } from "@browzer/protocol";
+import { BrowzerError, connect } from "@browzer/sdk";
 import {
   type CallToolResult,
   CLIENT_INFO_META_KEY,
@@ -6,8 +8,6 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
-import { type Input, type Operation, type Output, operations } from "@pool/protocol";
-import { connect, PoolError } from "@pool/sdk";
 import { z } from "zod";
 import { actionOutput, actionResult, approvalAdvice, failure, reply } from "./result";
 
@@ -29,15 +29,15 @@ async function open(info?: Implementation, resumeToken?: string) {
       void pending.then((late) => late.close()).catch(() => {});
       break;
     } catch (error) {
-      if (resumeToken && error instanceof PoolError && error.code === "unauthorized") {
+      if (resumeToken && error instanceof BrowzerError && error.code === "unauthorized") {
         resumeToken = undefined;
         continue;
       }
       await Bun.sleep(100);
     }
   }
-  throw Object.assign(new PoolError("engine_unavailable"), {
-    message: "Pool is not open. Ask the owner to open the Pool app, then retry.",
+  throw Object.assign(new BrowzerError("engine_unavailable"), {
+    message: "Browzer is not open. Ask the owner to open the Browzer app, then retry.",
   });
 }
 
@@ -46,7 +46,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start an isolated session (headless by default). Approvals need the Pool app. Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity and identityId. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
+      return "Start an isolated session (headless by default). Approvals need the Browzer app. Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity and identityId. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
     case "session_list":
       return "List your live sessions and task states. Use each result[].id as sessionId for tab_list or session_status.";
     case "session_status":
@@ -81,7 +81,7 @@ function description(name: Unary) {
         approvalAdvice,
       ].join(" ");
     case "download_export":
-      return "Save a completed headless download in the owner’s Pool folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, pause actions across this session and check approval_status. If approved, repeat the reviewed export exactly once with the same arguments plus approvalId.";
+      return "Save a completed headless download in the owner’s Browzer folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, pause actions across this session and check approval_status. If approved, repeat the reviewed export exactly once with the same arguments plus approvalId.";
     case "approval_request":
       return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":
@@ -97,7 +97,7 @@ function description(name: Unary) {
 
 function build(getService: typeof open) {
   const server = new McpServer(
-    { name: "browser", version: "1.0.0" },
+    { name: "browzer", version: "1.0.0" },
     {
       logger: {},
       capabilities: { tools: { listChanged: false } },
@@ -132,7 +132,7 @@ function build(getService: typeof open) {
           "Stop the reviewed action. Do not retry it. Use session_close if this ends the task. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
       return reply({ result, ...extra });
     } catch (error) {
-      if (!(error instanceof PoolError)) return failure("busy", extra);
+      if (!(error instanceof BrowzerError)) return failure("busy", extra);
       if (name === "download_export" && error.code === "approval_required")
         return failure(error.code, { approvalId: error.approvalId, message: description(name) });
       if (error.message !== error.code) return failure(error.code, { message: error.message });
@@ -142,7 +142,7 @@ function build(getService: typeof open) {
           step === "goto"
             ? "Check session access to the destination, including the exact localOrigins entry for a loopback site."
             : "Stop and tell the owner which step was blocked.";
-        return failure(error.code, { ...extra, message: `Pool refused ${step}. ${next}` });
+        return failure(error.code, { ...extra, message: `Browzer refused ${step}. ${next}` });
       }
       if (error.approvalId) extra.approvalId = error.approvalId;
       return failure(error.code, extra, error.capacity);
@@ -212,8 +212,8 @@ function build(getService: typeof open) {
 }
 
 export async function serve() {
-  delete process.env.POOL_CONTROL_TOKEN;
-  delete process.env.POOL_RESUME_TOKEN;
+  delete process.env.BROWZER_CONTROL_TOKEN;
+  delete process.env.BROWZER_RESUME_TOKEN;
   let connection: ReturnType<typeof open> | undefined;
   let resumeToken: string | undefined;
   function getService(info?: Implementation) {
@@ -232,7 +232,7 @@ export async function serve() {
     return connection;
   }
   const handle = serveStdio(() => build(getService), {
-    onerror: () => console.error("Pool MCP protocol error"),
+    onerror: () => console.error("Browzer MCP protocol error"),
   });
   await new Promise<void>((resolve) => {
     process.stdin.once("end", resolve);

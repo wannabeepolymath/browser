@@ -179,7 +179,7 @@ export async function browserImport(
     if (code === "EPERM" || code === "EACCES")
       return {
         error:
-          "Allow Pool in System Settings → Privacy & Security → Full Disk Access, then reopen Pool.",
+          "Allow Browzer in System Settings → Privacy & Security → Full Disk Access, then reopen Browzer.",
       };
     if (code === "HISTORY_UNAVAILABLE" && "browser" in q)
       return { error: `Quit ${q.browser} and try again.` };

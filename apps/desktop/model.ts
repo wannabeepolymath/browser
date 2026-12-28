@@ -1,14 +1,14 @@
 import { z } from "zod";
 
 export const pages = {
-  "pool://new/": "New tab",
-  "pool://history/": "History",
-  "pool://bookmarks/": "Bookmarks",
-  "pool://downloads/": "Downloads",
-  "pool://agents/": "Agents",
-  "pool://settings/": "Settings",
+  "browzer://new/": "New tab",
+  "browzer://history/": "History",
+  "browzer://bookmarks/": "Bookmarks",
+  "browzer://downloads/": "Downloads",
+  "browzer://agents/": "Agents",
+  "browzer://settings/": "Settings",
 };
-export const home = "pool://new/";
+export const home = "browzer://new/";
 export function internal(url: string): url is keyof typeof pages {
   return Object.hasOwn(pages, url);
 }
@@ -69,7 +69,10 @@ export const colours = ["Sage", "Blue", "Clay", "Iris", "Gold"] as const;
 const id = z.string().uuid();
 const savedTab = z.object({
   id,
-  url: z.string().refine(destination),
+  url: z
+    .string()
+    .transform((url) => url.replace(/^pool:\/\//, "browzer://"))
+    .refine(destination),
   lastSelected: z
     .int()
     .nonnegative()
@@ -140,7 +143,7 @@ export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
 export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
   if (!t.crashed && t.error === "ERR_UNSAFE_PORT")
     return {
-      heading: "Pool blocked this port for safety",
+      heading: "Browzer blocked this port for safety",
       advice: "Check the address and port number.",
     };
   return {
@@ -174,7 +177,7 @@ export function tabList(space: Space, now = Date.now()) {
     stale: Tab[] = [];
   let expires = Infinity;
   for (const tab of space.tabs) {
-    if (tab.id !== space.active && !tab.pinned && !tab.audio && tab.url !== "pool://agents/") {
+    if (tab.id !== space.active && !tab.pinned && !tab.audio && tab.url !== "browzer://agents/") {
       const at = tab.lastSelected + staleAfter;
       if (at <= now) {
         stale.push(tab);

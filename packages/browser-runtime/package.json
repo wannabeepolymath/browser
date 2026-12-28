@@ -1,10 +1,10 @@
 {
-  "name": "@pool/browser-runtime",
+  "name": "@browzer/browser-runtime",
   "private": true,
   "exports": "./index.ts",
   "dependencies": {
-    "@pool/core": "workspace:*",
-    "@pool/protocol": "workspace:*",
+    "@browzer/core": "workspace:*",
+    "@browzer/protocol": "workspace:*",
     "playwright-core": "1.65.2"
   }
 }

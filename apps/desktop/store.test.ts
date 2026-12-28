@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 test("node:sqlite persists FTS, sessions, folders, grants and downloads, excludes internal pages and clears selectively", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-store-"));
+  const dir = mkdtempSync(join(tmpdir(), "browzer-store-"));
   try {
     const result = execFileSync(
       "node",
@@ -19,7 +19,7 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  const s=new Store(path)
  const a={url:"https://example.com/guide",title:"Café maps",folder:"Travel"}
  s.save(a);s.visit(a)
- const b={...a,url:"pool://settings/"}
+ const b={...a,url:"browzer://settings/"}
  s.save(b);s.visit(b)
  s.grant("https://example.com","camera","allow")
  s.grant("file:///tmp","camera","allow")
@@ -57,7 +57,7 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
 });
 
 test("profile hints survive restart and retire independently on import, connection or dismissal", () => {
-  const dir = mkdtempSync(join(tmpdir(), "pool-hints-"));
+  const dir = mkdtempSync(join(tmpdir(), "browzer-hints-"));
   try {
     execFileSync(
       "node",

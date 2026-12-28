@@ -5,7 +5,7 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { connect } from "@pool/sdk";
+import { connect } from "@browzer/sdk";
 import { Client, StdioClientTransport } from "../mcp/test-client.ts";
 
 const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
@@ -36,7 +36,7 @@ export async function gone(pids) {
 
 export async function external(socketPath, launch) {
   const service = spawn(bun, ["../service/index.ts"], {
-    env: { ...process.env, POOL_SOCKET: socketPath, POOL_CONTROL_TOKEN: "" },
+    env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_CONTROL_TOKEN: "" },
     stdio: "ignore",
   });
   let pids = [service.pid];
@@ -51,13 +51,13 @@ export async function external(socketPath, launch) {
     const { id } = await agent.session_create();
     pids = tree(service.pid);
     const page = await launch();
-    await page.evaluate(() => window.pool.send("command", "agents"));
+    await page.evaluate(() => window.browzer.send("command", "agents"));
     await page.getByText(/running without a control centre/).waitFor({ timeout: 12000 });
-    assert.equal(await page.evaluate((id) => window.pool.agent("pause", id), id), false);
+    assert.equal(await page.evaluate((id) => window.browzer.agent("pause", id), id), false);
     assert.equal((await agent.session_status({ sessionId: id })).task.state, "running");
     assert.equal(await page.locator("[data-task]").count(), 0);
     assert.equal(await page.locator(".agent-groups, .watch-dock").count(), 0);
-    await page.evaluate(() => window.pool.send("command", "stopAgents"));
+    await page.evaluate(() => window.browzer.send("command", "stopAgents"));
     for (let i = 0; i < 100 && (await agent.session_list()).length; i++) await delay(25);
     assert.equal((await agent.session_list()).length, 0);
     assert.equal((await agent.status()).pid, service.pid);
@@ -136,7 +136,7 @@ export async function exerciseWatchHost(page, agent, capture) {
         await agent.session_status({ sessionId }),
         await agent.session_list(),
       ];
-      const events = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+      const events = await page.evaluate((id) => window.browzer.timeline(id), sessionId);
       assert.ok(events.some((e) => e.operation === "takeover"));
       assert.ok(!JSON.stringify([events, replies]).includes(host));
       await preview.locator("img").dispatchEvent("error");
@@ -166,10 +166,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
   try {
     const site = (await once(fixture.stdout, "data"))[0].toString().trim();
     const button = (name, root = page) => root.getByRole("button", { name, exact: true });
-    const send = (...args) => page.evaluate((args) => window.pool.send(...args), args);
-    const action = (...args) => page.evaluate((args) => window.pool.agent(...args), args);
+    const send = (...args) => page.evaluate((args) => window.browzer.send(...args), args);
+    const action = (...args) => page.evaluate((args) => window.browzer.agent(...args), args);
     await send("command", "new");
-    await send("navigate", "pool://agents");
+    await send("navigate", "browzer://agents");
     await page.getByText(/No agents connected/).waitFor({ timeout: 12000 });
     assert.equal(await page.locator(".agent-link").count(), 0);
     await send("command", "close");
@@ -185,7 +185,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         encoding: "utf8",
       });
       assert.equal(Number(row.trim().split(/\s+/)[0]), pid);
-      return row.match(/ --pool-launch-id=[a-f0-9-]{36}(?=\s|$)/)?.[0];
+      return row.match(/ --browzer-launch-id=[a-f0-9-]{36}(?=\s|$)/)?.[0];
     };
     const tag = launchTag();
     assert.ok(tag);
@@ -193,9 +193,9 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const launchInfo = (flags) =>
       execFileSync("ps", [flags, "-p", String(pid), "-o", "command="], { encoding: "utf8" });
     const environment = launchInfo("eww");
-    assert.ok(environment.includes(`POOL_SOCKET=${socketPath}`));
+    assert.ok(environment.includes(`BROWZER_SOCKET=${socketPath}`));
     const privateLaunch =
-      !environment.includes("POOL_CONTROL_TOKEN=") &&
+      !environment.includes("BROWZER_CONTROL_TOKEN=") &&
       launchInfo("ww").trim() === `${bun} ${process.cwd()}/service-child.ts`;
     await assert.rejects(agent.tasks_list(), { code: "unauthorized" });
     const shop = { localOrigins: [site], viewport: { width: 800, height: 600 } };
@@ -256,7 +256,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await live();
     assert.ok(
       await page.evaluate(async (id) => {
-        const rows = await window.pool.timeline(id);
+        const rows = await window.browzer.timeline(id);
         return !JSON.stringify(rows).includes("base64");
       }, sessionId),
     );
@@ -272,7 +272,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await shortcut(false);
     await button("Watch tab 2", card).click();
     await live();
-    const remote = (...args) => page.evaluate((args) => window.pool.remote(...args), args);
+    const remote = (...args) => page.evaluate((args) => window.browzer.remote(...args), args);
     const other = { tabId: otherTab.id };
     assert.ok(await agent.diagnostics(other));
     const take = button("Take over", preview);
@@ -299,7 +299,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Close preview", card).click();
     await preview.waitFor({ state: "detached" });
     await card.getByText(/You’re driving tab/).waitFor();
-    await card.getByText(/Pool masks edited fields/).waitFor();
+    await card.getByText(/Browzer masks edited fields/).waitFor();
     await button("Hand back to agent", card).click();
     await card.locator(".agent-status").getByText("Working").waitFor();
     await page.getByLabel("Filter tasks").selectOption("All tasks");
@@ -343,7 +343,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const snapshot = await actOther({ kind: "snapshot" });
     assert.ok(snapshot.text.includes("Choose a workshop"));
     await actOther({ kind: "scroll", x: 0, y: 10 });
-    const log = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+    const log = await page.evaluate((id) => window.browzer.timeline(id), sessionId);
     assert.ok(!JSON.stringify(log).includes("ada@example.test"));
     await assert.rejects(agent.diagnostics(other), { code: "permission_denied" });
     console.log("PASS takeover, stale periods, focus, form input, privacy and fresh observation");
@@ -404,7 +404,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       await delay(40);
     }
     assert.ok(receipt.includes('"size":12'));
-    const fileHistory = await page.evaluate((id) => window.pool.timeline(id), sessionId);
+    const fileHistory = await page.evaluate((id) => window.browzer.timeline(id), sessionId);
     const agentView = JSON.stringify([receipt, fileView, fileHistory]);
     assert.ok(!agentView.includes("survey.txt") && !agentView.includes("fixture note"));
     console.log("PASS service-backed select menu, file cancellation and private file selection");
@@ -477,7 +477,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await button("Toggle agent panel").click();
     await button("Take over", panel).click();
     await panel.getByText("You’re driving").waitFor();
-    await panel.getByText(/Pool masks edited fields/).waitFor();
+    await panel.getByText(/Browzer masks edited fields/).waitFor();
     await preview.locator('.preview-page[data-driving="true"]').waitFor();
     await watchLabel.getByText(new URL(site).host).waitFor();
     assert.equal(
@@ -491,7 +491,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await agent.tab_close({ tabId: otherTab.id });
     await preview.waitFor({ state: "detached" });
     await watchLabel.waitFor({ state: "detached" });
-    assert.equal(await page.getByLabel("Address or search").inputValue(), "pool://agents/");
+    assert.equal(await page.getByLabel("Address or search").inputValue(), "browzer://agents/");
     console.log("PASS live preview, pause on hide, resume, deselect and tab close");
     await card.getByText(/1 tab/).waitFor();
     await agent.task_progress({ taskId: sessionId, message: "<b>Checking stock</b>" });
@@ -529,7 +529,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         );
         const full = panel.locator(".review");
         assert.equal(await button("View page", full).count(), 0);
-        await full.getByText(/Pool can’t confirm the amount/).waitFor();
+        await full.getByText(/Browzer can’t confirm the amount/).waitFor();
         assert.ok(!(await full.innerText()).includes("expiry:"));
         await full.getByText("Review details").click();
         await full.getByText(`${site}/shop`, { exact: true }).waitFor();
@@ -662,7 +662,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     // Send both before chrome receives the updated list.
     const decisions = await page.evaluate(
       ([one, two]) =>
-        Promise.all([window.pool.agent("reject", one), window.pool.agent("approve_once", two)]),
+        Promise.all([
+          window.browzer.agent("reject", one),
+          window.browzer.agent("approve_once", two),
+        ]),
       [first.request.approvalId, second.request.approvalId],
     );
     assert.deepEqual(decisions, [true, false]);
@@ -689,7 +692,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const transport = new StdioClientTransport({
         command: bun,
         args: ["--no-install", join(import.meta.dirname, "../cli/index.ts"), "mcp"],
-        env: { POOL_SOCKET: socketPath },
+        env: { BROWZER_SOCKET: socketPath },
       });
       const call = async (name, args = {}) => {
         const { isError, structuredContent: data } = await mcp.callTool({ name, arguments: args });
@@ -925,7 +928,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await watchLabel.getByText(new URL(site).host).waitFor();
     const location = page.getByLabel("Address or search");
     await location.focus();
-    assert.equal(await location.inputValue(), "pool://agents/");
+    assert.equal(await location.inputValue(), "browzer://agents/");
     await location.blur();
     await watchLabel.waitFor();
     await button("Stop", dock).click();
@@ -995,7 +998,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await identities.getByText("No saved sign-ins yet.").waitFor();
     console.log("PASS sign-in deletion requires confirmation and respects active sessions");
     assert.equal(
-      await page.locator("[data-task]").getByText("Pool desktop", { exact: true }).count(),
+      await page.locator("[data-task]").getByText("Browzer desktop", { exact: true }).count(),
       0,
     );
     await button("Stop", recovered).click();

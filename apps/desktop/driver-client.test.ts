@@ -202,7 +202,7 @@ async function agentPair(grant = false, inspected = facts) {
     new Scheduler(),
     async () => true,
     { classifyClick: () => (grant ? "granted" : "purchase") },
-    mkdtempSync(join(tmpdir(), "pool-client-")),
+    mkdtempSync(join(tmpdir(), "browzer-client-")),
     0,
     async () => {},
   );
