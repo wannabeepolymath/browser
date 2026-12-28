@@ -200,7 +200,10 @@ const contextOptions = {
   localOrigins: z
     .array(z.url({ protocol: /^https?$/ }))
     .max(128)
-    .optional(),
+    .optional()
+    .describe(
+      "Required for localhost and 127.0.0.1 even in headless sessions. List exact origins like http://127.0.0.1:8080 (scheme, host, nondefault port, no path).",
+    ),
   viewport: z.strictObject({ width: dimension, height: dimension }).optional(),
 };
 const point = { x: z.number(), y: z.number() };

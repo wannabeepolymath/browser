@@ -4,12 +4,12 @@ import sharp from "sharp";
 import { z } from "zod";
 
 export const approvalAdvice =
-  "On approval_required, stop all actions on this tab, including reads (no snapshots). Poll approval_status with approvalId. If approved, retry the identical action with the same ref exactly once. Take a new snapshot only if that retry returns stale_snapshot.";
+  "On approval_required, this session blocks action_run (no snapshots), tab_create, tab_close, download_export and task_complete. Check approval_status with approvalId. If approved, retry the identical reviewed click with the same ref exactly once. On stale_snapshot, take a new snapshot.";
 
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
   engine_unavailable:
-    "Ask the human to restart the browser service. Check earlier tasks before retrying.",
+    "The requested browser engine is unavailable. Ask the owner to check the Pool control centre before restarting the service, which stops all tasks.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
   element_not_found: "Take a new snapshot and choose a visible element.",
   approval_required: approvalAdvice,
@@ -19,7 +19,7 @@ const advice: Record<ErrorCode, string> = {
   session_paused: "Check session_status before resuming.",
   not_owner:
     "Use control_status with afterGeneration set to the last generation and waitMs 30000. While the human has control, repeat for up to two minutes. Take a fresh snapshot when control returns.",
-  permission_denied: "Ask the user for permission.",
+  permission_denied: "Pool refused this operation. Stop and report the blocked step to the owner.",
   unauthorized: "Reconnect to the service.",
   busy: "Check service status and available capacity before retrying.",
   invalid_request: "Check the tool arguments and supported options.",

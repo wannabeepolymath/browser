@@ -686,6 +686,16 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       expect(
         await call("action_run", { tabId, generation: 0, action: { kind: "wait", text: "Visit" } }),
       ).toMatchObject({ result: { met: true } });
+      const run = (action: object) => call("action_run", { tabId, generation: 0, action });
+      expect(await run({ kind: "wait", text: "Loading", absent: true })).toMatchObject({
+        result: { met: true },
+      });
+      const denied = await run({ kind: "goto", url: `${url}/secret?key=private` });
+      expect(denied).toMatchObject({
+        code: "permission_denied",
+        message: expect.stringMatching(/refused goto.*localOrigins/),
+      });
+      expect(JSON.stringify(denied)).not.toMatch(/127.0.0.1|secret|private/);
       const response = await call("diagnostics", { tabId });
       expect(response).toMatchObject({ result: log(engine) });
     }
