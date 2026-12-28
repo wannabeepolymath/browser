@@ -162,6 +162,7 @@ export function activity(e: LiveEvent) {
   if (e.type !== "state") return "";
   if (e.message) return e.state === "completed" ? `Result from agent · ${e.message}` : e.message;
   if (!e.operation) return labels[e.state];
+  if (e.operation === "cancel_too_late") return "Too late to cancel the action";
   const step = recordActivity([], e);
   if (step) return step.text;
   const action = e.kind === "goto" ? "Navigate" : (e.kind ?? e.operation);
@@ -253,13 +254,25 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   return row;
 }
 
-// Pair dispatches with results, applying the same privacy rules as recent activity.
+// Only replace action dispatches. A late cancellation shares the action ID.
+function pairedEvents(events: ServiceEvent[]) {
+  const isAction = (e: ServiceEvent): e is TaskEvent & { actionId: string } =>
+    e.type === "state" && e.operation === "action_run" && !!e.actionId;
+  const settled = new Set(events.flatMap((e) => (isAction(e) && e.outcome ? [e.actionId] : [])));
+  return events.filter((e) => !isAction(e) || e.outcome || !settled.has(e.actionId));
+}
+
+export function activityLog(events: ServiceEvent[]): Recent[] {
+  return pairedEvents(events).map((e) => {
+    const agent =
+      e.type === "state" && (e.operation === "task_progress" || e.operation === "handoff_request");
+    return { at: e.at, agent, text: agent ? agentText(e.message ?? "") : activity(e) };
+  });
+}
+
 export function watchSteps(events: ServiceEvent[]) {
-  const settled = new Set(
-    events.flatMap((e) => (e.type === "state" && e.outcome && e.actionId ? [e.actionId] : [])),
-  );
-  return events.flatMap((e) => {
-    if (e.type !== "state" || (e.actionId && !e.outcome && settled.has(e.actionId))) return [];
+  return pairedEvents(events).flatMap((e) => {
+    if (e.type !== "state") return [];
     const row = recordActivity([], e);
     if (!row) return [];
     const failed = !!e.outcome && e.outcome !== "completed";

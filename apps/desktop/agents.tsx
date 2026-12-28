@@ -26,6 +26,7 @@ import {
   type AgentState,
   type Approval,
   activity,
+  activityLog,
   approvalTab,
   type Card,
   type Centre,
@@ -274,11 +275,13 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   }
   return (
     <ol aria-label="Task activity">
-      {events.map((e, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: the log is append-only and timestamps can coincide.
-        <li className="agent-row" key={`${e.at}-${i}`}>
-          <bdi>{activity(e)}</bdi>
-          <time className="subtle ml-auto">{at(e.at)}</time>
+      {activityLog(events).map((row, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: events may share a timestamp.
+        <li className="agent-row" key={`${row.at}-${i}`}>
+          <bdi>
+            <SummaryLine row={row} />
+          </bdi>
+          <time className="subtle ml-auto">{at(row.at)}</time>
         </li>
       ))}
       <li className="subtle">

@@ -1399,6 +1399,74 @@ for (const [kind, detail, expected] of stepWording) {
   });
 }
 
+test("full activity pairs interleaved actions at outcome time and keeps unfinished work", () => {
+  const base = { type: "state", taskId: "t", state: "running", operation: "action_run" } as const;
+  const click = { ...base, actionId: "a", kind: "click", at: 1 };
+  const go = { ...base, actionId: "b", kind: "goto", at: 2 };
+  const fill = { ...base, actionId: "c", kind: "fill", at: 3 };
+  const log = model.activityLog([
+    click,
+    go,
+    fill,
+    { ...go, at: 4, outcome: "completed", host: "shop.example" },
+    { ...click, at: 5, operation: "cancel_too_late" },
+    { ...click, at: 6, outcome: "completed", controlLabel: "Checkout" },
+    { ...fill, at: 6, outcome: "action_failed" },
+    { ...click, actionId: "d", at: 7 },
+  ] as const);
+  expect(log.map(({ at, text }) => [at, text])).toEqual([
+    [4, "Opened shop.example"],
+    [5, "Too late to cancel the action"],
+    [6, "Pressed “Checkout”"],
+    [6, "Filling in a field · failed"],
+    [7, "Clicking an element"],
+  ]);
+});
+
+test("full activity preserves unpaired events, states and approval history in order", () => {
+  const base = { type: "state", taskId: "t", state: "running", at: 1 } as const;
+  const click = { ...base, operation: "action_run", kind: "click" };
+  const log = model.activityLog([
+    base,
+    click,
+    { ...click, outcome: "completed" },
+    { ...base, operation: "approval_request" },
+    { ...base, state: "waiting_approval" },
+    { ...base, operation: "approval_denied" },
+    { ...base, operation: "approval_approved" },
+  ] as const);
+  expect(log.map((row) => row.text)).toEqual([
+    "Working",
+    "Clicking an element",
+    "Clicked an element",
+    "Asked for approval",
+    "Needs you",
+    "Approval declined or expired",
+    "Approval granted",
+  ]);
+});
+
+test("full activity distinguishes agent progress and handoffs from Pool and results", () => {
+  const base = { type: "state", taskId: "t", state: "running", at: 1 } as const;
+  const message = "Approval granted";
+  const reason = "Check\n\u202ehttps://shop.example/order?secret=1";
+  const revoked = "Stopped because sign-in access was revoked.";
+  const log = model.activityLog([
+    { ...base, operation: "task_progress", message },
+    { ...base, operation: "approval_approved" },
+    { ...base, operation: "handoff_request", tabId: "tab", message: reason },
+    { ...base, state: "cancelled", message: revoked },
+    { ...base, state: "completed", message: "Done" },
+  ] as const);
+  expect(log.map(({ agent, text }) => [agent, text])).toEqual([
+    [true, message],
+    [false, message],
+    [true, "Check https://shop.example"],
+    [false, revoked],
+    [false, "Result from agent · Done"],
+  ]);
+});
+
 test("the declined or expired mark comes from the event, never the agent’s text", () => {
   const base = { type: "state", taskId: "t", at: 1, state: "running" } as const;
   const steps = model.watchSteps([
