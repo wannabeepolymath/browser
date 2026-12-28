@@ -8,6 +8,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "release": "./node_modules/.bin/bun scripts/release.ts",
     "lint": "biome check",
     "test": "./node_modules/.bin/bun test",
     "browzer": "./node_modules/.bin/bun apps/cli/index.ts",
