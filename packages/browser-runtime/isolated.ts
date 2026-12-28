@@ -12,7 +12,7 @@ export function isolated() {
     result.textContent = JSON.stringify(value);
     return result;
   };
-  function target(node: Element) {
+  function target(node: Element, headless: boolean) {
     const linkSelector = "a[*|href],area[href]";
     const link = node.closest(linkSelector);
     const activation = node.closest(`button,input,label,${linkSelector}`);
@@ -47,10 +47,17 @@ export function isolated() {
         : node.closest("form");
     const controls = Array.from(form?.elements ?? []);
     const inputs = controls.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement);
-    const fields = Array.from(
-      document.querySelectorAll<HTMLInputElement>("input,textarea,select"),
-      (e) => [e.name, e.value, e.checked],
-    );
+    // Plain Playwright buttons can send a draft even without a form. Keep the
+    // editable values in scope, including controls associated by form="...".
+    const plain = headless && !ancestor && !method;
+    const fields = Array.from(document.querySelectorAll<HTMLInputElement>("input,textarea,select"))
+      .filter(
+        (e) =>
+          !plain ||
+          ((!form || e.form === form) &&
+            !["hidden", "button", "submit", "reset", "image"].includes(e.type)),
+      )
+      .map((e) => [e.name, e.value, e.checked]);
     return {
       area: node instanceof HTMLAreaElement,
       url: location.href,
@@ -76,17 +83,21 @@ export function isolated() {
       ),
       // Keep visible transaction terms, excluding unrelated page updates.
       // biome-ignore lint/performance/useDomNodeTextContent: include only rendered terms
-      summary: form?.innerText ?? "",
-      payload: JSON.stringify([
-        location.href,
-        node.outerHTML,
-        destination,
-        ancestor?.outerHTML,
-        control?.outerHTML,
-        method,
-        target,
-        fields,
-      ]),
+      summary: plain ? "" : (form?.innerText ?? ""),
+      payload: JSON.stringify(
+        plain
+          ? [destination, ambiguous, fields]
+          : [
+              location.href,
+              node.outerHTML,
+              destination,
+              ancestor?.outerHTML,
+              control?.outerHTML,
+              method,
+              target,
+              fields,
+            ],
+      ),
     };
   }
   function query(root: unknown, key: string): Element | null {
@@ -184,7 +195,7 @@ export function isolated() {
     }
     if (key === "same") return root === reviewed ? root : null;
     reviewed = root;
-    return metadata(target(root));
+    return metadata(target(root, key === "playwright"));
   }
   return {
     query,

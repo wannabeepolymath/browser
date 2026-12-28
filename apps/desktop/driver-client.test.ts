@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { getEventListeners } from "node:events";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -171,7 +172,7 @@ const facts = {
   link: false,
 };
 
-async function agentPair(grant = false) {
+async function agentPair(grant = false, inspected = facts) {
   const p = await pair();
   const agent = { id: "owner" };
   const task = new AgentSession(
@@ -191,23 +192,45 @@ async function agentPair(grant = false) {
     const { id, op } = JSON.parse(data);
     if (["openPage", "closeSession", "inspectClick"].includes(op))
       queueMicrotask(() =>
-        p.send({ id, dispatched: false, result: op === "inspectClick" ? facts : null }),
+        p.send({ id, dispatched: false, result: op === "inspectClick" ? inspected : null }),
       );
   });
   const tabId = await task.open();
   const click = (signal?: AbortSignal) =>
     task.run(agent, { tabId, generation: 0, action: { kind: "click", ref: "r" } }, signal);
-  return { ...p, task, click, agent };
+  async function approve() {
+    await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+    const review = task.pending;
+    if (!review) throw Error("Missing review");
+    task.approve(review, Date.now() + 10000);
+  }
+  return { ...p, task, click, approve, agent };
 }
+
+test("a plain approved button sends its reviewed facts and can require fresh approval", async () => {
+  const button = { ...facts, name: "Send", method: "", submits: false, destination: facts.url };
+  const { task, click, approve, last, reply } = await agentPair(false, button);
+  try {
+    await approve();
+    const action = click().catch((e) => e);
+    await Bun.sleep(0);
+    expect(last()).toMatchObject({
+      op: "activate",
+      expected: { destination: button.destination, method: "", details: button.details },
+    });
+    reply({ changed: { ...button, name: "Delete", details: "two" } });
+    expect(await action).toMatchObject({ code: "approval_required" });
+    expect(task.pending).toMatchObject({ actionLabel: "Delete" });
+  } finally {
+    await task.close();
+  }
+});
 
 test("confirmed refusals, changed reviews and loss after writing an approved click", async () => {
   for (const outcome of ["stale", "changed", "blocked", "lost", "success"]) {
-    const { task, click, client, last, send, reply } = await agentPair();
+    const { task, click, approve, client, last, send, reply } = await agentPair();
     try {
-      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
-      const review = task.pending;
-      if (!review) throw Error("Missing review");
-      task.approve(review, Date.now() + 10000);
+      await approve();
       const result = click().catch((e) => e);
       await Bun.sleep(0);
       const { op, id } = last();
@@ -237,11 +260,58 @@ test("confirmed refusals, changed reviews and loss after writing an approved cli
   }
 });
 
-test("only outstanding effects are cancelled on abort, approval, dispatch or close", async () => {
-  for (const reason of ["abort", "approval", "dispatch", "close"]) {
-    const { task, agent, click, last, sent, send } = await agentPair(reason === "dispatch");
+test("an already aborted scroll never reaches the pipe and a completed scroll drops its listener", async () => {
+  const { open, sent, reply } = await pair();
+  const page = await open();
+  const scroll = (signal: AbortSignal) =>
+    page.execute(0, { kind: "scroll", x: 0, y: 80 }, undefined, undefined, signal);
+  const before = sent.length;
+  const stopped = scroll(AbortSignal.abort());
+  expect(sent).toHaveLength(before);
+  await expect(stopped).rejects.toMatchObject({ name: "AbortError" });
+
+  const { signal } = new AbortController();
+  const pending = scroll(signal);
+  expect(getEventListeners(signal, "abort")).toHaveLength(1);
+  reply(null, true);
+  await pending;
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});
+
+for (const op of ["activate", "answerFiles", "humanInput", "setControl"] as const) {
+  test(`aborting ${op} cancels its pending request and drops its listener`, async () => {
+    const { open, sent, last, send, reply } = await pair();
+    const page = await open();
+    if (op !== "activate") {
+      const takeover = page.setControl(1, true);
+      reply();
+      await takeover;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const pending = {
+      activate: () =>
+        page.activate(0, "r", undefined, undefined, { signal, check() {}, defer() {} }),
+      answerFiles: () => page.answerFiles(1, "upload", null, signal),
+      humanInput: () => page.humanInput(1, { kind: "text", text: "current" }, signal),
+      setControl: () => page.setControl(2, false, signal),
+    }[op]();
+    expect(last().op).toBe(op);
+    const { id } = last();
+    controller.abort();
+    expect(sent.filter((m) => m.op === "cancel")).toEqual([{ v: 1, op: "cancel", id }]);
+    send({ id, dispatched: false, error: "cancelled" });
+    await expect(pending).rejects.toMatchObject({ code: "cancelled", dispatched: false });
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
+  });
+}
+
+test("pending agent fill is cancelled on abort, review, approved or granted dispatch and close", async () => {
+  for (const reason of ["abort", "approval", "approved", "granted", "close"]) {
+    const { task, agent, click, approve, last, sent, send } = await agentPair(reason === "granted");
     try {
       const tabId = await task.open();
+      if (reason === "approved") await approve();
       const cancel = new AbortController();
       const action = { kind: "fill", ref: "field", value: "one" };
       const run = task.run(agent, { tabId, generation: 0, action }, cancel.signal).catch((e) => e);
@@ -251,7 +321,7 @@ test("only outstanding effects are cancelled on abort, approval, dispatch or clo
       if (reason === "close") await task.close();
       if (reason === "approval")
         await expect(click()).rejects.toMatchObject({ code: "approval_required" });
-      if (reason === "dispatch") {
+      if (reason === "approved" || reason === "granted") {
         const result = click();
         await Bun.sleep(0);
         expect(last().op).toBe("activate");

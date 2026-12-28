@@ -10,6 +10,8 @@ import { activateReviewed } from "../../../packages/browser-runtime/driver.ts";
 import { Refusal } from "../../../packages/core/index.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { paste } from "./clipboard.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { hostedDiagnostics } from "./diagnostics.ts";
 import type { NetworkOptions } from "./network";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { expectNavigation } from "./network.ts";
@@ -21,7 +23,14 @@ type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"
 type Receive = (event: PageEvent) => void;
 type Effect = (dispatch?: boolean) => void;
 
-function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
+export type HostedPageDriver = PageDriver & { discardClick?(): void };
+
+async function adapt(
+  page: Page,
+  receive: Receive,
+  logs: ReturnType<typeof hostedDiagnostics>,
+  effect?: Effect,
+): Promise<HostedPageDriver> {
   const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
   wc.once("destroyed", () => {
@@ -95,7 +104,10 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
       })
       .toPNG();
   };
+  // Only the pipe supplies an effect callback. Its diagnostics reply is still empty.
+  const read = effect ? undefined : await logs.watch(wc, control.human);
   return {
+    discardClick: elements.discard,
     async execute(generation, action) {
       elements.discard();
       check(generation);
@@ -143,12 +155,12 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
     async humanInput(generation, input) {
       elements.discard();
       check(generation);
-      return (await page.humanInput(input, generation, effect)) ?? undefined;
+      return (await page.humanInput(input, generation, logs.before(input, effect))) ?? undefined;
     },
     async answerFiles(generation, id, paths) {
       elements.discard();
       check(generation);
-      await page.answerFiles(id, generation, async () => paths, effect);
+      await page.answerFiles(id, generation, async () => paths, logs.before(paths, effect));
     },
     preview(options, frame) {
       elements.discard();
@@ -156,7 +168,7 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
     },
     async diagnostics() {
       elements.discard();
-      return undefined;
+      return read?.();
     },
     close: page.destroy,
     async inspectClick(generation, ref) {
@@ -166,43 +178,40 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
         elements.main(ref);
         const { area, ...facts } = await page.driver.clickTarget(ref);
         check(generation);
-        elements.retain(ref, generation, facts.url);
+        elements.retain(ref, facts.url);
         return facts;
       })();
     },
     async activate(generation, ref, expected, beforeDispatch) {
       check(generation);
-      const activate = async () => {
-        elements.main(ref);
-        const target = await page.driver.clickTarget(ref);
-        check(generation);
-        const input = page.driver.pointer(ref, target.area, checkPending);
-        const dispatch = () =>
-          input.dispatch(() => {
-            check(generation);
-            effect?.();
-            beforeDispatch?.();
-          });
-        if (!expected) {
-          await dispatch();
-          return null;
-        }
-        return activateReviewed(expected, {
-          dispatch,
-          hover: () => input.hover(checkPending),
-          mainFrame: true,
-          async inspect() {
-            const { area, ...facts } = await input.inspect();
-            return facts;
-          },
-          check: () => check(generation),
-          expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
-        });
-      };
       return control.agent(async () => {
-        const expire = elements.consume(ref, generation);
+        const expire = elements.consume(ref);
         try {
-          return await activate();
+          elements.main(ref);
+          const target = await page.driver.clickTarget(ref);
+          check(generation);
+          const input = page.driver.pointer(ref, target.area, checkPending);
+          const dispatch = () =>
+            input.dispatch(() => {
+              check(generation);
+              effect?.();
+              beforeDispatch?.();
+            });
+          if (!expected) {
+            await dispatch();
+            return null;
+          }
+          return await activateReviewed(expected, {
+            dispatch,
+            hover: () => input.hover(checkPending),
+            mainFrame: true,
+            async inspect() {
+              const { area, ...facts } = await input.inspect();
+              return facts;
+            },
+            check: () => check(generation),
+            expectNavigation: (destination, method) => expectNavigation(wc, destination, method),
+          });
         } finally {
           expire?.();
         }
@@ -213,10 +222,11 @@ function adapt(page: Page, receive: Receive, effect?: Effect): PageDriver {
 
 export function hostedDriver(directory: string, options: NetworkOptions) {
   const session = createHostedSession(directory, options);
+  const logs = hostedDiagnostics();
   return {
     openPage: async (receive: Receive, effect?: Effect) =>
-      adapt(await session.openPage(), receive, effect),
-    stopDiagnostics: async () => {},
+      adapt(await session.openPage(), receive, logs, effect),
+    stopDiagnostics: async () => logs.stop(),
     close: session.destroy,
   } satisfies SessionDriver;
 }

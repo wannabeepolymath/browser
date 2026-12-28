@@ -21,7 +21,7 @@ type ClickScope = {
   signal: AbortSignal;
   check: () => void;
   defer: (dispose: () => Promise<void>) => void;
-  dispatch?: (before?: () => void) => Promise<null>;
+  dispatch?: (expected?: Expected, before?: () => void) => Promise<Activation>;
 };
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone

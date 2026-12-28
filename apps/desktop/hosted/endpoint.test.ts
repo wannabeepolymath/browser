@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { AgentSession } from "../../../packages/browser-runtime";
 import type { PageDriver } from "../../../packages/browser-runtime/driver";
-import { Scheduler } from "../../../packages/core";
+import { Refusal, Scheduler } from "../../../packages/core";
 import { driverClient } from "../driver-client";
 import { fromDesktop, fromService, pipeReader } from "../driver-pipe";
 import { driverEndpoint } from "./endpoint";
@@ -79,6 +79,45 @@ test("parallel pages serialize locally and cancellation and control overtake que
   await endpoint.close();
   expect(closed).toBe(1);
 });
+
+for (const reason of ["cancel", "generation"]) {
+  test(`a refused activation consumes only its page's inspected target on ${reason}`, async () => {
+    const { session, endpoint } = await pipe(() => ({
+      async openPage(_, effect) {
+        let retained = true;
+        return {
+          discardClick() {
+            retained = false;
+          },
+          async activate() {
+            if (!retained) throw new Refusal("stale", "Observe again");
+            effect?.();
+            return null;
+          },
+        } as unknown as PageDriver;
+      },
+      async close() {},
+      async stopDiagnostics() {},
+    }));
+    try {
+      const a = await session.openPage(() => {});
+      const b = await session.openPage(() => {});
+      const attempt = a.activate(reason === "cancel" ? 0 : 1, "keep");
+      if (reason === "cancel") session.cancelEffects?.();
+      await expect(attempt).rejects.toMatchObject({
+        code: reason === "cancel" ? "cancelled" : "stale_snapshot",
+        dispatched: false,
+      });
+      expect(await b.activate(0, "keep")).toBeNull();
+      await expect(a.activate(0, "keep")).rejects.toMatchObject({
+        code: "stale_snapshot",
+        dispatched: false,
+      });
+    } finally {
+      await endpoint.close();
+    }
+  });
+}
 
 const agent = { id: "a" };
 let current: AgentSession;

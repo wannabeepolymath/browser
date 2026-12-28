@@ -15,15 +15,15 @@ export type Diagnostics = {
   network: NetworkEntry[];
 };
 
-function append<T>(list: T[], item: T) {
+export function append<T>(list: T[], item: T) {
   if (list.length === 100) list.shift();
   list.push(item);
 }
-function sanitized(url: string) {
+export function sanitized(url: string) {
   const u = new URL(url);
   return /^https?:$/.test(u.protocol) ? (u.origin + u.pathname).slice(0, 2048) : u.protocol;
 }
-const message = (s: string) =>
+export const message = (s: string) =>
   s
     .replace(/https?:\/\/[^\s]+/gi, (url) => (URL.canParse(url) ? sanitized(url) : "[url]"))
     .slice(0, 1024);
