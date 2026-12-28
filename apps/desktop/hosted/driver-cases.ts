@@ -80,6 +80,38 @@ export async function checkDriver(
       const facts = await page.inspectClick(0, target);
       return { facts, click: () => page.activate(0, target, facts) };
     }
+    const { identifier } = await wc.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+      source: `window.presses = [];
+        for (const type of ["pointerdown", "pointerup", "click"])
+          window.addEventListener(type, e => presses.push([type, e.composedPath()[0].dataset.testid]), true);`,
+    });
+    const outcomes = [];
+    for (const scenario of ["preview", "renamed", "enabled", "disabled"]) {
+      const browse = scenario === "preview" || scenario === "renamed";
+      // Give the child its own accessibility ref, independent of the button.
+      const html = browse
+        ? '<button data-testid="send">Preview</button>'
+        : `<button ${scenario === "disabled" ? "disabled" : ""}><span role="img" aria-label="Send" data-testid="send">Send</span></button>`;
+      await go("/article");
+      await wc.executeJavaScript(`document.body.innerHTML = ${JSON.stringify(html)}`);
+      const target = await ref("send");
+      const facts = await page.inspectClick(0, target);
+      assert.equal(facts.name, browse ? "Preview" : "Send");
+      if (scenario === "renamed") await wc.executeJavaScript("get('send').textContent='Send'");
+      const result = await page
+        .activate(0, target, browse ? undefined : facts)
+        .catch((error) => error.code);
+      outcomes.push([scenario, result, await wc.executeJavaScript("presses")]);
+    }
+    await wc.debugger.sendCommand("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    const delivered = ["pointerdown", "pointerup", "click"].map((type) => [type, "send"]);
+    assert.deepEqual(outcomes, [
+      ["preview", null, delivered],
+      ["renamed", "stale", []],
+      ["enabled", null, delivered],
+      ["disabled", "denied", []],
+    ]);
+    console.log("PASS hosted rechecks browse names and native disabled ancestors before pressing");
     for (const covered of [true, false]) {
       const { click } = await inspect(`
         <button data-testid="send" style="position:fixed;top:${covered ? 100 : 200}px;left:100px;margin:0;width:100px;height:40px"

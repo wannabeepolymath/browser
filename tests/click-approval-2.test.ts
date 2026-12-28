@@ -154,6 +154,20 @@ describe("headless approval", () => {
     await approve();
     await activate();
   });
+
+  test("browsing Preview refuses a rename to Send before pressing", async () => {
+    const { click, input, page } = await visit(
+      `<button data-testid="go" onpointermove="this.textContent='Send'">Preview</button>`,
+    );
+    await expect(click()).rejects.toMatchObject({ code: "stale" });
+    expect(await page.locator("button").textContent()).toBe("Send");
+    expect(await input()).toEqual([]);
+  });
+
+  test("unchanged Preview permits one browse click", async () => {
+    const { activate } = await visit('<button data-testid="go">Preview</button>');
+    await activate();
+  });
 });
 
 describe("stored approval", () => {
