@@ -4,9 +4,15 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isOperation, operations } from "@browzer/protocol";
 import { BrowzerError, type Client, connect } from "@browzer/sdk";
+import { version } from "../../package.json";
 import { runWithProjectBun } from "./runtime";
 
 await runWithProjectBun(import.meta.path);
+
+if (process.argv[2] === "--version") {
+  console.log(version);
+  process.exit(0);
+}
 
 if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
