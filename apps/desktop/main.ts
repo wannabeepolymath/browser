@@ -121,6 +121,7 @@ const control = new Control(
   refresh,
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
+  app.isPackaged ? process.resourcesPath : undefined,
 );
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);

@@ -34,6 +34,7 @@ import {
 } from "./contract";
 import { fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
+import { servicePaths } from "./service-paths";
 
 const handingBack = Symbol();
 const name = "Browzer desktop";
@@ -210,6 +211,7 @@ export class Control {
     private changed: () => void,
     private socketPath = defaultSocketPath(),
     private downloads?: string,
+    private resources?: string,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -271,9 +273,14 @@ export class Control {
     const socketPath = this.socketPath;
     // A competing service holds the exclusive store lock. Only the child that
     // successfully bound this socket signals readiness on our private pipe.
-    const bun = join(this.root, "../../node_modules/.bin/bun");
-    const child = spawn(bun, [join(this.root, "service-child.ts")], {
-      env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_DOWNLOADS: this.downloads },
+    const { bun, entry, env } = servicePaths(this.root, this.resources);
+    const child = spawn(bun, [entry], {
+      env: {
+        ...process.env,
+        ...env,
+        BROWZER_SOCKET: socketPath,
+        BROWZER_DOWNLOADS: this.downloads,
+      },
       stdio: ["pipe", "pipe", "inherit"],
     });
     this.child = child;
