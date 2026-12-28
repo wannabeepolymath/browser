@@ -56,7 +56,7 @@ export function codeOf(error: unknown): ErrorCode {
 }
 
 export type Principal = { agent: Agent; human: boolean };
-const limits = { tasks: 5, pages: 20, screenshots: 2 };
+export type AdmissionLimits = { tasks?: number; pages?: number };
 const uuid = () => crypto.randomUUID();
 export function grantableOrigin(frameUrl: string, info: ClickInfo) {
   return !info.ambiguous &&
@@ -98,7 +98,9 @@ export async function createHost(
   track: (work: Promise<void>) => void,
   hosted?: HostedDriver,
   downloads?: string,
+  { tasks = 5, pages = 20 }: AdmissionLimits = {},
 ) {
+  const limits = { tasks, pages, screenshots: 2 };
   const scheduler = new Scheduler(limits);
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
   let engine: Output<"status">["engine"] = "running";
