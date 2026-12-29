@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { action, promptDelay } from "../contract";
-import { Tabs } from "../model";
+import { action, chatSelection, promptDelay } from "../contract";
+import { defaults, preferences, Tabs } from "../model";
 import type { ChatEvent } from "./codex";
 import type { Discovery } from "./discovery";
 import { ChatHost, type ChatState, MAX_CHARS, MAX_ITEMS, pageBlock } from "./host";
@@ -32,6 +32,7 @@ function windowHost(
   sent = Promise.resolve(),
 ) {
   const calls: string[] = [];
+  const choices: (string | undefined)[][] = [];
   let now = 123;
   let state: ChatState;
   let emit: (event: ChatEvent) => void = () => {};
@@ -59,7 +60,10 @@ function windowHost(
       emit = receive;
       return {
         ready,
-        send: (text) => record(text, sent),
+        send: (text, model, effort) => {
+          choices.push([model, effort]);
+          return record(text, sent);
+        },
         interrupt: () => record("stop", Promise.resolve()),
         close: () => record("close", Promise.resolve()),
         decide: (key, answer) => {
@@ -80,6 +84,7 @@ function windowHost(
     tab,
     deps,
     calls,
+    choices,
     arm,
     state: () => state,
     emit: () => emit,
@@ -285,6 +290,57 @@ async function started() {
   await a.act(["chat", "start", folder]);
   return { ...a, key: () => a.state().page?.key ?? "" };
 }
+
+test("model choices follow the current list and survive a preferences round trip", async () => {
+  const a = await started();
+  const choice = { chatModel: "large", chatEffort: "high" };
+  expect(action.safeParse(["prefs", "chat", choice]).success).toBeTrue();
+  expect(
+    action.safeParse(["prefs", "chat", { ...choice, chatNoticeDismissed: false }]).success,
+  ).toBeFalse();
+  const saved = { ...defaults, ...choice };
+  const prefs = preferences.parse(JSON.parse(JSON.stringify(saved)));
+  expect(preferences.safeParse({ ...saved, chatModel: "x".repeat(257) }).success).toBeFalse();
+  expect(preferences.safeParse({ ...saved, chatEffort: "x".repeat(65) }).success).toBeFalse();
+  const small = {
+    model: "small",
+    displayName: "Small",
+    hidden: false,
+    isDefault: true,
+    supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+  };
+  const large = {
+    ...small,
+    model: "large",
+    isDefault: false,
+    supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+  };
+  const models = [large, small];
+  expect(chatSelection([large], {}).efforts).toEqual([]);
+  expect(chatSelection(models, {}).efforts).toEqual(["low"]);
+  expect(chatSelection(models, { ...prefs, chatModel: "small" }).effort).toBeUndefined();
+  const emit = a.emit();
+  emit({ type: "models", models });
+  await a.act(["chat", "send", "attached", a.key()], prefs);
+  emit({ type: "turnCompleted", turnId: "u", status: "completed" });
+  await a.act(["chat", "send", "unsupported"], { ...prefs, chatEffort: "removed" });
+  emit({ type: "turnCompleted", turnId: "u", status: "completed" });
+  await a.act(["chat", "send", "default model"], { chatEffort: "low" });
+  emit({ type: "turnCompleted", turnId: "u", status: "completed" });
+  await a.act(["chat", "close"]);
+  await a.act(["chat", "start", folder]);
+  emit({ type: "models", models });
+  expect(a.state().models).toEqual([]);
+  a.emit()({ type: "models", models: [small] });
+  await a.act(["chat", "send", "stale"], prefs);
+  expect(a.state().message).toBe("");
+  expect(a.choices).toEqual([
+    ["large", "high"],
+    ["large", undefined],
+    [undefined, "low"],
+    [undefined, undefined],
+  ]);
+});
 
 test("only a tagged send reads the page, only its label counts in history", async () => {
   const a = await started();

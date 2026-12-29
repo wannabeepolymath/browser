@@ -32,6 +32,7 @@ const statusPage = z.object({
 
 export type ChatEvent =
   | Tools
+  | { type: "models"; models: ChatModel[] }
   | { type: "textDelta"; turnId: string; itemId: string; text: string }
   | Activity
   | Permission
@@ -42,6 +43,19 @@ export type ChatEvent =
 
 const id = z.string().min(1);
 const identified = z.object({ id });
+const modelLimit = 64;
+const modelPage = z.object({
+  data: z.array(
+    z.object({
+      model: id.max(256),
+      displayName: id,
+      hidden: z.boolean(),
+      isDefault: z.boolean(),
+      supportedReasoningEfforts: z.array(z.object({ reasoningEffort: id.max(64) })),
+    }),
+  ),
+});
+export type ChatModel = z.infer<typeof modelPage>["data"][number];
 const startupFailure = "Could not start Codex chat.";
 const account = z.object({
   account: z.object({ type: z.enum(["chatgpt", "apiKey", "amazonBedrock", "gcp"]) }).nullable(),
@@ -153,6 +167,8 @@ export class CodexChat {
       const status = await this.browserTools(this.threadId);
       if (this.closed) return false;
       this.emit(status);
+      // Some servers never answer model/list. Don't wait for it to enable sending.
+      void this.listModels();
       return true;
     } catch {
       if (!this.closed) this.emit({ type: "error", message: startupFailure });
@@ -160,6 +176,22 @@ export class CodexChat {
       return false;
     } finally {
       clearTimeout(deadline);
+    }
+  }
+
+  private async listModels() {
+    try {
+      const result = await this.rpc.request("model/list", {
+        includeHidden: false,
+        limit: modelLimit,
+      });
+      const models = modelPage
+        .parse(result)
+        .data.filter((m) => !m.hidden)
+        .slice(0, modelLimit);
+      if (models.length) this.emit({ type: "models", models });
+    } catch {
+      // Keep using Codex defaults when the optional list is unavailable.
     }
   }
 
@@ -209,7 +241,7 @@ export class CodexChat {
     }
   }
 
-  async send(text: string) {
+  async send(text: string, model?: string, effort?: string) {
     if (!(await this.ready) || this.closed) throw new Error("Codex chat unavailable");
     if (this.starting || this.turnId) throw new Error("A turn is already active");
     this.starting = true;
@@ -217,6 +249,8 @@ export class CodexChat {
       const result = await this.rpc.request("turn/start", {
         threadId: this.threadId,
         input: [{ type: "text", text }],
+        model,
+        effort,
       });
       this.turnId = z.object({ turn: identified }).parse(result).turn.id;
     } catch (error) {

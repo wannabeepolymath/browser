@@ -1920,7 +1920,7 @@ class Shell {
         return this.run("reload");
       }
       case "chat":
-        if (!quitting) void this.chat.act(a);
+        if (!quitting) void this.chat.act(a, this.profile.prefs);
         return;
       case "connections": {
         if (!canImport(this) || connections === "busy") return;
@@ -2065,6 +2065,14 @@ class Shell {
         regular.store.set("prefs", regular.prefs);
         return refresh();
       case "prefs":
+        // Model changes and notice dismissal can arrive before either repaint.
+        if (a[1] === "chat") {
+          Object.assign(this.profile.prefs, a[2]);
+          store.set("prefs", this.profile.prefs);
+          return refresh();
+        }
+        a[1].chatModel = this.profile.prefs.chatModel;
+        a[1].chatEffort = this.profile.prefs.chatEffort;
         a[1].reader = this.profile.prefs.reader;
         // Only an acknowledged change from regular Settings can update capacity.
         a[1].agentPreset = this.profile.prefs.agentPreset;

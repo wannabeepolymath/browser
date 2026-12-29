@@ -54,8 +54,41 @@ for await (const line of createInterface({ input: process.stdin })) {
         data: [{ name: "browzer", runtimeStatus: "connected", tools: { tabs: {}, read: {} } }],
       });
       break;
+    case "model/list": {
+      assert.deepEqual(params, { includeHidden: false, limit: 64 });
+      if (state === "unavailable") break;
+      const small = {
+        model: "small",
+        displayName: "Fast <preview>",
+        hidden: false,
+        isDefault: true,
+        supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+      };
+      const large = {
+        model: "large",
+        displayName: "Deep reasoning",
+        hidden: false,
+        isDefault: false,
+        supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "high" }],
+      };
+      reply({
+        data: [small, large, { ...large, model: "secret", hidden: true }],
+        nextCursor: null,
+      });
+      break;
+    }
     case "turn/start":
+      assert.deepEqual(params, {
+        threadId: "thread",
+        input: [{ type: "text", text: params.input[0].text }],
+        ...(state === "installed" && !turn && { model: "large", effort: "high" }),
+      });
       reply({ turn: { id: String(++turn) } });
+      if (state === "unavailable") {
+        text("Still here.");
+        finish("completed");
+        break;
+      }
       if (turn === 1 && params.input[0].text.startsWith("--- Owner-supplied page content")) {
         assert.match(params.input[0].text, /Page text:\n> Updated reading list/);
         assert.match(

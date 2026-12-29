@@ -111,6 +111,19 @@ export type Transfer = {
   received: number;
   total: number;
 };
+export function chatSelection(
+  models: ChatState["models"],
+  { chatModel, chatEffort }: Pick<Preferences, "chatModel" | "chatEffort">,
+) {
+  const selected = models.find((m) => m.model === chatModel);
+  const current = selected ?? models.find((m) => m.isDefault);
+  const efforts = current?.supportedReasoningEfforts.map((e) => e.reasoningEffort) ?? [];
+  return {
+    model: selected?.model,
+    effort: efforts.find((e) => e === chatEffort),
+    efforts,
+  };
+}
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
@@ -221,6 +234,11 @@ export const action = z.union([
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("reading"), preferences.shape.reader.removeDefault()]),
   z.tuple([z.literal("prefs"), preferences]),
+  z.tuple([
+    z.literal("prefs"),
+    z.literal("chat"),
+    preferences.pick({ chatModel: true, chatEffort: true }),
+  ]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
   z.tuple([z.literal("deleteVisit"), storedVisit]),
   z.tuple([z.literal("remove"), text.refine(web)]),
