@@ -116,9 +116,14 @@ test("dialogs, device permissions, external links and popups stay contained", as
     await expect(c.click(c.ref(id))).rejects.toThrow("External protocol");
   for (const id of ["confirm", "notifications", "location", "camera", "microphone"]) {
     await c.click(c.ref(id));
-    await until(async () =>
-      /false|denied|Error/i.test(String(await c.run({ kind: "text", ref: c.ref(`${id}-result`) }))),
-    );
+    let seen = "";
+    await until(async () => {
+      seen = String(await c.run({ kind: "text", ref: c.ref(`${id}-result`) }));
+      return /false|denied|Error/i.test(seen);
+    }).catch((cause) => {
+      // Earlier timeouts here could not be attributed to a control. Name it.
+      throw new Error(`${id} still showed "${seen}"`, { cause });
+    });
   }
   await c.click(c.ref("open-one"));
   await until(() => c.s.tabs.length === 2);
