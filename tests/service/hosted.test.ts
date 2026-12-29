@@ -2779,6 +2779,37 @@ describe("owner step details", () => {
     await t.check();
   });
 
+  test("only the owner can deliver the confirmed snapshot of a suggested upload", async () => {
+    await start();
+    const { confirmUpload } = await import("../../apps/desktop/upload");
+    const t = await task();
+    const tabId = t.tabId;
+    const suggestedFile = "canary-survey.txt";
+    writeFileSync(join(dir, suggestedFile), "sample");
+    await c.handoff_request({ tabId, reason: "Attach survey", suggestedFile });
+    const { generation } = await human.takeover({ tabId });
+    const request = { id: "survey", multiple: false, extensions: ["txt"], fileOrigin: url };
+    t.receive({ type: "chooser", request });
+    const approved = await confirmUpload(dir, suggestedFile, url, async () => true);
+    if (!approved) throw Error("Expected owner confirmation");
+    const answer = { tabId, generation, requestId: request.id, ...approved };
+    const send = spyOn(t.page, "answerFiles");
+    await expect(c.files_answer(answer)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(
+      human.files_answer({ ...answer, generation: generation - 1 }),
+    ).rejects.toMatchObject({
+      code: "stale_snapshot",
+    });
+    expect(send).not.toHaveBeenCalled();
+    await human.files_answer(answer);
+    const staged = send.mock.calls[0]?.[2]?.[0];
+    if (!staged) throw Error("Missing staged file");
+    expect(staged).toStartWith(browser.directory);
+    expect(staged).toEndWith(suggestedFile);
+    expect(readFileSync(staged, "utf8")).toBe("sample");
+    await t.check();
+  });
+
   test("private fill and owner file choice add no field values or filenames to history", async () => {
     await start();
     const t = await task();
