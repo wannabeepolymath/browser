@@ -879,6 +879,44 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const connections = process.env.BROWZER_CONNECTION_CAPTURES;
+  if (connections) {
+    await cmd("settings");
+    const region = page.getByRole("region", { name: "Agent connections" });
+    const button = (name) => region.getByRole("button", { name, exact: true });
+    for (const name of ["Codex", "Claude Code", "Cursor"])
+      await button(`Connect ${name}`).waitFor();
+    await button("Connect Codex").click();
+    await button("Remove Codex").waitFor();
+    const config = join(dir, ".codex/config.toml");
+    const fresh = readFileSync(config, "utf8");
+    assert.match(fresh, /apps\/cli\/index.ts/);
+    writeFileSync(config, fresh.replace("index.ts", "old.ts"));
+    await button("Connect Claude Code").click();
+    await button("Repair Codex").waitFor();
+    await button("Remove Claude Code").waitFor();
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await region.scrollIntoViewIfNeeded();
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(connections, `settings-${theme}.png`) });
+    }
+    await button("Repair Codex").click();
+    await button("Remove Codex").waitFor();
+    assert.equal(readFileSync(config, "utf8"), fresh);
+    await button("Connect Cursor").click();
+    await button("Remove Cursor").waitFor();
+    for (const name of ["Codex", "Claude Code", "Cursor"]) {
+      await button(`Remove ${name}`).click();
+      await button(`Connect ${name}`).waitFor();
+    }
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS hidden Agent connections, Connect, Repair and Remove");
+    process.exit(0);
+  }
   if (httpsShots) {
     const plain = `${url.replace("127.0.0.1", "books.browzer.test")}read?q=paper#page`;
     const secure = origins[0].replace("127.0.0.1", "shop.browzer.test");
@@ -1214,7 +1252,7 @@ try {
   await hint(`Dismiss ${bring}`).click();
   await hint(bring).waitFor({ state: "detached" });
   await hint(connectHint).click();
-  await page.getByText("browzer setup", { exact: true }).waitFor({ timeout: 12000 });
+  await hint("Open Agent connections in Settings").waitFor({ timeout: 12000 });
   await cmd("close");
   await hint(`Dismiss ${connectHint}`).click();
   await page.locator(".hints").waitFor({ state: "detached" });

@@ -1472,7 +1472,7 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
   );
 }
 
-export function Agents({ state }: { state: AgentState }) {
+export function Agents({ state, privateMode }: { state: AgentState; privateMode?: boolean }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
   const watch = useContext(WatchContext);
@@ -1658,7 +1658,14 @@ export function Agents({ state }: { state: AgentState }) {
         data &&
         (!data.agents.length ? (
           <div className="setup">
-            No agents connected yet. Run <code>browzer setup</code> in your terminal to connect one.
+            No agents connected yet.{" "}
+            {privateMode ? (
+              "Open Settings in a regular window to connect an agent."
+            ) : (
+              <button type="button" className="secondary" onClick={() => run("settings")}>
+                Open Agent connections in Settings
+              </button>
+            )}
           </div>
         ) : (
           <>

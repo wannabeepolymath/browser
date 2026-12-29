@@ -31,7 +31,8 @@ export async function stageDesktop(source: string, target: string) {
 export async function stageMcp(service: string) {
   const workspace = resolve(import.meta.dir, "../apps/mcp");
   const result = await Bun.build({
-    entrypoints: [join(workspace, "mcp.ts")],
+    entrypoints: [join(workspace, "mcp.ts"), join(workspace, "../cli/connections.ts")],
+    naming: "[name].js",
     outdir: service,
     target: "bun",
     external: ["sharp"],

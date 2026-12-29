@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -83,6 +84,7 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
 import { updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -132,6 +134,7 @@ function updateChanged() {
   if (item) item.sublabel = updateMessage(updates.state);
   for (const w of windows) if (w.tabs.active.url === "browzer://settings/") w.paint();
 }
+let connections: State["connections"];
 let quitting = false;
 const control = new Control(
   app.getAppPath(),
@@ -583,6 +586,7 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (canImport(this) && connections) data.connections = connections;
     if (this.findRequest?.wc === wc && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
@@ -1202,6 +1206,26 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "connections": {
+        if (!canImport(this) || connections === "busy") return;
+        const root = app.getAppPath();
+        const resources = app.isPackaged ? process.resourcesPath : undefined;
+        const helper = resources
+          ? join(resources, "service/connections.js")
+          : join(root, "../cli/connections.ts");
+        const args = ["--no-install", helper, hidden || app.getPath("home"), ...a.slice(1)];
+        connections = "busy";
+        refresh();
+        execFile(servicePaths(root, resources).bun, args, { timeout: 5000 }, (error, out) => {
+          try {
+            connections = error ? "failed" : JSON.parse(out);
+          } catch {
+            connections = "failed";
+          }
+          refresh();
+        });
+        return;
+      }
       case "continueHttp": {
         const t = this.tabs.active;
         if (!canContinueHttp(t, a[1], a[2])) return;

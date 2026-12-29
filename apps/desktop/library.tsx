@@ -550,6 +550,51 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
     </section>
   );
 }
+const clients = { codex: "Codex", claude: "Claude Code", cursor: "Cursor" };
+function Connections({ rows }: { rows: State["connections"] }) {
+  useEffect(() => send("connections"), []);
+  return (
+    <section aria-label="Agent connections">
+      <h2>Agent connections</h2>
+      <p className="subtle">
+        Restart the client after a change. Keep Browzer open while agents work.
+      </p>
+      {rows === "failed" ? (
+        <p role="alert">Couldn’t check connections. Reopen Settings to retry.</p>
+      ) : (
+        (Object.keys(clients) as (keyof typeof clients)[]).map((client) => {
+          const row = rows && rows !== "busy" ? rows[client] : undefined;
+          return (
+            <div key={client}>
+              <div className="row">
+                {clients[client]}
+                {!row ? (
+                  <span className="subtle">Checking…</span>
+                ) : "action" in row ? (
+                  <>
+                    {row.action === "Remove" && <span className="subtle ml-auto">Connected</span>}
+                    <button
+                      type="button"
+                      aria-label={`${row.action} ${clients[client]}`}
+                      onClick={() => send("connections", client, row.action)}
+                    >
+                      {row.action}
+                    </button>
+                  </>
+                ) : (
+                  <span className="subtle">Manual setup</span>
+                )}
+              </div>
+              {row && "error" in row && (
+                <p className="subtle select-text whitespace-pre-wrap break-all">{row.error}</p>
+              )}
+            </div>
+          );
+        })
+      )}
+    </section>
+  );
+}
 let showImport = false;
 function Settings({ state: s }: { state: State }) {
   useLayoutEffect(() => {
@@ -563,6 +608,7 @@ function Settings({ state: s }: { state: State }) {
   return (
     <>
       <Updates state={s} />
+      {!s.private && <Connections rows={s.connections} />}
       <h2>Browsing</h2>
       {(
         [
@@ -702,7 +748,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   }
   if (!internal(t.url)) return null;
-  if (t.url === "browzer://agents/") return <Agents state={s.agents} />;
+  if (t.url === "browzer://agents/") return <Agents state={s.agents} privateMode={s.private} />;
   if (t.url === home)
     return (
       <div className="center">

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -99,7 +99,25 @@ for (const online of [true, false]) {
       });
       try {
         await stageMcp(dir);
-        if (online) await once(service.listen(path), "listening");
+        if (online) {
+          const helper = join(dir, "connections.js");
+          const run = Bun.spawnSync([
+            process.execPath,
+            "--no-install",
+            helper,
+            dir,
+            "cursor",
+            "Connect",
+          ]);
+          expect(JSON.parse(run.stdout.toString()).cursor.action).toBe("Remove");
+          const config = JSON.parse(await readFile(join(dir, ".cursor/mcp.json"), "utf8"));
+          expect(config.mcpServers.browzer).toEqual({
+            type: "stdio",
+            command: join(realpathSync(dir), "bun"),
+            args: ["--no-install", join(realpathSync(dir), "mcp.js")],
+          });
+          await once(service.listen(path), "listening");
+        }
         await client.connect(
           new StdioClientTransport({
             command: process.execPath,
