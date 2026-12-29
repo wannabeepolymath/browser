@@ -88,6 +88,7 @@ export type State = WindowState & {
   private: boolean;
   agents: AgentState;
   update: UpdateState;
+  defaultBrowser?: boolean;
   notifications: Mode;
   prefs: Preferences;
   folder: string;
@@ -156,6 +157,7 @@ export const action = z.union([
   z.tuple([z.literal("bounds"), z.int().min(0).max(4096), z.int().min(0).max(4096)]),
   z.tuple([z.literal("takeoverReady"), id.nullable()]),
   z.tuple([z.literal("focusPage")]),
+  z.tuple([z.literal("makeDefault")]),
   z.tuple([z.literal("ready")]),
 ]);
 export type Action = z.infer<typeof action>;

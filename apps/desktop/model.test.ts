@@ -16,7 +16,9 @@ import {
   external,
   findCount,
   home,
+  incomingLink,
   loadFailure,
+  newWindow,
   olderTabsLabel,
   paletteHint,
   resolve,
@@ -69,6 +71,26 @@ test("each search engine opens its own public results page", () => {
   expect(resolve(q, "Brave Search")).toBe("https://search.brave.com/search?q=tea%20%26%20c%2B%2B");
   // A saved choice from before Brave Search was added still parses.
   expect(preferences.parse({ ...defaults, engine: "Bing" }).engine).toBe("Bing");
+});
+test("macOS can open web links but cannot invoke searches, files or internal pages", () => {
+  for (const [accepted, refused] of [
+    ["https://example.org/book?q=one#two", "browzer://settings/"],
+    ["http://localhost:8080/index.html", "file:///tmp/index.html"],
+    ["https://example.org/page.htm", "/tmp/page.htm"],
+    ["https://example.org/contact", "mailto:help@example.org"],
+    ["https://example.org/account", "https://name@example.org/account"],
+    ["https://example.org/login", "https://:pass@example.org/login"],
+    ["https://example.org/files", "ftp://example.org/files"],
+    ["https://example.org/", "view-source:https://example.org/"],
+    ["http://example.org/docs", "example.org/docs"],
+    ["https://example.org/search", "javascript:alert(1)"],
+  ] as const) {
+    expect(incomingLink(accepted)).toBe(accepted);
+    expect(incomingLink(refused)).toBeNull();
+  }
+  const link = "https://example.org/read#page";
+  expect(incomingLink("HTTPS://EXAMPLE.ORG/read#page")).toBe(link);
+  expect(new Tabs(newWindow(link)).all.map((t) => t.url)).toEqual([link]);
 });
 test("scheme and origin boundaries", () => {
   for (const bad of [
@@ -338,6 +360,7 @@ test("validated preferences, bookmark and permission changes", () => {
       ["revoke", url, "clipboard-read"],
     ],
     [["ready"], ["ready", null]],
+    [["makeDefault"], ["makeDefault", "file"]],
     [["focusPage"], ["focusPage", id]],
   ]) {
     expect(action.safeParse(valid).success).toBeTrue();

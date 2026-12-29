@@ -879,6 +879,54 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const defaultShots = process.env.BROWZER_DEFAULT_CAPTURES;
+  if (defaultShots) {
+    const deliver = (link) =>
+      app.evaluate(({ app }, link) => app.emit("open-url", { preventDefault() {} }, link), link);
+    const requests = () => app.evaluate(({ app }) => app.defaultRequests);
+    await send("makeDefault");
+    await cmd("settings");
+    const row = page.getByRole("region", { name: "Default browser" });
+    await row.getByText("Unavailable in a development run", { exact: true }).waitFor();
+    assert.ok(await row.getByRole("button", { name: "Make default" }).isDisabled());
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(defaultShots, `settings-${theme}.png`) });
+    }
+    assert.deepEqual(await requests(), []);
+    await send("makeDefault");
+    const another = async (kind) => {
+      const opened = app.waitForEvent("window", { timeout: 5000 });
+      await cmd(kind);
+      const next = await opened;
+      await next.locator("main h1").waitFor({ timeout: 5000 });
+      return next;
+    };
+    const second = await another("window");
+    assert.deepEqual(await requests(), ["makeDefault"]);
+    // Simulate the focus event only. Never focus a native window in smoke.
+    await (await app.browserWindow(page)).evaluate((w) => w.emit("focus"));
+    const incognito = await another("private");
+    await incognito.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    const count = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().length);
+    const before = await count();
+    await deliver("browzer://settings/");
+    assert.equal(await count(), before);
+    await deliver(url);
+    await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
+    assert.equal(await page.locator(".tab").count(), 3);
+    assert.equal(await second.locator(".tab").count(), 1);
+    assert.equal(await incognito.locator(".tab").count(), 1);
+    assert.ok(app.windows().some((p) => p.url() === url));
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS default browser Settings, simulated request and regular-window link routing");
+    process.exit(0);
+  }
   if (httpsShots) {
     const plain = `${url.replace("127.0.0.1", "books.browzer.test")}read?q=paper#page`;
     const secure = origins[0].replace("127.0.0.1", "shop.browzer.test");

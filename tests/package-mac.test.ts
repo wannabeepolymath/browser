@@ -16,6 +16,17 @@ test("the packaged manifest retains the startup Keychain name", () => {
   });
 });
 
+test("Browzer declares web links only and leaves local files alone", () => {
+  expect(plist.CFBundleURLTypes).toEqual([
+    {
+      CFBundleURLName: "com.wannabeepolymath.browzer.web",
+      CFBundleTypeRole: "Viewer",
+      CFBundleURLSchemes: ["http", "https"],
+    },
+  ]);
+  expect(plist).not.toHaveProperty("CFBundleDocumentTypes");
+});
+
 test("development inherits Playwright settings and uses the checkout", () => {
   expect(servicePaths("/repo/apps/desktop")).toEqual({
     bun: "/repo/node_modules/.bin/bun",

@@ -67,8 +67,10 @@ import {
   home,
   httpsFallback,
   httpsUpgrade,
+  incomingLink,
   internal,
   newId,
+  newWindow,
   pages,
   resolve,
   restore,
@@ -124,6 +126,10 @@ const secure = {
   webviewTag: false,
 };
 const windows = new Set<Shell>();
+const defaultRequests: string[] = [];
+function missingWebScheme() {
+  return ["http", "https"].find((scheme) => !app.isDefaultProtocolClient(scheme));
+}
 let regular: Profile;
 let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
@@ -444,6 +450,12 @@ class Shell {
     });
     this.win = win;
     windows.add(this);
+    win.on("focus", () => {
+      // Keep the session in last-used order, including across restores.
+      windows.delete(this);
+      windows.add(this);
+      if (canImport(this)) this.paint();
+    });
     const chrome = win.webContents;
     chrome.setWindowOpenHandler(() => ({ action: "deny" }));
     chrome.on("will-navigate", (e) => e.preventDefault());
@@ -583,6 +595,7 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (this.findRequest?.wc === wc && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
@@ -1268,6 +1281,18 @@ class Shell {
       case "watchingTask":
         if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
         return;
+      case "makeDefault": {
+        if (!canImport(this)) return;
+        if (hidden) {
+          defaultRequests.push("makeDefault");
+          return;
+        }
+        if (!app.isPackaged) return;
+        // ponytail: one system request per click. Never ask again after a refusal.
+        const scheme = missingWebScheme();
+        if (scheme) app.setAsDefaultProtocolClient(scheme);
+        return this.paint();
+      }
       case "notifications":
         if (!canImport(this)) return;
         regular.store.set("notifications", a[1]);
@@ -1554,6 +1579,25 @@ app.on("window-all-closed", () => {
 app.on("activate", () => {
   if (regular && !windows.size && !hidden) new Shell();
 });
+// macOS delivers open-url to the running instance, or before ready on cold launch.
+const pendingLinks: string[] = [];
+function openLink(url: string) {
+  const w = [...windows].findLast((w) => !w.profile.privateMode);
+  if (!w) {
+    new Shell(false, newWindow(url));
+    return;
+  }
+  w.open(url);
+  // A new window shows itself after its chrome is ready.
+  if (!hidden && w.ready) w.win.show();
+}
+app.on("open-url", (event, address) => {
+  event.preventDefault();
+  const url = incomingLink(address);
+  if (!url || quitting) return;
+  if (regular) openLink(url);
+  else pendingLinks.push(url);
+});
 void app.whenReady().then(() => {
   // Keep productName unchanged until Electron captures the existing macOS Keychain name.
   app.setName("Browzer");
@@ -1592,7 +1636,7 @@ void app.whenReady().then(() => {
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
   if (saved === "everything" || saved === "off") mode = saved;
-  if (hidden) Object.assign(app, { notifications: records });
+  if (hidden) Object.assign(app, { notifications: records, defaultRequests });
   const smoke = app as { updateRequests?: number; sleepTabs?: typeof sleepTabs };
   if (hidden) smoke.sleepTabs = sleepTabs;
   if (hidden) smoke.updateRequests = 0;
@@ -1633,7 +1677,15 @@ void app.whenReady().then(() => {
   );
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
-  if (states.length) for (const state of states) new Shell(false, state);
-  else new Shell();
+  const restored = states.map((state) => new Shell(false, state));
+  if (!restored.length && !pendingLinks.length) new Shell();
+  // Restored windows can finish loading out of order. Keep the incoming tab in front.
+  const target = restored.pop();
+  if (!hidden && target && pendingLinks.length)
+    for (const w of restored)
+      w.win.once("show", () => {
+        if (target.ready && !target.win.isDestroyed()) target.win.show();
+      });
+  for (const url of pendingLinks.splice(0)) openLink(url);
   save();
 });

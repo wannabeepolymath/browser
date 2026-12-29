@@ -10,6 +10,13 @@ export const manifest = { name: "browzer", version, productName, main };
 export const plist = {
   // Keep the bundle ID and Developer ID stable so Squirrel can authenticate replacements.
   CFBundleIdentifier: "com.wannabeepolymath.browzer",
+  CFBundleURLTypes: [
+    {
+      CFBundleURLName: "com.wannabeepolymath.browzer.web",
+      CFBundleTypeRole: "Viewer",
+      CFBundleURLSchemes: ["http", "https"],
+    },
+  ],
   CFBundleShortVersionString: version,
   CFBundleVersion: version,
   ElectronSquirrelPreventDowngrades: true,
