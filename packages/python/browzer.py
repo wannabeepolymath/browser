@@ -7,14 +7,14 @@ README
         print(session["mode"])
         client.session_close(sessionId=session["id"])
 
-Omit mode for the service default. For a saved sign-in use
+Sessions default to private. For a saved sign-in use
 client.session_create(mode="profile", profile="Travel") with a name or ID
-from client.profile_list(). Shared login raises BrowzerError with code
-"mode_unavailable". Modes never grant site access or action permissions.
+from client.profile_list(). Modes never grant site access or action permissions.
 
-When available, mode="shared" requires the Browzer app and asks the owner
-for each HTTPS site per session. On shared navigation, approval_required
-can mean the owner must allow the site. On approval_required, call
+mode="shared" asks the owner for each HTTPS site per session. Without
+the Browzer app it raises BrowzerError with code "mode_unavailable".
+On shared navigation, approval_required can mean the owner must allow
+the site. On approval_required, call
 client.approval_status(approvalId=error.approvalId, waitMs=30000).
 On denied (including expiry) or permission_denied, do not retry.
 If a frame or redirect was blocked, the reply includes blockedOrigin

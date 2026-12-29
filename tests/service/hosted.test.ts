@@ -180,8 +180,7 @@ afterEach(async () => {
 
 const unavailable = {
   code: "mode_unavailable",
-  message:
-    "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+  message: "Open Browzer to use your sign-ins, then try again.",
 };
 
 async function savedProfile(
@@ -220,7 +219,7 @@ async function savedProfile(
 test("login modes report a fixed choice on creation, status, list, pause and resume", async () => {
   await start();
   expect(await c.status()).toMatchObject({
-    availableModes: ["private", "profile"],
+    availableModes: ["private", "profile", "shared"],
     defaultMode: "private",
   });
   const profile = await savedProfile([c.agentId]);
@@ -293,10 +292,31 @@ test("login modes refuse conflicting choices and never downgrade shared", async 
   await expect(c.session_create({ ...hosted, mode: "profile", profile })).rejects.toMatchObject(
     invalid(/hosted.*profile/),
   );
-  for (const engine of ["headless", "hosted"] as const)
-    await expect(c.session_create({ engine, mode: "shared" })).rejects.toMatchObject(unavailable);
+  await expect(c.session_create({ engine: "headless", mode: "shared" })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
   expect(await human.tasks_list()).toEqual([]);
   expect(await human.grants_list()).toEqual([]);
+});
+
+test("shared availability follows the hosted connection without changing the default", async () => {
+  await start();
+  const shared = { mode: "shared" } as const;
+  for (const input of [shared, { ...shared, ...hosted }]) {
+    const session = await c.session_create(input);
+    expect(session.mode).toBe("shared");
+    expect(await c.session_list()).toMatchObject([{ mode: "shared", engine: "hosted" }]);
+    await c.session_close({ sessionId: session.id });
+  }
+  desktop.disconnect();
+  expect(await c.status()).toMatchObject({
+    availableModes: ["private", "profile"],
+    hostedAvailable: false,
+    defaultMode: "private",
+  });
+  await expect(c.session_create(shared)).rejects.toMatchObject(unavailable);
+  await expect(c.session_create({ ...shared, ...hosted })).rejects.toMatchObject(unavailable);
+  expect(await c.session_create({})).toMatchObject({ mode: "private" });
 });
 
 test("login modes respect existing identity restrictions, grants and purchase approval", async () => {
@@ -451,7 +471,7 @@ test("profile names disambiguate legacy duplicates by ID and reserve UUID-shaped
 });
 
 test("login clients SDK and parallel tasks carry profile, private and shared without fallback", async () => {
-  await start();
+  await start(false);
   const profile = await savedProfile();
   const session = await openSession(c, { mode: "profile", profile });
   expect(session.mode).toBe("profile");
@@ -472,7 +492,7 @@ test("login clients SDK and parallel tasks carry profile, private and shared wit
 });
 
 test("login clients MCP publishes both fields and reports unavailable shared login", async () => {
-  await start();
+  await start(false);
   const client = new Mcp(
     { name: "agent", version: "1" },
     { versionNegotiation: { mode: { pin: "2026-07-28" } } },
@@ -490,7 +510,7 @@ test("login clients MCP publishes both fields and reports unavailable shared log
       mode: { enum: ["shared", "profile", "private"] },
       profile: { type: "string", description: expect.stringMatching(/name or ID/i) },
     });
-    expect(tool?.description).toMatch(/private.*profile.*shared.*unavailable.*never grant/i);
+    expect(tool?.description).toMatch(/private.*profile.*shared.*hosted.*never grant/i);
     const create = (mode: string) =>
       client.callTool({ name: "session_create", arguments: { mode } });
     const denied = await create("shared");
@@ -518,7 +538,7 @@ test("login clients MCP publishes both fields and reports unavailable shared log
 test.skipIf(!Bun.which("python3"))(
   "login clients Python sends mode and profile and preserves the service error",
   async () => {
-    await start();
+    await start(false);
     const script = `
 import json
 from browzer import connect, BrowzerError
@@ -567,7 +587,7 @@ async function command(args: string[], token?: string) {
 }
 
 test("login CLI syntax, helpful profile IDs and no shared fallback", async () => {
-  await start();
+  await start(false);
   expect((await command(["session", "start", "--help"])).out).toMatch(
     /--shared.*--profile.*--private.*never grant/s,
   );
