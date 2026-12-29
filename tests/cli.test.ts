@@ -167,6 +167,9 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
       const start = ["session", "start", "Read the survey"];
       const plain = await invoke(start);
       const output = JSON.parse(await invoke(start, true));
+      expect(plain).toBe(
+        `${output.id} (private, ${engine})\nWithin 30 seconds run browzer --session ${output.id} call tab_create '{"sessionId":"${output.id}"}'\nUse taskId s for task_complete, which also closes the session.\n${output.limits ? `${output.limits.join("\n")}\n` : ""}`,
+      );
       if (engine === "hosted") {
         expect(output.limits).toHaveLength(3);
         expect(output.limits.join(" ")).toMatch(
@@ -196,6 +199,9 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
       expect(await runCall("action_run", input, true)).toBe(`${JSON.stringify(value)}\n`);
     }
     const click = { ...tab, action: { kind: "click", ref: "r" }, observe: "snapshot" };
+    result = { actionResult: null, observation: snapshot };
+    expect(await runCall("action_run", click)).toBe(`${page}actionResult: null\n`);
+    expect(await runCall("action_run", click, true)).toBe(`${JSON.stringify(result)}\n`);
     const blockedOrigin = "https://example.com";
     result = { actionResult: { actionResult: null, observation: snapshot }, blockedOrigin };
     expect(await runCall("action_run", click)).toBe(
