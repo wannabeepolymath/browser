@@ -8,12 +8,14 @@ import type {
   Event,
   Failure,
   Grant,
+  Input,
   Output,
   Permission,
   Session,
   Tab,
   Task,
   TaskEvent,
+  Verification,
 } from "@browzer/protocol";
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
@@ -175,9 +177,28 @@ function store(db: Database) {
     `SELECT id FROM actions WHERE taskId=? AND ${unresolved} LIMIT 1`,
   );
   // Reconciliation can replace uncertainty, never a known result.
-  const finish = write(`UPDATE actions SET outcome=?1 WHERE id=?2 AND dispatchedAt IS NOT NULL
+  const finish = write(`UPDATE actions SET outcome=?1,
+    verification=CASE WHEN json_extract(?1, '$.code')='outcome_unknown' THEN verification END
+    WHERE id=?2 AND dispatchedAt IS NOT NULL
     AND (outcome IS NULL OR (consequential AND ${recordedUnknown}
       AND json_extract(?1, '$.code') IS NOT 'outcome_unknown'))`);
+  // Stage only at the driver's dispatch boundary. Recovery already marks interrupted
+  // tasks unknown. A known outcome or an owner decision removes the staged details.
+  const stage = write("UPDATE actions SET verification=?, dispatchedAt=? WHERE id=?");
+  const pendingVerification = `FROM actions a JOIN tasks t ON t.id=a.taskId
+    WHERE a.verification IS NOT NULL AND t.state='outcome_unknown'`;
+  const verifications = db.query<Verification, []>(`SELECT a.id, a.taskId, t.agentId,
+    a.dispatchedAt AS at, json_extract(verification, '$.site') AS site,
+    json_extract(verification, '$.operation') AS operation,
+    json_extract(verification, '$.description') AS description
+    ${pendingVerification} ORDER BY a.dispatchedAt, a.id LIMIT 100`);
+  const blockedSite = db.query<{ id: string }, [string, string]>(`SELECT a.id ${pendingVerification}
+    AND json_extract(verification, '$.site')=? AND json_extract(verification, '$.operation')=? LIMIT 1`);
+  const resolveVerification = db.query<
+    { taskId: string },
+    string
+  >(`UPDATE actions SET verification=NULL
+    WHERE id IN (SELECT a.id ${pendingVerification} AND a.id=?) RETURNING taskId`);
   const append = write("INSERT INTO events(taskId, at, event) VALUES (?, ?, ?)");
   const events = db.query<{ event: string }, [string, number, number]>(
     "SELECT event FROM events WHERE taskId=? AND at>=? AND at<? ORDER BY at, id",
@@ -392,9 +413,37 @@ function store(db: Database) {
       ),
       pending: (now = Date.now()) => pending.all(now).map(approval),
     },
+    verifications: {
+      stage(id: string, details: Pick<Verification, "site" | "operation" | "description">) {
+        if (!stage(JSON.stringify(details), Date.now(), id))
+          throw Error("Missing dispatched action");
+      },
+      list: () => verifications.all(),
+      blocks: (site: string, operation: Verification["operation"]) =>
+        !!blockedSite.get(site, operation),
+      resolve: db.transaction(({ id, resolution }: Input<"verification_resolve">) => {
+        const row = resolveVerification.get(id);
+        if (!row) return;
+        const event: TaskEvent = {
+          taskId: row.taskId,
+          actionId: id,
+          at: Date.now(),
+          type: "state",
+          state: "outcome_unknown",
+          operation: "verification_resolve",
+          message: {
+            happened: "The owner confirmed it went through.",
+            did_not_happen: "The owner confirmed it did not go through.",
+            dismiss: "The owner dismissed verification.",
+          }[resolution],
+        };
+        append(row.taskId, event.at, JSON.stringify(event));
+        return event;
+      }),
+    },
     actions: {
       ...read(
-        "actions",
+        "(SELECT id, taskId, request, consequential, dispatchedAt, outcome FROM actions)",
         ({
           request,
           consequential,

@@ -39,6 +39,7 @@ const handingBack = Symbol();
 const name = "Browzer desktop";
 const empty = (): Centre => ({
   emergencyStopped: false,
+  verifications: [],
   stale: false,
   held: {},
   agents: [],
@@ -222,7 +223,7 @@ export class Control {
       status: this.status,
       visible: this.seen || this.status === "external",
       running: cards.filter((t) => cardGroup(t) === "Running").length,
-      waiting: waiting.size,
+      waiting: waiting.size + this.data.verifications.length,
       centre: detail ? this.data : null,
     };
   }
@@ -508,6 +509,7 @@ export class Control {
         // A live engine event takes precedence over the snapshot.
         engine: this.data.engine ?? status.engine ?? "running",
         emergencyStopped: status.emergencyStopped,
+        verifications: status.verifications ?? [],
         changes: this.data.changes,
         cards: cards.reverse(),
         grants,
@@ -838,6 +840,9 @@ export class Control {
           if (this.signIn?.identityId === a[1] || !this.data.identities.some((i) => i.id === a[1]))
             return false;
           await c.identity_delete({ identityId: a[1] });
+          break;
+        case "verification_resolve":
+          await c.verification_resolve(a[1]);
           break;
         case "emergency_stop":
         case "emergency_resume":

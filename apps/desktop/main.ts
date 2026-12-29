@@ -47,6 +47,7 @@ import {
   takeoverTarget,
   trusted,
   updateAction,
+  verificationTarget,
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
@@ -629,7 +630,9 @@ class Shell {
       this.reveal = undefined;
       void control.preview.stop(this);
     } else if (this.reveal) agents.reveal = this.reveal;
-    const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
+    const list = agents.centre
+      ? [...agents.centre.approvals, ...agents.centre.verifications].map((a) => a.id).join(",")
+      : "";
     if (list !== this.approvalList) {
       this.approvalList = list;
       this.approveAfter = list ? performance.now() + promptDelay : Infinity;
@@ -1338,6 +1341,11 @@ class Shell {
         this.profile.allowedHttp.add(new URL(t.url).hostname);
         return this.navigate(t, t.url);
       }
+      case "verification_open": {
+        const site = verificationTarget(this.tabs.active.url, control.state(true), a[1]);
+        if (site) this.open(site);
+        return;
+      }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
         if (url && destination(url)) this.navigate(this.tabs.active, url);
@@ -1640,7 +1648,9 @@ ipcMain.handle("agent", (e, ...args) => {
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
   if (
-    (a.data[0] === "approve_once" || a.data[0] === "always_allow") &&
+    (a.data[0] === "approve_once" ||
+      a.data[0] === "always_allow" ||
+      a.data[0] === "verification_resolve") &&
     performance.now() < w.approveAfter
   )
     return false;

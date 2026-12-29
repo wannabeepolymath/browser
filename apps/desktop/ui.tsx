@@ -123,7 +123,11 @@ export function useArming(approvalList?: string) {
     reset();
     if (!approvalList) return () => clearTimeout(timer);
 
-    const targets = Array.from(document.querySelectorAll(".review .primary, .review .site-access"));
+    const targets = Array.from(
+      document.querySelectorAll(
+        ".review .primary, .review .site-access, .review [data-resolution]",
+      ),
+    );
     const positions = () =>
       targets
         .map((button) => {
