@@ -75,6 +75,10 @@ const pages = {
   goto: ["<address>", "Open an HTTP or HTTPS address and show the page."],
   snapshot: ["", "Show the page with fresh refs. This replaces all earlier refs."],
   text: ["", "Read visible page text without replacing refs."],
+  screenshot: [
+    "<file.png> [<ref>]",
+    "See entered values and visual state that snapshots omit. Saving a PNG replaces an existing file.",
+  ],
   click: ["<ref>", "Click a control and show the page."],
   fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
   select: ["<ref> <value>", "Choose an option by label or value and show the page."],
@@ -99,7 +103,7 @@ export function pageHelp(kind: PageCommand) {
   return [
     `browzer --session SESSION [--tab TAB] ${kind} ${args}`.trimEnd(),
     `${description} Use --tab to switch the current tab.`,
-    !["text", "downloads", "export"].includes(kind) && changes,
+    !["text", "screenshot", "downloads", "export"].includes(kind) && changes,
     !["text", "snapshot", "downloads"].includes(kind) && reviewHelp,
     (kind === "click" || kind === "submit") && verifyHint,
   ]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
@@ -118,7 +118,7 @@ const options = {
 function fileHint() {
   const command = callCommand("handoff_request", values.session ?? "", {
     tabId: lastAction?.tabId ?? "TAB",
-    reason: "Choose FILE for DESTINATION",
+    reason: "Choose <file path> for <name of this control>",
   });
   return fileAdvice(`Run ${command}`);
 }
@@ -140,14 +140,40 @@ function compactOptions(text: string, elements: ElementInfo[]) {
   );
 }
 
+function saveScreenshot(file: string, result: Output<"action_run">) {
+  const blocked =
+    result && typeof result === "object" && "blockedOrigin" in result ? result : undefined;
+  const image = blocked ? blocked.actionResult : result;
+  if (!image || typeof image !== "object" || !("base64" in image))
+    invalid("No screenshot returned.");
+  const png = Buffer.from(image.base64, "base64");
+  const destination = resolve(file);
+  try {
+    writeFileSync(destination, png, { mode: 0o600 });
+  } catch {
+    invalid(`Could not write screenshot to ${destination}`);
+  }
+  if (values.json) return print(result);
+  if (blocked) console.error(`blockedOrigin: ${blocked.blockedOrigin}`);
+  console.log(`${destination} (${png.length} bytes)`);
+}
+
 function printPage(value: Output<"action_run">, compact = false): boolean {
   if (typeof value === "string") {
     console.log(value);
     return true;
   }
   if (!value) return false;
+  if ("base64" in value) {
+    const bytes = Buffer.byteLength(value.base64, "base64");
+    console.log(
+      `Screenshot (${bytes} bytes). Save with browzer --session ${values.session ?? "SESSION"} screenshot FILE.png`,
+    );
+    return true;
+  }
   if ("blockedOrigin" in value && printPage(value.actionResult, compact)) {
-    console.log(`blockedOrigin: ${value.blockedOrigin}`);
+    const report = lastAction?.action.kind === "screenshot" ? console.error : console.log;
+    report(`blockedOrigin: ${value.blockedOrigin}`);
     return true;
   }
   if ("observation" in value && printPage(value.observation, compact)) {
@@ -323,6 +349,7 @@ function pageRequest(
   if (kind === "goto") action = { kind, url: arg };
   else if (kind === "snapshot") action = { kind, since: values.since };
   else if (kind === "text") action = { kind };
+  else if (kind === "screenshot") action = { kind, ref: id };
   else if (kind === "scroll")
     action = { kind, ref: id === undefined ? undefined : arg, x: 0, y: Number(id ?? arg) };
   else if (kind === "fill" || kind === "select") action = { kind, ref: arg, value: id };
@@ -331,7 +358,10 @@ function pageRequest(
     tabId: tab.id,
     generation: tab.ownership.generation,
     action,
-    ...(kind !== "snapshot" && kind !== "text" && { observe: "snapshot", since: values.since }),
+    ...(!["snapshot", "text", "screenshot"].includes(kind) && {
+      observe: "snapshot",
+      since: values.since,
+    }),
   });
   if (!parsed.success) invalid(inputMessage(parsed.error.issues));
   if (kind === "goto") navigation = parsed.data;
@@ -445,10 +475,11 @@ function controlHint(
   current?: string,
 ) {
   const wait = waitForControl(tabId, generation);
+  const count = `generation ${generation}, the number of times control has changed hands`;
   if (controller === "human")
-    return `The owner controls the tab (generation ${generation}). Wait for handback with ${wait}`;
+    return `The owner controls the tab (${count}). Wait for handback with ${wait}`;
   if (controller.id !== agentId)
-    return `Another agent controls the tab (generation ${generation}). Wait with ${wait}`;
+    return `Another agent controls the tab (${count}). Wait with ${wait}`;
   if (afterGeneration !== undefined && generation > afterGeneration) {
     const snapshot =
       values.session && current === tabId
@@ -457,11 +488,11 @@ function controlHint(
     const automatic = values.session
       ? " After handback, short commands use this generation automatically."
       : "";
-    return `You control the tab again (generation ${generation}).${automatic} Take a fresh snapshot and verify the result with ${snapshot}`;
+    return `You control the tab again (${count}).${automatic} Take a fresh snapshot and verify the result with ${snapshot}`;
   }
   if (generation === 0 || afterGeneration === generation)
-    return `You control the tab (generation ${generation}). The owner has not taken over yet. Wait again with ${wait}`;
-  return `You control the tab (generation ${generation}). To wait for a change, run ${wait}`;
+    return `You control the tab (${count}). The owner has not taken over yet. Wait again with ${wait}`;
+  return `You control the tab (${count}). To wait for a change, run ${wait}`;
 }
 
 function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status">) {
@@ -563,6 +594,14 @@ async function main() {
       !Number.isSafeInteger(Number(pixels))
     )
       invalid(pageHelp(page));
+  } else if (page === "screenshot") {
+    if (
+      !values.session ||
+      !command?.endsWith(".png") ||
+      positionals.length > 3 ||
+      values.since !== undefined
+    )
+      invalid(pageHelp(page));
   } else if (page) {
     const count = ["snapshot", "text", "downloads"].includes(page)
       ? 1
@@ -625,6 +664,7 @@ async function main() {
         const run = () => client.action_run(request);
         let result =
           page === "snapshot" || page === "text" ? await run() : await withReview(client, run);
+        if (page === "screenshot" && command) return saveScreenshot(command, result);
         if (result && typeof result === "object" && "observationError" in result) {
           // ponytail: one read-only re-read when the page moved under the action's own snapshot; the action is never repeated
           const again = await client
