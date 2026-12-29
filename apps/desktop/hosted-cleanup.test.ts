@@ -641,7 +641,9 @@ test("shared documents use live per-session origins, including subframes and red
       one,
     );
     expect(cancel).toHaveBeenCalledTimes(2);
+    const commands = networkCommands(one);
     await a.stopDiagnostics();
+    expect(networkCommands(one)).toEqual(commands);
     expect(networkCommands(two)).toEqual(bypass);
     expect(JSON.stringify(events)).not.toMatch(/private|secret/);
   } finally {
