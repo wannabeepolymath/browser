@@ -22,6 +22,9 @@ import {
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
 import { type Blocker, loadBlocker, shouldBlock } from "./blocking";
+import { CodexChat, desktopLauncher } from "./chat/codex";
+import { discoverAgents } from "./chat/discovery";
+import { ChatHost } from "./chat/host";
 import {
   type Action,
   action,
@@ -130,6 +133,7 @@ const secure = {
   webviewTag: false,
 };
 const windows = new Set<Shell>();
+const closingChats = new Set<Promise<void>>();
 const defaultRequests: string[] = [];
 function missingWebScheme() {
   return ["http", "https"].find((scheme) => !app.isDefaultProtocolClient(scheme));
@@ -327,6 +331,7 @@ function requestFrame(
 }
 
 class Shell {
+  chat: ChatHost;
   win: BrowserWindow;
   tabs: Tabs;
   profile: Profile;
@@ -483,6 +488,27 @@ class Shell {
       if (canImport(this)) this.paint();
     });
     const chrome = win.webContents;
+    const resources = app.isPackaged ? process.resourcesPath : undefined;
+    const localBin = join(app.getPath("home"), ".local/bin");
+    this.chat = new ChatHost({
+      privateMode,
+      now: Date.now,
+      discover: () =>
+        discoverAgents(`${process.env.PATH}:${localBin}:/opt/homebrew/bin:/usr/local/bin`),
+      launcher: desktopLauncher(app.getAppPath(), resources),
+      spawn: (file, launcher, emit) => new CodexChat(file, process.resourcesPath, emit, launcher),
+      publish: (state) => {
+        if (!chrome.isDestroyed() && !chrome.isCrashed() && chrome.getURL() === chromeURL)
+          chrome.send("chat-state", state);
+      },
+    });
+    const closeChat = () => {
+      const closing = this.chat.close();
+      closingChats.add(closing);
+      void closing.finally(() => closingChats.delete(closing));
+    };
+    win.on("closed", closeChat);
+    chrome.on("render-process-gone", closeChat);
     chrome.setWindowOpenHandler(() => ({ action: "deny" }));
     chrome.on("will-navigate", (e) => e.preventDefault());
     chrome.on("will-frame-navigate", (e) => e.preventDefault());
@@ -1277,6 +1303,9 @@ class Shell {
         refresh();
         return this.run("reload");
       }
+      case "chat":
+        if (!quitting) void this.chat.act(a);
+        return;
       case "connections": {
         if (!canImport(this) || connections === "busy") return;
         const root = app.getAppPath();
@@ -1435,6 +1464,9 @@ function sender(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
     trusted(w.win.webContents, e.sender, e.sender.mainFrame, e.senderFrame, e.senderFrame?.url),
   );
 }
+ipcMain.on("chat-state", (e) => {
+  if (!quitting) void sender(e)?.chat.inspect();
+});
 ipcMain.on("action", (e, ...args) => {
   const w = sender(e);
   if (!w || args.length !== 1) return;
@@ -1658,7 +1690,11 @@ function prepareQuit() {
   const pending = regular?.store.runs.find((r) => !r.imported);
   if (pending) regular.store.undo(pending.id);
   quitting = true;
-  return control.close();
+  return Promise.allSettled([
+    control.close(),
+    ...closingChats,
+    ...[...windows].map((w) => w.chat.close()),
+  ]);
 }
 app.on("before-quit", (e) => {
   if (quitting) return;
