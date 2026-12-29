@@ -79,6 +79,7 @@ test("native user-invalid and agent-filled controls expose a fixed reason, never
     HTMLSelectElement: class {},
     HTMLTextAreaElement: class {},
     HTMLInputElement: Input,
+    HTMLCanvasElement: class {},
   });
   const info = (el = field) => JSON.parse(query(el, "info").textContent);
   expect(info(Object.assign(new Node(), { touched: true })).invalid).toBeUndefined();
@@ -151,6 +152,7 @@ test("the isolated snapshot predicate reads sensitivity without changing human m
   const { query }: ReturnType<typeof isolated> = runInNewContext(`(${isolated.toString()})()`, {
     document,
     HTMLInputElement: Input,
+    HTMLCanvasElement: class {},
     HTMLSelectElement: class {},
     HTMLTextAreaElement: class {},
   });
