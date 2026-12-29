@@ -7,6 +7,7 @@ import {
   type TaskEvent,
   type TaskState,
 } from "@browzer/protocol";
+import type { InboxEntry } from "./notify";
 
 export const labels = {
   created: "Starting",
@@ -323,6 +324,8 @@ export type AgentState = {
   waiting: number;
   centre: Centre | null;
   groups?: SidebarTask[];
+  inbox?: InboxEntry[];
+  unread?: number;
   reveal?: { taskId: string | null; token: string };
 };
 

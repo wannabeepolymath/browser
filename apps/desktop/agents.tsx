@@ -50,7 +50,7 @@ import {
   watchSteps,
 } from "./agent-model";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
-import { Icon, run, useArming, WatchContext } from "./ui";
+import { Icon, run, send, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
 const at = (ms: number) => new Date(ms).toLocaleTimeString();
@@ -1404,6 +1404,74 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
   );
 }
 
+const inboxTime = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+});
+
+function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => void }) {
+  const { inbox = [], unread } = state;
+  return (
+    <section aria-label="Inbox" className="mb-4">
+      <div className="agent-row task-heading">
+        <h2 className="flex-1">Inbox</h2>
+        {!!inbox.length && (
+          <>
+            <button
+              type="button"
+              className="link"
+              disabled={!unread}
+              onClick={() => send("inbox", "readAll")}
+            >
+              Mark all read
+            </button>
+            <button type="button" className="link" onClick={() => send("inbox", "clear")}>
+              Clear
+            </button>
+          </>
+        )}
+      </div>
+      {!inbox.length && <p className="subtle">No updates yet.</p>}
+      <ol className="max-h-64 overflow-y-auto">
+        {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => (
+          <li key={id} className="flex items-center gap-2">
+            <button
+              type="button"
+              className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 text-left"
+              onClick={() => {
+                send("inbox", "read", id);
+                if (state.centre?.cards.some((c) => c.id === taskId)) reveal(taskId);
+              }}
+            >
+              <span
+                className={read ? "size-2 shrink-0" : "size-2 shrink-0 rounded-full bg-(--accent)"}
+              >
+                {!read && <span className="sr-only">Unread</span>}
+              </span>
+              <span className="min-w-0 flex-1">
+                <bdi className={read ? "" : "font-semibold"}>{title}</bdi>
+                {site && kind !== "approval" && kind !== "sign_in" && (
+                  <small>
+                    {" "}
+                    · <bdi>{site}</bdi>
+                  </small>
+                )}
+                <span className="block subtle">{body}</span>
+              </span>
+              <time className="subtle" title={new Date(at).toLocaleString()}>
+                {inboxTime.format(at)}
+              </time>
+            </button>
+            <Icon label={`Dismiss ${title}`} icon={X} click={() => send("inbox", "dismiss", id)} />
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
@@ -1423,17 +1491,22 @@ export function Agents({ state }: { state: AgentState }) {
   const [connections, showConnections] = useState(false);
   const { selected, select } = watch ?? { selected: local, select: setLocal };
   const revealed = useRef("");
+  const reveal = useCallback(
+    (id: string | null) => {
+      select("");
+      setFilter("All tasks");
+      requestAnimationFrame(() => {
+        const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
+        document.querySelector(target)?.scrollIntoView({ block: id ? "center" : "start" });
+      });
+    },
+    [select],
+  );
   useLayoutEffect(() => {
     if (!state.reveal || state.reveal.token === revealed.current) return;
     revealed.current = state.reveal.token;
-    select("");
-    setFilter("All tasks");
-    const id = state.reveal.taskId;
-    requestAnimationFrame(() => {
-      const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
-      document.querySelector(target)?.scrollIntoView({ block: id ? "center" : "start" });
-    });
-  }, [state.reveal, select]);
+    reveal(state.reveal.taskId);
+  }, [state.reveal, reveal]);
   useLayoutEffect(() => {
     window.browzer.send("watchingTask", focused?.id ?? null);
   }, [focused?.id]);
@@ -1578,6 +1651,9 @@ export function Agents({ state }: { state: AgentState }) {
           </button>
         </>
       )}
+      {status === "connected" && !!data?.approvals.length && <h2>Needs you</h2>}
+      {status === "connected" && reviews}
+      <Inbox state={state} reveal={reveal} />
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
@@ -1586,8 +1662,6 @@ export function Agents({ state }: { state: AgentState }) {
           </div>
         ) : (
           <>
-            {!!data.approvals.length && <h2>Needs you</h2>}
-            {reviews}
             <section className="task-list">
               <div className="agent-row task-heading">
                 <h2 className="mr-auto">Tasks</h2>

@@ -872,6 +872,79 @@ try {
     assert.equal(await visible(), false);
     console.log("PASS hidden Settings reports updates unavailable with zero requests");
   }
+  const inboxShots = process.env.BROWZER_INBOX_CAPTURES;
+  if (inboxShots) {
+    const inbox = (p) => p.getByRole("region", { name: "Inbox" });
+    const count = (p, n) => p.locator(".agent-link").getByText(`${n} unread`).waitFor();
+    async function capture(p, state) {
+      for (const theme of ["light", "dark"]) {
+        await p.locator(".tab").getByText("Settings", { exact: true }).click();
+        await p.getByLabel("Appearance").selectOption(theme);
+        await p.locator(`[data-theme="${theme}"]`).waitFor();
+        await p.locator(".agent-link").click();
+        await p.getByLabel("Filter tasks").waitFor({ timeout: 12000 });
+        assert.equal(await visible(), false);
+        await p.screenshot({ path: join(inboxShots, `${theme}-${state}.png`) });
+      }
+    }
+    await cmd("agents");
+    await page.getByText(/No agents connected/).waitFor({ timeout: 12000 });
+    await cmd("settings");
+    await page.getByLabel("Agent notifications").selectOption("off");
+    const agent = await connect({ name: "Reading assistant", socketPath });
+    try {
+      const { id } = await agent.session_create({ objective: "Check library hours" });
+      await agent.task_complete({ taskId: id, result: "Checked" });
+      await count(page, 1);
+      const { id: sessionId } = await agent.session_create({ objective: "Renew my books" });
+      const { id: tabId } = await agent.tab_create({ sessionId });
+      await agent.handoff_request({ tabId, reason: "Please sign in" });
+      await count(page, 2);
+      await agent.task_complete({ taskId: sessionId, result: "Done" });
+      await count(page, 3);
+      await send("inbox", "clear");
+      await page.locator(".agent-link").click();
+      await inbox(page).waitFor();
+      assert.equal(await inbox(page).getByText("Needs you to sign in").count(), 1);
+      await count(page, 3);
+      await page.getByLabel("Filter tasks").selectOption("Working");
+      await inbox(page).getByText("Check library hours").click();
+      await page.locator(`[data-task="${id}"]`).waitFor();
+      await count(page, 2);
+      assert.deepEqual(
+        await app.evaluate(({ app }) => {
+          app.flushNotifications?.();
+          return app.notifications;
+        }),
+        [],
+      );
+      console.log("PASS Inbox counts updates with alerts off and selection reveals the task");
+    } finally {
+      await agent.close();
+    }
+    await exit();
+    const restored = await launch();
+    await count(restored, 2);
+    await capture(restored, "inbox");
+    const section = inbox(restored);
+    assert.equal(await section.getByRole("listitem").count(), 3);
+    const dismiss = section.getByLabel("Dismiss Check library hours");
+    await dismiss.click();
+    await dismiss.waitFor({ state: "detached" });
+    await section.getByText("Mark all read").click();
+    await restored
+      .locator(".agent-link")
+      .getByText(/unread/)
+      .waitFor({ state: "detached" });
+    await section.getByText("Clear").click();
+    await section.getByText("No updates yet.").waitFor();
+    await capture(restored, "empty");
+    console.log("PASS Inbox survives restart, dismiss, Mark all read and Clear");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (process.env.BROWZER_NOTIFY_SMOKE) {
     await exerciseAgents(page, app, socketPath, menu);
     assert.equal(await visible(), false);
@@ -1020,7 +1093,7 @@ try {
   }
   const hint = (name) => page.getByRole("button", { name, exact: true });
   const bring = "Import bookmarks and history",
-    connect = "Connect an agent";
+    connectHint = "Connect an agent";
   await hint(bring).click();
   const section = page.getByRole("region", { name: "Import from another browser" });
   await section.waitFor();
@@ -1033,10 +1106,10 @@ try {
   await cmd("close");
   await hint(`Dismiss ${bring}`).click();
   await hint(bring).waitFor({ state: "detached" });
-  await hint(connect).click();
+  await hint(connectHint).click();
   await page.getByText("browzer setup", { exact: true }).waitFor({ timeout: 12000 });
   await cmd("close");
-  await hint(`Dismiss ${connect}`).click();
+  await hint(`Dismiss ${connectHint}`).click();
   await page.locator(".hints").waitFor({ state: "detached" });
   console.log("PASS first-run links, independent dismissal and setup instructions");
   await exerciseAgents(page, app, socketPath, menu);

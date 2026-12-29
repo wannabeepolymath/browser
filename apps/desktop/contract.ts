@@ -141,6 +141,8 @@ export const action = z.union([
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
+  z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
+  z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),

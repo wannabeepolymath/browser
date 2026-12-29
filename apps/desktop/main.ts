@@ -76,7 +76,7 @@ import {
   type WindowState,
   web,
 } from "./model";
-import { type Mode, type Notice, notifications } from "./notify";
+import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
@@ -122,6 +122,7 @@ const secure = {
 };
 const windows = new Set<Shell>();
 let regular: Profile;
+let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
 function updateChanged() {
   const item = Menu.getApplicationMenu()?.getMenuItemById("checkUpdates");
@@ -133,7 +134,7 @@ const control = new Control(
   app.getAppPath(),
   () => {
     const { centre, status } = control.state(true);
-    if (centre && status === "connected") notify(centre);
+    if (centre && status === "connected") inbox.record(notify(centre));
     refresh();
   },
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
@@ -531,7 +532,10 @@ class Shell {
       store.updateHints(prefs, !!agents.centre?.agents.length);
       agents.groups = sidebarTasks(agents);
     }
-    if (this.tabs.active.url !== "browzer://agents/") agents.centre = null;
+    agents.visible ||= inbox.entries.length > 0;
+    agents.unread = inbox.unread;
+    if (this.tabs.active.url === "browzer://agents/") agents.inbox = inbox.entries;
+    else agents.centre = null;
     if (!agents.centre) {
       this.watchingTask = null;
       this.reveal = undefined;
@@ -1189,6 +1193,10 @@ class Shell {
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
+      case "inbox":
+        if (this.tabs.active.url !== "browzer://agents/") return;
+        inbox.edit(a);
+        return refresh();
       case "watchingTask":
         if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
         return;
@@ -1513,6 +1521,7 @@ void app.whenReady().then(() => {
     item.once("done", () => usage.downloads--);
   });
   setInterval(sleepTabs, 60_000).unref();
+  inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
   if (saved === "everything" || saved === "off") mode = saved;
   if (hidden) Object.assign(app, { notifications: records });
