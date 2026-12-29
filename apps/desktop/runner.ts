@@ -6,6 +6,7 @@ import type { ChatEvent, CodexChat } from "./chat/codex";
 import type { Control } from "./control";
 
 export type RunInput = {
+  kind?: "task" | "research" | undefined;
   label: string;
   instructions: string;
   address: string;
@@ -14,6 +15,7 @@ export type RunInput = {
 export type RunResult = {
   outcome: "Done" | "Failed" | "Timed out" | "Stopped";
   result?: string;
+  answer?: string;
   message?: string;
 };
 type Task = Output<"session_create">["task"];
@@ -61,6 +63,8 @@ export function runTask(input: RunInput, deps: RunDependencies) {
   let progress = "Starting…";
   let sessionId: string | undefined;
   let ended: RunResult | undefined;
+  let verified: RunResult | undefined;
+  let message = "Install or update Codex in your terminal.";
   let stopping: Promise<void> | undefined;
   function stopBrowser() {
     if (sessionId && ended?.outcome !== "Done")
@@ -74,19 +78,53 @@ export function runTask(input: RunInput, deps: RunDependencies) {
   }
   function finish(result: RunResult) {
     if (ended) return;
-    ended = result;
+    ended = verified ?? result;
     pending.abort();
     aborted.resolve();
     stopBrowser();
     done.resolve();
   }
   const cancel = () => finish({ outcome: "Stopped" });
-  const clear = (deps.deadline ?? deadline)(() => finish({ outcome: "Timed out" }), 15 * 60 * 1000);
+  const schedule = deps.deadline ?? deadline;
+  const clear = schedule(() => finish({ outcome: "Timed out" }), 15 * 60 * 1000);
+  let clearWait: (() => void) | undefined;
+  let turnEnded = false;
+  let item: string | undefined;
+  let text = "";
+  let answer: string | undefined;
+
+  function receive(event: ChatEvent) {
+    if (ended || turnEnded) return;
+    // CodexChat filters to the current thread and turn. Ignore commentary before tools.
+    if (event.type === "activity") text = "";
+    if (event.type === "textDelta") {
+      if (item !== event.itemId) text = "";
+      item = event.itemId;
+      text = (text + event.text).slice(0, 20_001);
+    }
+    if (event.type === "signedOut") message = "Sign in with Codex in your terminal.";
+    if (
+      event.type === "turnCompleted" ||
+      event.type === "closed" ||
+      (event.type === "error" && !event.willRetry)
+    ) {
+      turnEnded = true;
+      if (event.type === "turnCompleted" && event.status === "completed" && text.trim())
+        answer = text;
+      if (verified) finish(verified);
+      done.resolve();
+    }
+  }
 
   function observe(task: Task & { progress?: string | undefined }) {
-    if (task.id !== sessionId || ended) return;
+    if (task.id !== sessionId || ended || verified) return;
     if (task.progress) progress = task.progress;
-    if (task.state === "completed") finish({ outcome: "Done", result: task.result ?? "" });
+    if (task.state === "completed") {
+      // task_complete closes the browser before Codex can write its final answer.
+      verified = { outcome: "Done", result: task.result ?? "" };
+      if (turnEnded) finish(verified);
+      else clearWait = schedule(cancel, 120_000);
+    }
     if (task.state === "cancelled") cancel();
     if (task.state === "failed" || task.state === "outcome_unknown") finish({ outcome: "Failed" });
   }
@@ -94,7 +132,6 @@ export function runTask(input: RunInput, deps: RunDependencies) {
     let client: Browser | undefined;
     let chat: Agent | undefined;
     let cwd: string | undefined;
-    let message = "Install or update Codex in your terminal.";
     try {
       const file = await deps.discover();
       if (!file) throw Error();
@@ -154,20 +191,7 @@ export function runTask(input: RunInput, deps: RunDependencies) {
       progress = "Starting Codex…";
       message = "Couldn’t start a restricted Codex chat.";
       cwd = mkdtempSync(join(deps.root, "task-"));
-      chat = deps.spawn(
-        file,
-        cwd,
-        (event) => {
-          if (event.type === "signedOut") message = "Sign in with Codex in your terminal.";
-          if (
-            event.type === "turnCompleted" ||
-            event.type === "closed" ||
-            (event.type === "error" && !event.willRetry)
-          )
-            done.resolve();
-        },
-        token,
-      );
+      chat = deps.spawn(file, cwd, receive, token);
       if (!(await Promise.race([chat.ready, done.promise]))) throw Error();
       signal.throwIfAborted();
       progress = "Working";
@@ -175,6 +199,11 @@ export function runTask(input: RunInput, deps: RunDependencies) {
       const prompt = [
         `Use Browzer's existing session and task ${sessionId}. Start with tab_list.`,
         "Report progress with task_progress. After verifying success, call task_complete with a short result. Omit sensitive details.",
+        ...(input.kind === "research"
+          ? [
+              "Consult several independent sources. You may open additional tabs in this session within its existing limits. After calling task_complete, write your report in your final answer. Start with a short answer, then give your findings. Say plainly what you could not verify. Finish with a list of the sources you used and their addresses.",
+            ]
+          : []),
         instructions,
       ].join("\n\n");
       await Promise.race([chat.send(prompt), done.promise]);
@@ -187,12 +216,13 @@ export function runTask(input: RunInput, deps: RunDependencies) {
       // Never forward service or app-server diagnostics to the renderer.
     } finally {
       clear();
+      clearWait?.();
       finish({ outcome: "Failed", message });
       if (chat) void chat.interrupt().catch(() => {});
       await Promise.allSettled([chat?.close(), stopBrowser(), client?.close()]);
       if (cwd) rmSync(cwd, { recursive: true, force: true });
     }
-    return ended as RunResult;
+    return verified && answer ? { ...verified, answer } : (ended as RunResult);
   }
   return {
     result: execute(),

@@ -276,3 +276,210 @@ test("Save as task is available between turns and never competes with Stop or a 
     Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+const answer = "Saturday hours\nOpen 9–5.\nhttps://library.example/hours";
+const completed = { outcome: "Done", result: "Checked hours", answer } as const;
+async function withResult() {
+  const data = setup();
+  const id = data.add();
+  const finish = async (outcome: RunResult, taskId = id) => {
+    expect(data.act("run", taskId)).toBe(true);
+    const run = data.runs.at(-1);
+    run?.resolve(outcome);
+    await run?.promise;
+  };
+  await finish(completed);
+  return { ...data, id, finish };
+}
+
+test("only known task kinds can be saved, edited and passed to the runner", async () => {
+  const { saved, act, inputs, db } = setup();
+  expect(act("save", { ...draft, kind: "other" })).not.toBe(true);
+  expect(act("save", { ...draft, kind: "research" })).toBe(true);
+  const id = saved.list()[0]?.id;
+  expect(act("edit", id, { ...draft, kind: "other" })).not.toBe(true);
+  expect(
+    new SavedTasks(
+      db,
+      () => {
+        throw Error();
+      },
+      () => {},
+    ).list()[0]?.kind,
+  ).toBe("research");
+  expect(act("run", id)).toBe(true);
+  expect(inputs[0]).toMatchObject({ kind: "research", mode: "private" });
+  await saved.stopAll();
+  expect(act("edit", id, { ...draft, kind: "task" })).toBe(true);
+  expect(act("run", id)).toBe(true);
+  expect(inputs[1]?.kind).toBe("task");
+  await saved.stopAll();
+});
+
+test("answers are read individually after restart and never put on rows or sent to a rerun", async () => {
+  const { db, saved, id, act, inputs, add } = await withResult();
+  const other = add();
+  const restored = new SavedTasks(
+    db,
+    () => {
+      throw Error();
+    },
+    () => {},
+  );
+  const result = restored.readResult([id], context);
+  expect(result).toEqual({ at: expect.any(Number), text: answer });
+  expect(restored.readResult([other], context)).toBeNull();
+  expect(restored.list()[1]?.resultAt).toBe(result?.at);
+  expect(restored.list()[1]?.last?.message).toBeUndefined();
+  expect(restored.list()[1]).not.toHaveProperty("result");
+  expect(JSON.stringify(restored.list())).not.toContain("Saturday hours");
+  expect(JSON.stringify(db.get("savedTasks"))).not.toContain("Checked hours");
+  expect(act("edit", id, { ...draft, name: "Weekend hours" })).toBe(true);
+  expect(act("run", id)).toBe(true);
+  expect(saved.readResult([id], context)).toEqual(result);
+  expect(JSON.stringify(inputs)).not.toContain("Saturday hours");
+  await saved.stopAll();
+});
+
+test("result IPC requires a trusted regular Agents window and exactly one task id", async () => {
+  const { saved, id, act } = await withResult();
+  expect(saved.readResult([id], undefined)).toBeNull();
+  for (const change of [{ privateMode: true }, { agents: false }]) {
+    const blocked = { ...context, ...change };
+    expect(saved.readResult([id], blocked)).toBeNull();
+    expect(saved.act(["deleteResult", id], blocked)).not.toBe(true);
+  }
+  for (const args of [[], [id, id], [null], ["bad"], [crypto.randomUUID()]])
+    expect(saved.readResult(args, context)).toBeNull();
+  expect(saved.readResult([id], context)?.text).toBe(answer);
+  expect(act("save", { ...draft, result: { at: 1, text: answer } })).not.toBe(true);
+  expect(act("edit", id, { ...draft, resultAt: 1 })).not.toBe(true);
+});
+
+test("a later Done replaces the previous answer while other outcomes keep its original date", async () => {
+  const { saved, id, finish, db } = await withResult();
+  const old = saved.readResult([id], context);
+  expect(old?.text).toBe(answer);
+  for (const outcome of ["Stopped", "Failed", "Timed out"] as const) {
+    await finish({ outcome, answer: "partial" });
+    expect(saved.list()[0]?.last?.outcome).toBe(outcome);
+    expect(saved.readResult([id], context)).toEqual(old);
+    expect(saved.list()[0]?.resultAt).toBe(old?.at);
+  }
+  await finish({ ...completed, answer: "Closed this weekend." });
+  expect(saved.readResult([id], context)?.text).toBe("Closed this weekend.");
+  expect(JSON.stringify(db.get("savedTasks"))).not.toContain("Saturday hours");
+  for (const result of [{ outcome: "Done" } as const, { ...completed, answer: " \n " }]) {
+    await finish(completed);
+    await finish(result);
+    expect(saved.readResult([id], context)).toBeNull();
+    expect(saved.list()[0]?.last?.message).toBe("No result was written.");
+    expect(saved.list()[0]?.resultAt).toBeUndefined();
+  }
+});
+
+test("stored answers fit the limit including the cut notice without breaking emoji", async () => {
+  const { saved, id, finish, db } = await withResult();
+  const notice = "\nResult was cut at 20,000 characters.";
+  const exact = answer.padEnd(20_000, "x");
+  await finish({ ...completed, answer: exact });
+  expect(saved.readResult([id], context)?.text).toBe(exact);
+  await finish({ ...completed, answer: `${exact}!` });
+  const cut = exact.slice(0, -notice.length) + notice;
+  expect(saved.readResult([id], context)?.text).toBe(cut);
+  expect(cut.length).toBe(20_000);
+  const prefix = exact.slice(0, -notice.length - 1);
+  await finish({ ...completed, answer: `${prefix}📚${answer}` });
+  const reopened = new SavedTasks(
+    db,
+    () => {
+      throw Error();
+    },
+    () => {},
+  );
+  expect(reopened.readResult([id], context)?.text).toBe(prefix + notice);
+});
+
+test("deleting one answer, deleting its task and clearing all answers survive restart", async () => {
+  const { saved, id, finish, db, add, act } = await withResult();
+  const other = add();
+  await finish({ ...completed, answer: "Sunday hours" }, other);
+  expect(act("deleteResult", id)).toBe(true);
+  expect(saved.readResult([id], context)).toBeNull();
+  expect(saved.readResult([other], context)?.text).toBe("Sunday hours");
+  expect(JSON.stringify(db.get("savedTasks"))).not.toContain("Saturday hours");
+  await finish(completed);
+  expect(act("delete", other)).toBe(true);
+  expect(JSON.stringify(db.get("savedTasks"))).not.toContain("Sunday hours");
+  const third = add();
+  await finish({ ...completed, answer: "Monday hours" }, third);
+  saved.clearResults();
+  expect(saved.readResult([id], context)).toBeNull();
+  expect(saved.readResult([third], context)).toBeNull();
+  const reopened = new SavedTasks(
+    db,
+    () => {
+      throw Error();
+    },
+    () => {},
+  );
+  expect(reopened.list().map((row) => row.id)).toEqual([third, id]);
+  expect(reopened.list().map((row) => row.last?.outcome)).toEqual(["Done", "Done"]);
+  expect(reopened.list().map((row) => row.resultAt)).toEqual([undefined, undefined]);
+  expect(JSON.stringify(db.get("savedTasks"))).not.toContain("hours\\nOpen");
+});
+
+test("Agents offers New task even when empty and reuses the chat form's kind choice", async () => {
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { Agents } = await import("./agents");
+    const { TaskForm } = await import("./chat");
+    const { saved } = await withResult();
+    const render = (privateMode: boolean, rows = saved.list()) =>
+      renderToStaticMarkup(
+        createElement(Agents, {
+          privateMode,
+          state: {
+            status: "starting",
+            visible: true,
+            running: 0,
+            waiting: 0,
+            centre: null,
+            saved: rows,
+          },
+        }),
+      );
+    expect(render(false, [])).toContain("New task");
+    expect(render(false)).toContain("View result");
+    expect(render(false)).toContain("Result from");
+    expect(render(false)).not.toContain("Saturday hours");
+    expect(render(true)).not.toContain("New task");
+    expect(render(true)).not.toContain("View result");
+    const form = renderToStaticMarkup(createElement(TaskForm, { instructions: "", close() {} }));
+    expect(form).toContain("Kind");
+    expect(form).toContain('value="task" selected="">Task');
+    expect(form).toContain("Research report");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("only bounded stored results with a valid timestamp can be read", async () => {
+  const { db, id } = await withResult();
+  const read = (at: number, text: string) => {
+    db.set("savedTasks", [{ ...draft, id, result: { at, text } }]);
+    const saved = new SavedTasks(
+      db,
+      () => {
+        throw Error();
+      },
+      () => {},
+    );
+    return saved.readResult([id], context);
+  };
+  const exact = answer.padEnd(20_000, "x");
+  expect(read(123, exact)?.text).toBe(exact);
+  expect(read(123, `${exact}!`)).toBeNull();
+  expect(read(-1, answer)).toBeNull();
+  expect(read(1.5, answer)).toBeNull();
+});

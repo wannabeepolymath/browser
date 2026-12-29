@@ -2010,7 +2010,8 @@ class Shell {
             .showMessageBox(this.win, {
               message: "Clear browsing data?",
               detail:
-                "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay.",
+                "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay." +
+                (profile.privateMode ? "" : " Saved task results are removed. Saved tasks stay."),
               buttons: ["Cancel", "Clear"],
               defaultId: 0,
               cancelId: 0,
@@ -2037,6 +2038,7 @@ class Shell {
     if (importing?.owner.profile === profile) importing.cancelled = true;
     syncRecent();
     profile.store.clear();
+    if (!profile.privateMode) savedTasks.clearResults();
     profile.exemptHosts.clear();
     refresh();
     await profile.clearData(
@@ -2487,6 +2489,15 @@ ipcMain.handle("history", (e, ...args) => {
   return typeof q.data === "string"
     ? w.profile.store.search(q.data)
     : w.profile.store.historyPage(q.data);
+});
+ipcMain.handle("savedResult", (e, ...args) => {
+  const w = sender(e);
+  return savedTasks.readResult(
+    args,
+    w && !quitting
+      ? { privateMode: w.profile.privateMode, agents: w.tabs.active.url === "browzer://agents/" }
+      : undefined,
+  );
 });
 ipcMain.handle("saved", (e, ...args) => {
   const w = sender(e);

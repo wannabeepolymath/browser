@@ -33,7 +33,7 @@ function fixture() {
   let emit: (e: ChatEvent) => void = () => {};
   let folder = "";
   let decision: "approved" | "denied" = "approved";
-  let fire = () => {};
+  const timers = new Map<number, () => void>();
   let duration = 0;
   const client = {
     resumeToken: "one-use",
@@ -92,8 +92,11 @@ function fixture() {
     },
     deadline(callback, ms) {
       duration = ms;
-      fire = callback;
-      return () => calls.push("clear");
+      timers.set(ms, callback);
+      return () => {
+        timers.delete(ms);
+        calls.push("clear");
+      };
     },
   };
   return {
@@ -109,7 +112,8 @@ function fixture() {
     },
     folder: () => folder,
     duration: () => duration,
-    timeout: () => fire(),
+    timers,
+    timeout: () => timers.get(900_000)?.(),
     emit: (event: ChatEvent) => emit(event),
   };
 }
@@ -366,6 +370,7 @@ test("Done waits for Codex to close before releasing the run and its folder", as
     settled = true;
   });
   run.observe({ ...f.browser, state: "completed", result: "Open" });
+  f.emit({ type: "turnCompleted", turnId: "u", status: "completed" });
   await Bun.sleep(0);
   try {
     expect(f.calls).toContain("closing");
@@ -430,6 +435,7 @@ test("a retryable error can recover with task_complete, a final error fails", as
     f.emit({ type: "error", message: "connection interrupted", willRetry });
     await Bun.sleep(0);
     run.observe({ ...f.browser, state: "completed", result: "Open" });
+    if (willRetry) f.emit({ type: "turnCompleted", turnId: "u", status: "completed" });
     expect((await run.result).outcome).toBe(willRetry ? "Done" : "Failed");
     expect(f.calls.includes("stop s")).toBe(!willRetry);
   }
@@ -479,4 +485,221 @@ test("startup removes only direct task folders and leaves files and links alone"
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+const plainPrompt = [
+  "Use Browzer's existing session and task s. Start with tab_list.",
+  "Report progress with task_progress. After verifying success, call task_complete with a short result. Omit sensitive details.",
+  task.instructions,
+].join("\n\n");
+const turn = { type: "turnCompleted", turnId: "u", status: "completed" } as const;
+const delta = (text: string, itemId = "final"): ChatEvent => ({
+  type: "textDelta",
+  itemId,
+  turnId: "u",
+  text,
+});
+const done = { outcome: "Done", result: "Open" } as const;
+const verified = { state: "completed", result: "Open" } as const;
+
+test("plain tasks keep their original prompt and Done outcome with or without a kind", async () => {
+  for (const input of [task, { ...task, kind: "task" as const }]) {
+    const f = fixture();
+    const run = runTask(input, f.deps);
+    expect(await f.sent).toBe(plainPrompt);
+    Object.assign(f.browser, verified);
+    f.emit(turn);
+    expect(await run.result).toEqual(done);
+  }
+});
+
+test("research adds reporting instructions and uses the same shared approval and handoff", async () => {
+  const f = fixture();
+  const run = runTask({ ...task, mode: "shared", kind: "research" }, f.deps);
+  const prompt = await f.sent;
+  try {
+    expect(prompt).toContain("Consult several independent sources.");
+    expect(prompt).toContain("additional tabs in this session within its existing limits");
+    expect(prompt).toContain(
+      "After calling task_complete, write your report in your final answer.",
+    );
+    expect(prompt).toContain("Start with a short answer, then give your findings.");
+    expect(prompt).toContain("Say plainly what you could not verify.");
+    expect(prompt).toContain("list of the sources you used and their addresses");
+    expect(prompt.endsWith(task.instructions)).toBeTrue();
+    expect(f.requests).toEqual([{ objective: task.label, mode: "shared", engine: "hosted" }]);
+    expect(f.calls).toEqual(["tab", "site", "disconnect", file, "one-use"]);
+    expect(f.visits).toHaveLength(2);
+    expect(f.duration()).toBe(900_000);
+  } finally {
+    run.cancel();
+    await run.result;
+  }
+});
+
+test("task_complete before the final answer leaves the turn open within both deadlines", async () => {
+  const f = fixture();
+  f.deps.read = async () => {
+    f.calls.push("redundant read");
+    return undefined;
+  };
+  const run = runTask(task, f.deps);
+  await f.sent;
+  f.emit(delta("Checking the library", "progress"));
+  run.observe({ ...f.browser, ...verified });
+  await Bun.sleep(0);
+  try {
+    expect(f.calls).not.toContain("close");
+    expect([...f.timers.keys()]).toEqual([900_000, 120_000]);
+    const limit = f.timers.get(120_000);
+    run.observe({ ...f.browser, ...verified, result: "late update" });
+    expect(f.timers.get(120_000)).toBe(limit);
+    f.emit(delta("Saturday\n"));
+    f.emit(delta("9–5"));
+    f.emit(turn);
+    expect(await run.result).toEqual({ ...done, answer: "Saturday\n9–5" });
+    expect(f.timers.size).toBe(0);
+    expect(f.calls).not.toContain("redundant read");
+    expect(f.calls).not.toContain("stop s");
+  } finally {
+    run.cancel();
+    await run.result;
+  }
+});
+
+test("verified completion during a pending status read releases the runner", async () => {
+  const f = fixture();
+  const reading = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Task>();
+  f.deps.read = async () => {
+    reading.resolve();
+    return pending.promise;
+  };
+  const run = runTask(task, f.deps);
+  await f.sent;
+  f.emit(delta("Open Saturday"));
+  f.emit(turn);
+  await reading.promise;
+  run.observe({ ...f.browser, ...verified });
+  try {
+    expect(await Promise.race([run.result, Bun.sleep(100)])).toEqual({
+      ...done,
+      answer: "Open Saturday",
+    });
+  } finally {
+    pending.resolve(f.browser);
+    await run.result;
+  }
+});
+
+test("a completed answer survives the final status read only if the service verifies it", async () => {
+  for (const success of [true, false]) {
+    const f = fixture();
+    const read = Promise.withResolvers<Task>();
+    const reading = Promise.withResolvers<void>();
+    f.deps.read = async () => {
+      reading.resolve();
+      return read.promise;
+    };
+    const run = runTask(task, f.deps);
+    await f.sent;
+    f.emit(delta("Checking dates", "previous"));
+    f.emit(delta("Open Saturday."));
+    f.emit(turn);
+    await reading.promise;
+    f.emit(delta("late", "other"));
+    f.emit(turn);
+    read.resolve(success ? { ...f.browser, ...verified } : f.browser);
+    const result = await run.result;
+    if (success) expect(result).toEqual({ ...done, answer: "Open Saturday." });
+    else {
+      expect(result.outcome).toBe("Failed");
+      expect(result.answer).toBeUndefined();
+    }
+  }
+});
+
+test("the runner retains at most one unit beyond the text limit to signal truncation", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  Object.assign(f.browser, verified);
+  const text = "Saturday hours: 9–5.\n".repeat(2000);
+  f.emit(delta(text));
+  f.emit(delta("more"));
+  f.emit(turn);
+  expect((await run.result).answer).toBe(text.slice(0, 20_001));
+});
+
+test("commentary before a tool call is not a final answer", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  Object.assign(f.browser, verified);
+  f.emit(delta("Checking hours"));
+  f.emit({
+    type: "activity",
+    turnId: "u",
+    id: "tool",
+    kind: "mcp",
+    title: "task_complete",
+    status: "running",
+    detail: "browzer",
+  });
+  f.emit(turn);
+  expect(await run.result).toEqual(done);
+});
+
+for (const reason of [
+  "stop",
+  "15 minutes",
+  "2 minutes",
+  "closed",
+  "failed",
+  "interrupted",
+  "error",
+] as const) {
+  test(`verified Done discards unfinished text on ${reason} and closes without a browser stop`, async () => {
+    const f = fixture();
+    const run = runTask(task, f.deps);
+    await f.sent;
+    run.observe({ ...f.browser, ...verified });
+    f.emit(delta("Half a report"));
+    if (reason === "stop") run.cancel();
+    else if (reason === "15 minutes") f.timeout();
+    else if (reason === "2 minutes") f.timers.get(120_000)?.();
+    else if (reason === "closed") f.emit({ type: "closed" });
+    else if (reason === "error") f.emit({ type: "error", message: "private details" });
+    else f.emit({ ...turn, status: reason });
+    try {
+      expect(await Promise.race([run.result, Bun.sleep(100)])).toEqual(done);
+      expect(f.timers.size).toBe(0);
+      expect(f.calls).toContain("close");
+      expect(f.calls).not.toContain("stop s");
+    } finally {
+      run.cancel();
+      await run.result;
+    }
+  });
+}
+
+test("a late completed turn cannot save a partial answer after the grace period expires", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  run.observe({ ...f.browser, ...verified });
+  f.emit(delta("Partial answer"));
+  f.timers.get(120_000)?.();
+  f.emit(turn);
+  expect(await run.result).toEqual(done);
+});
+
+test("an empty assistant message yields no answer", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  Object.assign(f.browser, verified);
+  f.emit(delta(" \n "));
+  f.emit(turn);
+  expect(await run.result).toEqual(done);
 });

@@ -2008,11 +2008,81 @@ function TaskOptions({ act }: { act: Act }) {
   );
 }
 
+function SavedResult({
+  id,
+  at,
+  running,
+  remove,
+}: {
+  id: string;
+  at: number;
+  running: boolean;
+  remove: () => void;
+}) {
+  const [text, setText] = useState("");
+  const [failed, fail] = useState(false);
+  const [deleting, confirm] = useState(false);
+  async function toggle() {
+    confirm(false);
+    if (text) return setText("");
+    const result = await window.browzer.savedResult(id).catch(() => null);
+    if (result?.at !== at) return fail(true);
+    fail(false);
+    setText(result.text);
+  }
+  return (
+    <>
+      <div className="agent-row">
+        <button type="button" className="link" aria-expanded={!!text} onClick={toggle}>
+          {text ? "Hide result" : "View result"}
+        </button>
+        <span className="subtle">
+          Result from{" "}
+          <time dateTime={new Date(at).toISOString()}>
+            {new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+          </time>
+        </span>
+      </div>
+      {failed && (
+        <p role="alert" className="warning">
+          Couldn’t load this result.
+        </p>
+      )}
+      {text && (
+        <div className="mt-1 rounded-lg bg-(--field) p-3">
+          <div className="select-text whitespace-pre-wrap leading-relaxed" dir="auto">
+            {text}
+          </div>
+          {!running && (
+            <div className="agent-row mt-2 justify-end">
+              {deleting && (
+                <>
+                  <span>Delete this result?</span>
+                  <button type="button" className="secondary" onClick={() => confirm(false)}>
+                    Cancel
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className={deleting ? "secondary warning" : "link warning"}
+                onClick={() => (deleting ? remove() : confirm(true))}
+              >
+                Delete result
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
 function Saved({ tasks }: { tasks: SavedRow[] }) {
   const [editing, edit] = useState("");
   const [deleting, confirm] = useState("");
   const [error, show] = useState("");
-  async function act(action: "delete" | "run" | "stop", id: string) {
+  async function act(action: "delete" | "deleteResult" | "run" | "stop", id: string) {
     show("");
     const result = await window.browzer
       .saved(action, id)
@@ -2024,13 +2094,23 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
     <section aria-label="Saved tasks" className="mb-4">
       <div className="agent-row task-heading">
         <h2>Saved</h2>
+        {editing !== "new" && (
+          <button type="button" className="secondary agent-row" onClick={() => edit("new")}>
+            <Plus size={14} /> New task
+          </button>
+        )}
       </div>
+      {editing === "new" && (
+        <div className="agent-card">
+          <TaskForm instructions="" close={() => edit("")} />
+        </div>
+      )}
       {error && (
         <p role="alert" className="warning">
           {error}
         </p>
       )}
-      <div className={editing ? "" : "max-h-80 overflow-y-auto"}>
+      <div className={editing ? "" : "max-h-[60dvh] overflow-y-auto"}>
         {tasks.map((task) => {
           const { id, name, mode, last, progress } = task;
           return (
@@ -2044,6 +2124,7 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
                       <bdi>{name}</bdi>
                     </strong>
                     <p className="subtle">
+                      {task.kind === "research" && "Research report · "}
                       {accessLabels[mode]} ·{" "}
                       {last ? (
                         <>
@@ -2060,7 +2141,11 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
                         "Never run"
                       )}
                     </p>
-                    {!progress && last?.message && <p className="warning">{last.message}</p>}
+                    {!progress && last?.message && (
+                      <p className={last.outcome === "Done" ? "subtle" : "warning"}>
+                        {last.message}
+                      </p>
+                    )}
                   </div>
                   {progress ? (
                     <button
@@ -2098,6 +2183,15 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
                     </>
                   )}
                 </div>
+              )}
+              {editing !== id && task.resultAt !== undefined && (
+                <SavedResult
+                  key={task.resultAt}
+                  id={id}
+                  at={task.resultAt}
+                  running={!!progress}
+                  remove={() => act("deleteResult", id)}
+                />
               )}
             </div>
           );
@@ -2329,7 +2423,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         </>
       )}
       {!grid && overview}
-      {!privateMode && !!state.saved?.length && <Saved tasks={state.saved} />}
+      {!privateMode && state.saved && <Saved tasks={state.saved} />}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
