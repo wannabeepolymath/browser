@@ -90,6 +90,7 @@ export type State = WindowState & {
   update: UpdateState;
   defaultBrowser?: boolean;
   notifications: Mode;
+  blocking: { available: boolean; blocked: number; exempt: boolean };
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -142,6 +143,7 @@ export const action = z.union([
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
   z.tuple([z.literal("continueHttp"), id, z.string()]),
+  z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),

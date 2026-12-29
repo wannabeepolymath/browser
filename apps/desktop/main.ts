@@ -20,6 +20,7 @@ import {
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
+import { type Blocker, loadBlocker, shouldBlock } from "./blocking";
 import {
   type Action,
   action,
@@ -60,6 +61,7 @@ import {
 import { menus } from "./menus";
 import {
   canContinueHttp,
+  canExempt,
   canSleep,
   destination,
   external,
@@ -199,20 +201,41 @@ function refresh() {
 }
 const activity = new WeakMap<
   WebContents,
-  { typed: boolean; media: boolean; downloads: number; silentSince: number }
+  {
+    typed: boolean;
+    media: boolean;
+    downloads: number;
+    silentSince: number;
+    blocked: number;
+    onBlock(): void;
+  }
 >();
+let blocker: Blocker | undefined;
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
 // Electron keeps just the last listener. Add future owner request filters here.
 function filterRequests(p: Profile) {
-  p.session.webRequest.onBeforeRequest(
-    { urls: ["http://*/*"], types: ["mainFrame"] },
-    (request, done) => {
-      const start = request.webContents && upgrades.get(request.webContents);
-      const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
-      if (redirectURL) start(request.url, redirectURL);
-      done(redirectURL ? { redirectURL } : {});
-    },
-  );
+  p.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, done) => {
+    const { webContents: wc, url, resourceType } = request;
+    if (!wc || wc.isDestroyed()) return done({});
+    if (resourceType !== "mainFrame") {
+      const tab = activity.get(wc);
+      const cancel =
+        !!tab &&
+        shouldBlock(blocker ?? "unavailable", {
+          url,
+          resourceType,
+          documentUrl: wc.getURL(),
+          enabled: p.prefs.blocking,
+          exemptHosts: p.exemptHosts,
+        });
+      if (cancel) tab.onBlock();
+      return done({ cancel });
+    }
+    const start = upgrades.get(wc);
+    const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
+    if (redirectURL) start(request.url, redirectURL);
+    done(redirectURL ? { redirectURL } : {});
+  });
 }
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
@@ -479,6 +502,7 @@ class Shell {
       this.views.clear();
       if (privateMode) {
         this.profile.allowedHttp.clear();
+        this.profile.exemptHosts.clear();
         for (const d of this.profile.items.values()) d.cancel();
         this.profile.session.removeAllListeners("will-download");
         this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
@@ -577,7 +601,13 @@ class Shell {
       this.approvalList = list;
       this.approveAfter = list ? performance.now() + promptDelay : Infinity;
     }
+    const { url } = this.tabs.active;
     const data: State = {
+      blocking: {
+        available: !!blocker && blocker !== "unavailable",
+        blocked: activity.get(wc)?.blocked ?? 0,
+        exempt: web(url) && this.profile.exemptHosts.has(new URL(url).hostname),
+      },
       agents,
       notifications: mode,
       update: updates.state,
@@ -669,7 +699,23 @@ class Shell {
     view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
-    const usage = { typed: false, media: false, downloads: 0, silentSince: 0 };
+    let pendingPaint = false;
+    const usage = {
+      typed: false,
+      media: false,
+      downloads: 0,
+      silentSince: 0,
+      blocked: 0,
+      onBlock: () => {
+        usage.blocked++;
+        if (pendingPaint || this.page !== wc) return;
+        pendingPaint = true;
+        setTimeout(() => {
+          pendingPaint = false;
+          if (this.page === wc) this.paint();
+        }, 100);
+      },
+    };
     activity.set(wc, usage);
     wc.on("before-input-event", () => {
       usage.typed = true;
@@ -835,6 +881,7 @@ class Shell {
     });
     wc.on("did-navigate", (_, url) => {
       clearUpgrade();
+      usage.blocked = 0;
       usage.typed = usage.media = false;
       leave(url);
       if (!destination(url)) return;
@@ -1189,7 +1236,7 @@ class Shell {
             .showMessageBox(this.win, {
               message: "Clear browsing data?",
               detail:
-                "Removes history, cookies, cache, site permissions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay.",
+                "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay.",
               buttons: ["Cancel", "Clear"],
               defaultId: 0,
               cancelId: 0,
@@ -1203,6 +1250,7 @@ class Shell {
                 }
               if (importing?.owner.profile === profile) importing.cancelled = true;
               store.clear();
+              profile.exemptHosts.clear();
               refresh();
               await profile.session.clearData();
             });
@@ -1215,6 +1263,16 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "exemptSite": {
+        const { exemptHosts, privateMode } = this.profile;
+        const [, id, host, exempt] = a;
+        if (!canExempt(this.tabs.active, id, host) || exemptHosts.has(host) === exempt) return;
+        if (exempt) exemptHosts.add(host);
+        else exemptHosts.delete(host);
+        if (!privateMode) store.set("exemptHosts", [...exemptHosts]);
+        refresh();
+        return this.run("reload");
+      }
       case "continueHttp": {
         const t = this.tabs.active;
         if (!canContinueHttp(t, a[1], a[2])) return;
@@ -1235,6 +1293,16 @@ class Shell {
         this.ready = true;
         this.paint(this.tabs.active.url === home ? "address" : undefined);
         if (!hidden) this.win.show();
+        if (blocker === undefined) {
+          blocker = "unavailable";
+          void loadBlocker(
+            join(app.getAppPath(), "dist", "lists"),
+            join(app.getPath("userData"), "blocking.bin"),
+          ).then((engine) => {
+            blocker = engine;
+            refresh();
+          });
+        }
         return;
       case "takeoverReady":
         this.takeoverTab = a[1];

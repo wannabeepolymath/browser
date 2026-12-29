@@ -51,6 +51,9 @@ export function httpsFallback(secure: string, url: string, code?: number) {
 export function canContinueHttp(t: Tab, id: string, url: string) {
   return t.error === "HTTPS unavailable" && t.id === id && t.url === url;
 }
+export function canExempt(t: Tab, id: string, hostname: string) {
+  return t.id === id && !t.error && web(t.url) && new URL(t.url).hostname === hostname;
+}
 export function frameAllowed(url: string, main: boolean) {
   return web(url) || (!main && /^(about:(blank|srcdoc)([?#]|$)|blob:|data:)/.test(url));
 }
@@ -80,6 +83,7 @@ export const sleepMinutes = {
   Never: Infinity,
 };
 export const preferences = z.strictObject({
+  blocking: z.boolean().default(true),
   httpsFirst: z.boolean().default(true),
   sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
   engine: z.enum(Object.keys(engines) as (keyof typeof engines)[]),
@@ -91,6 +95,7 @@ export const preferences = z.strictObject({
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
+  blocking: true,
   httpsFirst: true,
   sleep: "2 hours",
   engine: "DuckDuckGo",

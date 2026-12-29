@@ -124,3 +124,38 @@ test("bundled lists block ad serving and allow first-party code", async () => {
   expect(shouldBlock(engine, { ...ad, url: "https://ad.doubleclick.net/ads.js" })).toBeTrue();
   expect(shouldBlock(engine, { ...ad, url: "https://news.example.org/app.js" })).toBeFalse();
 });
+
+test("only a readable cache matching both snapshots skips rebuilding", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "blocker-"));
+  const lists = join(import.meta.dir, "lists");
+  const cache = join(dir, "engine");
+  const build = spyOn(FiltersEngine.prototype, "update");
+  async function check(path = cache) {
+    const engine = await loadBlocker(lists, path);
+    const url = "http://analytics.localhost:8080/collect.js";
+    expect(shouldBlock(engine, { ...ad, url })).toBeTrue();
+    expect(shouldBlock(engine, { ...ad, url: "http://127.0.0.1:8080/collect.js" })).toBeFalse();
+    if (engine === "unavailable") throw Error("missing engine");
+    return engine;
+  }
+  try {
+    await check();
+    const cached = await check();
+    expect(build).toHaveBeenCalledTimes(1);
+    for (const list of ["easylist", "easyprivacy"]) {
+      const hash = cached.lists.get(list);
+      if (!hash) throw Error("missing hash");
+      cached.lists.set(list, "stale");
+      await writeFile(cache, cached.serialize());
+      cached.lists.set(list, hash);
+      await check();
+    }
+    await writeFile(cache, "truncated");
+    await check();
+    await check(join(dir, "missing", "engine"));
+    expect(build).toHaveBeenCalledTimes(5);
+  } finally {
+    build.mockRestore();
+    await rm(dir, { recursive: true });
+  }
+}, 15000);

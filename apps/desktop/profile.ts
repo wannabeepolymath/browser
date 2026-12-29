@@ -7,6 +7,7 @@ import { defaults, internal, newId, pages, preferences, web } from "./model";
 import { Store } from "./store";
 export class Profile {
   readonly allowedHttp = new Set<string>();
+  readonly exemptHosts: Set<string>;
   store: Store;
   session: Electron.Session;
   prefs;
@@ -25,6 +26,8 @@ export class Profile {
     // Some sites mistake any Electron browser for their own desktop client.
     ses.setUserAgent(ses.getUserAgent().replace(/ Electron\/\S+/, ""));
     this.prefs = preferences.safeParse(store.get("prefs")).data ?? { ...defaults };
+    const hosts = store.get("exemptHosts");
+    this.exemptHosts = new Set(Array.isArray(hosts) ? hosts : []);
     this.folder = String(store.get("folder") ?? app.getPath("downloads"));
     // The empty document gives each internal page a real navigation entry. Only chrome draws its controls.
     ses.protocol.handle("browzer", ({ url }) =>

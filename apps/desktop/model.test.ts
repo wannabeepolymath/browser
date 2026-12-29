@@ -10,6 +10,7 @@ import {
   trusted,
 } from "./contract";
 import {
+  canExempt,
   destination,
   engines,
   exportMessage,
@@ -340,6 +341,18 @@ test("validated preferences, bookmark and permission changes", () => {
   const id = crypto.randomUUID();
   for (const [valid, invalid] of [
     [
+      ["exemptSite", id, "news.example", true],
+      ["exemptSite", id, "news.example", "false"],
+    ],
+    [
+      ["exemptSite", id, "news.example", false],
+      ["exemptSite", id, "", true],
+    ],
+    [
+      ["exemptSite", id, "127.0.0.1", true],
+      ["exemptSite", "stale", "127.0.0.1", true],
+    ],
+    [
       ["prefs", defaults],
       ["prefs", { ...defaults, folder: "/tmp" }],
     ],
@@ -434,6 +447,18 @@ test("incomplete password exports lead with the omission", () => {
 });
 
 import { canContinueHttp, httpsFallback, httpsUpgrade, preferences } from "./model";
+
+test("blocking defaults on and site exceptions follow only the displayed tab and hostname", () => {
+  expect(defaults.blocking).toBeTrue();
+  expect(preferences.parse({ ...defaults, blocking: undefined }).blocking).toBeTrue();
+  expect(preferences.parse({ ...defaults, blocking: false }).blocking).toBeFalse();
+  const tab = new Tabs().open("https://news.example:443/story");
+  expect(canExempt(tab, tab.id, "news.example")).toBeTrue();
+  expect(canExempt(tab, crypto.randomUUID(), "news.example")).toBeFalse();
+  expect(canExempt(tab, tab.id, "example")).toBeFalse();
+  expect(canExempt({ ...tab, url: "browzer://news.example/" }, tab.id, "news.example")).toBeFalse();
+  expect(canExempt({ ...tab, error: "HTTPS unavailable" }, tab.id, "news.example")).toBeFalse();
+});
 
 test("only top-level HTTP reads of public hostnames try HTTPS", () => {
   const upgrade = (url: string, method = "GET", resourceType = "mainFrame") =>
