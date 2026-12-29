@@ -27,6 +27,7 @@ import {
   type Approval,
   activity,
   activityLog,
+  agentName,
   approvalTab,
   type Card,
   type Centre,
@@ -40,6 +41,7 @@ import {
   permissionReady,
   point,
   type Recent,
+  sharedLabel,
   siteAccess,
   siteDuration,
   siteGranted,
@@ -54,8 +56,6 @@ import { Icon, run, send, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
 const at = (ms: number) => new Date(ms).toLocaleTimeString();
-const agentName = (data: Centre, id: string) =>
-  data.agents.find((a) => a.id === id)?.name || "Agent";
 const operation = { purchase: "Make a purchase", delete: "Delete", submit: "Submit", send: "Send" };
 const grants = { ...operation, identity: "Use sign-in", upload: "Upload file" };
 const consequence = {
@@ -158,66 +158,22 @@ function VerificationCard({
   );
 }
 
-function Review({
-  allowed,
-  request,
-  name,
-  card,
-  viewPage,
-  act,
-  arming,
-}: {
-  allowed: boolean;
-  request: Approval;
-  name: string;
-  card: Card | undefined;
-  viewPage: (tabId: string) => void;
-  act: Act;
-  arming: ReturnType<typeof useArming>;
-}) {
-  const { armed, guard } = arming;
-  const { review, expiresAt, id } = request;
-  const { text, digest } = pageEvidence(review);
-  const site = siteAccess(request);
-  const watch = useContext(WatchContext);
-  const { id: tabId, label } = approvalTab(card, request);
-  const host = tabId && watchLabel(tabId, "", watch?.frame);
-  const viewing = watch?.stage && !watch.narrow && watch.selected === tabId;
-  const [busy, setBusy] = useState(false);
-  async function decide(choice: "approve_once" | "reject") {
-    if (!pending(request, Date.now()) || busy) return;
-    setBusy(true);
-    if (!(await act(choice, id))) setBusy(false);
-  }
-  return (
-    <section
-      aria-label="Approval"
-      className="agent-card review"
-      data-review-task={review.taskId}
-      id={`review-${id}`}
-      tabIndex={-1}
-    >
-      <div className="agent-row">
-        <ShieldCheck className="review-icon" size={17} />
+function ReviewDetails({ request, name }: { request: Approval; name: string }) {
+  const { review } = request;
+  if (review.operation === "site_access")
+    return (
+      <p className="my-3">
+        Allow <bdi>{name}</bdi> to open{" "}
         <strong>
-          <bdi>{name}</bdi> wants your approval
-        </strong>
-        <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
-      </div>
-      {card?.objective && (
-        <p className="subtle mt-2">
-          Agent’s stated goal · <bdi>{card.objective}</bdi>
-        </p>
-      )}
-      <p className={tabId ? "subtle mt-1" : "warning mt-1"}>
-        {label}
-        {host && (
-          <>
-            {" "}
-            · <bdi>{host}</bdi>
-          </>
-        )}
+          <bdi>{review.destination}</bdi>
+        </strong>{" "}
+        using your sign-in until this session ends? It can read what you see there. Actions that
+        need approval will still ask.
       </p>
+    );
+  const { text, digest } = pageEvidence(review);
+  return (
+    <>
       <div className="agent-row mt-3">
         <strong className="review-action">
           {review.operation === "download_export"
@@ -264,6 +220,72 @@ function Review({
           </p>
         )}
       </details>
+    </>
+  );
+}
+
+function Review({
+  allowed,
+  request,
+  name,
+  card,
+  viewPage,
+  act,
+  arming,
+}: {
+  allowed: boolean;
+  request: Approval;
+  name: string;
+  card: Card | undefined;
+  viewPage: (tabId: string) => void;
+  act: Act;
+  arming: ReturnType<typeof useArming>;
+}) {
+  const { armed, guard } = arming;
+  const { review, expiresAt, id } = request;
+  const access = review.operation === "site_access";
+  const site = siteAccess(request);
+  const watch = useContext(WatchContext);
+  const { id: tabId, label } = approvalTab(card, request);
+  const host = tabId && watchLabel(tabId, "", watch?.frame);
+  const viewing = watch?.stage && !watch.narrow && watch.selected === tabId;
+  const [busy, setBusy] = useState(false);
+  async function decide(choice: "approve_once" | "reject") {
+    if (!pending(request, Date.now()) || busy) return;
+    setBusy(true);
+    if (!(await act(choice, id))) setBusy(false);
+  }
+  return (
+    <section
+      aria-label="Approval"
+      className="agent-card review"
+      data-review-task={review.taskId}
+      id={`review-${id}`}
+      tabIndex={-1}
+    >
+      <div className="agent-row">
+        <ShieldCheck className="review-icon" size={17} />
+        <strong>
+          <bdi>{name}</bdi> {access ? "wants to use your sign-in" : "wants your approval"}
+        </strong>
+        {!access && card?.sharedSites && <span>{sharedLabel}</span>}
+        <time className="subtle ml-auto">Expires at {at(expiresAt)}</time>
+      </div>
+      {card?.objective && (
+        <p className="subtle mt-2">
+          Agent’s stated goal · <bdi>{card.objective}</bdi>
+        </p>
+      )}
+      <p className={tabId ? "subtle mt-1" : "warning mt-1"}>
+        {label}
+        {host && (
+          <>
+            {" "}
+            · <bdi>{host}</bdi>
+          </>
+        )}
+      </p>
+      <ReviewDetails request={request} name={name} />
       <div className="agent-row justify-end">
         {tabId && !viewing ? (
           <button type="button" className="link mr-auto" onClick={() => viewPage(tabId)}>
@@ -285,7 +307,7 @@ function Review({
           {...guard}
           onClick={() => decide("approve_once")}
         >
-          Approve once
+          {access ? "Allow for this session" : "Approve once"}
         </button>
       </div>
       {site && (
@@ -405,6 +427,17 @@ type Choices = {
 
 type WatchedTask = { card: Card; data: Centre; act: Act; reviews?: React.ReactNode[] | undefined };
 
+function RevokeAccess({ card, act }: { card: Card; act: Act }) {
+  return (
+    <div className="agent-row">
+      <button type="button" className="secondary warning" onClick={() => act("stop", card.id)}>
+        Stop and revoke access
+      </button>
+      <span className="subtle text-xs">This closes the agent’s session and its pages.</span>
+    </div>
+  );
+}
+
 function WatchDock({
   task,
   driving,
@@ -463,9 +496,13 @@ function WatchDock({
           Review
         </button>
       )}
-      <button type="button" className="secondary" onClick={() => act("stop", card.id)}>
-        {(!panel || !review) && <CircleStop size={14} />} Stop
-      </button>
+      {card.sharedSites ? (
+        <RevokeAccess card={card} act={act} />
+      ) : (
+        <button type="button" className="secondary" onClick={() => act("stop", card.id)}>
+          {(!panel || !review) && <CircleStop size={14} />} Stop
+        </button>
+      )}
       {children}
     </fieldset>
   );
@@ -764,6 +801,7 @@ function LiveView({
                 ? "You’re driving"
                 : "Input paused"}
           </span>
+          {task?.card.sharedSites && <span>{sharedLabel}</span>}
           {frameHost && watch?.clipped && <bdi className="subtle font-normal">· {frameHost}</bdi>}
           {driving && task && !frameHost && (
             <span className="subtle font-normal truncate">Address hidden during takeover</span>
@@ -1015,6 +1053,7 @@ function Task({
         <strong>
           <bdi>{taskName(card, data)}</bdi>
         </strong>
+        {card.sharedSites && <span>{sharedLabel}</span>}
         <span className="agent-status" data-group={status}>
           {status}
         </span>
@@ -1038,6 +1077,16 @@ function Task({
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
         {card.engine === "hosted" && " · In app"}
       </p>
+      {!!card.sharedSites?.length && (
+        <div className="mt-2">
+          Allowed sites
+          {card.sharedSites.map((origin) => (
+            <bdi className="block" key={origin}>
+              {origin}
+            </bdi>
+          ))}
+        </div>
+      )}
       {card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
@@ -1109,11 +1158,15 @@ function Task({
             {state === "paused" ? "Resume" : "Pause"}
           </button>
         )}
-        {!stopped && !docked && (
-          <button type="button" className="secondary warning" onClick={() => act("stop", id)}>
-            Stop
-          </button>
-        )}
+        {!stopped &&
+          !docked &&
+          (card.sharedSites ? (
+            <RevokeAccess card={card} act={act} />
+          ) : (
+            <button type="button" className="secondary warning" onClick={() => act("stop", id)}>
+              Stop
+            </button>
+          ))}
       </div>
       {open && <Timeline card={card} />}
     </section>

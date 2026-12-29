@@ -240,7 +240,8 @@ test("login modes report a fixed choice on creation, status, list, pause and res
     const request = { sessionId: session.id };
     expect(session).toMatchObject(expected);
     expect(await c.session_list()).toMatchObject([expected]);
-    expect(await human.session_list()).toMatchObject([expected]);
+    expect(await human.session_list()).toMatchObject([{ ...expected, allowedOrigins: [] }]);
+    expect((await c.session_list())[0]).not.toHaveProperty("allowedOrigins");
     expect(await c.session_pause(request)).toMatchObject(expected);
     await expect(c.session_resume({ ...request, mode: "shared" } as never)).rejects.toMatchObject({
       code: "invalid_request",

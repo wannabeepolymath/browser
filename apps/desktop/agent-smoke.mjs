@@ -1049,3 +1049,95 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await gone([fixture.pid]);
   }
 }
+
+// Run directly with Bun after bundling. No service, accounts or native windows.
+const sharedCaptures = process.env.BROWZER_SHARED_CAPTURES;
+if (import.meta.main && sharedCaptures) {
+  const { chromium } = await import("playwright-core");
+  const { newWindow } = await import("./model.ts");
+  const { sidebarTasks } = await import("./agent-model.ts");
+  const { Control } = await import("./control.ts");
+  const agents = new Control("", () => {}, "").state(true);
+  const data = agents.centre;
+  const agent = { id: "shop", name: "Scout" };
+  data.agents.push(agent);
+  const sites = ["https://store.example:8443", "https://account.example"];
+  const long = `https://${"international-reservations.".repeat(6)}example.test:8443`;
+  const now = Date.now();
+  const base = { agent, live: true, start: now, handoffs: [], recent: [], engine: "hosted" };
+  const pending = { status: "pending", expiresAt: now + 60000, generation: 0 };
+  for (const [id, objective] of [
+    ["site_access", "Check availability"],
+    ["purchase", "Order a book"],
+    ["running", "Track my order"],
+  ]) {
+    const tabId = `${id}-2`,
+      tabs = [id, tabId];
+    const sharedSites = id === "site_access" ? [] : sites;
+    const state = id === "running" ? id : "waiting_approval";
+    const reviewTab = { id: tabId, generation: 0 };
+    const task = { ...base, id, tabs, objective, sharedSites, state, reviewTab };
+    data.cards.push({ ...task, currentOrigin: sharedSites[0] });
+    if (id === "running") continue;
+    const destination = sharedSites[0] ?? long;
+    const details = id === "purchase" ? "One book · $24" : "";
+    const target = { agentId: agent.id, taskId: id, operation: id, destination };
+    const review = { ...target, details, grantableOrigin: null };
+    data.approvals.push({ ...pending, id, tabId, review });
+  }
+  Object.assign(agents, { status: "connected", waiting: 2, running: 1, visible: true });
+  agents.groups = sidebarTasks(agents);
+  const state = { ...newWindow("browzer://agents/"), agents, blocking: {}, bookmarks: [], zoom: 1 };
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error));
+    await page.setContent('<div id="root"></div>');
+    await page.addStyleTag({ path: join(import.meta.dirname, "dist/style.css") });
+    await page.evaluate(() => {
+      window.browzer = {
+        subscribe: (send) => {
+          window.update = send;
+        },
+        agent: async (...args) => {
+          window.last = args;
+          return [];
+        },
+        send() {},
+        preview() {},
+        timeline: async () => [],
+      };
+    });
+    await page.addScriptTag({ path: join(import.meta.dirname, "dist/chrome.js") });
+    await page.waitForFunction(() => !!window.update);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((s) => window.update(s), { ...state, prefs: { theme } });
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      for (const width of [1250, 760]) {
+        await page.setViewportSize({ width, height: 850 });
+        for (const id of ["site_access", "purchase", "running"]) {
+          const item = page.locator(id === "running" ? '[data-task="running"]' : `#review-${id}`);
+          await item.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          if (id !== "running") await item.locator(".primary:enabled").waitFor();
+          assert(await item.evaluate((el) => el.scrollWidth <= el.clientWidth));
+          await item.screenshot({ path: join(sharedCaptures, `${theme}-${width}-${id}.png`) });
+        }
+      }
+    }
+    assert.equal(await page.locator("#review-site_access p strong").textContent(), long);
+    const allow = page.getByRole("button", { name: "Allow for this session" });
+    await allow.scrollIntoViewIfNeeded();
+    await allow.click();
+    assert.deepEqual(await page.evaluate(() => window.last), ["approve_once", "site_access"]);
+    await page.locator(".agent-groups").getByText("Using your sign-ins").first().waitFor();
+    await page.locator('[data-watch="running"]').click();
+    await page.locator(".preview-bar").getByText("Using your sign-ins").waitFor();
+    await page.getByText("Stop and revoke access").click();
+    assert.deepEqual(await page.evaluate(() => window.last), ["stop", "running"]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+}

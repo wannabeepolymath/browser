@@ -158,6 +158,42 @@ test("only the assigned agent can request access, only origins enter history", a
   const rows = [store.actions.list(), store.approvals.list(), store.events.list(sessionId), events];
   expect(JSON.stringify(rows)).not.toMatch(/private-path|secret-query/);
 });
+test("only the owner lists approved shared origins, in order, without creating grants", async () => {
+  const { h, page, approve } = await setup();
+  const { sessionId, ask, run } = await page();
+  const owner = { ...ctx, principal: { ...ctx.principal, human: true } };
+  const list = () => operations.session_list.output.parse(h.session_list({}, owner));
+  expect(list()).toMatchObject([{ mode: "shared", allowedOrigins: [] }]);
+  const before = h.grants_list().length;
+  const sites = [`${origin}:8443`, origin];
+  for (const site of sites) {
+    const action = goto(site);
+    await approve(await ask(action));
+    await run(action);
+  }
+  expect(h.grants_list()).toHaveLength(before);
+  expect(list()[0]?.allowedOrigins).toEqual(sites);
+  expect(
+    operations.session_list.output.safeParse([{ ...list()[0], extra: true }]).success,
+  ).toBeFalse();
+  expect(h.session_list({}, ctx)[0]).not.toHaveProperty("allowedOrigins");
+  expect(h.session_status({ sessionId }, ctx)).not.toHaveProperty("allowedOrigins");
+  expect(h.session_list({}, other)).toEqual([]);
+  expect(() => h.session_status({ sessionId }, other)).toThrow("session_not_found");
+  for (const invalid of [
+    "http://store.test",
+    "https://store.test/path",
+    "https://store.test:443",
+  ]) {
+    expect(
+      operations.session_list.output.safeParse([{ ...list()[0], allowedOrigins: [invalid] }])
+        .success,
+    ).toBeFalse();
+  }
+  await h.stop_task({ taskId: sessionId });
+  expect(list()).toEqual([]);
+});
+
 test.each([true, false])("site denial is session-local, explicit=%s", async (explicit) => {
   const { h, page } = await setup(true, true, explicit ? 60000 : 100);
   const { ask, run } = await page();

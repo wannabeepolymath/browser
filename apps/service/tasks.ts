@@ -857,7 +857,11 @@ export async function createHost(
       (ctx.principal.human
         ? [...live.values()]
         : owned(ctx.principal.agent).filter((s) => !s.humanOnly)
-      ).map((s) => ({ ...info(s), engine: s.engine })),
+      ).map((s) => ({
+        ...info(s),
+        engine: s.engine,
+        ...(ctx.principal.human && { allowedOrigins: s.browser.allowedOrigins }),
+      })),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);

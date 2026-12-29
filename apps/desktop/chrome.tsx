@@ -575,7 +575,7 @@ function AgentGroups({
   }, [selected, order]);
   return (
     <nav ref={nav} aria-label="Agent tasks" className="agent-groups">
-      {groups.map(({ id, name, status, tabs }) => (
+      {groups.map(({ id, name, status, tabs, sharedLabel }) => (
         <section key={id} data-agent-task={id} aria-label={name}>
           <div className="group-title">
             <AgentIcon status={tabs.length ? undefined : status} />
@@ -588,6 +588,7 @@ function AgentGroups({
               </span>
             )}
           </div>
+          {sharedLabel && <bdi className="block px-2 text-xs">{sharedLabel}</bdi>}
           {tabs.map((tab) => {
             const state = tab.driving
               ? "You’re driving"
