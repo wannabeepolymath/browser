@@ -688,7 +688,7 @@ export function description(name: Operation) {
     case "tab_create":
       return "Open a blank tab in sessionId. Pass result.id as tabId and result.ownership.generation as generation to action_run. Start with goto.";
     case "tab_list":
-      return "Find open tabs by sessionId. For each tab you control, pass its id as tabId and ownership.generation as generation to action_run.";
+      return "Find open tabs by sessionId, oldest first, so a tab opened by a click is last. For each tab you control, pass its id as tabId and ownership.generation as generation to action_run.";
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":
@@ -696,7 +696,7 @@ export function description(name: Operation) {
     case "status":
       return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":
-      return "Record verified success with taskId from session_create (result.task.id). Success returns null and closes the session and all its tabs. No session_close is needed. Call once, last, even for read-only work. Keep result brief for the owner and omit sensitive details.";
+      return "Record verified success and close the session and all its tabs. Pass taskId from session_create (result.task.id). Success returns null. No session_close is needed. Call once, last, even for read-only work. Keep result brief for the owner and omit sensitive details.";
     case "task_progress":
       return "Report a milestone to the owner using taskId from session_create (result.task.id). Omit sensitive details and page content. Continue the task, then call task_complete after verifying success.";
     case "action_run":

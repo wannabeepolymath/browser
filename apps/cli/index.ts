@@ -265,7 +265,9 @@ async function begin(client: Client, mode?: LoginMode) {
     print({ id: sessionId, mode: session.mode, engine: session.engine, taskId, next, limits });
   else {
     const details = [session.mode, session.engine].filter(Boolean).join(", ");
-    console.log(`${sessionId} (${details})\n${next}\nUse taskId ${taskId} for task_complete.`);
+    console.log(
+      `${sessionId} (${details})\n${next}\nUse taskId ${taskId} for task_complete, which also closes the session.`,
+    );
     if (limits) console.log(limits.join("\n"));
   }
 }
@@ -415,7 +417,7 @@ if (import.meta.main) {
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
     if (code === "unauthorized")
       hint =
-        "Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
+        "If task_complete or session close already ran, the session is finished. Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
     if (code === "approval_required" && approvalId)
       hint = `The action has not run. If this is a repeat, an earlier approval for the same action may have expired. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
     if (code === "permission_denied" && navigation?.action.kind === "goto") {

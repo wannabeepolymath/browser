@@ -69,7 +69,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(tools.map((t) => t.name)).toEqual(expected);
     // session_create explains hosted limits (one popup tab per click) and approval_status distinguishes unanswered reviews.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "d8bc9e3cf46f09c59bb406b4032f62b315626e887f5fb3348751652a57679beb",
+      "db5ecff05a27120910b2fc41caa32510a48f735ee816256eb6d45acff050c704",
     );
     const annotations = {
       session_create: "add",
