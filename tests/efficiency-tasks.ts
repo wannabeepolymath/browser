@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import type { Action, Observation } from "../packages/protocol";
-import { type Client, openSession, type Page, type Session } from "../packages/sdk";
+import { type Client, openSession, type Session } from "../packages/sdk";
 
-type Context = { client: Client; session: Session; url: string };
+type Context = { client: Client; session: Session; url: string; delta: boolean };
 
 // Strategies return evidence. Only the task's shared check can authorize completion.
 function task<T>(
@@ -10,36 +10,40 @@ function task<T>(
   baseline: (context: Context) => Promise<T>,
   verify: (outcome: T) => void,
 ) {
-  return async (client: Client, origin: string) => {
+  return async (client: Client, origin: string, delta = false) => {
     const options = {
       mode: "private" as const,
       localOrigins: [origin],
       viewport: { width: 1280, height: 800 },
     };
     const session = await openSession(client, options);
-    const outcome = await baseline({ client, session, url: origin + path });
+    const outcome = await baseline({ client, session, url: origin + path, delta });
     verify(outcome);
     await session.complete();
   };
 }
 
-async function visit({ session, url }: Context): Promise<Page> {
+async function visit({ session, url, delta }: Context) {
   const page = await session.newPage();
-  await page.goto(url);
-  return page;
+  const options = delta ? ({ observe: "snapshot", delta: true } as const) : undefined;
+  const observe = async (result: Awaited<ReturnType<typeof page.click>>) => {
+    if (!delta) return page.snapshot();
+    assert(result?.observation);
+    return result.observation;
+  };
+  const initial = await observe(await page.goto(url, options));
+  const click = async (ref: string) => observe(await page.click(ref, options));
+  return { page, initial, click };
 }
 
 async function register(context: Context) {
-  const page = await visit(context);
+  const { page, click } = await visit(context);
   const button = (name: string) => page.find({ role: "button", name });
-  await page.snapshot();
   await page.fill(page.find({ role: "textbox", name: "Full name" }), "Ada Reed");
   await page.fill(page.find({ role: "textbox", name: "Email" }), "ada@example.org");
-  await page.click(button("Next"));
-  await page.snapshot();
+  await click(button("Next"));
   await page.select(page.find({ role: "combobox" }), "birds");
-  await page.click(button("Review"));
-  const review = await page.snapshot();
+  const review = await click(button("Review"));
   assert.match(review.text, /Ada Reed · ada@example\.org · Bird count/);
   await page.submit(button("Submit registration"));
   const wait = await page.wait({ text: "Registration confirmed" });
@@ -54,11 +58,10 @@ function cartState(snapshot: Observation) {
 }
 
 async function shop(context: Context) {
-  const page = await visit(context);
-  const states = [cartState(await page.snapshot())];
+  const { page, initial, click } = await visit(context);
+  const states = [cartState(initial)];
   for (const name of ["Add notebook", "Add pen", "Clear cart"]) {
-    await page.click(page.find({ role: "button", name }));
-    states.push(cartState(await page.snapshot()));
+    states.push(cartState(await click(page.find({ role: "button", name }))));
   }
   return states;
 }
@@ -90,8 +93,7 @@ async function readTable({ client, session, url }: Context, caption: string) {
 }
 
 async function delayed(context: Context) {
-  const page = await visit(context);
-  await page.snapshot();
+  const { page } = await visit(context);
   await page.click(page.find({ role: "button", name: "Delayed response" }));
   const wait = await page.wait({ text: '200 {"ms":100}' });
   return { wait, text: await page.text() };

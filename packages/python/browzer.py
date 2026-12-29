@@ -100,15 +100,19 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, *, observe=None, **fields):
+    def act(self, tab, kind, *, observe=None, since=None, **fields):
         """Use observe="snapshot" for an immediate read after a successful action.
+        Pass since=previous["id"] with snapshot or observe to request changed lines.
         If observation is None, the action completed. Retry only the read.
         After handback, set tab["ownership"] = client.control_status(tabId=tab["id"]).
         """
+        if since is not None and kind == "snapshot":
+            fields["since"] = since
         return self.action_run(
             tabId=tab["id"],
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
+            **({"since": since} if since is not None and kind != "snapshot" else {}),
             **({"observe": observe} if observe is not None else {}),
         )
 

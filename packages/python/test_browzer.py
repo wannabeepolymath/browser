@@ -183,6 +183,18 @@ class ClientTests(unittest.TestCase):
                 "tabId": "cart", "generation": 3, "observe": "snapshot", "action": action,
             })
 
+    def test_snapshot_delta(self):
+        from browzer import _Client
+        from unittest.mock import Mock
+        client = Mock()
+        tab = {"id": "cart", "ownership": {"generation": 3}}
+        _Client.act(client, tab, "snapshot", since="one")
+        client.action_run.assert_called_with(tabId="cart", generation=3,
+                                             action={"kind": "snapshot", "since": "one"})
+        _Client.act(client, tab, "click", ref="add", observe="snapshot", since="two")
+        client.action_run.assert_called_with(tabId="cart", generation=3, observe="snapshot",
+                                             since="two", action={"kind": "click", "ref": "add"})
+
     def test_disconnected_submit(self):
         for options in ({}, {"observe": "snapshot"}):
             with service([welcome(1), b""]) as (path, _), connect("reader", path) as client:

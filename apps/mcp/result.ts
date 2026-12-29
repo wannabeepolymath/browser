@@ -1,10 +1,11 @@
-import type { Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
+import type { ActionRequest, Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
 import {
   emergencyStoppedMessage,
-  observation,
   observedResult,
+  snapshotResult,
   tableResult,
 } from "@browzer/protocol";
+import { BrowzerError } from "@browzer/sdk";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
 import sharp from "sharp";
 import { z } from "zod";
@@ -59,20 +60,22 @@ export const actionOutput = z.union([
   tableResult,
   z.object({ met: z.boolean() }),
   z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
-  observation,
+  snapshotResult,
   observedResult,
   z.object({ width: z.int(), height: z.int(), reduced: z.boolean() }),
 ]);
 
 function snapshot(value: Observation) {
   const result: Observation = {
+    id: value.id,
     url: value.url.slice(0, 1024),
     title: value.title.slice(0, 512),
     elements: [],
     text: value.text.slice(0, 6000),
     truncated: value.truncated || value.text.length > 6000,
   };
-  let remaining = limit - JSON.stringify(result).length;
+  // Keep the historical clipping boundary when adding the opaque id.
+  let remaining = limit - JSON.stringify({ ...result, id: undefined }).length;
   for (const el of value.elements) {
     remaining -= JSON.stringify(el).length + 1;
     if (remaining < 0) break;
@@ -104,7 +107,7 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
     });
   }
   if ("actionResult" in value) {
-    if (!value.observation) return reply({ result: value });
+    if (!value.observation || "lines" in value.observation) return reply({ result: value });
     const { result, ...metadata } = snapshot(value.observation);
     return reply({
       result: { actionResult: value.actionResult, observation: result },
@@ -119,6 +122,7 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
     });
   if ("sourceOrigin" in value || "met" in value || "tables" in value)
     return reply({ result: value });
+  if ("lines" in value) return reply({ result: value });
   if (!("base64" in value)) return reply(snapshot(value));
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();
@@ -141,4 +145,62 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
     );
   }
   return failure("invalid_request");
+}
+
+// Only ids, never page content. A clipped view cannot anchor a replacement range.
+export function snapshotActions() {
+  const complete = new Set<string>();
+  return async (
+    input: ActionRequest,
+    run: (request: ActionRequest) => Promise<Output<"action_run">>,
+  ) => {
+    const { action, tabId, generation } = input;
+    const since = action.kind === "snapshot" ? action.since : input.since;
+    if (since && !complete.has(since)) {
+      if (action.kind === "snapshot") {
+        const { since: _, ...read } = action;
+        input = { ...input, action: read };
+      } else {
+        const { since: _, ...request } = input;
+        input = request;
+      }
+    }
+    let value = await run(input);
+    const view =
+      value &&
+      typeof value === "object" &&
+      ("actionResult" in value ? value.observation : "elements" in value && value);
+    if (
+      view &&
+      "lines" in view &&
+      (view.url.length > 1024 ||
+        view.lines.join("\n").length > 6000 ||
+        JSON.stringify(view).length > limit)
+    ) {
+      // The original action succeeded. Never replay it, even when this read fails.
+      try {
+        const fresh = await run({ tabId, generation, action: { kind: "snapshot" } });
+        if (!fresh || typeof fresh !== "object" || !("text" in fresh))
+          throw new BrowzerError("invalid_request");
+        value = input.observe ? { actionResult: null, observation: fresh } : fresh;
+      } catch (error) {
+        if (!input.observe) throw error;
+        value = {
+          actionResult: null,
+          observation: null,
+          observationError: error instanceof BrowzerError ? error.code : "action_failed",
+        };
+      }
+    }
+    const result = await actionResult(value, action.kind === "text" ? action.offset : undefined);
+    const data = result.structuredContent as { truncated?: boolean };
+    if (value && typeof value === "object" && !data.truncated) {
+      const snapshot = "actionResult" in value ? value.observation : "elements" in value && value;
+      if (snapshot) {
+        complete.add(snapshot.id);
+        if (complete.size > 128) complete.delete(complete.values().next().value as string);
+      }
+    }
+    return result;
+  };
 }

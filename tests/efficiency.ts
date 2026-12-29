@@ -136,10 +136,14 @@ async function run(out: string) {
     console.error("Headless runner", { pid: process.pid, dir, children: [...pids] });
     owner = await connect({ name: "efficiency-owner", socketPath, controlToken });
     assert.equal((await owner.status()).preset, preset);
-    for (const [name, task] of Object.entries(tasks)) {
+    const strategies = Object.entries(tasks).flatMap(([name, task]) =>
+      [false, true].map((delta) => ({ name, task, delta })),
+    );
+    for (const { name, task, delta } of strategies) {
+      const label = delta ? `${name} (observe + since)` : name;
       const samples: Sample[] = [];
       for (let i = 0; i <= repetitions; i++) {
-        stage = `${name} ${i === 0 ? "warm-up" : `repetition ${i}`}`;
+        stage = `${label} ${i === 0 ? "warm-up" : `repetition ${i}`}`;
         stop.signal.throwIfAborted();
         const { client, sample } = await recordedAgent(socketPath, stop.signal);
         try {
@@ -154,13 +158,13 @@ async function run(out: string) {
               },
               stop.signal,
             );
-          await task(client, origin);
+          await task(client, origin, delta);
           if (i) samples.push(sample());
         } finally {
           await client.close();
         }
       }
-      results.push(summarize(name, samples));
+      results.push(summarize(label, samples));
     }
   } catch (error) {
     console.error("Benchmark failed", { stage, before });

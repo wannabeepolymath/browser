@@ -12,8 +12,8 @@ import {
   type ErrorCode,
   type ObservedResult,
   type Ownership,
-  observation,
   type Review,
+  snapshotResult,
   type TaskState,
 } from "@browzer/protocol";
 import { type Browser, type BrowserContext, type CDPSession, chromium } from "playwright-core";
@@ -680,7 +680,7 @@ export class AgentSession {
   ) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
-    const { observe, ...request } = parsed.data;
+    const { observe, since, ...request } = parsed.data;
     const { tabId, generation, action } = request;
     const tab = this.#tab(tabId);
     const { page } = tab;
@@ -707,7 +707,11 @@ export class AgentSession {
       read: Extract<typeof action, { kind: "snapshot" }>,
       guard?: () => void,
     ) => {
-      const result = await page.execute(generation, read, guard, undefined, guard && signal);
+      const result = await page.execute(generation, read, guard, undefined, guard && signal, {
+        agent: agent.id,
+        generation,
+        since: read.since ?? since,
+      });
       guard?.();
       tab.control.observed(agent, generation);
       const owner = tab.control.ownership.controller;
@@ -911,7 +915,7 @@ export class AgentSession {
         signal.addEventListener("abort", abort, { once: true });
         const read = snapshot({ kind: "snapshot" }, guard);
         const value = await Promise.race([read, stopped.promise]);
-        return { actionResult: null, observation: observation.parse(value) };
+        return { actionResult: null, observation: snapshotResult.parse(value) };
       } catch (error) {
         return {
           actionResult: null,

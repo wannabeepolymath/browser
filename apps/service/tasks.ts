@@ -466,7 +466,7 @@ export async function createHost(
     return { site, operation };
   }
   async function run(input: ActionRequest, ctx: Context) {
-    const { observe, ...reviewed } = input;
+    const { observe, since: _, ...reviewed } = input;
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
     if (t.ownership.controller === "human") throw new Fault("not_owner");
@@ -485,13 +485,15 @@ export async function createHost(
     const id = uuid();
     // Keep awaited text, typed values and navigation query strings out of action history.
     const request =
-      "value" in action
-        ? { ...reviewed, action: { ...action, value: "" } }
-        : action.kind === "goto"
-          ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
-          : action.kind === "wait" && "text" in action
-            ? { ...reviewed, action: { ...action, text: "…" } }
-            : reviewed;
+      action.kind === "snapshot"
+        ? { ...reviewed, action: { kind: action.kind, ...(action.ref && { ref: action.ref }) } }
+        : "value" in action
+          ? { ...reviewed, action: { ...action, value: "" } }
+          : action.kind === "goto"
+            ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
+            : action.kind === "wait" && "text" in action
+              ? { ...reviewed, action: { ...action, text: "…" } }
+              : reviewed;
     store.actions.create({
       id,
       taskId: s.task.id,
