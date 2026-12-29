@@ -2272,11 +2272,11 @@ class Shell {
         return refresh();
       case "project": {
         if (this.profile.privateMode) return;
-        const ok = savedTasks.projects.change(a[1], false, this.front, savedTasks.list());
-        if (!ok) return this.paint(undefined, undefined, "Couldn’t update project.");
-        refresh();
-        if (a[1][0] === "add" || a[1][0] === "create")
-          this.paint(undefined, undefined, "Project saved.");
+        const result = savedTasks.projects.change(a[1], false, this.front, savedTasks.list());
+        if (result !== true)
+          return this.paint(undefined, undefined, result || "Couldn’t update project.");
+        const message = a[1][0] === "add" || a[1][0] === "create" ? "Project saved." : undefined;
+        for (const w of windows) w.paint(undefined, undefined, w === this ? message : undefined);
         return;
       }
       case "openProject": {

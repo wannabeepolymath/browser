@@ -164,9 +164,10 @@ export class SavedTasks {
     if (url === "browzer://bookmarks/" || partner === "browzer://bookmarks/")
       return {
         projects: this.projects.list(false),
-        projectTasks: this.list().map(({ id, name, last, progress }) => ({
+        projectTasks: this.list().map(({ id, name, mode, last, progress }) => ({
           id,
           name,
+          mode,
           outcome: progress ?? last?.outcome ?? "Never run",
           running: !!progress,
         })),
@@ -257,6 +258,7 @@ export class SavedTasks {
         if (active) return "This task is already running.";
         if (operation === "delete") {
           this.write(this.items.filter((t) => t.id !== id));
+          // Best effort. Adding a task also clears any stale project links.
           this.projects.forgetTask(id);
         } else if (operation === "deleteResult")
           this.write(this.items.map((t) => (t.id === id ? { ...t, result: undefined } : t)));

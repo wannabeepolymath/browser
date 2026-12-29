@@ -2,20 +2,22 @@ import { z } from "zod";
 import { newId, type Tabs, web, workspaceName } from "./model";
 import type { Store } from "./store";
 
+const maxPages = 200;
+const maxTasks = 50;
 const page = z.strictObject({ url: z.string().max(8192).refine(web), title: z.string() });
 const project = z.strictObject({
   id: z.uuid(),
   name: workspaceName,
   pages: z
     .array(page)
-    .max(200)
+    .max(maxPages)
     .transform((pages) => {
       const seen = new Set<string>();
       return pages.filter(({ url }) => !seen.has(url) && seen.add(url));
     }),
   tasks: z
     .array(z.uuid())
-    .max(50)
+    .max(maxTasks)
     .transform((ids) => [...new Set(ids)]),
 });
 const records = z
@@ -38,7 +40,11 @@ export class Projects {
   list(privateMode: boolean): Project[] {
     if (privateMode) return [];
     try {
-      this.items ??= records.safeParse(this.store.get("projects")).data ?? [];
+      if (!this.items) {
+        const raw = this.store.get("projects");
+        const valid = Array.isArray(raw) ? raw.filter((p) => project.safeParse(p).success) : [];
+        this.items = records.safeParse(valid).data ?? [];
+      }
       return this.items;
     } catch {
       return [];
@@ -46,8 +52,13 @@ export class Projects {
   }
 
   private write(items: Project[]) {
-    this.store.set("projects", items);
-    this.items = items;
+    try {
+      this.store.set("projects", items);
+      this.items = items;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   forgetTask(id: string) {
@@ -75,9 +86,16 @@ export class Projects {
       p.pages = p.pages.filter((entry) => entry.url !== value);
       p.tasks = p.tasks.filter((id) => id !== value);
     } else if (value !== undefined) {
-      if (value === url) p.pages = [...p.pages, { url, title }];
-      else if (tasks.some((t) => t.id === value)) p.tasks = [...p.tasks, value];
-      else return false;
+      if (value === url) {
+        if (p.pages.length >= maxPages) return "This project is full.";
+        p.pages = [...p.pages, { url, title }];
+      } else {
+        const saved = new Set(tasks.map((t) => t.id));
+        if (!saved.has(value)) return false;
+        p.tasks = p.tasks.filter((id) => saved.has(id));
+        if (p.tasks.length >= maxTasks) return "This project is full.";
+        p.tasks.push(value);
+      }
     }
     const next =
       op === "create"
@@ -86,9 +104,7 @@ export class Projects {
           ? items.filter((item) => item !== current)
           : items.map((item) => (item === current ? p : item));
     const result = records.safeParse(next);
-    if (!result.success) return false;
-    this.write(result.data);
-    return true;
+    return result.success && this.write(result.data);
   }
 }
 

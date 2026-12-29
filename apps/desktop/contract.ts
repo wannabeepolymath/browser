@@ -27,7 +27,7 @@ import {
 import type { Mode } from "./notify";
 import type { PasswordReply, PasswordRequest } from "./passwords";
 import { type Project, projectChange } from "./projects";
-import type { SavedAction } from "./saved-tasks";
+import type { SavedAction, SavedRow } from "./saved-tasks";
 import type { UpdateState } from "./updater";
 
 export const chromeURL = "browzer://chrome/";
@@ -194,7 +194,7 @@ export type State = WindowState & {
   historyRevision: number;
   bookmarks: Bookmark[];
   projects?: Project[];
-  projectTasks?: { id: string; name: string; outcome: string; running: boolean }[];
+  projectTasks?: (Pick<SavedRow, "id" | "name" | "mode"> & { outcome: string; running: boolean })[];
   downloads: Transfer[];
   back: boolean;
   forward: boolean;

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { action } from "./contract";
 import { newId, restore, snapshot, Tabs } from "./model";
 import { openProject, Projects, projectChange } from "./projects";
@@ -59,7 +59,6 @@ test("read only strict, bounded projects, including after a malformed JSON value
     null,
     {},
     [full, full],
-    [full, null],
     Array.from({ length: 51 }, () => ({ ...full, id: newId() })),
     ...[
       { id: "wrong" },
@@ -84,6 +83,37 @@ test("read only strict, bounded projects, including after a malformed JSON value
   expect(broken.list(false)).toEqual([]);
 });
 
+test("a malformed project does not hide or overwrite its valid neighbours", () => {
+  const valid = [project, { ...project, id: newId(), name: "Weekend" }];
+  expect(setup(valid).list()).toEqual(valid);
+  const { act, list, db } = setup([valid[0], { ...project, tasks: ["bad"] }, valid[1]]);
+  expect(list()).toEqual(valid);
+  expect(act(["create", "Trips"])).toBeTrue();
+  expect(new Projects(db).list(false).slice(1)).toEqual(valid);
+});
+
+test("failed project writes leave the last saved state intact", () => {
+  const front = { url: "https://library.example/new", title: "New events" };
+  const set = mock(() => {
+    throw Error("disk full");
+  });
+  const projects = new Projects({
+    get: () => [project],
+    set,
+  });
+  for (const change of [
+    ["create", "Trips"],
+    ["rename", project.id, "Trips"],
+    ["delete", project.id],
+    ["add", project.id, front.url],
+    ["remove", project.id, page.url],
+  ]) {
+    expect(projects.change(projectChange.parse(change), false, front, [])).toBeFalse();
+    expect(projects.list(false)).toEqual([project]);
+  }
+  expect(set).toHaveBeenCalledTimes(5);
+});
+
 test("the shell accepts only project actions with the right arguments", () => {
   for (const [operation, ...rest] of [
     ["rename", name],
@@ -105,6 +135,7 @@ test("shell state only includes full contents in Library and never in private wi
   const id = save();
   expect(act(["add", project.id, id])).toBeTrue();
   const bookmarks = "browzer://bookmarks/";
+  expect(saved.projectState(true, page.url, bookmarks)).toBeUndefined();
   for (const url of [page.url, "browzer://agents/", bookmarks]) {
     expect(saved.projectState(true, url)).toBeUndefined();
   }
@@ -118,8 +149,10 @@ test("shell state only includes full contents in Library and never in private wi
   expect(saved.projectState(false, page.url, bookmarks)).toEqual(state);
   expect(state?.projects[0]?.pages).toEqual([page, next]);
   expect(state?.projectTasks).toEqual([
-    { id, name: task.name, outcome: "Never run", running: false },
+    { id, name: task.name, mode: task.mode, outcome: "Never run", running: false },
   ]);
+  expect(saved.act(["edit", id, { ...task, mode: "shared" }], context)).toBe(true);
+  expect(saved.projectState(false, bookmarks)?.projectTasks?.[0]?.mode).toBe("shared");
   expect(saved.act(["run", id], library)).toBe(true);
   expect(saved.projectState(false, bookmarks)?.projectTasks?.[0]).toMatchObject({
     outcome: "Working",
@@ -134,13 +167,13 @@ test("private windows neither read nor write, even with a warm regular cache", (
       reads++;
       return [project];
     },
-    set() {
-      throw Error("unexpected write");
-    },
+    set: mock(() => {}),
   };
   const projects = new Projects(store);
   expect(projects.list(true)).toEqual([]);
+  expect(projects.change(["delete", project.id], true, page, [])).toBeFalse();
   expect(reads).toBe(0);
+  expect(store.set).not.toHaveBeenCalled();
   expect(projects.list(false)).toEqual([project]);
   expect(projects.list(true)).toEqual([]);
   const { act, db, list } = setup();
@@ -163,6 +196,7 @@ test("create and rename through the shell contract, enforce both bounds, survive
   expect(act(["rename", newId(), name])).toBeFalse();
   expect(act(["rename", id, "  Saturday  "])).toBeTrue();
   expect(list()[0]?.name).toBe("Saturday");
+  expect(new Projects(db).list(false)[0]?.name).toBe("Saturday");
   for (let i = 1; i < 50; i++) expect(act(["create", name + i])).toBeTrue();
   expect(act(["create", "One too many"])).toBeFalse();
   expect(new Projects(db).list(false)).toEqual(list());
@@ -185,6 +219,7 @@ test("only the current web page or a real saved task can be added, even during c
   expect(list()).toEqual([]);
   expect(act(["create", name, page.url], { ...page, extra: 42 } as typeof page)).toBeTrue();
   const id = list()[0]?.id as string;
+  expect(act(["add", id, newId()])).toBeFalse();
   act(["add", id, page.url], { ...page, title: "Changed" });
   expect(act(["add", id, next.url], next)).toBeTrue();
   expect(list()).toEqual([{ id, name, pages: [page, next], tasks: [] }]);
@@ -197,9 +232,55 @@ test("page limit allows the 200th, refuses the 201st without losing earlier page
   const pages = Array.from({ length: 199 }, (_, i) => ({ ...page, url: page.url + i }));
   const { act, list, db } = setup([{ ...project, pages }]);
   expect(act(["add", project.id, page.url])).toBeTrue();
-  expect(act(["add", project.id, next.url], next)).toBeFalse();
+  expect(act(["add", project.id, next.url], next)).toBe("This project is full.");
   expect(new Projects(db).list(false)[0]?.pages).toEqual([...pages, page]);
   expect(list()[0]?.pages).toHaveLength(200);
+});
+
+test("only live links count towards the 50-task limit", () => {
+  const tasks = Array.from({ length: 50 }, newId);
+  const { act, save, db } = setup([{ ...project, tasks }]);
+  const id = save();
+  expect(act(["add", project.id, id])).toBeTrue();
+  expect(new Projects(db).list(false)).toEqual([{ ...project, tasks: [id] }]);
+
+  const live = [...tasks, id].map((id) => ({ id }));
+  const { projects, list } = setup([{ ...project, tasks: tasks.slice(1) }]);
+  const add = (id: string) => projects.change(["add", project.id, id], false, page, live);
+  expect(add(tasks[0] as string)).toBeTrue();
+  expect(add(id)).toBe("This project is full.");
+  expect(list()[0]?.tasks).toHaveLength(50);
+});
+
+test("a failed project cleanup still completes deletion, rearms routines and refreshes", () => {
+  const id = newId();
+  const keep = { ...task, id: newId(), schedule: "hourly" };
+  const db = new Map<string, unknown>([
+    ["savedTasks", [{ ...task, id }, keep]],
+    ["projects", [{ ...project, tasks: [id] }]],
+  ]);
+  const changed = mock(() => {});
+  const after = mock(() => () => {});
+  const saved = new SavedTasks(
+    {
+      get: (key) => db.get(key),
+      set(key, value) {
+        if (key === "projects") throw Error("disk full");
+        db.set(key, value);
+      },
+    },
+    () => {
+      throw Error("unexpected run");
+    },
+    changed,
+    { now: Date.now, after, available: () => true },
+  );
+  expect(after).toHaveBeenCalledTimes(1);
+  expect(saved.act(["delete", id], context)).toBe(true);
+  expect(db.get("savedTasks")).toEqual([keep]);
+  expect(saved.list().map((t) => t.id)).toEqual([keep.id]);
+  expect(after).toHaveBeenCalledTimes(2);
+  expect(changed).toHaveBeenCalledTimes(1);
 });
 
 test("remove only the reference and cascade saved task deletion across projects", () => {
@@ -207,6 +288,7 @@ test("remove only the reference and cascade saved task deletion across projects"
   const other = save(),
     id = save();
   expect(act(["create", "Weekend", id])).toBeTrue();
+  const weekend = list()[0]?.id as string;
   expect(act(["add", project.id, other])).toBeTrue();
   expect(act(["add", project.id, id])).toBeTrue();
   act(["add", project.id, id]);
@@ -221,8 +303,10 @@ test("remove only the reference and cascade saved task deletion across projects"
   expect(act(["add", project.id, id])).toBeTrue();
   expect(list().every((p) => p.tasks.includes(id))).toBeTrue();
   expect(saved.act(["delete", id], context)).toBe(true);
-  expect(list().every((p) => !p.tasks.includes(id))).toBeTrue();
-  expect(current()?.tasks).toEqual([other]);
+  expect(list()).toEqual([
+    { id: weekend, name: "Weekend", pages: [], tasks: [] },
+    { ...project, pages: [next], tasks: [other] },
+  ]);
   expect(new Projects(db).list(false)).toEqual(list());
   expect(act(["delete", project.id])).toBeTrue();
   expect(saved.list()[0]?.id).toBe(other);
@@ -235,6 +319,8 @@ test("Library can only run linked tasks through normal saved task checks, with n
   expect(act(["add", project.id, id])).toBeTrue();
   for (const op of ["delete", "stop", "deleteResult"])
     expect(saved.act([op, id], library)).not.toBe(true);
+  expect(saved.act(["edit", id, { ...task, name: "Weekend" }], library)).not.toBe(true);
+  expect(saved.act(["schedule", id, "hourly"], library)).not.toBe(true);
   expect(saved.act(["run", id], { ...library, library: false })).not.toBe(true);
   expect(saved.act(["run", id], { ...library, privateMode: true })).not.toBe(true);
   expect(saved.act(["run", id], { ...library, available: false })).toContain("isn’t ready");
@@ -263,7 +349,7 @@ test("Open all uses a fresh restorable workspace, in order, without changing exi
   expect(snapshot(tabs.state)).toEqual(before);
   const name = "x".repeat(40);
   openProject(tabs, { ...project, name });
-  expect(tabs.active.url).toBe(page.url);
+  expect(tabs.active).toMatchObject({ ...page, asleep: true });
   expect(tabs.current.tabs.map((t) => t.url)).toEqual([page.url, next.url]);
   expect(tabs.current.tabs[1]).toMatchObject({ ...next, asleep: true });
   const restored = restore([snapshot(tabs.state)])[0];

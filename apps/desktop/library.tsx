@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
+import { accessLabels } from "./chat";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import { type MemoryEntry, maxEntries, maxEntryLength, memorySpace } from "./memory";
@@ -1285,7 +1286,9 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                   <strong className="block truncate" title={task.name}>
                     {task.name}
                   </strong>
-                  <span className="subtle">{task.outcome}</span>
+                  <span className="subtle">
+                    {accessLabels[task.mode]} · {task.outcome}
+                  </span>
                   {error?.id === taskId && (
                     <p className="warning" role="alert">
                       {error.message}
