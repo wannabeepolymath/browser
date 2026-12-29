@@ -398,3 +398,53 @@ test("incomplete password exports lead with the omission", () => {
   );
   expect(exportMessage()).toBe("Passwords exported.");
 });
+
+import { canContinueHttp, httpsFallback, httpsUpgrade, preferences } from "./model";
+
+test("only top-level HTTP reads of public hostnames try HTTPS", () => {
+  const upgrade = (url: string, method = "GET", resourceType = "mainFrame") =>
+    httpsUpgrade({ url, method, resourceType }, true, new Set());
+  for (const [skip, secure] of [
+    ["localhost", "localhost.example"],
+    ["api.localhost", "api.localhost.example"],
+    ["printer.local.", "printer.local.example"],
+    ["intranet", "intranet.example"],
+    ["127.0.0.1", "127.0.0.1.example"],
+    ["[::1]", "ipv6.example"],
+  ] as const) {
+    expect(upgrade(`http://${skip}:8080/docs`)).toBeUndefined();
+    expect(upgrade(`http://${secure}:8080/docs`)).toBe(`https://${secure}:8080/docs`);
+  }
+  const request = {
+    url: "http://shop.example/cart?q=1#bag",
+    method: "GET",
+    resourceType: "mainFrame",
+  };
+  expect(upgrade(request.url)).toBe("https://shop.example/cart?q=1#bag");
+  expect(upgrade(url)).toBeUndefined();
+  expect(upgrade(request.url, "POST")).toBeUndefined();
+  expect(upgrade(request.url, "GET", "subFrame")).toBeUndefined();
+  expect(httpsUpgrade(request, false, new Set())).toBeUndefined();
+  expect(httpsUpgrade(request, true, new Set(["shop.example"]))).toBeUndefined();
+  expect(defaults.httpsFirst).toBeTrue();
+  expect(preferences.parse({ ...defaults, httpsFirst: undefined }).httpsFirst).toBeTrue();
+  expect(preferences.parse({ ...defaults, httpsFirst: false }).httpsFirst).toBeFalse();
+});
+
+test("only the attempted upgrade can offer HTTP, and only that warning can grant it", () => {
+  const http = "http://example.com/";
+  expect(httpsFallback(url, url, -102)).toBeTrue();
+  expect(httpsFallback(url, url, -202)).toBeTrue();
+  expect(httpsFallback(url, url, -3)).toBeFalse();
+  expect(httpsFallback(url, url, -312)).toBeFalse();
+  expect(httpsFallback(url, "https://other.example/", -102)).toBeFalse();
+  expect(httpsFallback(url, `${http}login`)).toBeTrue();
+  expect(httpsFallback(url, "http://other.example/")).toBeFalse();
+  expect(httpsFallback(url, url)).toBeFalse();
+  const tab = new Tabs().open(http);
+  expect(canContinueHttp(tab, tab.id, http)).toBeFalse();
+  tab.error = "HTTPS unavailable";
+  expect(canContinueHttp(tab, tab.id, http)).toBeTrue();
+  expect(canContinueHttp(tab, crypto.randomUUID(), http)).toBeFalse();
+  expect(canContinueHttp(tab, tab.id, `${http}login`)).toBeFalse();
+});

@@ -7,6 +7,7 @@ import {
   FileText,
   FolderOpen,
   Import,
+  LockKeyholeOpen,
   Pause,
   Play,
   Search,
@@ -588,6 +589,14 @@ function Settings({ state: s }: { state: State }) {
         </label>
       ))}
       <label className="row">
+        Always use secure connections
+        <input
+          type="checkbox"
+          checked={p.httpsFirst}
+          onChange={() => send("prefs", { ...p, httpsFirst: !p.httpsFirst })}
+        />
+      </label>
+      <label className="row">
         Show bookmarks bar
         <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
       </label>
@@ -649,6 +658,30 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const history = useHistory(q, t.url === "browzer://history/", s.historyRevision);
   if (t.error || t.crashed) {
+    if (t.error === "HTTPS unavailable")
+      return (
+        <div className="center text-center">
+          <LockKeyholeOpen size={36} strokeWidth={1.5} />
+          <h1>This site doesn’t offer a secure connection</h1>
+          <p className="max-w-md wrap-anywhere">
+            Others on the network could see or change what you send to{" "}
+            <bdi>{new URL(t.url).hostname}</bdi>. If you continue, Browzer will allow HTTP for this
+            site until you quit.
+          </p>
+          <div className="flex gap-3">
+            <button
+              className="secondary"
+              type="button"
+              onClick={() => send("continueHttp", t.id, t.url)}
+            >
+              Continue to the site
+            </button>
+            <button className="primary" type="button" onClick={() => run("back")}>
+              Go back
+            </button>
+          </div>
+        </div>
+      );
     const failure = loadFailure(t);
     return (
       <div className="center text-center">

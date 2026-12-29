@@ -185,6 +185,14 @@ startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder))
 startup.close();
 let homepageUserAgent;
 const server = createServer((req, res) => {
+  if (req.url === "/submit") {
+    let data = "";
+    req.on("data", (chunk) => {
+      data += chunk;
+    });
+    req.on("end", () => res.end(`${req.method} ${data}`));
+    return;
+  }
   if (req.url === "/") homepageUserAgent = req.headers["user-agent"];
   if (req.url === "/slow") {
     res.setHeader("Content-Disposition", 'attachment; filename="slow.txt"');
@@ -208,11 +216,12 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
 const captures = process.env.BROWZER_LOGIN_CAPTURES;
+const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
 let posts = 0;
 const origins = [];
-if (captures) {
+if (captures || httpsShots) {
   const key = join(dir, "key.pem");
   const cert = join(dir, "cert.pem");
   execFileSync(
@@ -254,8 +263,15 @@ exec "$BROWZER_LOGIN_HEADLESS" "$@" "${flags[0]}"
       { mode: 0o700 },
     );
   }
-  for (let i = 0; i < 2; i++) {
+  if (httpsShots)
+    flags.push(
+      "--host-resolver-rules=MAP *.browzer.test 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    );
+  for (let i = 0; i < (httpsShots ? 1 : 2); i++) {
     const site = https(tls, (req, res) => {
+      if (req.url === "/timeout") return;
+      if (req.url === "/downgrade")
+        return res.writeHead(302, { Location: `http://${req.headers.host}/plain` }).end();
       if (req.method === "POST") return res.writeHead(303, { Location: `/?done=${++posts}` }).end();
       res.setHeader("Content-Type", "text/html");
       res.end(`<!doctype html><title>Example sign in</title>
@@ -863,6 +879,79 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (httpsShots) {
+    const plain = `${url.replace("127.0.0.1", "books.browzer.test")}read?q=paper#page`;
+    const secure = origins[0].replace("127.0.0.1", "shop.browzer.test");
+    const http = secure.replace("https:", "http:");
+    const proceed = page.getByRole("button", { name: "Continue to the site" });
+    const back = page.getByRole("button", { name: "Go back", exact: true });
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    const site = app.windows().find((p) => p.url() === url);
+    assert.ok(site);
+    const loaded = (address) => site.waitForURL(address, { timeout: 5000 });
+    await site.evaluate((action) => {
+      document.body.innerHTML = '<form method="post"><input name="query" value="books"></form>';
+      document.forms[0].action = action;
+      document.forms[0].submit();
+    }, new URL("/submit", plain).href);
+    await site.getByText("POST query=books").waitFor({ timeout: 5000 });
+    await site.evaluate((href) => location.assign(href), http);
+    await loaded(secure);
+    for (const path of ["downgrade", "timeout"]) {
+      await send("navigate", http + path);
+      await back.waitFor({ timeout: path === "timeout" ? 8500 : 4000 });
+      await back.click();
+      await back.waitFor({ state: "detached" });
+      assert.equal(site.url(), secure);
+    }
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      const setting = page.getByLabel("Always use secure connections");
+      await setting.waitFor();
+      assert.ok(await setting.isChecked());
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await setting.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(httpsShots, `settings-${theme}.png`) });
+      await cmd("close");
+      await send("navigate", plain);
+      await proceed.waitFor();
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(httpsShots, `warning-${theme}.png`) });
+      if (theme === "light") {
+        await back.click();
+        await loaded(secure);
+      }
+    }
+    await proceed.click();
+    await loaded(plain);
+    const next = new URL("/next", plain).href;
+    await send("navigate", next);
+    await loaded(next);
+    await cmd("settings");
+    await page.getByLabel("Always use secure connections").click();
+    await page
+      .getByRole("checkbox", { name: "Always use secure connections", checked: false })
+      .waitFor();
+    await cmd("close");
+    const other = plain.replace("books", "other");
+    await send("navigate", other);
+    await loaded(other);
+    const opened = app.waitForEvent("window", { timeout: 5000 });
+    await cmd("private");
+    const incognito = await opened;
+    await incognito.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    await incognito.evaluate((address) => window.browzer.send("navigate", address), plain);
+    await incognito.getByText("Continue to the site").waitFor({ timeout: 7000 });
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log(
+      "PASS HTTPS upgrade, exempt IP, downgrade, timeout, back, HTTP choice and off switch",
+    );
+    process.exit(0);
+  }
   async function checkUpdates() {
     await page
       .getByRole("region", { name: "Updates", exact: true })
