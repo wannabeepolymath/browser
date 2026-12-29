@@ -121,10 +121,11 @@ export function isolated() {
     return Array.from(form.elements).filter(implicitField).length === 1 ? source : null;
   }
   let submission: { source: Element; node: Element } | undefined;
-  function target(node: Element, implicit = false) {
+  function target(node: Element, implicit = false, drag = false) {
     const linkSelector = "a[*|href],area[href]";
-    const link = node.closest(linkSelector);
-    const activation = node.closest(`button,input,label,${linkSelector}`);
+    // A drop never activates a link or submits a form. Review and mask the page URL.
+    const link = drag ? null : node.closest(linkSelector);
+    const activation = drag ? null : node.closest(`button,input,label,${linkSelector}`);
     const control = activation instanceof HTMLLabelElement ? activation.control : activation;
     const ancestor = control?.closest(linkSelector) ?? link;
     const ambiguous =
@@ -509,7 +510,7 @@ export function isolated() {
     // Image maps have no layout box and skip the normal hit test.
     if (key === "recheck" && root instanceof HTMLAreaElement && !enabled(root)) return null;
     reviewed = root;
-    return metadata(target(root, submitting && implicitField(root)));
+    return metadata(target(root, submitting && implicitField(root), key === "dragReview"));
   }
   return {
     enabled,

@@ -12,6 +12,7 @@ type Facts = {
   [key: `table:${number}`]: TableResult | null;
   info: { tag: string; testId: string | null };
   playwright: dom.ReviewTarget;
+  dragReview: dom.ReviewTarget;
   submitReview: dom.ReviewTarget;
 };
 type Frame = { frameId: string; session: string | undefined; executionContextId: number };
@@ -342,7 +343,7 @@ export function observations(wc: WebContents) {
     if (current !== refs) throw stale();
     return view;
   }
-  async function resolve(ref: string, frameId?: string) {
+  async function resolve(ref: string, frameId?: string, drag = false) {
     const node = refs.get(ref);
     if (!node || (frameId !== undefined && frameId !== node.frameId)) throw stale();
     const { session, backendNodeId } = node;
@@ -353,7 +354,7 @@ export function observations(wc: WebContents) {
         session,
       );
       const ax: AX | undefined = nodes[0];
-      const target = await facts(node, node.submit ? "submitReview" : "playwright");
+      const target = await facts(node, drag ? "dragReview" : node.submit ? "submitReview" : "playwright");
       const secrets = await privateValues(await worlds());
       if (!ax || ax.ignored || ax.backendDOMNodeId !== backendNodeId || refs.get(ref) !== node)
         throw stale();
