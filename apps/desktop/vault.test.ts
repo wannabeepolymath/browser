@@ -361,3 +361,46 @@ test("old logins survive, setup stays encrypted, and downgrade deletion leaves n
   store.db.exec("DELETE FROM passwords");
   expect(open().hasCode(id)).toBe(false);
 });
+
+test("encrypted notes survive login deletion and code orphan cleanup", async () => {
+  const { vault, open, path, state } = fixture();
+  const title = "Private itinerary";
+  const body = "Meet at the synthetic station";
+  const saved = await vault.save(login);
+  await vault.saveNote(title, body);
+  const row = store.db.prepare("SELECT * FROM secure_notes").get();
+  for (const text of [title, body]) expect(readFileSync(path).includes(text)).toBeFalse();
+  expect(row).toMatchObject({ createdAt: 1000, modifiedAt: 1000 });
+  await vault.remove(saved.id);
+  store.db.close();
+  store = new Store(path);
+  const reopened = open();
+  const id = String(row?.id);
+  expect(await reopened.openNote(id)).toEqual({ title, body });
+  state.now++;
+  await reopened.saveNote(body, title, id);
+  expect(await reopened.notes()).toEqual([{ id, title: body, modifiedAt: 1001 }]);
+  for (const text of [title, body]) expect(readFileSync(path).includes(text)).toBeFalse();
+});
+
+test("note provider failures hide secrets and preserve the original", async () => {
+  const { vault, state } = fixture();
+  const { username: title, password: body } = login;
+  await vault.saveNote(title, body);
+  const id = (await vault.notes())[0]?.id ?? "";
+  state.broken.add(body);
+  for (const operation of [vault.openNote(id), vault.saveNote("changed", body, id)]) {
+    const error = await operation.catch((error) => inspect(error));
+    expect(error).toMatch(/undecryptable|unavailable/);
+    expect(error).not.toContain(title);
+    expect(error).not.toContain(body);
+  }
+  state.broken.clear();
+  state.available = false;
+  await expect(vault.notes()).rejects.toMatchObject(unavailable);
+  await expect(vault.openNote(id)).rejects.toMatchObject(unavailable);
+  await expect(vault.saveNote(body, title, id)).rejects.toMatchObject(unavailable);
+  await expect(vault.deleteNote(id)).rejects.toMatchObject(unavailable);
+  state.available = true;
+  expect(await vault.openNote(id)).toEqual({ title, body });
+});

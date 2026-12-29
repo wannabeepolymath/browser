@@ -2542,6 +2542,7 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_NOTES_CAPTURES ||
       process.env.BROWZER_FILL_TOUCH_ID_SMOKE ||
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
