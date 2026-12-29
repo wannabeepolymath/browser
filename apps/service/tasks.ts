@@ -451,8 +451,8 @@ export async function createHost(
     event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
     throw new Fault("approval_required", { approvalId: a.id });
   }
-  function checkVerification(info: ClickInfo) {
-    const operation = classifyClick(info);
+  function checkVerification(info: ClickInfo, shared: boolean) {
+    const operation = classifyClick(info, shared);
     if (operation === "browse") return;
     // A blank popup has an opaque origin. In that case use the checked web destination.
     const site = info.site === "null" ? new URL(info.destination).origin : info.site;
@@ -546,7 +546,7 @@ export async function createHost(
         ctx.signal,
         (info) => {
           // Another session may have lost its result while this driver prepared the click.
-          effect = checkVerification(info);
+          effect = checkVerification(info, s.mode === "shared");
           if (effect)
             store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
         },
@@ -710,7 +710,7 @@ export async function createHost(
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
           classifyClick: (url, _id, info, matchOnly, request) => {
-            const effect = checkVerification(info);
+            const effect = checkVerification(info, shared);
             if (!effect) return "browse";
             // Check after inspection and before spending a grant or replacing a review.
             checkReservation(s, request.tabId);

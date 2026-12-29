@@ -1,4 +1,4 @@
-import type { Consequence, Observation, TableResult } from "@browzer/protocol";
+import type { Observation, TableResult } from "@browzer/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -586,12 +586,17 @@ export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "n
   masked?: string[];
 };
 
+// Only a leading account action, never a mention inside a help title.
+const accountAction =
+  /^\s*(?:(?:sign|log)(?:\s*out|\s+off)|switch\s+accounts?|change\s+account|(?:use|add)\s+another\s+account)(?=$|[\s\p{P}])/iu;
+
 // Both engines classify the original accessible name before it leaves the driver.
-function classifyName(name: string): Consequence | null {
+function classifyName(name: string): import("./page").ClickInfo["nameConsequence"] {
   if (/\b(buy|pay|purchase|order|checkout|subscribe|book)\b/i.test(name)) return "purchase";
   if (/\b(send|post|publish|transfer)\b/i.test(name)) return "send";
   if (/\b(delete|remove)\b/i.test(name)) return "delete";
   if (/\b(confirm|submit)\b/i.test(name)) return "submit";
+  if (accountAction.test(name)) return "account";
   return null;
 }
 
