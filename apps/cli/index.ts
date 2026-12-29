@@ -298,8 +298,21 @@ async function execute(c: Client, input: unknown) {
     }
     case "call": {
       if (!isOperation(command)) invalid();
-      if (values.session && !operations[command].readOnly && command !== "session_close")
-        loginMode = (await c.session_resume({ sessionId: values.session })).mode;
+      const listing = command === "tab_list";
+      if (
+        values.session &&
+        (listing || !operations[command].readOnly) &&
+        command !== "session_close"
+      ) {
+        try {
+          loginMode = (await c.session_resume({ sessionId: values.session })).mode;
+        } catch (error) {
+          // An owner pause still permits listing tab IDs.
+          if (!listing || !(error instanceof BrowzerError) || error.code !== "permission_denied")
+            throw error;
+        }
+      }
+      if (listing) return c.tab_list({ ...(input as Input<"tab_list">), details: true });
       if (command === "events_subscribe") {
         for await (const event of c.events_subscribe(input as never)) print(event);
         return;

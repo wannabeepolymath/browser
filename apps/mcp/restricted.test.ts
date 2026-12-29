@@ -41,6 +41,8 @@ test("a single-use handoff only exposes operations on its existing session", asy
     ownership: { generation: 0, controller: { id: "agent" }, observers: [] },
   };
   const calls: string[] = [];
+  const url = "http://127.0.0.1:8000/".padEnd(1500, "x");
+  const listings: unknown[] = [];
   let used = false;
   let sessions = [session];
   const server = createServer((socket) => {
@@ -61,12 +63,12 @@ test("a single-use handoff only exposes operations on its existing session", asy
           },
         });
       }
-      if (method === "tab_list") expect(params.sessionId).toBe("s");
+      if (method === "tab_list") listings.push(params);
       const results: Record<string, unknown> = {
         session_list: sessions,
         session_resume: session,
         session_status: session,
-        tab_list: [tab],
+        tab_list: [params.details ? { ...tab, url } : tab],
         approval_request: { approvalId: "a" },
         approval_status: { id: "a", status: "approved", expiresAt: 123 },
         action_run: "Page content",
@@ -128,6 +130,14 @@ test("a single-use handoff only exposes operations on its existing session", asy
     expect((await call("action_run", action)).structuredContent).toEqual({
       result: "Page content",
       truncated: false,
+    });
+    expect(listings).toEqual([{ sessionId: "s" }, { sessionId: "s" }]);
+    const listed = await call("tab_list", { sessionId: "s" });
+    expect(listings.at(-1)).toEqual({ sessionId: "s", details: true });
+    expect(listed.structuredContent).toMatchObject({
+      result: [{ ...tab, url: url.slice(0, 1024) }],
+      truncated: true,
+      notice: expect.stringContaining("truncated"),
     });
     expect((await call("task_progress", { taskId: "s", message: "Reading" })).isError).toBeFalsy();
     expect((await call("approval_request", { sessionId: "s" })).isError).toBeFalsy();
