@@ -425,10 +425,12 @@ export async function createHost(
       reject(s, s.review, "cancelled");
   }
   function pause(s: Live, human = false, disconnected = false) {
-    // A CLI call disconnects between requesting a site and checking the decision.
+    // CLI commands disconnect between requesting site access or an export and using the decision.
+    const review = s.review?.review;
     const keep =
-      disconnected && s.review?.review.operation === "site_access"
-        ? s.review.review.request.tabId
+      disconnected &&
+      (review?.operation === "site_access" || review?.operation === "download_export")
+        ? review.request.tabId
         : undefined;
     if (!keep) cancelExport(s);
     // Neither an agent pause nor a disconnect can replace a human pause.

@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -1809,6 +1810,68 @@ async function sample(name = "invoice.pdf", configured = true, idleNow = Date.no
   };
   return { send, ask, approve, request, file, path, browzer, sessionId, tabId };
 }
+
+test.each(["pending", "approved"])(
+  "download export survives disconnect while %s",
+  async (status) => {
+    const { sessionId, ask, approve, send, browzer } = await sample();
+    const approvalId = status === "pending" ? await ask() : await approve();
+    c = await c.reconnect();
+    if (status === "pending") await human.approval_decide({ approvalId, decision: "approve_once" });
+    expect((await c.approval_status({ approvalId })).status).toBe("approved");
+    c = await c.reconnect();
+    await c.session_resume({ sessionId });
+    const saved = await send(approvalId);
+    expect(saved.path).toBe(join(browzer, "invoice.pdf"));
+    expect(readFileSync(saved.path, "utf8")).toBe("invoice\n");
+  },
+);
+
+test("download export is cancelled by an owner pause between commands", async () => {
+  const { sessionId, ask, send, browzer } = await sample();
+  const approvalId = await ask();
+  c = await c.reconnect();
+  expect((await c.approval_status({ approvalId })).status).toBe("pending");
+  await human.session_pause({ sessionId });
+  expect(await c.approval_status({ approvalId })).toMatchObject({
+    status: "denied",
+    reason: "cancelled",
+  });
+  await human.session_resume({ sessionId });
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  expect(existsSync(browzer)).toBeFalse();
+});
+
+test("download export removes a partial file on disconnect during publication", async () => {
+  const { sessionId, approve, send, browzer, path } = await sample();
+  const approvalId = await approve();
+  const source = fs.createReadStream(path);
+  source._read = () => {};
+  source.push(Buffer.from("inv"));
+  const read = spyOn(fs, "createReadStream").mockReturnValueOnce(source);
+  try {
+    const done = send(approvalId).catch((error) => error.code);
+    await until(
+      () =>
+        existsSync(browzer) &&
+        readdirSync(browzer).some(
+          (name) => name.startsWith(".") && statSync(join(browzer, name)).size === 3,
+        ),
+    );
+    await c.close();
+    expect(await done).toBe("cancelled");
+    const events = async () =>
+      (await human.events_list({ taskId: sessionId })).filter(
+        (e) => e.operation === "download_export",
+      );
+    await until(async () => (await events()).length > 0);
+    expect(await events()).toMatchObject([{ approvalId, outcome: "cancelled" }]);
+    expect(readdirSync(browzer)).toEqual([]);
+  } finally {
+    source.destroy();
+    read.mockRestore();
+  }
+});
 
 test("download export binds one approved PDF and records the published basename", async () => {
   const { send, ask, request, file, browzer, path, sessionId } = await sample();
