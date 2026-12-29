@@ -274,7 +274,7 @@ function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status
       return `${seconds} seconds remaining. Check again with ${checkApproval(id)}`;
     }
     case "approved":
-      return `Repeat the reviewed command once unchanged. For exports, include approvalId. ${verifyHint}`;
+      return `The action has not run yet. Repeat the reviewed command now, once and unchanged. For exports, include approvalId. Then check the result. ${verifyHint}`;
     case "consumed":
       return "Already attempted. Verify the result. Do not retry.";
     case "denied":
