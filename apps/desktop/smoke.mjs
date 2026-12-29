@@ -966,6 +966,46 @@ try {
       await dock.getByText("Detected — chat support is not available yet").waitFor();
       await shot(fixture);
     }
+    const project = join(dir, "Project");
+    mkdirSync(project);
+    await app.evaluate((_, path) => {
+      process.env.BROWZER_CHAT_FOLDER = path;
+    }, project);
+    const input = dock.getByRole("textbox", { name: "Message Codex" });
+    assert.ok(await input.isDisabled());
+    await button("Choose folder").click();
+    await dock.getByText("Browser tools connected (2 tools)").waitFor();
+    const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    assert.ok(pid > 1);
+    await shot("ready");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
+    await input.fill("Check the project for local changes and list the open tabs.");
+    await input.press("Enter");
+    const allow = button("Allow");
+    await allow.waitFor();
+    assert.ok(await allow.isDisabled());
+    await dock
+      .getByText("I’ll check the working tree before comparing it with the open page.")
+      .waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === "Deny");
+    await shot("permission");
+    await allow.click();
+    await dock.getByText("Allowed · git status --short").waitFor();
+    const activity = dock.locator("summary").filter({ hasText: "tabs" });
+    await activity.click();
+    await dock.getByText("browzer", { exact: true }).waitFor();
+    await dock.getByText("The working tree is clean.", { exact: false }).first().waitFor();
+    await shot("completed");
+    await button("Dismiss notice").click();
+    await input.fill("Check again.");
+    await input.press("Enter");
+    await dock.getByText("Checking the latest changes…").waitFor();
+    await button("Close chat").click();
+    await toolbar.click();
+    await activity.waitFor();
+    assert.equal(await button("Dismiss notice").count(), 0);
+    await button("Stop response").click();
+    await dock.getByText("Stopped", { exact: true }).waitFor();
     const opened = app.waitForEvent("window", { timeout: 5000 });
     await cmd("private");
     const priv = await opened;
@@ -974,6 +1014,8 @@ try {
       .getByText("Chat with agents is unavailable in private windows.", { exact: true })
       .waitFor();
     assert.equal(await visible(), false);
+    await (await app.browserWindow(page)).evaluate((w) => w.close());
+    await gone([pid]);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });

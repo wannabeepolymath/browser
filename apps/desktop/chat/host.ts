@@ -1,4 +1,5 @@
-import type { Action } from "../contract";
+import { realpathSync, statSync } from "node:fs";
+import { type Action, promptDelay } from "../contract";
 import type { ChatEvent, CodexChat, Launcher } from "./codex";
 import type { Activity, Permission } from "./codex-events";
 import { type Discovery, MIN_CODEX_VERSION } from "./discovery";
@@ -8,19 +9,21 @@ type Dependencies = {
   privateMode: boolean;
   discover(): Promise<Discovery[]>;
   launcher: Launcher;
-  spawn(file: string, launcher: Launcher, emit: (event: ChatEvent) => void): Client;
+  spawn(file: string, launcher: Launcher, emit: (event: ChatEvent) => void, cwd: string): Client;
   now(): number;
   publish(state: ChatState): void;
 };
 
 type Live = "starting" | "ready" | "running" | "stopping";
-type Item = ({ type: "user" | "assistant"; text: string } | Activity) & { at: number };
+type Item = ({ type: "user" | "assistant" | "decision"; text: string } | Activity) & { at: number };
 export type ChatState = {
   status: "private" | "idle" | Live | "signedOut" | "closed";
   minimum: string;
+  folder: string;
+  nextFolder: string;
   agents: (Pick<Discovery, "agent" | "status" | "auth"> & { version?: string | null })[];
   items: Item[];
-  permissions: Permission[];
+  permissions: (Permission & { readyAt: number })[];
   message: string;
   tools: Extract<ChatEvent, { type: "browserTools" }> | null;
 };
@@ -33,12 +36,15 @@ export class ChatHost {
   private readonly state: ChatState = {
     status: "idle",
     minimum: MIN_CODEX_VERSION,
+    folder: "",
+    nextFolder: "",
     agents: [],
     items: [],
     permissions: [],
     message: "",
     tools: null,
   };
+  private allowing = "";
   private discovery: Promise<Discovery[]> | undefined;
   private session: symbol | undefined;
   private client: Client | undefined;
@@ -50,6 +56,23 @@ export class ChatHost {
   private publish(message?: string) {
     if (message !== undefined) this.state.message = message.slice(0, 320);
     this.deps.publish(this.state);
+  }
+
+  private directory(path: string) {
+    try {
+      if (this.deps.privateMode || !statSync(path).isDirectory()) return null;
+      return realpathSync(path);
+    } catch {
+      return null;
+    }
+  }
+
+  choose(path: string) {
+    const folder = this.directory(path);
+    if (!folder) return null;
+    this.state.nextFolder = folder;
+    this.publish();
+    return folder;
   }
 
   async inspect() {
@@ -102,12 +125,21 @@ export class ChatHost {
         this.append({ ...event, at });
         break;
       case "permission":
-        state.permissions.push(event);
+        state.permissions.push({ ...event, readyAt: at + promptDelay });
         break;
-      case "permissionResolved":
+      case "permissionResolved": {
+        const request = state.permissions.find((p) => p.requestId === event.requestId);
+        if (request)
+          this.append({
+            type: "decision",
+            at,
+            text: `${event.requestId === this.allowing ? "Allowed" : "Denied"} · ${request.summary}`,
+          });
         state.permissions = state.permissions.filter((p) => p.requestId !== event.requestId);
         break;
+      }
       case "turnCompleted":
+        if (event.status === "interrupted") state.message = "Stopped";
         state.status = "ready";
         state.permissions = [];
         break;
@@ -130,17 +162,26 @@ export class ChatHost {
     if (action[1] === "retry" && !this.session) {
       this.discovery = undefined;
       this.state.status = "idle";
+      this.state.folder = "";
       this.state.message = "";
       return this.inspect();
     }
     if (action[1] === "start") {
       if (this.session) return this.publish("This window already has a chat.");
+      const folder = action[2];
+      if (folder !== this.state.nextFolder)
+        return this.publish("Choose a working folder in this window.");
       const key = Symbol();
       this.session = key;
       this.state.status = "starting";
       this.publish("");
       const [agent] = await Promise.all([this.inspect(), this.cleanup]);
       if (this.session !== key) return;
+      if (folder !== this.state.nextFolder || this.directory(folder) !== folder) {
+        this.session = undefined;
+        this.state.status = "idle";
+        return this.publish("Choose a working folder in this window.");
+      }
       if (agent?.status !== "supported") {
         this.session = undefined;
         this.discovery = undefined;
@@ -149,9 +190,11 @@ export class ChatHost {
       }
       this.state.items = [];
       try {
-        const client = this.deps.spawn(agent.file, this.deps.launcher, (event) => {
+        this.state.folder = folder;
+        const receive = (event: ChatEvent) => {
           if (this.session === key) this.receive(event);
-        });
+        };
+        const client = this.deps.spawn(agent.file, this.deps.launcher, receive, folder);
         this.client = client;
         const ready = await client.ready;
         if (this.session !== key) return;
@@ -171,7 +214,12 @@ export class ChatHost {
     const client = this.client;
     if (!client) return this.publish("Chat is starting.");
     if (action[1] === "decide") {
+      const request = this.state.permissions.find((p) => p.requestId === action[2]);
+      if (!request) return this.publish("This request is no longer pending.");
+      if (this.deps.now() < request.readyAt) return;
+      this.allowing = action[3] === "allow" ? action[2] : "";
       if (!client.decide(action[2], action[3])) this.publish("This request is no longer pending.");
+      this.allowing = "";
       return;
     }
     try {

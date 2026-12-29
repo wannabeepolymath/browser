@@ -1596,3 +1596,26 @@ main:has(.agent-panel) {
   margin-top: 18px;
   font-size: var(--detail-size);
 }
+
+.chat-log pre {
+  margin-top: 6px;
+  padding: 10px;
+  font-size: var(--detail-size);
+  white-space: pre-wrap;
+  background: var(--field);
+  border-radius: var(--control-radius);
+}
+.chat-log .review-detail {
+  background: var(--paper);
+}
+.chat-compose.field {
+  border-radius: var(--panel-radius);
+  padding: 10px;
+}
+.chat-compose:focus-within {
+  border-color: var(--accent);
+}
+.chat-compose .icon:enabled {
+  color: var(--paper);
+  background: var(--accent);
+}

@@ -1242,7 +1242,16 @@ function Browser() {
               <Library key={tab.id + tab.url} state={s} tab={tab} />
             </WatchContext.Provider>
           </main>
-          {chat && <ChatDock width={dockWidth} resize={resizeDock} close={() => setChat(false)} />}
+          {chat && (
+            <ChatDock
+              review={agents}
+              waiting={waiting}
+              prefs={s.prefs}
+              width={dockWidth}
+              resize={resizeDock}
+              close={() => setChat(false)}
+            />
+          )}
         </div>
       </div>
     </div>

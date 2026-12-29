@@ -8,6 +8,7 @@ const bridge: Bridge = {
   agent: (...args) => ipcRenderer.invoke("agent", args),
   remote: (...args) => ipcRenderer.invoke("remote", args),
   timeline: (taskId) => ipcRenderer.invoke("timeline", taskId),
+  chooseChatFolder: () => ipcRenderer.invoke("chat-folder"),
   chat(listener) {
     const receive = (_: unknown, state: ChatState) => listener(state);
     ipcRenderer.on("chat-state", receive);

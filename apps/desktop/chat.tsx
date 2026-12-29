@@ -1,11 +1,23 @@
-import { MessageSquare, RotateCw, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  ArrowUp,
+  FilePen,
+  FolderOpen,
+  MessageSquare,
+  RotateCw,
+  Square,
+  SquarePen,
+  Terminal,
+  Wrench,
+  X,
+} from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatState } from "./chat/host";
-import { chatWidth } from "./model";
-import { Icon, send } from "./ui";
+import { chatWidth, type Preferences } from "./model";
+import { Icon, send, useArming } from "./ui";
 
-type Props = { width: number; resize: (width: number) => void; close: () => void };
-export function ChatDock({ width, resize, close }: Props) {
+type Context = { close: () => void; review: () => void; waiting: number; prefs: Preferences };
+type Props = Context & { width: number; resize: (width: number) => void };
+export function ChatDock({ width, resize, close, ...context }: Props) {
   const [chat, setChat] = useState<ChatState>();
   useEffect(() => window.browzer.chat(setChat), []);
   const drag = useRef(0);
@@ -46,7 +58,7 @@ export function ChatDock({ width, resize, close }: Props) {
           <Icon label="Close chat" icon={X} click={close} />
         </div>
       ) : chat ? (
-        <Conversation chat={chat} close={close} />
+        <Conversation chat={chat} close={close} {...context} />
       ) : (
         <p className="subtle p-4">Checking for agents…</p>
       )}
@@ -54,7 +66,7 @@ export function ChatDock({ width, resize, close }: Props) {
   );
 }
 
-function Conversation({ chat, close }: { chat: ChatState; close: () => void }) {
+function Conversation({ chat, close, waiting, review, prefs }: Context & { chat: ChatState }) {
   const codex = chat.agents.find((a) => a.agent === "codex");
   const claude = chat.agents.find((a) => a.agent === "claude" && a.status !== "missing");
   const setup =
@@ -68,15 +80,78 @@ function Conversation({ chat, close }: { chat: ChatState; close: () => void }) {
         : chat.status === "signedOut" || codex.auth === "signedOut"
           ? ["Signed out", "Run codex login in your terminal, then retry."]
           : null;
+  const { status, folder, nextFolder, items, tools } = chat;
+  const working = status === "running" || status === "stopping";
+  const ready = status === "ready";
+  const [draft, write] = useState("");
+  const field = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const focus = useRef(true);
+  useLayoutEffect(() => {
+    if (ready && focus.current) field.current?.focus({ preventScroll: true });
+    if (ready) focus.current = false;
+    const node = log.current;
+    if (node && follow.current) node.scrollTop = node.scrollHeight;
+  });
+  const name = (path: string) => path.split("/").at(-1) || "/";
+  async function start() {
+    const cwd = (folder && nextFolder) || (await window.browzer.chooseChatFolder());
+    if (!cwd) return;
+    if (ready) send("chat", "close");
+    send("chat", "start", cwd);
+    write("");
+    focus.current = true;
+    follow.current = true;
+  }
+  function submit() {
+    if (!ready || !draft.trim()) return;
+    send("chat", "send", draft);
+    write("");
+  }
+  const stopped = status === "closed" || chat.message === "Stopped";
+  const idle = status === "starting" ? "Starting…" : stopped ? "Stopped" : "Ready";
+  const label = working ? "Working" : idle;
+  const hint = folder ? "Start a conversation" : "Choose a folder to chat";
+  const action = working || status === "starting" ? label : hint;
+  const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
+  const last = items.findLast((i) => i.type === "assistant");
   return (
     <>
       <div className="panel-heading flex items-center gap-2">
         <MessageSquare size={15} /> Codex
         <span className="subtle text-xs font-normal">{codex?.version}</span>
-        <span className="subtle ml-auto text-xs font-normal">{setup?.[0] ?? "Ready"}</span>
+        <span className="subtle ml-auto text-xs font-normal">{setup?.[0] ?? label}</span>
+        <Icon
+          label="New conversation"
+          icon={SquarePen}
+          disabled={!!setup || working || status === "starting"}
+          click={start}
+        />
         <Icon label="Close chat" icon={X} click={close} />
       </div>
-      <div className="flex-1 overflow-auto p-4">
+      {folder && (
+        <button
+          className="flex items-center gap-2 mx-2 px-2 py-2 subtle"
+          type="button"
+          title={folder}
+          aria-label="Change folder for next conversation"
+          onClick={() => window.browzer.chooseChatFolder()}
+        >
+          <FolderOpen size={14} />
+          <span className="truncate">{name(folder)}</span>
+          <span className="ml-auto truncate">
+            {nextFolder === folder ? "Change for next chat" : `Next · ${name(nextFolder)}`}
+          </span>
+        </button>
+      )}
+      <div
+        className="chat-log flex-1 select-text overflow-auto p-4 space-y-4"
+        ref={log}
+        onScroll={({ currentTarget: n }) => {
+          follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
+        }}
+      >
         {setup && (
           <div className="chat-setup">
             <p>{setup[1]}</p>
@@ -90,13 +165,164 @@ function Conversation({ chat, close }: { chat: ChatState; close: () => void }) {
             </button>
           </div>
         )}
-        {claude && (
+        {!setup && !folder && status !== "starting" && (
+          <div className="chat-setup">
+            <strong>Choose a working folder</strong>
+            <p className="subtle">Codex will start a new conversation in the folder you select.</p>
+            <button type="button" className="primary flex items-center gap-2" onClick={start}>
+              <FolderOpen size={15} />
+              Choose folder
+            </button>
+          </div>
+        )}
+        {claude && !folder && (
           <div className="chat-other">
             <strong>Claude Code {claude.version}</strong>
             <p className="subtle">Detected — chat support is not available yet</p>
           </div>
         )}
+        {tools && (
+          <p className="subtle text-xs">
+            {tools.status === "connected"
+              ? `Browser tools connected (${tools.count} tools)`
+              : "Browser tools unavailable — chat continues without them"}
+          </p>
+        )}
+        {items.map((item, index) => (
+          <Entry
+            item={item}
+            key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
+          />
+        ))}
+        {chat.permissions.map((p) => (
+          <Request key={p.requestId} request={p} />
+        ))}
+        {!setup && chat.message && chat.message !== "Stopped" && (
+          <p role="status" className="warning">
+            {chat.message}
+          </p>
+        )}
+        <div className="sr-only" aria-live="polite">
+          {ready && last && "text" in last ? last.text : ""}
+        </div>
+      </div>
+      {waiting > 0 && (
+        <div className="flex mx-4 items-center justify-between subtle">
+          <span>Needs you · {waiting}</span>
+          <button className="secondary" type="button" onClick={review}>
+            Review in Agents
+          </button>
+        </div>
+      )}
+      {!prefs.chatNoticeDismissed && (
+        <div className="mx-4 mt-2 subtle flex items-start gap-2">
+          <p>
+            Browzer reviews browser actions. Codex manages access to your files and terminal. Web
+            pages may contain misleading instructions.
+          </p>
+          <Icon label="Dismiss notice" icon={X} click={dismiss} />
+        </div>
+      )}
+      <div className="chat-compose field m-3 flex items-end gap-2">
+        <textarea
+          className="flex-1 min-w-0 resize-none outline-none"
+          aria-label="Message Codex"
+          rows={2}
+          ref={field}
+          placeholder={setup?.[0] ?? (ready ? "Message Codex" : action)}
+          value={draft}
+          disabled={!ready}
+          maxLength={8192}
+          onChange={(e) => write(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+        />
+        {working ? (
+          <Icon
+            label="Stop response"
+            icon={Square}
+            click={() => send("chat", "stop")}
+            disabled={status === "stopping"}
+          />
+        ) : (
+          <Icon label="Send" icon={ArrowUp} click={submit} disabled={!ready || !draft.trim()} />
+        )}
       </div>
     </>
+  );
+}
+
+function Entry({ item }: { item: ChatState["items"][number] }) {
+  if (item.type === "activity") {
+    const Graphic = item.kind === "file" ? FilePen : item.kind === "command" ? Terminal : Wrench;
+    return (
+      <details className="subtle text-xs">
+        <summary className="flex items-center cursor-pointer gap-2">
+          <Graphic size={14} />
+          <span className="truncate">{item.title}</span>
+          <span className="ml-auto capitalize">{item.status}</span>
+        </summary>
+        <pre>{item.detail}</pre>
+      </details>
+    );
+  }
+  if (item.type === "decision")
+    return (
+      <div title={item.text} className="subtle truncate text-xs">
+        {item.text}
+      </div>
+    );
+  if (item.type === "user")
+    return (
+      <p className="ml-auto w-fit max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
+        {item.text}
+      </p>
+    );
+  return (
+    <div className="whitespace-pre-wrap">
+      {item.text
+        .split(/```[^\n]*\n([\s\S]*?)(?:```|$)/g)
+        // biome-ignore lint/suspicious/noArrayIndexKey: Code fences stream in order and may repeat.
+        .map((part, i) => (i % 2 ? <pre key={i}>{part}</pre> : part))}
+    </div>
+  );
+}
+
+function Request({ request }: { request: ChatState["permissions"][number] }) {
+  const { requestId, summary, kind } = request;
+  const access = {
+    command: "terminal access",
+    file: "file access",
+    mcp: "tool access",
+    permissions: "additional permissions",
+  };
+  const { armed, guard } = useArming(requestId);
+  const deny = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (armed) deny.current?.focus({ preventScroll: true });
+  }, [armed]);
+  return (
+    <section className="review" {...guard}>
+      <strong>Codex requests {access[kind]}</strong>
+      <pre className="review-detail">{summary}</pre>
+      <div className="flex gap-2 justify-end">
+        {(["deny", "allow"] as const).map((answer) => (
+          <button
+            key={answer}
+            ref={answer === "deny" ? deny : null}
+            type="button"
+            className={answer === "deny" ? "secondary" : "primary"}
+            disabled={!armed}
+            onClick={() => send("chat", "decide", requestId, answer)}
+          >
+            {answer === "deny" ? "Deny" : "Allow"}
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }

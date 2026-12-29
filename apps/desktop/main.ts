@@ -500,7 +500,7 @@ class Shell {
             : `${process.env.PATH}:${localBin}:/opt/homebrew/bin:/usr/local/bin`,
         ),
       launcher: desktopLauncher(app.getAppPath(), resources),
-      spawn: (file, launcher, emit) => new CodexChat(file, process.resourcesPath, emit, launcher),
+      spawn: (file, launcher, emit, cwd) => new CodexChat(file, cwd, emit, launcher),
       publish: (state) => {
         if (!chrome.isDestroyed() && !chrome.isCrashed() && chrome.getURL() === chromeURL)
           chrome.send("chat-state", state);
@@ -1470,6 +1470,15 @@ function sender(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
     trusted(w.win.webContents, e.sender, e.sender.mainFrame, e.senderFrame, e.senderFrame?.url),
   );
 }
+ipcMain.handle("chat-folder", async (e, ...args) => {
+  const w = sender(e);
+  if (!w || args.length || quitting || w.profile.privateMode) return null;
+  const path = hidden
+    ? process.env.BROWZER_CHAT_FOLDER
+    : (await dialog.showOpenDialog(w.win, { properties: ["openDirectory", "createDirectory"] }))
+        .filePaths[0];
+  return path && !quitting && windows.has(w) && sender(e) === w ? w.chat.choose(path) : null;
+});
 ipcMain.on("chat-state", (e) => {
   if (!quitting) void sender(e)?.chat.inspect();
 });

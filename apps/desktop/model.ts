@@ -91,6 +91,7 @@ export const preferences = z.strictObject({
   layout: z.enum(["vertical", "horizontal"]),
   startup: z.enum(["restore", "new"]),
   bar: z.boolean(),
+  chatNoticeDismissed: z.boolean().optional(),
   hints: z.array(z.enum(["import", "agents"])).optional(),
 });
 export type Preferences = z.infer<typeof preferences>;
