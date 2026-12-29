@@ -1,5 +1,21 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import * as React from "react";
+import { query } from "./contract";
+
+test("history requests accept search terms and complete visit positions", () => {
+  const q = "archive";
+  const after = { time: 1730000000000, rowid: 41 };
+  for (const value of [q, { q }, { q, after }]) expect(query.parse(value)).toEqual(value);
+  for (const value of [
+    { time: after.time },
+    { rowid: 1 },
+    { ...after, rowid: 0 },
+    { ...after, rowid: 1.5 },
+    { ...after, time: "today" },
+  ])
+    expect(query.safeParse({ q, after: value }).success).toBeFalse();
+  expect(query.safeParse({ q: "a".repeat(8193) }).success).toBeFalse();
+});
 
 test("open suggestions follow saved visits and clearing, not unrelated paints", async () => {
   const visits = ["Library archive"];
