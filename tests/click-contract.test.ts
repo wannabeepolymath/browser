@@ -854,9 +854,9 @@ if (hosted)
     let session: AgentSession;
     let scheduler: Scheduler;
 
-    async function setup(allowed = true, pages = 2, flow = "login") {
+    async function setup(allowed = true, pages = 2, flow = "login", popupResponse?: Promise<void>) {
       site = await startFixtureServer();
-      peer = await startFixtureServer();
+      peer = await startFixtureServer({ popupResponse });
       scheduler = new Scheduler({ pages });
       session = await Runtime.createSession(scheduler, engine, agent, {
         localOrigins: allowed ? [site.url, peer.url] : [site.url],
@@ -896,6 +896,31 @@ if (hosted)
       expect(await session.open(AbortSignal.timeout(3000))).toBeTruthy();
     });
 
+    test("cancelling a pending popup load closes its handle and releases its slot", async () => {
+      const reply = Promise.withResolvers<void>();
+      const { id, opener } = await setup(true, 2, "login", reply.promise);
+      const stop = new AbortController();
+      const ref = (await opener.observe())("open");
+      let notices = 0;
+      session.onTabsChanged(() => notices++);
+      try {
+        const click = session.run(
+          agent,
+          { tabId: id, generation: 0, action: { kind: "click", ref } },
+          stop.signal,
+        );
+        await until(() => peer.popupVisits === 1);
+        stop.abort();
+        expect(await Promise.race([click.then(() => "settled"), Bun.sleep(2000)])).toBe("settled");
+        await until(async () => String(await opener.text()).includes("Live handle closed"));
+        expect(notices).toBe(0);
+        expect(session.tabs).toHaveLength(1);
+        expect(await session.open(AbortSignal.timeout(2000))).toBeTruthy();
+      } finally {
+        reply.resolve();
+      }
+    });
+
     test("an unapproved destination gets no request and consumes no slot", async () => {
       const { id, opener, click } = await setup(false);
       await click("open");
@@ -910,6 +935,12 @@ if (hosted)
       const { opener, click } = await setup(false, 2, "probe");
       await click("open");
       await until(async () => String(await opener.text()).includes("allowed blocked blocked"));
+      const result = String(await opener.text());
+      for (const kind of ["dedicated", "shared", "service"])
+        expect(result).toContain(`trying-${kind}`);
+      expect(result).toContain("dedicated=error");
+      expect(result).toContain("shared=error");
+      expect(result).toContain("service=InvalidStateError");
       expect(site.popupRequests).toEqual(["/popup/probe/allowed"]);
       expect(peer.popupRequests).toEqual([]);
       expect(peer.popupVisits).toBe(0);

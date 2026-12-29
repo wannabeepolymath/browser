@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { AgentSession } from "../../../packages/browser-runtime";
+import { AgentSession, type HostedClickScope } from "../../../packages/browser-runtime";
 import type { Session } from "electron";
 import type { PageDriver, PageEvent } from "../../../packages/browser-runtime/driver";
 import { Refusal, Scheduler } from "../../../packages/core";
@@ -193,6 +193,7 @@ afterEach(async () => current?.close());
 for (const outcome of [
   "ordinary", "blocked", "approved", "pressure", "full", "changed", "failed",
   "cancelled", "threw", "ordinary error", "assigned", "shared site pending", "shared site allowed",
+  "loading cancel", "loading takeover", "loading stop", "loading success",
 ]) {
   test(`hosted popup admission after activation: ${outcome}`, async () => {
     const scheduler = new Scheduler({ pages: outcome === "full" ? 1 : 2 }, () =>
@@ -205,6 +206,9 @@ for (const outcome of [
     const url = outcome === "blocked" ? "http://127.0.0.1:9191/private" : `${destination}/approved`;
     const activation = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    const loading = Promise.withResolvers<void>();
+    const finishLoad = Promise.withResolvers<void>();
+    const held = outcome.startsWith("loading");
     let native: { id: string; check(): void } | undefined;
     const available = () => {
       const release = scheduler.pages.tryAcquire();
@@ -227,6 +231,10 @@ for (const outcome of [
             seen.push(`${action.kind} ${action.url}`);
             if (outcome === "failed") throw new Refusal("denied", "No");
             effect?.();
+            if (held) {
+              loading.resolve();
+              await finishLoad.promise;
+            }
             return undefined;
           },
           async close() {
@@ -308,10 +316,39 @@ for (const outcome of [
         expect(native?.check).toThrow();
       }
       release.resolve();
+      if (held) {
+        await loading.promise;
+        expect(current.tabs).toHaveLength(1);
+        expect(available()).toBeFalse();
+        expect(notifications).toEqual([]);
+        if (outcome === "loading cancel") stop.abort();
+        if (outcome === "loading takeover") current.transfer(tabId, "human");
+        if (outcome === "loading stop") void current.close();
+        if (outcome === "loading success") {
+          await Bun.sleep(20);
+          expect(Bun.peek.status(click)).toBe("pending");
+          finishLoad.resolve();
+        }
+        expect(await Promise.race([click.then(() => "settled"), Bun.sleep(350)])).toBe("settled");
+        if (outcome !== "loading success") {
+          expect(seen).toEqual(["spare", "claim", `goto ${url}`, "close"]);
+          expect(available()).toBeTrue();
+          if (outcome === "loading stop") {
+            await current.close();
+            expect(current.tabs).toHaveLength(0);
+            expect(notifications).toEqual([[]]); // Only the opener closed.
+            return;
+          }
+          expect(current.tabs).toHaveLength(1);
+          expect(notifications).toEqual([]);
+          expect(current.state).toBe("running");
+          return;
+        }
+      }
       if (outcome === "threw" || outcome === "ordinary error")
         await expect(click).rejects.toMatchObject({ code: "outcome_unknown" });
       else await click;
-      const admitted = ["approved", "assigned", "shared site allowed"].includes(outcome);
+      const admitted = ["approved", "assigned", "shared site allowed", "loading success"].includes(outcome);
       expect(current.tabs[0]?.blockedOrigin).toBe(outcome === "shared site pending" ? destination : undefined);
       if (admitted) expect(current.tabs[1]?.ownership).toMatchObject({ controller, generation: 0 });
       expect(notifications).toHaveLength(admitted ? 1 : 0);
@@ -323,10 +360,65 @@ for (const outcome of [
       expect(current.state).toBe(outcome === "full" ? "paused" : "running");
       expect(current.tabs).toHaveLength(admitted ? 2 : 1);
     } finally {
+      finishLoad.resolve();
       await current.close();
       await endpoint.close();
     }
     expect(scheduler.pages.occupied).toBeFalse();
+  });
+}
+
+for (const kind of ["ordinary", "published popup"]) {
+  test(`mid-load cancel preserves ${kind} during goto`, async () => {
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let closes = 0;
+    const { session, endpoint } = await pipe(() => ({
+      async openPage(_receive, effect) {
+        return {
+          async execute(_generation, action) {
+            effect?.();
+            if (action.kind === "goto" && action.url.endsWith("/login")) return;
+            started.resolve();
+            await finish.promise;
+          },
+          async activate(_generation, _ref, _expected, _before, scope) {
+            effect?.();
+            if (scope) scope.popup = "https://127.0.0.1:8181/login";
+            return null;
+          },
+          async close() { closes++; },
+        } as HostedPageDriver;
+      },
+      async close() {},
+      async stopDiagnostics() {},
+    }));
+    try {
+      const opener = await session.openPage(() => {});
+      const stop = new AbortController();
+      const action = { kind: "goto", url: "https://127.0.0.1:8181/account" } as const;
+      let page = opener;
+      if (kind === "published popup") {
+        const scope: HostedClickScope = {
+          signal: stop.signal, check() {}, defer() {},
+        };
+        await opener.activate(0, "r", undefined, undefined, scope);
+        if (!scope.openPopup) throw Error("No popup");
+        page = await scope.openPopup(() => {});
+        await page.execute(0, { kind: "goto", url: "https://127.0.0.1:8181/login" });
+      }
+      const load = page.execute(0, action, undefined, undefined, stop.signal);
+      await started.promise;
+      stop.abort();
+      await Bun.sleep(0);
+      expect(closes).toBe(0);
+      expect(Bun.peek.status(load)).toBe("pending");
+      finish.resolve();
+      await load;
+    } finally {
+      finish.resolve();
+      await endpoint.close();
+    }
   });
 }
 

@@ -45,7 +45,7 @@ function tone() {
   return new Response(bytes, { headers: { "Content-Type": "audio/wav" } });
 }
 
-export async function startFixtureServer(opts: { port?: number } = {}) {
+export async function startFixtureServer(opts: { port?: number; popupResponse?: Promise<void> } = {}) {
   const orders: { id: string; items: unknown[] }[] = [];
   const holds = new Map<string, { id: string; expiresAt: number }>();
   const bookings: { id: string; slot: string }[] = [];
@@ -151,7 +151,9 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           <tbody>${Array.from({ length: 150 }, (_, i) => `<tr><td>${i + 1}<td>${"note ".repeat(36)}`).join("")}</tbody></table>`);
       if (read && path.startsWith("/popup/probe/")) {
         popupRequests.push(path);
-        return new Response("", { headers: { "Content-Type": "application/javascript" } });
+        const script = path.endsWith("/shared.js") ? 'onconnect=e=>e.ports[0].postMessage("started")'
+          : path.endsWith("/worker.js") ? 'postMessage("started")' : "";
+        return new Response(script, { headers: { "Content-Type": "application/javascript" } });
       }
       if (read && path === "/popup" && query.has("flow")) {
         const peer = `http://127.0.0.1:${number("port", server.port ?? 0)}`;
@@ -175,9 +177,32 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
                     outcome(child.fetch(blocked, {mode:"no-cors"})),
                     outcome(fetch(blocked, {mode:"no-cors"}))
                   ]).then(results => statusLine.textContent += " " + results.join(" "));
-                  new child.Worker(location.origin + "/popup/probe/worker.js");
-                  child.navigator.serviceWorker.register(location.origin + "/popup/probe/sw.js")
-                    .catch(() => {});
+                  const base = location.origin + "/popup/probe/";
+                  const attempt = async (kind, start) => {
+                    statusLine.textContent += " trying-" + kind;
+                    let outcome;
+                    try { outcome = await start(); } catch (error) { outcome = error.name; }
+                    statusLine.textContent += " " + kind + "=" + outcome;
+                    return [kind, outcome];
+                  };
+                  const watch = worker => new Promise(resolve => {
+                    const channel = worker.port || worker;
+                    const timer = setTimeout(() => {
+                      if (worker.port) worker.port.close();
+                      else worker.terminate();
+                      resolve("stopped-without-start");
+                    }, 750);
+                    worker.onerror = () => { clearTimeout(timer); resolve("error"); };
+                    channel.onmessage = e => { clearTimeout(timer); resolve(e.data); };
+                  });
+                  window.workerResults = Promise.all([
+                    attempt("dedicated", () => watch(new child.Worker(base + "worker.js"))),
+                    attempt("shared", () => watch(new child.SharedWorker(base + "shared.js"))),
+                    attempt("service", async () => {
+                      await child.navigator.serviceWorker.register(base + "sw.js");
+                      return "registered";
+                    })
+                  ]);
                   child.open(location.origin + "/popup/probe/nested");
                 }
                 const timer = setInterval(() => {
@@ -196,6 +221,7 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
       }
       if (read && path === "/popup/identity") {
         popupVisits++;
+        await opts.popupResponse;
         return page("Identity", `
           <script>
             const parentOrigin = "http://127.0.0.1:${number("port", 0)}";

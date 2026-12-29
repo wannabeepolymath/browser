@@ -668,6 +668,17 @@ function checkQuietClicks() {
       if (!session && method === "Page.setInterceptFileChooserDialog" && !wc.getURL())
         await delay(50);
       const result = await send(method, params, session);
+      // Hold the activation reply until the opener has observed all three
+      // worker attempts. The service cannot admit or discard the child yet.
+      if (
+        method === "Input.dispatchMouseEvent" &&
+        params?.type === "mouseReleased" &&
+        wc.getURL().includes("/popup?flow=probe")
+      ) {
+        const workers = await wc.executeJavaScript("window.workerResults");
+        console.log("Provisional popup workers", JSON.stringify(workers));
+        assert.equal(workers.length, 3);
+      }
       if (!session && method === "Page.setInterceptFileChooserDialog") intercepted = true;
       return result;
     };
@@ -681,6 +692,8 @@ function checkQuietClicks() {
       if (/^https?:/.test(url)) assert(intercepted, "Page committed before file interception");
       if (url.includes("/popup?flow=probe")) {
         wc.session.webRequest.onBeforeSendHeaders((details, done) => {
+          if (details.url.includes("/popup/probe/"))
+            console.log("Popup request", details.url, details.webContentsId, "opener", wc.id);
           if (details.url.includes("/popup/probe/allowed"))
             assert.equal(
               details.webContentsId,

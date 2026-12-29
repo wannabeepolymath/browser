@@ -8,6 +8,7 @@ const original = { default: require("electron") };
 afterAll(() => { mock.module("electron", () => original); });
 const noop = () => {};
 const windows: BrowserWindowConstructorOptions[] = [];
+let nextPage: FakePage | undefined;
 type Before = NonNullable<Parameters<Electron.WebRequest["onBeforeRequest"]>[0]>;
 let before: Before;
 let download: (event: object, item: object, wc: FakePage) => void;
@@ -24,6 +25,7 @@ const partition = {
 };
 class FakePage extends EventEmitter {
   destroyed = false;
+  audioMuted = false;
   attached = false;
   rejectSetup = false;
   loads: string[] = [];
@@ -31,7 +33,7 @@ class FakePage extends EventEmitter {
     attach: () => { this.attached = true; },
     isAttached: () => this.attached,
     detach: () => { this.attached = false; },
-    sendCommand: mock(async (method: string) => {
+    sendCommand: mock(async (method: string, _params?: object) => {
       if (this.rejectSetup && method === "Page.enable") throw Error("setup failed");
       return { frameTree: { frame: { id: 1 } } };
     }),
@@ -41,9 +43,9 @@ class FakePage extends EventEmitter {
   isDestroyed() { return this.destroyed; }
   async loadURL(to: string) { this.loads.push(to); }
   getURL() { return this.loads.at(-1) ?? ""; }
-  navigate() {
+  navigate(isMainFrame = true, event = "will-frame-navigate") {
     const preventDefault = mock(noop);
-    this.emit("will-frame-navigate", { url, isMainFrame: true, preventDefault });
+    this.emit(event, { url, isMainFrame, preventDefault });
     return preventDefault.mock.calls.length;
   }
   request() {
@@ -57,7 +59,8 @@ mock.module("electron", () => ({
     webContents: FakePage;
     constructor(options: BrowserWindowConstructorOptions & { webContents?: FakePage }) {
       windows.push(options);
-      this.webContents = options.webContents ?? new FakePage();
+      this.webContents = options.webContents ?? nextPage ?? new FakePage();
+      nextPage = undefined;
     }
     isDestroyed() { return this.webContents.destroyed; }
     destroy() {
@@ -72,7 +75,9 @@ const { createHostedSession } = await import("./windows");
 const claimed = ["claim", "stale", "self-close", "lost", "detached"];
 for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "session", "setup"]) {
   test(`native popup stays gated through debugger setup and service decision: ${outcome}`, async () => {
-    const host = createHostedSession(join(tmpdir(), crypto.randomUUID()), { localOrigins: [origin] });
+    const host = createHostedSession(join(tmpdir(), crypto.randomUUID()), {
+      localOrigins: [origin], viewport: { width: 1280, height: 800 },
+    });
     const opener = await host.openPage();
     const wc = opener.webContents as unknown as FakePage;
     const child = new FakePage();
@@ -102,19 +107,24 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
         show: false, focusable: false, webPreferences: { disableDialogs: true, sandbox: true },
       });
       expect(response.createWindow?.({
-        webContents: child, show: true, focusable: true, webPreferences: { nodeIntegration: true },
+        webContents: child, show: true, focusable: true, width: 320, height: 240,
+        webPreferences: { nodeIntegration: true },
       } as BrowserWindowConstructorOptions)).toBe(child as unknown as WebContents);
       expect(windows.at(-1)).toMatchObject({
-        show: false, focusable: false, webPreferences: { nodeIntegration: false },
+        show: false, focusable: false, width: 1280, height: 800, webPreferences: { nodeIntegration: false },
       });
+      expect(child.audioMuted).toBeTrue();
       expect(child.attached).toBeTrue();
       expect(commands()[0]).toBe("Target.setAutoAttach");
+      expect(child.debugger.sendCommand.mock.calls[0]?.[1]).toMatchObject({ waitForDebuggerOnStart: true });
       expect(wc.loads).toEqual(["about:blank"]);
       expect(wc.debugger.sendCommand.mock.calls.map(([method]) => method)).toContain("Target.setAutoAttach");
       await worker();
       expect(commands()).not.toContain("Runtime.runIfWaitingForDebugger");
       expect(child.loads).toEqual([]);
       expect(child.navigate()).toBe(1);
+      expect(child.navigate(false)).toBe(1);
+      expect(child.navigate(true, "will-redirect")).toBe(1);
       expect(child.open(request).action).toBe("deny");
       expect(wc.open(request).action).toBe("deny");
       expect(finish()).toBe(url);
@@ -133,10 +143,12 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
       expect(save).not.toHaveBeenCalled();
       expect(await child.request()).toEqual({ cancel: true });
       await Bun.sleep(0);
-      const timeout = timers.mock.calls.find(([, ms]) => ms === 10_000)?.[0];
+      const index = timers.mock.calls.findIndex(([, ms]) => ms === 10_000);
+      const timeout = timers.mock.calls[index]?.[0];
       if (outcome === "claimed timeout") await host.openPage(undefined, id);
       if (outcome.endsWith("timeout")) {
         if (typeof timeout !== "function") throw Error("No expiry");
+        expect(cleared).not.toHaveBeenCalledWith(timers.mock.results[index]?.value);
         timeout();
       }
       if (outcome === "session") await host.destroy();
@@ -170,7 +182,6 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
         } else {
           await go;
           expect(child.loads).toEqual([url]);
-          const index = timers.mock.calls.findIndex(([, ms]) => ms === 10_000);
           expect(cleared).toHaveBeenCalledWith(timers.mock.results[index]?.value);
           await worker();
           expect(commands()).toContain("Runtime.runIfWaitingForDebugger");
@@ -201,6 +212,48 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
     } finally {
       timers.mockRestore();
       cleared.mockRestore();
+      await host.destroy();
+    }
+  });
+}
+
+for (const failure of ["ordinary", "handler", "listener", "ownership", "shutdown"]) {
+  test(`native popup setup leaves no live window after ${failure}`, async () => {
+    const host = createHostedSession(join(tmpdir(), crypto.randomUUID()), { localOrigins: [origin] });
+    const child = new FakePage();
+    const fail = () => { throw Error("sync failure"); };
+    const id = "popup:late";
+    try {
+      if (failure === "ordinary") {
+        child.setWindowOpenHandler = fail;
+        nextPage = child;
+        await expect(host.openPage()).rejects.toThrow("sync failure");
+      } else {
+        const opener = await host.openPage();
+        const wc = opener.webContents as unknown as FakePage;
+        let valid = true;
+        const finish = opener.capturePopup(4, { id, check() { if (!valid) fail(); } });
+        wc.debugger.emit("message", {}, "Runtime.bindingCalled", {
+          name: "browzerPopupClick", executionContextId: 4, payload: "click",
+        });
+        const response = wc.open({ url, frameName: "" } as HandlerDetails);
+        expect(response.action).toBe("allow");
+        if (failure === "ownership") valid = false;
+        if (failure === "shutdown") await host.destroy();
+        if (failure === "handler") child.setWindowOpenHandler = fail;
+        if (failure === "listener") child.on("newListener", (event) => {
+          if (event === "will-redirect") fail();
+        });
+        expect(response.createWindow?.({ webContents: child } as BrowserWindowConstructorOptions))
+          .toBe(child as unknown as WebContents);
+        finish();
+        await expect(host.openPage(undefined, id)).rejects.toThrow("Popup closed");
+      }
+      expect(child.destroyed).toBeTrue();
+      expect(child.attached).toBeFalse();
+      expect(await child.request()).toEqual({ cancel: false });
+    } finally {
+      nextPage = undefined;
       await host.destroy();
     }
   });
