@@ -250,7 +250,12 @@ export const action = z.union([
   z.tuple([z.literal("memory"), z.literal("add"), memoryText]),
   z.tuple([z.literal("memory"), z.literal("delete"), id]),
   z.tuple([z.literal("memory"), z.literal("clear")]),
-  z.tuple([z.literal("chat"), z.enum(["stop", "close", "retry"])]),
+  z.tuple([
+    z.literal("chat"),
+    z.enum(["stop", "close", "retry", "history", "back", "clearHistory"]),
+  ]),
+  z.tuple([z.literal("chat"), z.enum(["history", "deleteHistory"]), id]),
+  z.tuple([z.literal("chat"), z.literal("saveHistory"), z.boolean()]),
   z.tuple([z.literal("chat"), z.literal("start"), text.startsWith("/")]),
   z.tuple([
     z.literal("chat"),

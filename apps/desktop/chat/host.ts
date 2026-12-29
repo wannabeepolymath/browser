@@ -4,9 +4,11 @@ import { newId, type Preferences, type Tab, web } from "../model";
 import type { ChatEvent, ChatModel, CodexChat, Launcher } from "./codex";
 import type { Activity, Permission } from "./codex-events";
 import { type Discovery, MIN_CODEX_VERSION } from "./discovery";
+import type { ChatHistory } from "./history";
 
 type Client = Pick<CodexChat, "ready" | "send" | "interrupt" | "decide" | "close">;
 type Dependencies = {
+  history?: ChatHistory | undefined;
   privateMode: boolean;
   discover(): Promise<Discovery[]>;
   launcher: Launcher;
@@ -50,6 +52,9 @@ type Item = (
   | Activity
 ) & { at: number };
 export type ChatState = {
+  history?: ReturnType<ChatHistory["view"]>;
+  historyError?: string;
+  savingHistory?: boolean;
   status: "private" | "idle" | Live | "signedOut" | "closed";
   page?: { key: string; title: string; host: string; icon: string | undefined };
   reading: boolean;
@@ -91,11 +96,23 @@ export class ChatHost {
   private allowing = "";
   private discovery: Promise<Discovery[]> | undefined;
   private session: symbol | undefined;
+  private historyId: string | undefined;
   private client: Client | undefined;
   private sending: Promise<void> | undefined;
   private cleanup = Promise.resolve();
 
   constructor(private readonly deps: Dependencies) {}
+
+  syncHistory(removed?: string) {
+    const { history, privateMode } = this.deps;
+    if (privateMode || !history) return;
+    // Clearing a live conversation must also prevent a late reply saving it again.
+    if (removed === "all" || removed === this.historyId) this.historyId = undefined;
+    if (this.state.history) this.state.history = history.view(this.state.history.selected?.id);
+    const changed = !this.session && this.state.savingHistory !== history.enabled;
+    if (changed || removed || this.state.history || history.error || this.state.historyError)
+      this.publish();
+  }
 
   syncMemory(deleted: boolean) {
     if (!this.session) return;
@@ -125,6 +142,10 @@ export class ChatHost {
   }
 
   private publish(message?: string) {
+    if (!this.deps.privateMode && this.deps.history) {
+      this.state.historyError = this.deps.history.error;
+      this.state.savingHistory = this.session ? !!this.historyId : this.deps.history.enabled;
+    }
     if (message !== undefined) this.state.message = message.slice(0, 320);
     this.deps.publish(this.state);
   }
@@ -213,6 +234,7 @@ export class ChatHost {
         if (event.status === "interrupted") state.message = "Stopped";
         state.status = "ready";
         state.permissions = [];
+        if (this.historyId) this.deps.history?.save(this.historyId, state.items);
         break;
       case "models":
         state.models = event.models;
@@ -236,6 +258,25 @@ export class ChatHost {
     prefs: Pick<Preferences, "chatModel" | "chatEffort"> = {},
   ) {
     if (this.deps.privateMode) return this.inspect();
+    const history = this.deps.history;
+    if (history) {
+      switch (action[1]) {
+        case "history":
+          this.state.history = history.view(action[2]);
+          return this.publish();
+        case "back":
+          delete this.state.history;
+          return this.publish();
+        case "saveHistory":
+          return history.setEnabled(action[2]);
+        case "deleteHistory":
+          history.remove(action[2]);
+          return;
+        case "clearHistory":
+          history.remove();
+          return;
+      }
+    }
     if (action[1] === "retry" && !this.session) {
       this.discovery = undefined;
       this.state.status = "idle";
@@ -249,6 +290,7 @@ export class ChatHost {
       if (folder !== this.state.nextFolder)
         return this.publish("Choose a working folder in this window.");
       const key = Symbol();
+      this.historyId = history?.enabled ? newId() : undefined;
       this.session = key;
       this.state.status = "starting";
       this.publish("");
@@ -363,6 +405,9 @@ export class ChatHost {
   }
 
   close(exited = false) {
+    if (this.historyId && (this.state.status === "running" || this.state.status === "stopping"))
+      this.deps.history?.save(this.historyId, this.state.items);
+    this.historyId = undefined;
     const client = this.client;
     this.session = undefined;
     this.tab = undefined;

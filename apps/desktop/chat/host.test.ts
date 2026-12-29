@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { action, chatSelection, promptDelay } from "../contract";
 import { defaults, preferences, Tabs } from "../model";
 import type { ChatEvent } from "./codex";
 import type { Discovery } from "./discovery";
+import { ChatHistory } from "./history";
 import {
   ChatHost,
   type ChatState,
@@ -37,6 +40,7 @@ function windowHost(
   discover = async (): Promise<Discovery[]> => [agent],
   ready = Promise.resolve(true),
   sent = Promise.resolve(),
+  history?: ChatHistory,
 ) {
   const calls: string[] = [];
   const choices: (string | undefined)[][] = [];
@@ -55,6 +59,7 @@ function windowHost(
     readMemory: (): string[] => [],
   };
   const host = new ChatHost({
+    history,
     active: () => deps.active(),
     readPage: () => deps.readPage(),
     readMemory: () => deps.readMemory(),
@@ -103,6 +108,177 @@ function windowHost(
     act: host.act.bind(host),
   };
 }
+
+function archive() {
+  const data = new Map<string, unknown>();
+  const store = {
+    get: (key: string) => structuredClone(data.get(key)),
+    set: (key: string, value: unknown) => {
+      data.set(key, structuredClone(value));
+    },
+  };
+  const hosts: ChatHost[] = [];
+  const load = () =>
+    new ChatHistory(store, (removed) => {
+      for (const host of hosts) host.syncHistory(removed);
+    });
+  const history = load();
+  function open(privateMode = false, saved = history) {
+    const w = windowHost(privateMode, undefined, undefined, undefined, saved);
+    hosts.push(w.host);
+    return w;
+  }
+  return { open, load, data, store, history };
+}
+
+test("history status remains visible after the old notice was dismissed and tracks other windows", async () => {
+  const { open } = archive();
+  const idle = open(),
+    setting = open(),
+    live = open();
+  await idle.host.inspect();
+  await live.act(["chat", "start", folder]);
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { Conversation } = await import("../chat");
+    const render = (chat: ChatState) =>
+      renderToStaticMarkup(
+        createElement(Conversation, {
+          chat,
+          waiting: 0,
+          close() {},
+          review() {},
+          prefs: { ...defaults, chatNoticeDismissed: true },
+        }),
+      );
+    expect(render(idle.state())).toContain("Chat history is saved on this Mac.");
+    await setting.act(["chat", "saveHistory", false]);
+    expect(render(idle.state())).toContain("This chat won’t be saved.");
+    await setting.act(["chat", "saveHistory", true]);
+    expect(idle.state().savingHistory).toBeTrue();
+    expect(render(live.state())).toContain("This chat won’t be saved.");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("history survives restart without restoring a session, tools or attached content", async () => {
+  const { open, load, data } = archive();
+  const a = open();
+  await a.act(["chat", "start", folder]);
+  a.deps.readMemory = () => ["Private memory"];
+  await a.act(["chat", "send", "Summarise", a.state().page?.key]);
+  a.emit()(permission);
+  a.emit()(delta("A book"));
+  await a.host.close();
+  const b = open(false, load());
+  await b.act(["chat", "history"]);
+  const row = b.state().history?.rows[0];
+  if (!row) throw Error("Missing saved chat");
+  expect(row.title).toBe("Summarise");
+  await b.act(["chat", "history", row.id]);
+  expect(b.state().history?.selected?.items.map((i) => i.text)).toEqual(["Summarise", "A book"]);
+  expect(b.calls).toEqual([]);
+  expect(b.state().items).toEqual([]);
+  expect(b.state().permissions).toEqual([]);
+  for (const value of [
+    page.text,
+    page.url,
+    "Private memory",
+    folder,
+    permission.requestId,
+    "Page attached",
+  ])
+    expect(JSON.stringify([...data])).not.toContain(value);
+  await b.act(["chat", "back"]);
+  await b.act(["chat", "start", folder]);
+  await b.act(["chat", "send", "New"]);
+  expect(b.calls.at(-1)).toBe("New");
+});
+
+test("private windows cannot read or clear history and deleted chats stay deleted across windows", async () => {
+  const { open } = archive();
+  const a = open(),
+    b = open(),
+    p = open(true);
+  const finish = () => a.emit()({ type: "turnCompleted", turnId: "u", status: "completed" });
+  await a.act(["chat", "start", folder]);
+  await a.act(["chat", "send", "Invoice"]);
+  finish();
+  await p.act(["chat", "history"]);
+  await p.act(["chat", "clearHistory"]);
+  expect(p.state().history).toBeUndefined();
+  await b.act(["chat", "history"]);
+  const row = b.state().history?.rows[0];
+  if (!row) throw Error("Missing saved chat");
+  await a.act(["chat", "send", "Second turn"]);
+  await b.act(["chat", "deleteHistory", row.id]);
+  finish();
+  await a.host.close();
+  expect(b.state().history?.rows).toEqual([]);
+});
+
+test("disabling history persists, re-enabling never backfills, and clear removes the saved copy", async () => {
+  const { open, load } = archive();
+  const w = open();
+  await w.act(["chat", "saveHistory", false]);
+  const a = open(false, load());
+  await a.act(["chat", "history"]);
+  expect(a.state().history?.enabled).toBe(false);
+  await a.act(["chat", "back"]);
+  await a.act(["chat", "start", folder]);
+  await a.act(["chat", "send", "Do not store"]);
+  await a.act(["chat", "saveHistory", true]);
+  await a.host.close();
+  await a.act(["chat", "history"]);
+  expect(a.state().history?.rows).toEqual([]);
+  await a.act(["chat", "back"]);
+  await a.act(["chat", "start", folder]);
+  await a.act(["chat", "send", "Store this"]);
+  await a.host.close();
+  await a.act(["chat", "history"]);
+  expect(a.state().history?.rows).toHaveLength(1);
+  await a.act(["chat", "clearHistory"]);
+  expect(load().view().rows).toEqual([]);
+});
+
+test("history keeps the 20 most recent conversations and skips a malformed entry", () => {
+  const { history, load, data } = archive();
+  for (let at = 0; at <= 20; at++)
+    history.save(crypto.randomUUID(), [{ type: "user", text: String(at), at }]);
+  const { rows } = load().view();
+  expect(rows).toHaveLength(20);
+  expect(rows[0]?.title).toBe("20");
+  expect(rows.at(-1)?.title).toBe("1");
+  const saved = data.get("chatHistory") as { chats: unknown[] };
+  saved.chats[0] = { id: "broken" };
+  expect(load().view().rows).toEqual(rows.slice(1));
+});
+
+test("a failed history deletion stays visible and can be retried", () => {
+  const { history, store, load } = archive();
+  history.save(id, [{ type: "user", text: "Keep until deleted", at: 99 }]);
+  const write = store.set;
+  store.set = () => {
+    throw Error("Full disk");
+  };
+  expect(history.remove(id)).toBeFalse();
+  expect(history.error).toContain("Couldn’t update");
+  expect(history.view(id).selected).toBeDefined();
+  store.set = write;
+  expect(history.remove(id)).toBeTrue();
+  expect(history.error).toBe("");
+  expect(load().view().rows).toEqual([]);
+});
+
+test("history actions accept real IDs, never arbitrary keys or string switches", () => {
+  const valid = (...args: unknown[]) => action.safeParse(["chat", ...args]).success;
+  expect(valid("history", id)).toBeTrue();
+  expect(valid("deleteHistory", id)).toBeTrue();
+  expect(valid("deleteHistory", "prefs")).toBeFalse();
+  expect(valid("saveHistory", true)).toBeTrue();
+  expect(valid("saveHistory", "true")).toBeFalse();
+});
 
 test("validated chat actions bound text and limit approvals to one decision", () => {
   const valid = (...args: unknown[]) => action.safeParse(["chat", ...args]).success;

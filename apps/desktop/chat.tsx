@@ -1,13 +1,16 @@
 import {
+  ArrowLeft,
   ArrowUp,
   FilePen,
   FolderOpen,
+  History,
   MessageSquare,
   Paperclip,
   RotateCw,
   Square,
   SquarePen,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
@@ -110,6 +113,7 @@ export function Conversation({
   }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<number | null>(null);
   const follow = useRef(true);
   const focus = useRef(true);
   useLayoutEffect(() => {
@@ -120,6 +124,8 @@ export function Conversation({
     }
     const node = log.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
+    else if (node && returnTo.current !== null && !chat.history) node.scrollTop = returnTo.current;
+    if (node && !chat.history) returnTo.current = null;
   });
   const name = (path: string) => path.split("/").at(-1) || "/";
   async function start() {
@@ -170,6 +176,8 @@ export function Conversation({
   const action = working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
   const last = items.findLast((i) => i.type === "assistant");
+  if (chat.history && canSave)
+    return <HistoryPanel history={chat.history} error={chat.historyError} close={close} />;
   if (saving !== undefined && canSave)
     return (
       <>
@@ -197,6 +205,15 @@ export function Conversation({
         <span className="subtle text-xs font-normal">{codex?.version}</span>
         <span className="subtle ml-auto text-xs font-normal">{setup?.[0] ?? label}</span>
         <Icon
+          label="Chat history"
+          icon={History}
+          disabled={!canSave}
+          click={() => {
+            returnTo.current = log.current?.scrollTop ?? null;
+            send("chat", "history");
+          }}
+        />
+        <Icon
           label="New conversation"
           icon={SquarePen}
           disabled={!!setup || working || chat.reading || status === "starting"}
@@ -204,6 +221,16 @@ export function Conversation({
         />
         <Icon label="Close chat" icon={X} click={close} />
       </div>
+      {chat.historyError && (
+        <p className="warning mx-4" role="status">
+          {chat.historyError}
+        </p>
+      )}
+      {chat.savingHistory !== undefined && (
+        <p className="subtle mx-4 text-xs">
+          {chat.savingHistory ? "Chat history is saved on this Mac." : "This chat won’t be saved."}
+        </p>
+      )}
       {folder && (
         <button
           className="flex items-center gap-2 mx-2 px-2 py-2 subtle"
@@ -431,6 +458,120 @@ export function Conversation({
           />
         )}
       </div>
+    </>
+  );
+}
+
+function HistoryPanel({
+  history,
+  error,
+  close,
+}: {
+  history: NonNullable<ChatState["history"]>;
+  error: string | undefined;
+  close: () => void;
+}) {
+  const { selected, enabled, rows } = history;
+  const [confirm, setConfirm] = useState<string>();
+  const target = selected?.id ?? "all";
+  return (
+    <>
+      <div className="panel-heading flex items-center gap-2">
+        <Icon
+          label={selected ? "Back to history" : "Back to chat"}
+          icon={ArrowLeft}
+          click={() => {
+            setConfirm(undefined);
+            send("chat", selected ? "history" : "back");
+          }}
+        />
+        {selected ? "Saved conversation" : "Chat history"}
+        <span className="ml-auto">
+          <Icon label="Close chat" icon={X} click={close} />
+        </span>
+      </div>
+      {error && (
+        <p role="alert" className="warning mx-4">
+          {error}
+        </p>
+      )}
+      {selected ? (
+        <div key={selected.id} className="chat-log flex-1 select-text overflow-auto p-4 space-y-4">
+          <p className="subtle text-xs">Read-only copy on this Mac</p>
+          {selected.items.map((item, i) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: Read-only messages can share a timestamp.
+            <Entry item={item} save={undefined} key={`${item.at}-${i}`} />
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="p-4 space-y-2">
+            <label className="flex gap-2 items-center">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(e) => send("chat", "saveHistory", e.target.checked)}
+              />
+              Save new chats on this Mac
+            </label>
+            <p className="subtle text-xs">
+              Keeps messages from up to 20 recent chats. Turning this off stops saving current and
+              new chats. Saved copies stay until you delete them.
+            </p>
+          </div>
+          <div className="flex-1 overflow-auto px-3">
+            {!rows.length && <p className="subtle p-2">No saved chats</p>}
+            {rows.map(({ id, title, at }) => (
+              <button
+                type="button"
+                key={id}
+                className="block w-full rounded-(--control-radius) p-2 text-left hover:bg-(--tint)"
+                onClick={() => {
+                  setConfirm(undefined);
+                  send("chat", "history", id);
+                }}
+              >
+                <span className="block truncate">{title}</span>
+                <span className="subtle text-xs">{new Date(at).toLocaleString()}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {rows.length > 0 &&
+        (confirm === target ? (
+          <div className="p-4 space-y-2">
+            <p>
+              {selected ? "Delete this saved copy?" : "Delete all saved chats on this Mac?"} Open
+              chats will stay open.
+            </p>
+            <div className="flex gap-2">
+              <button type="button" className="secondary" onClick={() => setConfirm(undefined)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setConfirm(undefined);
+                  if (selected) send("chat", "deleteHistory", selected.id);
+                  else send("chat", "clearHistory");
+                }}
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="secondary m-4 flex items-center gap-2"
+            onClick={() => setConfirm(target)}
+          >
+            <Trash2 size={14} />
+            {selected ? "Delete saved chat" : "Delete all saved chats"}
+          </button>
+        ))}
     </>
   );
 }
