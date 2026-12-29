@@ -121,7 +121,7 @@ const response = z.union([
   }),
   reply.extend({
     dispatched: z.literal(true),
-    result: z.union([paste, operations.human_input.output]),
+    result: z.union([paste, operations.human_input.output, z.strictObject({ popup: text })]),
   }),
   z.strictObject({ v, sequence: generation, event: z.literal("sessionLost"), sessionId: id }),
   event.extend({ event: z.literal("pointer"), subscriptionId: id, x: z.number(), y: z.number() }),

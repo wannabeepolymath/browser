@@ -661,7 +661,7 @@ export const siteHint =
   "blockedOrigin identifies a site Browzer did not open because the owner has not allowed it. Use goto on that site to ask.";
 export const hostedLimits = [
   "Hosted requires dialogs=dismiss and no profile or identity. prompt() throws.",
-  "No popup tabs, download export, or clicks and fills inside iframes.",
+  "One popup tab per click, http(s) only. No download export, or clicks and fills inside iframes.",
   "Screenshots must fit the viewport.",
 ] as const;
 export const expiredAdvice =

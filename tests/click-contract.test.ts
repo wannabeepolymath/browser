@@ -75,6 +75,7 @@ test("table leaves unrelated cells and exact-match context intact", () => {
 });
 
 describe("agent clicks", () => {
+  const scheduler = new Scheduler();
   let runtime: Pick<Runtime, "session" | "close">;
   let session: AgentSession | undefined;
   let server: ReturnType<typeof Bun.serve>;
@@ -82,7 +83,7 @@ describe("agent clicks", () => {
   beforeAll(async () => {
     runtime = hosted
       ? {
-          session: Runtime.createSession.bind(Runtime, new Scheduler(), hosted.driver),
+          session: Runtime.createSession.bind(Runtime, scheduler, hosted.driver),
           async close() {},
         }
       : await Runtime.launch();
@@ -214,9 +215,111 @@ describe("agent clicks", () => {
     expect(value).toMatchObject({
       observation: { url: server.url.href, text: expect.stringContaining("Next") },
     });
-    // Hosted windows deny popups. Playwright adopts the popup as a separate tab.
-    if (!hosted) await until(() => s.tabs.length === 2);
+    await until(() => s.tabs.length === 2);
+    const child = s.tabs[1];
+    assert(child);
+    expect(child.ownership.controller).toEqual(agent);
+    await until(async () => String(await client(s, child.id, agent).text()).includes("Send"));
   });
+
+  if (hosted) {
+    test("no popup capacity pauses the session until a slot is available", async () => {
+      const { s, id, click } = await visit(
+        `<button data-testid="go" onclick="window.open('/child')">Go</button>`,
+        "browse",
+      );
+      scheduler.pages.resize(1);
+      try {
+        await click();
+        expect(s.tabs).toHaveLength(1);
+        expect(s.state).toBe("paused");
+        expect(() => s.resume()).toThrow("No page capacity");
+      } finally {
+        scheduler.pages.resize(scheduler.limits.pages);
+      }
+      s.resume();
+      expect(await client(s, id, agent).text()).toContain("Go");
+    });
+
+    test("only the first request from a reviewed click can open a child", async () => {
+      const { s, click, id } = await visit(
+        `<button data-testid="go" onclick="window.open('/child');window.open('/other')">Send</button>`,
+        "approved",
+      );
+      await click();
+      expect(s.tabs).toHaveLength(2);
+      const child = s.tabs[1];
+      assert(child);
+      expect(await client(s, child.id, agent).text()).toContain("Send");
+      expect(await client(s, id, agent).text()).toContain("Send");
+    });
+
+    for (const [name, html] of [
+      [
+        "GET form",
+        '<form target="_blank" action="/child"><button data-testid="go">Go</button></form>',
+      ],
+      [
+        "POST form",
+        '<form target="_blank" method="post" action="/child"><button data-testid="go">Go</button></form>',
+      ],
+      [
+        "timer",
+        `<button data-testid="go" onclick="setTimeout(()=>{window.open('/child');this.textContent='Done'},0)">Go</button>`,
+      ],
+      ["load", `<script>window.open('/child')</script><button data-testid="go">Go</button>`],
+      ["hover", `<button data-testid="go" onmouseenter="window.open('/child')">Go</button>`],
+      [
+        "script click",
+        `<button data-testid="go" onmousedown="this.click()" onclick="if(!event.isTrusted)window.open('/child')">Go</button>`,
+      ],
+      ...[
+        "",
+        "about:blank",
+        "javascript:void(0)",
+        "data:text/plain,hi",
+        "blob:null/test",
+        "file:///no",
+        "fixture-test://else",
+        "http://127.0.0.1:1/blocked",
+      ].map(
+        (url) =>
+          [
+            url || "empty",
+            `<button data-testid="go" onclick="window.open('${url}')">Go</button>`,
+          ] as const,
+      ),
+    ] as const) {
+      test(`hosted popup denied for ${name}`, async () => {
+        const { s, id, click } = await visit(html, "browse");
+        const c = client(s, id, agent);
+        if (name === "hover") await c.run({ kind: "hover", ref: (await c.observe())("go") });
+        else await click();
+        if (name === "timer") await until(async () => String(await c.text()).includes("Done"));
+        expect((await c.observe())("go")).toBeTruthy();
+        expect(s.tabs.map((tab) => tab.id)).toEqual([id]);
+        expect(s.state).toBe("running");
+      });
+    }
+
+    test("a pending review blocks another click and tab creation", async () => {
+      const { s, id, click } = await visit(
+        `<button data-testid="go" onclick="window.open('/child')">Send</button>`,
+        "approved",
+        true,
+      );
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      await expect(click()).rejects.toMatchObject({ code: "closed" });
+      await expect(s.open()).rejects.toMatchObject({ code: "closed" });
+      expect(s.tabs).toHaveLength(1);
+      const review = s.pending;
+      assert(review);
+      s.approve(review, Date.now() + 15000);
+      await click();
+      expect(s.tabs).toHaveLength(2);
+      expect(await client(s, id, agent).text()).toContain("Send");
+    });
+  }
 
   for (const [layout, value, cells, visible] of [
     [
@@ -586,6 +689,92 @@ describe("transaction approval", () => {
       if (directory) rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  if (hosted)
+    test("agent clicks create one quiet session tab with the opener's rules", async () => {
+      const events: string[] = [];
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(req) {
+          const path = new URL(req.url).pathname;
+          events.push(path);
+          const html =
+            path === "/"
+              ? `
+          <script>localStorage.token = "sibling"</script>
+          <a data-testid="link" target="_blank" href="/link">Link</a>
+          <a data-testid="noopener" target="_blank" rel="noopener" href="/noopener">Other</a>
+          <button data-testid="plain" onclick="this.textContent=String(window.open('/plain'))">Plain</button>
+          <button data-testid="sized" onclick="this.textContent=String(window.open('/sized','_blank','width=320,height=240'))">Sized</button>
+          <iframe src="${req.url.replace("127.0.0.1", "localhost")}frame"></iframe>`
+              : path === "/frame"
+                ? `<button data-testid="frame" onclick="window.open('/child')">Frame</button>`
+                : `<button data-testid="send">Send</button><script>
+            document.body.append([localStorage.token, opener===null, confirm("Continue?"), Notification.permission].join(" "));
+            </script>`;
+          return new Response(html, { headers: { "Content-Type": "text/html" } });
+        },
+      });
+      try {
+        const { origin } = server.url;
+        const { id: sessionId } = await caller.session_create({
+          localOrigins: [origin, origin.replace("127.0.0.1", "localhost")],
+          engine: "hosted",
+        });
+        const { id } = await caller.tab_create({ sessionId });
+        const run = (tabId: string, action: Action) =>
+          caller.action_run({ tabId, generation: 0, action });
+        const list = () => caller.tab_list({ sessionId });
+        await run(id, { kind: "goto", url: origin });
+        for (const name of ["frame", "link", "noopener", "plain", "sized"]) {
+          const view = (await run(id, { kind: "snapshot" })) as Observation;
+          const ref = view.elements.find((e) => e.testId === name)?.ref;
+          assert(ref, name);
+          const click = caller.action_run({
+            tabId: id,
+            generation: 0,
+            action: { kind: "click", ref },
+            observe: "snapshot",
+          });
+          if (name === "frame") {
+            await expect(click).rejects.toMatchObject({ code: "permission_denied" });
+            expect(await list()).toHaveLength(1);
+            continue;
+          }
+          const result = await click;
+          expect(result).toMatchObject({ observation: { url: server.url.href } });
+          if (name === "plain" || name === "sized")
+            expect(result).toMatchObject({
+              observation: { text: expect.stringContaining("null") },
+            });
+          const tabs = await list();
+          expect(tabs).toHaveLength(2);
+          const child = tabs.find((t) => t.id !== id);
+          assert(child);
+          expect(child.sessionId).toBe(sessionId);
+          const snapshot = (await run(child.id, { kind: "snapshot" })) as Observation;
+          expect(snapshot.url).toBe(`${origin}/${name}`);
+          expect(snapshot.text).toContain("sibling true false denied");
+          expect(events.filter((p) => p === `/${name}`)).toHaveLength(1);
+          await expect(
+            run(child.id, { kind: "goto", url: "http://127.0.0.1:1/blocked" }),
+          ).rejects.toMatchObject({ code: "permission_denied" });
+          const send = snapshot.elements.find((e) => e.testId === "send");
+          assert(send);
+          await expect(run(child.id, { kind: "click", ref: send.ref })).rejects.toMatchObject({
+            code: "approval_required",
+          });
+          const [review] = await human.approvals_list();
+          assert(review);
+          await human.approval_decide({ approvalId: review.id, decision: "reject" });
+          await caller.tab_close({ tabId: child.id });
+        }
+      } finally {
+        await human.stop_all();
+        await server.stop(true);
+      }
+    });
 
   test("drag delivers page-local data and stepped mouse input, with click approvals", async () => {
     const server = await startFixtureServer();

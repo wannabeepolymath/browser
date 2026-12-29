@@ -3,7 +3,7 @@ import { Scheduler } from "@browzer/core";
 import { type Action, operations, rpcError } from "@browzer/protocol";
 import { createHost, Fault } from "../../apps/service/tasks";
 import { openStore } from "../storage";
-import { type HostedDriver, Runtime } from ".";
+import { type HostedClickScope, type HostedDriver, Runtime } from ".";
 import type { ClickFacts, PageDriver, PageEvent } from "./driver";
 import { formatReview } from "./isolated";
 
@@ -21,7 +21,7 @@ afterEach(async () => {
   await host?.shutdown();
   store?.close();
 });
-async function setup(available = true, ms = 60000) {
+async function setup(available = true, ms = 60000, child?: { popup?: string }) {
   const events: unknown[] = [],
     loads: Action[] = [],
     allowed: string[] = [];
@@ -49,8 +49,9 @@ async function setup(available = true, ms = 60000) {
               return action.kind === "text" ? "sibling" : undefined;
             },
             inspectClick: async () => facts,
-            async activate(_, _ref, _expected, before) {
+            async activate(_, _ref, _expected, before, scope?: HostedClickScope) {
               before?.();
+              if (scope && child?.popup) scope.popup = child.popup;
               return null;
             },
             async setControl() {},
@@ -98,6 +99,29 @@ async function setup(available = true, ms = 60000) {
   const blocked = (target = origin) => send({ type: "siteBlocked", origin: target });
   return { h, create, page, facts, approve, loads, allowed, events, blocked, execute, close };
 }
+
+test("shared clicks open approved HTTPS sites only and report the blocked origin without retrying a click", async () => {
+  const child = { popup: "" };
+  const { h, page, facts, approve, loads } = await setup(true, 60000, child);
+  const { sessionId, run, ask } = await page();
+  const tabs = () => h.tab_list({ sessionId }, ctx);
+  Object.assign(facts, { submits: false, method: "", name: "More" });
+  await approve(await ask());
+  await run();
+  const click = { kind: "click", ref: "more" } as const;
+  child.popup = `${origin}:8443/report?private`;
+  expect(await run(click)).toMatchObject({ blockedOrigin: `${origin}:8443` });
+  expect(tabs()).toHaveLength(1);
+  child.popup = "http://1.1.1.1/report";
+  expect(await run(click)).toBeNull();
+  expect(tabs()).toHaveLength(1);
+  child.popup = `${origin}/report`;
+  await run({ kind: "submit", ref: "more" });
+  expect(tabs()).toHaveLength(1);
+  await run(click);
+  expect(tabs()).toHaveLength(2);
+  expect(loads).toEqual([goto(), goto(child.popup)]);
+});
 
 test("shared requires the owner's hosted engine", async () => {
   const { h, create } = await setup(false);

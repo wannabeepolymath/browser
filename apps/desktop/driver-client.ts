@@ -1,5 +1,5 @@
 import type { Writable } from "node:stream";
-import type { Options } from "../../packages/browser-runtime";
+import type { HostedClickScope, Options } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import type { FrameHandler, PreviewOptions } from "../../packages/browser-runtime/preview";
@@ -324,10 +324,17 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
             call({ ...page, generation, op: "inspectClick", ref, submit }, (r) =>
               r && typeof r === "object" && "details" in r ? r : invalid(),
             ),
-          activate: (generation, ref, expected, before, scope) =>
+          activate: (generation, ref, expected, before, scope?: HostedClickScope) =>
             call(
               { ...page, generation, op: "activate", ref, expected },
-              (r) => (r === null || (typeof r === "object" && "changed" in r) ? r : invalid()),
+              (r) => {
+                if (r === null || (typeof r === "object" && "changed" in r)) return r;
+                if (typeof r === "object" && "popup" in r) {
+                  if (scope) scope.popup = r.popup;
+                  return null;
+                }
+                return invalid();
+              },
               before,
               scope?.signal,
             ),

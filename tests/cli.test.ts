@@ -170,12 +170,12 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
       if (engine === "hosted") {
         expect(output.limits).toHaveLength(3);
         expect(output.limits.join(" ")).toMatch(
-          /dismiss.*prompt\(\).*popup tabs.*download export.*iframes.*viewport/i,
+          /dismiss.*prompt\(\).*popup tab per click.*download export.*iframes.*viewport/i,
         );
         expect(plain.split(output.limits.join("\n"))).toHaveLength(2);
       } else {
         expect(output).not.toHaveProperty("limits");
-        expect(plain).not.toMatch(/popup tabs|download export|prompt\(\)/);
+        expect(plain).not.toMatch(/popup tab|download export|prompt\(\)/);
       }
     }
     const text = `${"A paragraph with spaces and %s\n".repeat(100)}Last line`;

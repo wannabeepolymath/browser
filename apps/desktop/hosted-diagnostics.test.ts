@@ -294,6 +294,31 @@ test("hosted actions mark only successful watched targets and return no coordina
   }
 });
 
+test("only a direct non-form click carries its popup through the activation reply", async () => {
+  const { window, page } = await pipe();
+  for (const kind of ["click", "submit", "form"]) {
+    const facts = { url, details: "click", submits: kind === "form" };
+    Object.assign(window.elements, {
+      main: () => ({ executionContextId: 3 }),
+      consume: () => (kind === "submit" ? { ref: "bound", facts } : { facts }),
+    });
+    Object.assign(window, {
+      capturePopup: (id: number) => () => `${url}${id}`,
+      driver: {
+        clickTarget: async () => facts,
+        pointer: () => ({
+          async hover() {},
+          inspect: async () => facts,
+          dispatch: async (before: () => void) => before(),
+        }),
+      },
+    });
+    const scope = { signal: new AbortController().signal, defer() {}, check() {}, popup: "" };
+    expect(await page.activate(0, "r", undefined, undefined, scope)).toBeNull();
+    expect(scope.popup).toBe(kind === "click" ? `${url}3` : "");
+  }
+});
+
 test("only masked destinations cross the pipe, including changes after hover", async () => {
   const { page, window, replies } = await pipe();
   let wire = "";

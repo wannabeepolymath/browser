@@ -91,6 +91,9 @@ test("the dispatch callback precedes writing, refusal and blocked navigation rem
   });
   await expect(refused).rejects.toThrow("cancelled");
   expect(sent).toHaveLength(before + 3);
+  const unscoped = page.activate(0, "r");
+  reply({ popup: "https://example.org/page" }, true);
+  expect(await unscoped).toBeNull();
 });
 
 test("only matching replies resolve calls and a broken pipe never replays input", async () => {
@@ -190,7 +193,7 @@ const facts = {
   link: false,
 };
 
-async function agentPair(grant = false, inspected = facts) {
+async function agentPair(grant = false, inspected = facts, scheduler = new Scheduler()) {
   const p = await pair();
   const agent = { id: "owner" };
   const task = new AgentSession(
@@ -199,8 +202,8 @@ async function agentPair(grant = false, inspected = facts) {
       throw Error("no browser context");
     },
     agent,
-    new Scheduler(),
-    async () => true,
+    scheduler,
+    async (url) => url.origin === facts.site,
     { classifyClick: () => (grant ? "granted" : "purchase") },
     mkdtempSync(join(tmpdir(), "browzer-client-")),
     0,
@@ -224,6 +227,62 @@ async function agentPair(grant = false, inspected = facts) {
   }
   return { ...p, task, click, approve, agent };
 }
+
+test("hosted popup replies reserve before opening and release on refusal or cancellation", async () => {
+  let load = 0;
+  const scheduler = new Scheduler({ pages: 2 }, () => load);
+  const button = { ...facts, submits: false, method: "", destination: facts.site };
+  const { task, click, last, sent, reply, send, output } = await agentPair(true, button, scheduler);
+  const url = `${facts.site}/article`;
+  let reserved = false;
+  output.on("data", (data) => {
+    const { id, op } = JSON.parse(data);
+    if (op === "openPage") reserved = !scheduler.pages.tryAcquire();
+    if (op === "closePage") queueMicrotask(() => send({ id, dispatched: false, result: null }));
+  });
+  try {
+    for (const outcome of ["blocked", "busy", "failed", "cancelled", "closed", "opened"]) {
+      load = outcome === "busy" ? 2 : 0;
+      const cancel = new AbortController();
+      const done = click(cancel.signal);
+      await Bun.sleep(0);
+      expect(last().op).toBe("activate");
+      reply({ popup: outcome === "blocked" ? "http://127.0.0.1/private" : url }, true);
+      await Bun.sleep(0);
+      if (outcome === "blocked" || outcome === "busy") {
+        expect(sent.filter((m) => m.op === "openPage")).toHaveLength(1);
+      } else {
+        expect(reserved).toBeTrue();
+        expect(task.tabs).toHaveLength(1);
+        expect(last()).toMatchObject({
+          op: "execute",
+          generation: 0,
+          action: { kind: "goto", url },
+        });
+        const { id } = last();
+        if (outcome === "failed") send({ id, dispatched: false, error: "permission_denied" });
+        else {
+          if (outcome === "cancelled") cancel.abort();
+          if (outcome === "closed") send({ event: "closed", pageId: last().pageId, sequence: 1 });
+          send({ id, dispatched: true, result: null });
+        }
+      }
+      expect(await done).toBeUndefined();
+      expect(task.tabs).toHaveLength(outcome === "opened" ? 2 : 1);
+      expect(task.state).toBe("running");
+    }
+    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(3);
+    const full = click();
+    await Bun.sleep(0);
+    reply({ popup: url }, true);
+    await full;
+    expect(task.state).toBe("paused");
+    expect(task.tabs).toHaveLength(2);
+    expect(sent.filter((m) => m.op === "openPage")).toHaveLength(5);
+  } finally {
+    await task.close();
+  }
+});
 
 test("a plain approved button sends its reviewed facts and can require fresh approval", async () => {
   const button = {

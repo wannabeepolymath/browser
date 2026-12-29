@@ -72,7 +72,7 @@ class ClientTests(unittest.TestCase):
     def test_agent_surface(self):
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
-            self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tabs.*download export.*iframes.*viewport")
+            self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*download export.*iframes.*viewport")
             self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
             for name in (
                 "approval_decide", "service_hold", "service_shutdown", "takeover",

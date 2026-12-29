@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // session_create explains hosted dialogs and approval_status distinguishes unanswered reviews.
+    // session_create explains hosted limits (one popup tab per click) and approval_status distinguishes unanswered reviews.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "b91cc6e333656fd66cc4f21e6356db11344a267117b3486c1403b1cd413d14c2",
+      "d6480d22ccca51c18323bbb2d06a495b7f4ec199c91952617d76b0403cdb7b67",
     );
     const annotations = {
       session_create: "add",
@@ -117,7 +117,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
-      /headless.*dialogs=dismiss.*profile.*identity.*prompt\(\) throws.*popup tabs.*download export.*clicks and fills.*iframes.*viewport/i,
+      /headless.*dialogs=dismiss.*profile.*identity.*prompt\(\) throws.*popup tab per click.*download export.*clicks and fills.*iframes.*viewport/i,
     );
     expect(tool("tab_create")?.description).toMatch(
       /result.id.*tabId.*result.ownership.generation/,
