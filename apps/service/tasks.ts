@@ -28,7 +28,7 @@ import { agentText } from "@browzer/protocol";
 import type { Identity, Store, StoredApproval } from "@browzer/storage";
 import { destinations } from "../../packages/browser-runtime/destinations";
 
-import { filename, publish, verify } from "./download";
+import { exportTypes, filename, publish, verify } from "./download";
 import { grants } from "./grants";
 import { classifyClick } from "./policy";
 
@@ -1050,7 +1050,9 @@ export async function createHost(
         name = filename(file.name);
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;
-        throw new Fault("permission_denied", { message: "This file type cannot be exported." });
+        throw new Fault("permission_denied", {
+          message: `This file type cannot be exported. Allowed: ${exportTypes.join(", ")}.`,
+        });
       }
       const review = {
         operation: "download_export" as const,
