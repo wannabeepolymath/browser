@@ -15,6 +15,7 @@ import {
   type SessionDriver,
 } from "./driver";
 import type { reserve } from "./identity";
+import { IdentityError } from "./identity-crypt";
 import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
 import { capture, Elements, redact } from "./page";
@@ -361,12 +362,16 @@ export async function playwrightSession(
   options: Options,
 ) {
   const { viewport } = options;
-  const context = await browser.newContext({
+  const opening = browser.newContext({
     ...(viewport && { viewport }),
     ...(await identity?.load()),
     acceptDownloads: false,
     // Fetch interception is keyed by frame, which cannot cover worker-originated requests.
     serviceWorkers: "block",
+  });
+  const context = await opening.catch((error) => {
+    if (identity) throw new IdentityError();
+    throw error;
   });
   try {
     const writable = new WeakMap<Page, () => boolean>();

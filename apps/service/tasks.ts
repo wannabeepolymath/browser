@@ -6,6 +6,7 @@ import {
   type ClickInfo,
   type HostedDriver,
   type HumanInput,
+  type IdentitySecrets,
   Runtime,
 } from "@browzer/browser-runtime";
 import { Refusal, type Scheduler, transition } from "@browzer/core";
@@ -129,6 +130,7 @@ export async function createHost(
   connections: () => number,
   track: (work: Promise<void>) => void,
   scheduler: Scheduler,
+  secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
 ) {
@@ -640,7 +642,7 @@ export async function createHost(
           dialogs: dialogs ?? "dismiss",
           localOrigins: localOrigins ?? [],
           ...(viewport && { viewport }),
-          ...(identity && { identity }),
+          ...(identity && { identity: { ...identity, secrets } }),
           // Taking over a sibling tab also suspends reads across this session.
           checkWait: () => running(s),
           onCancelTooLate: (signal) => late.add(signal),

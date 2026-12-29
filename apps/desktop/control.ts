@@ -906,6 +906,13 @@ export class Control {
       )
         return "invalid_request";
       if (a[0] === "delete_identity" && error instanceof BrowzerError) return error.code;
+      if (
+        (a[0] === "sign_in" || a[0] === "save_sign_in") &&
+        error instanceof BrowzerError &&
+        error.code === "permission_denied" &&
+        error.message !== error.code
+      )
+        return { signInError: error.message };
       return failure;
     } finally {
       if (this.status === "connected") this.refresh();

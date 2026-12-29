@@ -858,12 +858,20 @@ test("rejecting a review denies that action and prevents approval", async () => 
   expect(await c.text()).toContain("Contact details");
 });
 
+const secrets = { get: async () => "11".repeat(32), set: async () => {} };
+const identityFor = (profileDir: string) => ({
+  id: crypto.randomUUID(),
+  profileDir,
+  allowedSites: [server.url],
+  secrets,
+});
+
 test("closing a signed-in provisional identity never writes browser state", async () => {
   const profileDir = await mkdtemp(join(tmpdir(), "browzer-draft-"));
   try {
     const s = await runtime.session(a, {
       localOrigins: [server.url],
-      identity: { profileDir, allowedSites: [server.url], provisional: true },
+      identity: { ...identityFor(profileDir), provisional: true },
       classifyClick: () => "browse",
     });
     sessions.push(s);
@@ -875,7 +883,7 @@ test("closing a signed-in provisional identity never writes browser state", asyn
     await c.click(ref("sign-in"));
     expect(await c.text()).toContain("Signed in as member");
     await s.close();
-    expect(existsSync(join(profileDir, "state.json"))).toBe(false);
+    expect(readdirSync(profileDir)).toEqual([]);
   } finally {
     await rm(profileDir, { recursive: true, force: true });
   }
@@ -883,7 +891,7 @@ test("closing a signed-in provisional identity never writes browser state", asyn
 
 test("identity state survives restart only for the reserved directory and allowed sites", async () => {
   const profileDir = await mkdtemp(join(tmpdir(), "browzer-identity-"));
-  const identity = { profileDir, allowedSites: [server.url] };
+  const identity = identityFor(profileDir);
   const open = async () => {
     const s = await runtime.session(a, {
       localOrigins: [server.url, server.url.replace("127.0.0.1", "localhost")],
@@ -894,7 +902,7 @@ test("identity state survives restart only for the reserved directory and allowe
     const id = await s.open();
     return { s, id, ...client(s, id, a) };
   };
-  const path = join(profileDir, "state.json");
+  const path = join(profileDir, "state.enc");
   try {
     const c = await open();
     await expect(
