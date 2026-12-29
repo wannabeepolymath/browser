@@ -2107,6 +2107,17 @@ void app.whenReady().then(() => {
     const origin = process.env.BROWZER_LOAD_ORIGIN;
     if (origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
       Object.assign(app, {
+        trackFixtureGrid(count: (event: "start" | "frame") => void) {
+          // biome-ignore lint/complexity/useLiteralKeys: local counters only in the isolated smoke app.
+          const client = control["client"];
+          if (!client) throw Error("Service unavailable");
+          const subscribe = client.preview_subscribe;
+          client.preview_subscribe = (...args) => {
+            count("start");
+            return subscribe(...args);
+          };
+          client.onPreview(() => count("frame"));
+        },
         grantFixtureSubmit: (agentId: string) =>
           // biome-ignore lint/complexity/useLiteralKeys: the control client stays private outside smoke tests.
           control["client"]?.grant_create({
