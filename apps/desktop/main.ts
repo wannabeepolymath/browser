@@ -92,6 +92,7 @@ import {
   httpsFallback,
   incomingLink,
   internal,
+  moveDestination,
   newId,
   newWindow,
   pages,
@@ -111,7 +112,6 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
-import { filterRequests, ownerHandlers } from "./request-router";
 import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
 import { servicePaths } from "./service-paths";
@@ -124,6 +124,7 @@ import { desktopVersion } from "./version";
 
 delete process.env.BROWZER_CONTROL_TOKEN;
 const hidden = process.env.BROWZER_SMOKE_DIR;
+const spaceSmoke = hidden && !app.isPackaged && process.env.BROWZER_SPACE_CAPTURES;
 // Keep the native page inside the same frame as the toolbar (--frame in style.css).
 const pageInset = 8;
 if (hidden) {
@@ -277,19 +278,22 @@ let bundled: Blocker = "unavailable";
 let filterRules = "";
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
 function profile(privateMode: boolean) {
-  const p = new Profile(privateMode, refresh, (wc, needs, done) => {
-    const w = [...windows].find((w) => w.page === wc);
-    if (!w || w.displayed !== wc) return done(false);
-    w.ask(needs, (allowed) => {
-      const usage = activity.get(wc);
-      // ponytail: protect the whole document after a grant. Use track lifetimes when Electron exposes them.
-      if (allowed && usage && (needs.includes("camera") || needs.includes("microphone")))
-        usage.media = true;
-      done(allowed);
-    });
-  });
-  filterRequests(p, activity, upgrades, () => blocker);
-  return p;
+  return new Profile(
+    privateMode,
+    refresh,
+    (wc, needs, done) => {
+      const w = [...windows].find((w) => w.page === wc);
+      if (!w || w.displayed !== wc) return done(false);
+      w.ask(needs, (allowed) => {
+        const usage = activity.get(wc);
+        // ponytail: protect the whole document after a grant. Use track lifetimes when Electron exposes them.
+        if (allowed && usage && (needs.includes("camera") || needs.includes("microphone")))
+          usage.media = true;
+        done(allowed);
+      });
+    },
+    { activity, upgrades, blocker: () => blocker },
+  );
 }
 
 function sleepTabs(now = Date.now()) {
@@ -306,7 +310,14 @@ function nextGeneration(wc: WebContents) {
 function fillOrigin(w: Shell) {
   const wc = w.page;
   if (w.displayed !== wc) return;
-  if (w.profile.privateMode || !wc || wc.isDestroyed() || w.front.crashed || w.front.error) return;
+  if (
+    !wc ||
+    wc.isDestroyed() ||
+    !w.profile.canUsePasswords(wc.session) ||
+    w.front.crashed ||
+    w.front.error
+  )
+    return;
   const frame = wc.mainFrame;
   if (frame.isDestroyed() || frame.detached) return;
   return loginOrigin({
@@ -1094,11 +1105,12 @@ class Shell {
     });
   }
   attach(t: Tab) {
+    const ses = this.profile.pageSession(this.tabs.spaceFor(t));
     const view = new WebContentsView({
       webPreferences: {
         ...secure,
-        session: this.profile.session,
-        additionalArguments: this.profile.privateMode ? [] : ["--browzer-owner"],
+        session: ses,
+        additionalArguments: this.profile.canUsePasswords(ses) ? ["--browzer-owner"] : [],
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
@@ -1194,14 +1206,14 @@ class Shell {
         this.paint();
       }
     });
-    wc.ipc.on("can-generate", (event, enabled) => {
-      if (event.senderFrame !== wc.mainFrame || this.profile.privateMode) return;
-      if (canGenerate.has(wc) === enabled) return;
-      if (enabled === true) canGenerate.add(wc);
-      else canGenerate.delete(wc);
-      if (wc === this.page) this.paint();
-    });
-    if (!this.profile.privateMode)
+    if (this.profile.canUsePasswords(wc.session)) {
+      wc.ipc.on("can-generate", (event, enabled) => {
+        if (event.senderFrame !== wc.mainFrame) return;
+        if (canGenerate.has(wc) === enabled) return;
+        if (enabled === true) canGenerate.add(wc);
+        else canGenerate.delete(wc);
+        if (wc === this.page) this.paint();
+      });
       wc.ipc.on("login", async (event, ...args) => {
         if (this.page !== wc || event.senderFrame !== wc.mainFrame || args.length !== 1) return;
         const parsed = loginMessage.safeParse(args[0]);
@@ -1241,6 +1253,7 @@ class Shell {
           if (this.login?.binding === binding) this.clearLogin();
         }
       });
+    }
     const leave = (url?: string) => {
       if (this.picker?.binding.tabId === t.id) {
         this.clearFill("stale");
@@ -1534,11 +1547,14 @@ class Shell {
     if (!background && url === home) this.paint("address");
   }
   closing = false;
-  async closePages(targets = this.tabs.all) {
+  async closePages(targets = this.tabs.all, protectPeek = false) {
     if (this.closing) return false;
     this.closing = true;
-    if (this.peek && targets.includes(this.peek.owner)) this.finishPeek("close");
     try {
+      if (this.peek && targets.includes(this.peek.owner)) {
+        if (protectPeek && !(await closeInOrder(this, [this.peek.tab]))) return false;
+        this.finishPeek("close");
+      }
       const closed = await closeInOrder(this, targets);
       if (!closed) {
         syncRecent();
@@ -1547,6 +1563,46 @@ class Shell {
       return closed;
     } finally {
       this.closing = false;
+    }
+  }
+  async deleteSpace(id: string) {
+    const source = this.tabs.state.spaces.find((s) => s.id === id);
+    const target = moveDestination(this.tabs.state, id);
+    if (!source || !target || this.closing) return;
+    if (!source.separateLogins && !target.separateLogins) {
+      this.tabs.deleteSpace(id);
+      return this.changed();
+    }
+
+    // WebContents cannot switch sessions. Respect unsaved edits and keep only URLs,
+    // never the old page state (including form data in sleeping navigation entries).
+    const moving = [...source.tabs];
+    if (!(await this.closePages(moving, true))) return;
+    if (this.win.isDestroyed()) return;
+    // A shortcut or an incoming link can change the workspace while pages unload.
+    if (
+      target !== moveDestination(this.tabs.state, id) ||
+      source.tabs.some((t) => this.views.has(t.id))
+    ) {
+      for (const t of moving) if (!this.views.has(t.id)) t.asleep = true;
+      return this.changed();
+    }
+    if (source.tabs.includes(this.tabs.active)) {
+      this.clearLogin();
+      this.clearFill();
+    }
+    this.tabs.deleteSpace(id);
+    for (const t of source.tabs) {
+      this.histories.delete(t);
+      delete t.icon;
+      delete t.audio;
+      if (!t.asleep) this.attach(t);
+    }
+    this.changed();
+    try {
+      await this.profile.deletePartition(source);
+    } catch {
+      this.paint(undefined, undefined, "Couldn’t clear workspace data. Try Clear browsing data.");
     }
   }
   get recent() {
@@ -1961,21 +2017,31 @@ class Shell {
             })
             .then(async ({ response }) => {
               if (response !== 1) return;
-              for (const w of windows)
-                if (w.profile === profile) {
-                  w.cancel();
-                  w.tabs.closed = [];
-                }
-              if (importing?.owner.profile === profile) importing.cancelled = true;
-              syncRecent();
-              store.clear();
-              profile.exemptHosts.clear();
-              refresh();
-              await profile.session.clearData();
+              try {
+                await this.clearBrowsingData();
+              } catch {
+                this.paint(undefined, undefined, "Couldn’t clear all browsing data. Try again.");
+              }
             });
         return;
     }
     this.changed();
+  }
+  async clearBrowsingData() {
+    const { profile } = this;
+    for (const w of windows)
+      if (w.profile === profile) {
+        w.cancel();
+        w.tabs.closed = [];
+      }
+    if (importing?.owner.profile === profile) importing.cancelled = true;
+    syncRecent();
+    profile.store.clear();
+    profile.exemptHosts.clear();
+    refresh();
+    await profile.clearData(
+      [...windows].flatMap((w) => (w.profile === profile ? w.tabs.state.spaces : [])),
+    );
   }
   act(a: Action) {
     const { store } = this.profile;
@@ -2048,8 +2114,14 @@ class Shell {
       }
       case "verification_open": {
         const site = verificationTarget(this.tabs.active.url, control.state(true), a[1]);
-        if (site) this.open(site);
-        return;
+        if (!site) return;
+        const space = this.tabs.verificationSpace;
+        if (!space) {
+          new Shell(false, newWindow(site));
+          return;
+        }
+        if (space !== this.tabs.current) this.tabs.select(space.active);
+        return this.open(site);
       }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
@@ -2122,14 +2194,13 @@ class Shell {
         break;
       }
       case "create":
-        this.attach(this.tabs.addSpace(a[1], a[2]));
+        this.attach(this.tabs.addSpace(a[1], a[2], !this.profile.privateMode && a[3]));
         break;
       case "editSpace":
         this.tabs.editSpace(a[1], a[2], a[3]);
         break;
       case "deleteSpace":
-        this.tabs.deleteSpace(a[1]);
-        break;
+        return this.deleteSpace(a[1]);
       case "inbox":
         if (this.tabs.active.url !== "browzer://agents/") return;
         inbox.edit(a);
@@ -2530,6 +2601,7 @@ function prepareQuit() {
   return Promise.allSettled([
     savedTasks ? savedTasks.stopAll().then(() => control.close()) : control.close(),
     ...closingChats,
+    ...(regular?.clearing ?? []),
     ...[...windows].map((w) => w.chat.close()),
   ]);
 }
@@ -2626,15 +2698,6 @@ void app.whenReady().then(() => {
   );
   const savedRules = regular.store.get("filterRules");
   if (typeof savedRules === "string") filterRules = savedRules;
-  const owner = ownerHandlers(regular.session);
-  const download = owner.download;
-  owner.download = (event, item, wc) => {
-    download(event, item, wc);
-    const usage = activity.get(wc);
-    if (!usage || event.defaultPrevented) return;
-    usage.downloads++;
-    item.once("done", () => usage.downloads--);
-  };
   setInterval(sleepTabs, 60_000).unref();
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
@@ -2706,6 +2769,7 @@ void app.whenReady().then(() => {
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_PIP_SMOKE ||
+      spaceSmoke ||
       process.env.BROWZER_TRANSLATE_SMOKE ||
       process.env.BROWZER_IMPORT_CAPTURES ||
       process.env.BROWZER_FILTER_CAPTURES ||
@@ -2732,7 +2796,16 @@ void app.whenReady().then(() => {
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
   const restored = states.map((state) => new Shell(false, state));
+  // A window may have been discarded or a previous deletion interrupted. Failed
+  // clears remain registered for the next launch or Clear browsing data.
+  void regular
+    .clearData(
+      states.flatMap((w) => w.spaces),
+      "orphans",
+    )
+    .catch(() => console.warn("Couldn’t clear unused workspace data."));
   if (!restored.length && !pendingLinks.length) new Shell();
+  if (spaceSmoke) Object.assign(app, { spaceShell: focused() });
   if (hidden && process.env.BROWZER_TRANSLATE_SMOKE)
     Object.assign(app, { translateShell: focused() });
   // Restored windows can finish loading out of order. Keep the incoming tab in front.

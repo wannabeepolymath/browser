@@ -340,7 +340,12 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
   if (space && choice) {
     if (choice.action !== "Delete")
       return (
-        <SpaceForm space={space} pickColour={choice.action === "Change colour"} close={close} />
+        <SpaceForm
+          privateMode={s.private}
+          space={space}
+          pickColour={choice.action === "Change colour"}
+          close={close}
+        />
       );
     if (destination)
       return (
@@ -350,8 +355,11 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
               Delete “{space.name}”?
             </strong>
             <p className="truncate" title={destination.name}>
-              All tabs will move to “{destination.name}”.
+              {space.separateLogins || destination.separateLogins
+                ? `Tabs will reload in “${destination.name}” using its logins.`
+                : `All tabs will move to “${destination.name}”.`}
             </p>
+            {space.separateLogins && <p>This workspace’s cookies and site data will be deleted.</p>}
           </div>
           <button
             type="button"
@@ -385,6 +393,7 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
             <strong className="truncate" title={w.name}>
               {w.name}
             </strong>
+            {w.separateLogins && <span className="subtle shrink-0">Separate logins</span>}
             {w.id === s.current && <Check size={14} aria-label="Current workspace" />}
             <div className="ml-auto flex gap-2 whitespace-nowrap">
               {(["Rename", "Change colour", "Delete"] as const).map((action) => {
@@ -413,15 +422,18 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
   );
 }
 function SpaceForm({
+  privateMode,
   close,
   space,
   pickColour,
 }: {
   close: () => void;
   space?: Space;
+  privateMode: boolean;
   pickColour?: boolean;
 }) {
   const [name, setName] = useState(space?.name ?? "");
+  const [separate, setSeparate] = useState(space?.separateLogins ?? false);
   const [colour, setColour] = useState<Space["colour"]>(space?.colour ?? "Blue");
   const field = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLSelectElement>(null);
@@ -431,41 +443,60 @@ function SpaceForm({
   }, [pickColour]);
   return (
     <form
-      className="tray"
+      className="tray flex-col"
       onSubmit={(e) => {
         e.preventDefault();
         if (name.trim()) {
           if (space) send("editSpace", space.id, name, colour);
-          else send("create", name, colour);
+          else send("create", name, colour, separate);
           close();
         }
       }}
     >
-      <input
-        className="field min-w-0 flex-1"
-        ref={field}
-        maxLength={40}
-        required
-        aria-label="Workspace name"
-        placeholder="Workspace name"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-      />
-      <span className="dot" data-colour={colour} />
-      <select
-        ref={picker}
-        value={colour}
-        aria-label="Workspace colour"
-        onChange={(e) => setColour(e.target.value as Space["colour"])}
-      >
-        {colours.map((c) => (
-          <option key={c}>{c}</option>
-        ))}
-      </select>
-      <button className="primary" type="submit" disabled={!name.trim()}>
-        {space ? "Save" : "Create"}
-      </button>
-      <Icon label="Cancel" icon={X} click={close} />
+      <div className="flex w-full items-center gap-2">
+        <input
+          className="field min-w-0 flex-1"
+          ref={field}
+          maxLength={40}
+          required
+          aria-label="Workspace name"
+          placeholder="Workspace name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+        />
+        <span className="dot" data-colour={colour} />
+        <select
+          ref={picker}
+          value={colour}
+          aria-label="Workspace colour"
+          onChange={(e) => setColour(e.target.value as Space["colour"])}
+        >
+          {colours.map((c) => (
+            <option key={c}>{c}</option>
+          ))}
+        </select>
+        <button className="primary" type="submit" disabled={!name.trim()}>
+          {space ? "Save" : "Create"}
+        </button>
+        <Icon label="Cancel" icon={X} click={close} />
+      </div>
+      {!privateMode && (
+        <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1">
+          {space ? (
+            <span>{separate ? "Separate logins" : "Shared logins"}</span>
+          ) : (
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={separate}
+                onChange={(e) => setSeparate(e.target.checked)}
+              />
+              Separate logins
+            </label>
+          )}
+          {separate && <span className="subtle">Browzer won’t save or fill passwords here.</span>}
+        </div>
+      )}
     </form>
   );
 }
@@ -1605,7 +1636,7 @@ function Browser() {
             ))}
           </nav>
         )}
-        {mode === "workspace" && <SpaceForm close={dismiss} />}
+        {mode === "workspace" && <SpaceForm privateMode={s.private} close={dismiss} />}
         {mode === "manage" && <ManageSpaces key={space.id} s={s} close={dismiss} />}
         {s.reader === "active" && (
           <div className="tray justify-center">

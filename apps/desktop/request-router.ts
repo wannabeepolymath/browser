@@ -68,6 +68,7 @@ export function filterRequests(
   activity: WeakMap<WebContents, { onBlock(): void }>,
   upgrades: WeakMap<WebContents, (http: string, secure: string) => void>,
   blocker: () => Blocker | undefined,
+  session = p.session,
 ) {
   const owner: Listener = (request, done) => {
     const { webContents: wc, url, resourceType } = request;
@@ -92,5 +93,5 @@ export function filterRequests(
     done(redirectURL ? { redirectURL } : {});
   };
   // Owner rules always handle unregistered pages and workers on an owner partition.
-  routes(p.session, owner).fallback = owner;
+  routes(session, owner).fallback = owner;
 }

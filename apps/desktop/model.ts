@@ -171,6 +171,7 @@ export const workspaceName = z.string().trim().min(1).max(40);
 const workspace = z.object({
   id,
   name: workspaceName,
+  separateLogins: z.boolean().optional(),
   colour: z.enum(colours),
   tabs: z.array(savedTab).min(1),
   active: id,
@@ -249,18 +250,20 @@ export function snapshot(state: WindowState) {
 export function restore(raw: unknown): WindowState[] {
   const result = z.array(savedWindow).safeParse(raw);
   if (!result.success) return [];
+  const restored = new Set<string>();
   return result.data.filter((w) => {
     const ids = new Set<string>();
-    const unique = (id: string) => !ids.has(id) && ids.add(id);
-    return (
+    const unique = (id: string) => !restored.has(id) && !ids.has(id) && ids.add(id);
+    const valid =
       w.spaces.some((s) => s.id === w.current) &&
       w.spaces.every(
         (s) =>
           unique(s.id) &&
           s.tabs.some((t) => t.id === s.active) &&
           s.tabs.every((t) => unique(t.id)),
-      )
-    );
+      );
+    if (valid) for (const id of ids) restored.add(id);
+    return valid;
   });
 }
 export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
@@ -383,8 +386,19 @@ export class Tabs {
   get active() {
     return this.current.tabs.find((t) => t.id === this.current.active) as Tab;
   }
-  addSpace(name: string, colour: Space["colour"]) {
+  get verificationSpace() {
+    // Shared agents always use the default sign-ins.
+    return this.current.separateLogins
+      ? this.state.spaces.find((s) => !s.separateLogins)
+      : this.current;
+  }
+  spaceFor(t: Tab) {
+    // Peek is the only unsaved tab. It belongs to the current workspace.
+    return this.state.spaces.find((space) => space.tabs.includes(t)) ?? this.current;
+  }
+  addSpace(name: string, colour: Space["colour"], separateLogins = false) {
     const s = space(name, colour);
+    if (separateLogins) s.separateLogins = true;
     this.state.spaces.push(s);
     this.select(s.active);
     return this.active;
@@ -403,7 +417,7 @@ export class Tabs {
       batch.space = target.id;
       for (const item of batch.items) item.index += target.tabs.length;
     }
-    // Keep the active page (including any peek) and the original Tab objects alive.
+    // The shell reloads these tabs if the move crosses a login boundary.
     target.active = this.active.id;
     this.state.current = target.id;
     target.tabs = target.tabs.concat(source.tabs);
