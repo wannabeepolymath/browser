@@ -296,7 +296,10 @@ export function watchSteps(events: ServiceEvent[]) {
 // Fold only the new events. The service may prune the beginning of a task's history.
 type Facts = {
   submitted: number;
+  sites: Record<string, Record<string, number>>;
+  reviews: Record<NonNullable<TaskEvent["reviewDecision"]>, number>;
   saved: number;
+  files: string[];
   takeover: boolean;
   unknown: string[];
   decisions: string[];
@@ -311,13 +314,22 @@ const confirmed = [
   "The owner confirmed it did not go through.",
 ];
 const dismissed = "The owner dismissed verification.";
+const requests = {
+  submit: "request",
+  purchase: "purchase request",
+  send: "send request",
+  delete: "deletion request",
+};
 
 export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
-  const facts = old
-    ? { ...old }
+  const facts: Facts = old
+    ? { ...old, sites: { ...old.sites }, reviews: { ...old.reviews }, files: [...old.files] }
     : {
         submitted: 0,
+        sites: {},
+        reviews: { allowed: 0, rejected: 0, expired: 0, cancelled: 0 },
         saved: 0,
+        files: [],
         takeover: false,
         unknown: [],
         decisions: [],
@@ -346,11 +358,25 @@ export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
     }
     facts.readsOnly = false;
     if (operation === "action_run") {
-      if (outcome === "completed" && kind === "submit") facts.submitted++;
+      if (outcome === "completed") {
+        if (e.consequence) {
+          const origin = e.actionOrigin ?? "";
+          const counts = { ...facts.sites[origin] };
+          const label =
+            e.consequence === "submit" && kind === "submit" ? "form" : requests[e.consequence];
+          counts[label] = (counts[label] ?? 0) + 1;
+          facts.sites[origin] = counts;
+        } else if (kind === "submit") facts.submitted++;
+      }
       if (outcome === "outcome_unknown") unknown.add(actionId ?? "");
     }
     if (operation === "takeover") facts.takeover = true;
-    if (operation === "download_export" && outcome === "completed") facts.saved++;
+    if (e.reviewDecision && (operation === "approval_approved" || operation === "approval_denied"))
+      facts.reviews[e.reviewDecision]++;
+    if (operation === "download_export" && outcome === "completed") {
+      facts.saved++;
+      if (e.savedName && facts.files.length < 3) facts.files.push(e.savedName);
+    }
     if (operation === "verification_resolve" && actionId) {
       // Match the fixed service wording. Never reuse a progress or result message.
       const decision = confirmed.find((label) => label === e.message);
@@ -374,7 +400,24 @@ export function taskEffects({ facts, state }: Pick<Card, "facts" | "state">) {
   if (facts) {
     const { submitted, saved, takeover, readsOnly, reads, pending, finished, decisions } = facts;
     if (submitted) parts.push(`Submitted ${submitted} ${submitted === 1 ? "form" : "forms"}`);
-    if (saved) parts.push(`Saved ${saved} ${saved === 1 ? "download" : "downloads"}`);
+    for (const [origin, counts] of Object.entries(facts.sites)) {
+      const site = origin && ` on ${new URL(origin).host}`;
+      for (const [label, n] of Object.entries(counts))
+        parts.push(`Submitted ${n === 1 ? `a ${label}` : `${n} ${label}s`}${site}`);
+    }
+    const more = saved - facts.files.length;
+    if (facts.files.length)
+      parts.push(`Saved ${facts.files.join(", ")}${more ? ` and ${more} more` : ""}`);
+    else if (saved) parts.push(`Saved ${saved} ${saved === 1 ? "download" : "downloads"}`);
+    for (const [decision, n] of Object.entries(facts.reviews)) {
+      if (!n) continue;
+      const count = `${n} request${n === 1 ? "" : "s"}`;
+      parts.push(
+        decision === "allowed" || decision === "rejected"
+          ? `You ${decision} ${count}`
+          : `${count} ${decision}`,
+      );
+    }
     if (takeover) parts.push("You took control");
     parts.push(...decisions);
     if (finished && readsOnly && reads && !pending.length)

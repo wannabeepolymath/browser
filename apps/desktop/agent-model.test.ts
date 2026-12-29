@@ -2147,6 +2147,62 @@ const eventBase = { type: "state", taskId: "t", at: 1, state: "running" } as con
 const result = (events: Parameters<typeof model.taskFacts>[0]) =>
   model.taskEffects({ state: events.at(-1)?.state ?? "running", facts: model.taskFacts(events) });
 
+test("recorded activity groups completed consequences by site across updates", () => {
+  const submit = {
+    ...eventBase,
+    operation: "action_run",
+    kind: "submit",
+    outcome: "completed",
+    consequence: "submit",
+    actionOrigin: "https://shop.example",
+  } as const;
+  const other = { ...submit, kind: "click", actionOrigin: "https://other.example:8443" };
+  const first = model.taskFacts([submit, other, { ...submit, outcome: "outcome_unknown" }]);
+  const facts = model.taskFacts(
+    [
+      submit,
+      { ...submit, consequence: "purchase" },
+      { ...submit, consequence: "send" },
+      { ...submit, consequence: "delete" },
+      { ...submit, operation: "cancel_too_late" },
+      { ...submit, actionOrigin: undefined, consequence: "delete" },
+    ],
+    first,
+  );
+  const text = (f: typeof facts) => model.taskEffects({ facts: f, state: "completed" }).text;
+  expect(text(first)).toBe(
+    "Outcome unknown · Submitted a form on shop.example · Submitted a request on other.example:8443",
+  );
+  expect(text(facts)).toBe(
+    "Outcome unknown · Submitted 2 forms on shop.example · Submitted a purchase request on shop.example · Submitted a send request on shop.example · Submitted a deletion request on shop.example · Submitted a request on other.example:8443 · Submitted a deletion request",
+  );
+});
+
+test("recorded activity distinguishes review endings and names three published files", () => {
+  const review = { ...eventBase, operation: "approval_denied" };
+  const file = { ...eventBase, operation: "download_export", outcome: "completed" } as const;
+  const first = model.taskFacts([
+    { ...review, operation: "approval_approved", reviewDecision: "allowed" },
+    { ...review, reviewDecision: "rejected" },
+    { ...review, reviewDecision: "expired" },
+    { ...review, reviewDecision: "cancelled" },
+    { ...review, reviewDecision: "cancelled" },
+    { ...review, operation: "approval_request", reviewDecision: "rejected" },
+    { ...file, savedName: "failed.pdf", outcome: "cancelled" },
+    { ...file, savedName: "invoice (2).pdf" },
+  ]);
+  const facts = model.taskFacts(
+    ["a.txt", "b.csv", "c.pdf", "d.pdf"].map((savedName) => ({ ...file, savedName })),
+    first,
+  );
+  expect(model.taskEffects({ facts: first, state: "completed" }).text).toBe(
+    "Saved invoice (2).pdf · You allowed 1 request · You rejected 1 request · 1 request expired · 2 requests cancelled",
+  );
+  expect(model.taskEffects({ facts, state: "completed" }).text).toBe(
+    "Saved invoice (2).pdf, a.txt, b.csv and 2 more · You allowed 1 request · You rejected 1 request · 1 request expired · 2 requests cancelled",
+  );
+});
+
 test("recorded activity agrees with the log and excludes claims, page labels and refusals", () => {
   const submit = { ...eventBase, operation: "action_run", kind: "submit", actionId: "1" };
   const saved = { ...eventBase, operation: "download_export" };
