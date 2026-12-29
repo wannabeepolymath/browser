@@ -95,6 +95,103 @@ test("page and session forward protocol fields and keep the tab generation", asy
     ["progress", { taskId: "task", message: "Saved" }],
     ["complete", { taskId: "task", result: "Registered" }],
   ]);
+  expect(JSON.stringify(calls.slice(7, 10))).toBe(
+    '[{"tabId":"tab","generation":7,"action":{"kind":"click","ref":"b"}},' +
+      '{"tabId":"tab","generation":7,"action":{"kind":"drag","from":"b","to":"c"}},' +
+      '{"tabId":"tab","generation":7,"action":{"kind":"fill","ref":"a","value":"Ada"}}]',
+  );
+});
+
+test("table lists refs and returns one page with masked cells and its cursor intact", async () => {
+  const list = { tables: [{ ref: "xt1", caption: "Orders", total: 5 }] };
+  const data = { columns: ["Name"], rows: [["…"]], total: 5 };
+  const first = { ...data, offset: 0, truncated: true, nextOffset: 1 };
+  const requests: ActionRequest[] = [];
+  const { client } = fake({
+    async action_run(request) {
+      requests.push(request);
+      return requests.length === 1 ? list : first;
+    },
+  });
+  const page = await (await openSession(client, options)).newPage();
+  const { tables } = await page.table();
+  expect(tables).toEqual(list.tables);
+  expect(await page.table("xt1")).toStrictEqual(first);
+  expect(await page.table("xt1", { offset: 0 })).toStrictEqual(first);
+  expect(requests.map((r) => r.action)).toStrictEqual([
+    { kind: "table" },
+    { kind: "table", ref: "xt1" },
+    { kind: "table", ref: "xt1", offset: 0 },
+  ]);
+});
+
+test.each([true, false])(
+  "table stops without nextOffset even with truncated=%s",
+  async (truncated) => {
+    const requests: ActionRequest[] = [];
+    const base = { columns: ["Name"], total: 7, truncated: true };
+    const { client } = fake({
+      async action_run(request) {
+        requests.push(request);
+        if (requests.length === 1)
+          return { ...base, offset: 2, rows: [["Ada"], ["…"]], nextOffset: 4 };
+        if (requests.length === 2) return { ...base, offset: 4, rows: [["  B "]], nextOffset: 6 };
+        return { ...base, offset: 6, rows: [["Z"]], truncated };
+      },
+    });
+    const page = await (await openSession(client, options)).newPage();
+    expect(await page.table("xt1", { offset: 2, all: true })).toStrictEqual({
+      ...base,
+      offset: 2,
+      rows: [["Ada"], ["…"], ["  B "], ["Z"]],
+      truncated,
+    });
+    expect(requests.map((r) => r.action)).toStrictEqual(
+      [2, 4, 6].map((offset) => ({ kind: "table", ref: "xt1", offset })),
+    );
+  },
+);
+
+test("table stops after 100 pages and leaves a cursor to resume", async () => {
+  let calls = 0;
+  const base = { columns: ["ID"], total: 101, truncated: true };
+  const { client } = fake({
+    async action_run() {
+      const offset = calls++;
+      if (calls > 100) throw Error("Extra page");
+      return { ...base, rows: [[String(offset)]], offset, nextOffset: calls };
+    },
+  });
+  const page = await (await openSession(client, options)).newPage();
+  const result = await page.table("xt1", { all: true });
+  expect(result).toMatchObject({ offset: 0, nextOffset: 100, truncated: true });
+  expect(result.rows).toHaveLength(100);
+});
+
+test("paste sends one ref, preserves origins and surfaces blocked sites and approvals", async () => {
+  const error = new BrowzerError("approval_required", "review");
+  const origins = { sourceOrigin: "https://source.test", targetOrigin: "https://target.test" };
+  const blockedOrigin = "https://other.test";
+  const requests: ActionRequest[] = [];
+  const { client } = fake({
+    async action_run(request) {
+      if (request.action.kind === "snapshot") return snapshot;
+      requests.push(request);
+      if (requests.length === 3) throw error;
+      return requests.length === 1 ? origins : { actionResult: origins, blockedOrigin };
+    },
+  });
+  const page = await (await openSession(client, { mode: "shared" })).newPage();
+  await page.snapshot();
+  expect(await page.paste("a")).toStrictEqual(origins);
+  expect(page.find({ name: "Full name" })).toBe("a");
+  expect(requests).toStrictEqual([
+    { tabId: "tab", generation: 7, action: { kind: "paste", ref: "a" } },
+  ]);
+  expect(await page.paste("a")).toStrictEqual({ ...origins, blockedOrigin });
+  expect(page.blockedOrigin).toBe(blockedOrigin);
+  await expect(page.paste("a")).rejects.toBe(error);
+  expect(requests).toHaveLength(3);
 });
 
 test("a name shared by a label and its control finds the control", async () => {
