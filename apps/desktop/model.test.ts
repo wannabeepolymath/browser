@@ -11,6 +11,7 @@ import {
 } from "./contract";
 import {
   destination,
+  engines,
   exportMessage,
   external,
   findCount,
@@ -58,6 +59,16 @@ test("search and browsing", () => {
   expect(go("browzer://history")).toBe("browzer://history/");
   expect(go("mailto:user@example.com")).toBe("mailto:user@example.com");
   expect(go("javascript:alert(1)")).toBeNull();
+});
+test("each search engine opens its own public results page", () => {
+  expect(Object.keys(engines)).toEqual(["DuckDuckGo", "Google", "Bing", "Brave Search"]);
+  const q = "tea & c++";
+  expect(resolve(q, "Google")).toBe("https://www.google.com/search?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "Bing")).toBe("https://www.bing.com/search?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "DuckDuckGo")).toBe("https://duckduckgo.com/?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "Brave Search")).toBe("https://search.brave.com/search?q=tea%20%26%20c%2B%2B");
+  // A saved choice from before Brave Search was added still parses.
+  expect(preferences.parse({ ...defaults, engine: "Bing" }).engine).toBe("Bing");
 });
 test("scheme and origin boundaries", () => {
   for (const bad of [

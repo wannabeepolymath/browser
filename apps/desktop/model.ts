@@ -65,6 +65,8 @@ export const engines = {
   DuckDuckGo: "https://duckduckgo.com/?q=",
   Google: "https://www.google.com/search?q=",
   Bing: "https://www.bing.com/search?q=",
+  // Plain navigation to each provider's public results page: no API, key or proxy.
+  "Brave Search": "https://search.brave.com/search?q=",
 };
 export const sleepMinutes = {
   "15 minutes": 15,
