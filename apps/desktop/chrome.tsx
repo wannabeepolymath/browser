@@ -492,7 +492,11 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
   );
 }
 type Suggestion = { key?: string; label: string; detail: string; go: () => void } & (
-  | { group: "Tabs" | "Bookmarks" | "History"; url: string; icon?: string | undefined }
+  | {
+      group: "Tabs" | "Bookmarks" | "History" | "Recently Closed";
+      url: string;
+      icon?: string | undefined;
+    }
   | { group: "Commands"; command: Command | "pair" }
 );
 const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
@@ -948,6 +952,17 @@ function Browser() {
           });
           seen.add(t.url);
         }
+    if (mode === "palette")
+      for (const row of s.recent)
+        if (matches(`Recently Closed ${row.title} ${row.url}`))
+          suggestions.push({
+            group: "Recently Closed",
+            key: row.id,
+            label: row.title || row.url,
+            url: row.url,
+            detail: "",
+            go: () => send("reopen", row.id),
+          });
     for (const b of s.bookmarks)
       if (!seen.has(b.url) && matches(`${b.title} ${b.url}`)) {
         seen.add(b.url);

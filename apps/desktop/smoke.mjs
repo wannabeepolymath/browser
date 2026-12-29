@@ -983,6 +983,78 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const recentShots = process.env.BROWZER_RECENT_CAPTURES;
+  if (recentShots) {
+    const shot = async (name) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await delay(200);
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(recentShots, `${colorScheme}-${name}.png`) });
+      }
+    };
+    const recent = () =>
+      app.evaluate(({ Menu }) => {
+        const item = Menu.getApplicationMenu().getMenuItemById("recent");
+        if (!item.visible || item.label !== "Recently Closed") throw Error("Missing list");
+        return [item.enabled, ...item.submenu.items.filter((i) => i.visible).map((i) => i.label)];
+      });
+    assert.deepEqual(await recent(), [false]);
+    for (const suffix of ["", "notes", "reading"]) {
+      if (suffix) await cmd("new");
+      await send("navigate", url + suffix);
+      await page.waitForFunction(
+        async (u) => (await window.browzer.history("")).some((r) => r.url === u),
+        url + suffix,
+      );
+    }
+    for (const title of ["Reading list", "Field notes"]) {
+      await page.getByTitle(title).waitFor();
+      await cmd("close");
+      await page.getByTitle(title).waitFor({ state: "detached" });
+    }
+    assert.deepEqual(await recent(), [true, "Field notes", "Reading list"]);
+    await cmd("palette");
+    const palette = page.locator(".palette");
+    await palette.getByText("Recently Closed", { exact: true }).waitFor();
+    await shot("recent");
+    await page.keyboard.press("Escape");
+    await menu("Shift+T", "Reopen Closed Tab");
+    await page.getByTitle("Field notes").waitFor();
+    assert.deepEqual(await recent(), [true, "Reading list"]);
+    await cmd("palette");
+    await palette.getByText("Reading list", { exact: true }).click();
+    await page.getByTitle("Reading list").waitFor();
+    assert.deepEqual(await recent(), [false]);
+    console.log("PASS Go menu order, shortcut, palette reopen and disabled empty list");
+    await page.waitForFunction(
+      async () => (await window.browzer.history("reading list")).length === 2,
+    );
+    await cmd("history");
+    const remove = page.getByRole("button", { name: "Remove visit to Reading list" });
+    await remove.nth(1).waitFor();
+    await shot("history");
+    await page.getByLabel("Search history").fill("reading list");
+    await remove.first().press("Enter");
+    await remove.nth(1).waitFor({ state: "detached" });
+    await remove.first().waitFor();
+    assert.equal(
+      await page.evaluate(async () => (await window.browzer.history("reading list")).length),
+      1,
+    );
+    console.log("PASS keyboard removal leaves the other visit in search and storage");
+    await cmd("close");
+    await page.getByLabel("Search history").waitFor({ state: "detached" });
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu().getMenuItemById("recent").submenu.items[0].click(),
+    );
+    await page.getByLabel("Search history").waitFor();
+    console.log("PASS Recently Closed menu callback");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const output = process.env.BROWZER_CAPTURE_DIR;
   if (output) {
     const status = (text) =>

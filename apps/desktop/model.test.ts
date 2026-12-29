@@ -249,6 +249,44 @@ test("batch Undo and individual reopen each recover all 30 tabs at their origina
   for (const tab of batch) tabs.close(tab.id);
   expect(tabs.closed).toHaveLength(25);
 });
+test("recent tabs skip private windows, new tabs and Agents, preserving the shortcut stack", () => {
+  const tabs = new Tabs();
+  const original = tabs.current;
+  const first = tabs.open(url);
+  first.pinned = true;
+  tabs.sort();
+  tabs.close(first.id);
+  tabs.addSpace("Work", "Blue");
+  const last = tabs.open(url + "latest");
+  for (const t of [last, tabs.open(home), tabs.open("browzer://agents/")]) tabs.close(t.id);
+  expect(tabs.recent(true)).toEqual([]);
+  expect(tabs.recent(false).map((t) => t.id)).toEqual([last.id, first.id]);
+  expect(tabs.reopen(crypto.randomUUID())).toBeUndefined();
+  expect(tabs.reopen(first.id)).toMatchObject({ id: first.id, pinned: true, url });
+  expect(tabs.current.tabs[0]).toBe(tabs.active);
+  expect(tabs.current).toBe(original);
+  expect(tabs.reopen(first.id)).toBeUndefined();
+  expect(tabs.recent(false).map((t) => t.id)).toEqual([last.id]);
+  expect(tabs.reopen()?.url).toBe("browzer://agents/");
+  expect(new Tabs(restore([snapshot(tabs.state)])[0]).recent(false)).toEqual([]);
+});
+test("recent tabs flatten batches, cap at 25 and recover one without losing the rest", () => {
+  const tabs = new Tabs();
+  const batch = Array.from({ length: 30 }, (_, i) => tabs.open(url + i, true));
+  const end = tabs.open();
+  for (const t of batch) t.lastSelected = 0;
+  const ids = batch.map((t) => t.id);
+  tabs.clearStale(tabs.current.id, ids);
+  const latest = tabs.open(url + "latest");
+  tabs.close(latest.id);
+  expect(tabs.recent(false).map((t) => t.id)).toEqual([latest.id, ...ids.slice(0, 24)]);
+  expect(tabs.reopen(ids[10])?.id).toBe(ids[10]);
+  expect(tabs.current.tabs.at(-1)).toBe(end);
+  expect(tabs.reopen()?.id).toBe(latest.id);
+  expect(tabs.undo).toBeNull();
+  for (const id of ids) if (id !== ids[10]) expect(tabs.reopen()?.id).toBe(id);
+  expect(tabs.recent(false)).toEqual([]);
+});
 test("older sessions start fresh, saved times survive until selected", () => {
   const tabs = new Tabs(),
     t = tabs.open(url, true);
@@ -289,7 +327,16 @@ test("only chrome main frame and structured messages", () => {
   expect(trusted(owner, owner, frame, {}, chromeURL)).toBeFalse();
   expect(trusted(owner, owner, frame, frame, url)).toBeFalse();
   const id = crypto.randomUUID();
+  const visit = { rowid: 1, url, time: 1, title: "Guide" };
   for (const [good, bad] of [
+    [
+      ["reopen", id],
+      ["reopen", "invalid"],
+    ],
+    ...[{ rowid: 0 }, { rowid: 1.5 }, { url: home }, { time: "1" }, { title: 1 }].map((bad) => [
+      ["deleteVisit", visit],
+      ["deleteVisit", { ...visit, ...bad }],
+    ]),
     [["connections"], ["connections", "other", "Repair"]],
     [
       ["connections", "codex", "Repair"],

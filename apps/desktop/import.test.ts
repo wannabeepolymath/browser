@@ -124,7 +124,7 @@ test("imports preserve local edits, unique visits, timestamps, ordering and exac
     assert.deepEqual(result,{imported:4,skipped:7,bookmarkUrls:[fresh.url],historyRowIds:[2,3,4]})
     assert.deepEqual(await store.importData(bookmarks,history),{imported:0,skipped:11,bookmarkUrls:[],historyRowIds:[]})
     assert.deepEqual(store.bookmarks.map(b=>({...b})),[fresh,local])
-    for (const q of ["","browzer"]) assert.deepEqual(store.search(q).map(v=>({...v})),[{...today},newer,tied,old])
+    for (const q of ["","browzer"]) assert.deepEqual(store.search(q).map(v=>({...v})),[{...today},{...newer,rowid:2},{...tied,rowid:4},{...old,rowid:3}])
     const unsafe = {rows:invalid.map(url=>({...local,url,time:123})),skipped:0}
     assert.deepEqual(await store.importData(unsafe,unsafe),{imported:0,skipped:8,bookmarkUrls:[],historyRowIds:[]})
   `);

@@ -1,10 +1,23 @@
 import { type MenuItemConstructorOptions as Item, Menu } from "electron";
-import type { Command } from "./contract";
+import type { Command, State } from "./contract";
+
+export function updateRecent(rows: State["recent"]) {
+  const parent = Menu.getApplicationMenu()?.getMenuItemById("recent");
+  if (!parent) return;
+  parent.enabled = rows.length > 0;
+  parent.submenu?.items.forEach((item, index) => {
+    const row = rows[index];
+    item.visible = !!row;
+    item.id = row?.id ?? "";
+    item.label = (row?.title || row?.url || "").slice(0, 100);
+  });
+}
 
 export function menus(
   run: (command: Command) => void,
   select: (index: number) => void,
   takeover: () => void,
+  reopen: (id: string) => void,
 ) {
   const item = (label: string, command: Command, accelerator?: string): Item => ({
     label,
@@ -36,10 +49,20 @@ export function menus(
     item("View Source", "source", "CmdOrCtrl+Alt+U"),
     item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),
   ];
-  const library = [
+  const library: Item[] = [
     item("Bookmark This Page", "bookmark", "CmdOrCtrl+D"),
     item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
     item("History", "history", "CmdOrCtrl+Y"),
+    {
+      id: "recent",
+      label: "Recently Closed",
+      enabled: false,
+      submenu: Array.from({ length: 25 }, () => ({
+        label: "",
+        visible: false,
+        click: (item: Electron.MenuItem) => reopen(item.id),
+      })),
+    },
     item("Downloads", "downloads", "CmdOrCtrl+Shift+J"),
     sep,
     item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
@@ -137,7 +160,7 @@ export function menus(
       sep,
       ...file.slice(0, 4),
       sep,
-      ...library,
+      ...library.filter((item) => item.id !== "recent"),
       item("Toggle Agent Chat", "chat"),
       sep,
       print,
