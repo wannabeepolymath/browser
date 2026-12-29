@@ -672,7 +672,7 @@ test("page commands remember only the current tab, preserve refs and never repla
       submitHint,
     );
     expect(await use(["click", "r"], 1)).toBe("browzer: invalid_request\n");
-    const fillHint = `Only the owner can choose files. Run browzer --session ${id} call handoff_request '{"tabId":"one","reason":"Choose <file path> for <name of this control>"}', wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
+    const fillHint = `Only the owner can choose files. Run browzer --session ${id} call handoff_request '{"tabId":"one","reason":"Attach the file to <destination>","suggestedFile":"<filename>"}', wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
     const fill = ["fill", "r", "note.txt"];
     expect(await use(fill, 1)).toBe(`browzer: invalid_request\n${fillHint}\n`);
     expect(JSON.parse(await use([...fill, "--json"], 1))).toEqual({

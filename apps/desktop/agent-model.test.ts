@@ -762,6 +762,36 @@ test("a refused handback with a closed preview keeps the retry visible through a
   }
 });
 
+test("folder choice cannot inject paths or finish after the owner returns control", async () => {
+  const { control, client, period, owner } = await connected();
+  try {
+    const view = control.preview.current;
+    if (!view) throw Error("missing preview");
+    const data = { ...period, requestId: crypto.randomUUID() };
+    const suggested = ["files_suggested", data] as const;
+    expect(remote.safeParse(suggested).success).toBeTrue();
+    for (const extra of [{ paths: ["/secret"] }, { fileId: "other" }, { suggestedFile: "other" }])
+      expect(remote.safeParse(["files_suggested", { ...data, ...extra }]).success).toBeFalse();
+    const answer = spyOn(client, "files_answer");
+    const approved = { paths: ["/notes/report.pdf"], fileId: "version" };
+    const pick = async () => approved;
+    view.file = { ...data, multiple: false, extensions: [], suggestedFile: "report.pdf" };
+    expect(await control.remote(owner, [...suggested], pick)).toBeFalse();
+    view.file.fileOrigin = "https://billing.example";
+    const gate = Promise.withResolvers<typeof approved>();
+    const pending = control.remote(owner, [...suggested], () => gate.promise);
+    view.generation = null;
+    gate.resolve(approved);
+    expect(await pending).toBeFalse();
+    expect(answer).not.toHaveBeenCalled();
+    view.generation = data.generation;
+    expect(await control.remote(owner, [...suggested], pick)).toBeTrue();
+    expect(answer).toHaveBeenCalledWith({ ...data, ...approved });
+  } finally {
+    await control.close();
+  }
+});
+
 test("only the active chooser can open a dialog or receive its result", async () => {
   const { control, client, period, owner } = await connected();
   const view = control.preview.current;
