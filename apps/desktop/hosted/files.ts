@@ -260,6 +260,8 @@ export function downloads(directory: string, allowed?: ReadonlySet<string>) {
       read: () => current().map((r) => r.evidence),
       download: (id: string) => current().find((r) => r.source?.downloadId === id)?.source,
       clear() {
+        // Diagnostics stopped permanently. Refuse future shared saves without changing owner routing.
+        if (allowed) tabs.delete(wc);
         for (const record of records.splice(0)) discard(record);
       },
       async destroy() {

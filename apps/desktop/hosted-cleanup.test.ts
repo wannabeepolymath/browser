@@ -510,6 +510,48 @@ test("shared downloads require a live approved HTTPS page, initiator and complet
   }
 });
 
+test("an owner edit stops shared downloads on this, sibling and future tabs", async () => {
+  const { hostedDriver } = await import("./hosted/driver");
+  const events = new EventEmitter();
+  const owner = Object.assign(events, { ...partition, on: events.on }) as unknown as Session;
+  const ownerDownload = mock(noop);
+  ownerHandlers(owner).download = ownerDownload;
+  const register = spyOn(clipboard, "registerClipboard");
+  const dir = join(tmpdir(), crypto.randomUUID());
+  const session = hostedDriver(dir, {}, owner);
+  const open = async () => {
+    const page = await session.openPage(noop);
+    const wc = register.mock.calls.at(-1)?.[0];
+    if (!wc) throw Error("Missing shared page");
+    return { page, wc };
+  };
+  try {
+    if (!session.allowOrigin) throw Error("Missing shared driver");
+    await session.allowOrigin(site);
+    const first = await open();
+    const sibling = await open();
+    const send = first.wc.debugger.sendCommand as Mock<WebContents["debugger"]["sendCommand"]>;
+    send.mockResolvedValue({ frameTree: { frame: { id: 1 } }, result: { value: "[]" } });
+    await first.page.setControl(1, true);
+    await first.page.humanInput(1, { kind: "text", text: "private" });
+    await first.page.setControl(2, false);
+    const later = await open();
+    await Bun.sleep(2);
+    for (const { wc, page } of [first, sibling, later]) {
+      await expect(page.diagnostics()).resolves.toBeUndefined();
+      const item = report();
+      const preventDefault = mock(noop);
+      events.emit("will-download", { preventDefault }, item, wc);
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(item.setSavePath).not.toHaveBeenCalled();
+    }
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(ownerDownload).not.toHaveBeenCalled();
+  } finally {
+    await session.close();
+  }
+});
+
 test("shared documents use live per-session origins, including subframes and redirects", async () => {
   const { hostedDriver } = await import("./hosted/driver");
   const { expectNavigation } = await import("./hosted/network");
