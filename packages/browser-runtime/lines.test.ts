@@ -103,6 +103,17 @@ test("native user-invalid and agent-filled controls expose a fixed reason, never
   expect(info(filled).invalid).toBe("format");
   filled.validity = { valid: true };
   expect(info(filled).invalid).toBeUndefined();
+  filled.value = "page-rewrite";
+  filled.validity = { valid: false, patternMismatch: true };
+  expect(info(filled).invalid).toBeUndefined();
+  filled.touched = true;
+  expect(info(filled).invalid).toBe("format");
+  filled.touched = false;
+  filled.value = "";
+  filled.validity = { valid: false, valueMissing: true };
+  expect(info(filled).invalid).toBeUndefined();
+  query(filled, "filled");
+  expect(info(filled).invalid).toBe("missing");
   field.form = { noValidate: true };
   field.touched = true;
   for (const [why, flags] of Object.entries({
