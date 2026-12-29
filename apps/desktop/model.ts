@@ -306,9 +306,44 @@ type Closed = {
   items: { tab: Tab; index: number }[];
   undo?: { id: string; expires: number; count: number };
 };
+export type Split = { ids: [string, string]; ratio: number };
+export const paneMin = 384;
+export const divider = 20;
+export function splitLeft(width: number, ratio: number) {
+  const available = width - divider;
+  if (available < 2 * paneMin) return 0;
+  return Math.max(paneMin, Math.min(available - paneMin, Math.round(available * ratio)));
+}
+export function canPair(t: Tab) {
+  return t.url !== "browzer://agents/";
+}
 export class Tabs {
   state: WindowState;
   closed: Closed[] = [];
+  split: Split | undefined;
+  previous: string | undefined;
+  get partner() {
+    const ids = this.split?.ids;
+    const { active, tabs } = this.current;
+    return ids?.includes(active)
+      ? tabs.find((t) => t.id !== active && ids.includes(t.id))
+      : undefined;
+  }
+  pair(width: number, id = this.previous) {
+    // Only this workspace's owner tabs can resolve here, even in a private window.
+    const other = this.current.tabs.find((t) => t.id === id);
+    if (!other || other === this.active || !canPair(this.active) || !canPair(other))
+      return "Choose another tab in this workspace.";
+    if (!splitLeft(width, 0.5)) return "Make the window wider to use split view.";
+    this.split = { ids: [this.active.id, other.id], ratio: 0.5 };
+  }
+  layout(width: number) {
+    const other = this.partner;
+    const left = this.split && other ? splitLeft(width, this.split.ratio) : 0;
+    const active = this.active;
+    if (!other || !left) return { panes: [active], left: 0 };
+    return { panes: this.split?.ids[0] === other.id ? [other, active] : [active, other], left };
+  }
   constructor(state?: WindowState) {
     this.state = state ?? newWindow();
     if (state) this.active.lastSelected = Date.now();
@@ -333,7 +368,10 @@ export class Tabs {
   select(id: string, now = Date.now()) {
     const s = this.state.spaces.find((s) => s.tabs.some((t) => t.id === id));
     if (s) {
-      if (this.active) this.active.inactiveSince = now;
+      if (this.active) {
+        this.active.inactiveSince = now;
+        if (this.active.id !== id) this.previous = this.active.id;
+      }
       this.state.current = s.id;
       s.active = id;
       this.active.lastSelected = now;
@@ -355,6 +393,11 @@ export class Tabs {
     const t = s.tabs[index];
     if (!t) return;
     this.remember({ space: s.id, items: [{ index, tab: savedTab.parse(t) }] });
+    if (this.split?.ids.includes(id)) {
+      const other = this.partner;
+      if (s.active === id && other) this.select(other.id);
+      this.split = undefined;
+    }
     if (s.active === id && s.tabs.length > 1) {
       const { ordered } = tabList(s);
       const i = ordered.indexOf(t);
@@ -369,6 +412,7 @@ export class Tabs {
     const requested = new Set(ids);
     const remove = new Set(tabList(s).stale.filter((t) => requested.has(t.id)));
     if (!remove.size) return [];
+    for (const t of remove) if (this.split?.ids.includes(t.id)) this.split = undefined;
     const items = s.tabs.flatMap((t, index) =>
       remove.has(t) ? [{ index, tab: savedTab.parse(t) }] : [],
     );

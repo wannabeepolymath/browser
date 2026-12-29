@@ -16,6 +16,7 @@ import {
   type FindResult,
   type Preferences,
   preferences,
+  type Split,
   type WindowState,
   web,
 } from "./model";
@@ -57,6 +58,8 @@ export const commands = [
   "chat",
   "next",
   "previous",
+  "split",
+  "otherPane",
   "bar",
   "duplicate",
   "mute",
@@ -85,6 +88,8 @@ export type Transfer = {
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
+  split?: Split;
+  splitMessage?: string;
   paletteStill?: string;
   findResult?: FindResult;
   undoClear: { id: string; expires: number; count: number } | null;
@@ -157,7 +162,8 @@ export const action = z.union([
     z.enum(["codex", "claude", "cursor"]),
     z.enum(["Connect", "Repair", "Remove"]),
   ]),
-  z.tuple([z.enum(["select", "close", "tabsMenu", "space"]), id]),
+  z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair"]), id]),
+  z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
@@ -261,6 +267,7 @@ export interface Bridge {
   ) => Promise<ImportReply>;
 
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
+  thumbnails: (receive: (frame: PreviewFrame) => void) => () => void;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
   agent: <A extends AgentAction>(

@@ -449,6 +449,14 @@ export function sidebarTasks(state: AgentState, now = Date.now()) {
 }
 export type SidebarTask = ReturnType<typeof sidebarTasks>[number];
 
+export function gridTabs(cards: Card[]) {
+  return cards.flatMap((card) =>
+    card.live && !["Finished", "Failed"].includes(group(card.state))
+      ? card.tabs.map((id, i) => ({ card, id, label: `Tab ${i + 1}` }))
+      : [],
+  );
+}
+
 export type WatchFrame = Pick<PreviewFrame, "tabId" | "host">;
 export function watchLabel(tabId: string, fallback: string, frame?: WatchFrame | null) {
   return frame?.tabId === tabId && frame.host ? frame.host : fallback;

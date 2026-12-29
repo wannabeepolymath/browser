@@ -14,6 +14,30 @@ import { driverEndpoint } from "./endpoint";
 const fail = () => {
   throw Error("broken pipe");
 };
+
+test("local diagnostics see the original exception without changing a byte on the pipe", async () => {
+  const error = Error("private detail");
+  const seen: unknown[] = [];
+  const observe = (cause: unknown, op: string) => {
+    seen.push(cause, op);
+    throw Error("observer failed");
+  };
+  for (const callback of [undefined, observe]) {
+    const output = new PassThrough();
+    const create = () => { throw error; };
+    const endpoint = driverEndpoint(output, fail, create, undefined, callback);
+    endpoint.receive({ v: 1, op: "openSession", id: "open", sessionId: "s", options: {} });
+    await Promise.resolve();
+    expect(output.read().toString()).toBe(
+      '{"v":1,"id":"open","dispatched":false,"error":"action_failed"}\n',
+    );
+    expect(seen).toHaveLength(callback ? 2 : 0);
+    await endpoint.close();
+  }
+  expect(seen[0]).toBe(error);
+  expect(seen[1]).toBe("openSession");
+});
+
 async function pipe(create: Parameters<typeof driverEndpoint>[2], owner?: Session) {
   const requests = new PassThrough(),
     replies = new PassThrough();
