@@ -113,6 +113,21 @@ test("workers, unknown pages and destroyed registrations fall back to the owner"
   expect(await request(agent, local)).toEqual({});
 });
 
+test("owner worker script and fetch stay available beside a shared login page", async () => {
+  const { session, owner, install, request } = setup();
+  install();
+  const agent = page();
+  const origin = "https://127.0.0.1:8020";
+  restrictNetwork(session, {
+    localOrigins: [origin],
+    sharedSites: { allowed: new Set(), listeners: new WeakMap() },
+  }).register(agent);
+  expect(await request(agent, `${origin}/account`)).toEqual({ cancel: true });
+  expect(await request(owner, `${origin}/sw.js`, "script")).toEqual({ cancel: false });
+  expect(await request(undefined, `${origin}/status`, "xhr")).toEqual({});
+  expect(await request(owner, `${origin}/account`)).toEqual({});
+});
+
 test("dedicated hosted partitions keep their own worker and unattributed navigation policy", async () => {
   const { session, request } = setup();
   restrictNetwork(session, { localOrigins: [local] });

@@ -178,7 +178,9 @@ const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
 const pipe = process.argv.includes("--pipe");
 const clicks = process.argv.includes("--click-contract");
-const routing = process.argv.find((arg) => arg === "--shared-host" || arg === "--request-router");
+const routing = process.argv.find((arg) =>
+  ["--shared-host", "--request-router", "--shared-sites"].includes(arg),
+);
 const children = join(dir, "pids");
 const failure = Promise.withResolvers();
 let stage = "desktop probe";
@@ -230,9 +232,11 @@ try {
       "--disable-audio-output",
       "--no-error-dialogs",
       "--no-proxy-server",
-      routing
-        ? "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
-        : "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
+      routing === "--shared-sites"
+        ? "--host-resolver-rules=MAP frame.localhost 127.0.0.1, MAP assets.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+        : routing
+          ? "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+          : "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
       `--user-data-dir=${dir}`,
     ],
     {
