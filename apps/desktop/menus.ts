@@ -13,7 +13,7 @@ export function updateRecent(rows: State["recent"]) {
   });
 }
 
-export const translateLabel = "Open Page URL in Google Translate";
+export const translateLabel = "Translate Page on This Mac";
 
 export function menus(
   run: (command: Command) => void,
