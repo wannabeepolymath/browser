@@ -1,9 +1,12 @@
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Session, WebContents } from "electron";
 import * as clipboard from "./hosted/clipboard";
+import { ownerHandlers, type PageHandlers } from "./request-router";
 
 const clearData = mock(async () => {});
 const noop = () => {};
@@ -22,7 +25,23 @@ afterAll(() => {
   mock.module("electron", () => original);
 });
 mock.module("electron", () => ({
-  BrowserWindow: class {},
+  BrowserWindow: class {
+    constructor(options: Electron.BrowserWindowConstructorOptions) {
+      Object.assign(this.webContents, options.webPreferences);
+    }
+    webContents = Object.assign(new EventEmitter(), {
+      debugger: Object.assign(new EventEmitter(), {
+        attach: noop,
+        isAttached: () => false,
+        sendCommand: async () => ({ frameTree: { frame: { id: 1 } } }),
+      }),
+      loadURL: noop,
+      setWindowOpenHandler: noop,
+      isDestroyed: () => false,
+    });
+    isDestroyed = () => false;
+    destroy = () => this.webContents.emit("destroyed");
+  },
   session: { fromPartition: () => partition },
 }));
 const { createHostedSession } = await import("./hosted/windows");
@@ -70,3 +89,162 @@ test("single destroy finishes cleanup once", async () => {
     1, 1, 1,
   ]);
 });
+
+test("dedicated hosts keep partition-wide denials and the private download path", async () => {
+  const device = spyOn(partition, "setDevicePermissionHandler");
+  const display = spyOn(partition, "setDisplayMediaRequestHandler");
+  const path = spyOn(partition, "setDownloadPath");
+  const { host } = setup();
+  const { webContents } = await host.openPage();
+  expect(webContents).toMatchObject({ session: partition });
+  expect(Reflect.get(webContents, "disableBlinkFeatures")).not.toContain("WebUSB");
+  expect(device).toHaveBeenCalledTimes(1);
+  expect(display).toHaveBeenCalledTimes(1);
+  expect(path).toHaveBeenCalledTimes(1);
+  await host.destroy();
+});
+
+for (const first of ["hosted", "owner"]) {
+  test(`shared pages keep separate handlers when ${first} installs first`, async () => {
+    let check: PageHandlers["check"] = () => false;
+    let request: PageHandlers["request"] = noop;
+    let headers: PageHandlers["headers"] = noop;
+    const events = new EventEmitter();
+    let before: NonNullable<Parameters<Session["webRequest"]["onBeforeRequest"]>[0]> = noop;
+    const shared = Object.assign(events, {
+      ...partition,
+      on: events.on,
+      setDownloadPath: mock(noop),
+      setDevicePermissionHandler: mock(noop),
+      setDisplayMediaRequestHandler: mock(noop),
+      setPermissionCheckHandler: mock((fn: typeof check) => {
+        check = fn;
+      }),
+      setPermissionRequestHandler: mock((fn: typeof request) => {
+        request = fn;
+      }),
+      webRequest: {
+        onBeforeRequest: (fn: typeof before) => {
+          before = fn;
+        },
+        onHeadersReceived: mock((fn: typeof headers) => {
+          headers = fn;
+        }),
+      },
+    });
+    const ses = shared as unknown as Session;
+    const owner = {} as WebContents;
+    const download = mock(noop);
+    const ownerHeaders = mock(noop);
+    const install = () => {
+      const handlers = ownerHandlers(ses);
+      handlers.check = () => true;
+      handlers.request = (_, __, done) => done(true);
+      handlers.download = download;
+      handlers.headers = ownerHeaders;
+    };
+    if (first === "owner") install();
+    const registered = spyOn(clipboard, "registerClipboard");
+    const create = () => createHostedSession(join(tmpdir(), crypto.randomUUID()), {}, ses);
+    const a = create(),
+      b = create();
+    const agent = (await a.openPage()).webContents;
+    const other = (await b.openPage()).webContents;
+    if (first === "hosted") install();
+    const clips = registered.mock.calls.map(([, clip]) => clip);
+    expect(clips[0]).not.toBe(clips[1]);
+    for (const clip of clips) clip.value = { origin: "https://meet.example.org", text: "private" };
+    expect(agent.session).toBe(ses);
+    expect(Reflect.get(agent, "additionalArguments") ?? []).not.toContain("--browzer-owner");
+    expect(Reflect.get(agent, "disableBlinkFeatures")).toContain("WebUSB,WebHID,Serial");
+    const respond = mock(noop);
+    before(
+      {
+        resourceType: "mainFrame",
+        url: "http://127.0.0.1/",
+      } as Electron.OnBeforeRequestListenerDetails,
+      respond,
+    );
+    expect(respond).toHaveBeenCalledWith({});
+    for (const wc of [owner, agent, other, null]) {
+      const allow = wc === owner || wc === null;
+      const origin = "https://meet.example.org";
+      expect(
+        check(wc, "media", origin, {
+          isMainFrame: true,
+          mediaType: "video",
+        } as Electron.PermissionCheckHandlerHandlerDetails),
+      ).toBe(allow);
+      const done = mock(noop);
+      request(wc as WebContents, "media", done, {
+        requestingUrl: origin,
+        isMainFrame: true,
+        mediaTypes: ["video"],
+      });
+      expect(done).toHaveBeenCalledWith(allow);
+      const responseHeaders: Record<string, string[]> = { "Feature-Policy": ["camera *"] };
+      headers(
+        {
+          webContents: wc as WebContents,
+          resourceType: "mainFrame",
+          responseHeaders,
+        } as Electron.OnHeadersReceivedListenerDetails,
+        noop,
+      );
+      expect(Object.hasOwn(responseHeaders, "Feature-Policy")).toBe(allow);
+      expect(Object.hasOwn(responseHeaders, "Permissions-Policy")).toBe(!allow);
+      if (!allow)
+        expect(responseHeaders["Permissions-Policy"]?.[0]).toContain(
+          "display-capture=(), hid=(), serial=(), usb=()",
+        );
+    }
+    expect(ownerHeaders).toHaveBeenCalledTimes(2);
+    for (const fn of [
+      shared.setPermissionCheckHandler,
+      shared.setPermissionRequestHandler,
+      shared.webRequest.onHeadersReceived,
+    ])
+      expect(fn).toHaveBeenCalledTimes(1);
+    for (const fn of [
+      shared.setDevicePermissionHandler,
+      shared.setDisplayMediaRequestHandler,
+      shared.setDownloadPath,
+    ])
+      expect(fn).not.toHaveBeenCalled();
+    const start = (wc: WebContents) => {
+      const item = Object.assign(new EventEmitter(), {
+        setSavePath: mock(noop),
+        getURL: () => "https://meet.example.org/file",
+        getFilename: () => "slides.pdf",
+        getState: () => "progressing",
+        getReceivedBytes: () => 0,
+        cancel: mock(() => {
+          item.emit("done", {}, "cancelled");
+        }),
+      });
+      events.emit("will-download", {}, item, wc);
+      return item;
+    };
+    const real = start(owner),
+      left = start(agent),
+      right = start(other);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(download).toHaveBeenCalledWith({}, real, owner);
+    expect(real.setSavePath).not.toHaveBeenCalled();
+    expect(left.setSavePath).toHaveBeenCalledWith(a.downloads[0]?.path);
+    expect(right.setSavePath).toHaveBeenCalledWith(b.downloads[0]?.path);
+    await a.destroy();
+    expect(clips[0]?.value).toBeUndefined();
+    expect(clips[1]?.value?.text).toBe("private");
+    expect(left.cancel).toHaveBeenCalledTimes(1);
+    expect(right.cancel).not.toHaveBeenCalled();
+    await b.destroy();
+    expect(clips[1]?.value).toBeUndefined();
+    expect(right.cancel).toHaveBeenCalledTimes(1);
+    expect(real.cancel).not.toHaveBeenCalled();
+    expect(clearData).not.toHaveBeenCalled();
+    await expect(clipboard.watchClipboard(owner, () => false)).rejects.toThrow(
+      "Missing hosted clipboard",
+    );
+  });
+}

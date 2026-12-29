@@ -91,7 +91,7 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
-import { filterRequests } from "./request-router";
+import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
 import { prepareUpdate, updater } from "./updater";
@@ -1754,12 +1754,15 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
-  regular.session.on("will-download", (event, item, wc) => {
+  const owner = ownerHandlers(regular.session);
+  const download = owner.download;
+  owner.download = (event, item, wc) => {
+    download(event, item, wc);
     const usage = activity.get(wc);
     if (!usage || event.defaultPrevented) return;
     usage.downloads++;
     item.once("done", () => usage.downloads--);
-  });
+  };
   setInterval(sleepTabs, 60_000).unref();
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
