@@ -819,8 +819,10 @@ function Connections({ rows }: { rows: State["connections"] }) {
                   <span className="subtle">Manual setup</span>
                 )}
               </div>
-              {row && "error" in row && (
+              {row && "error" in row ? (
                 <p className="subtle select-text whitespace-pre-wrap break-all">{row.error}</p>
+              ) : (
+                row?.hint && <p className="subtle select-text wrap-anywhere">{row.hint}</p>
               )}
             </div>
           );

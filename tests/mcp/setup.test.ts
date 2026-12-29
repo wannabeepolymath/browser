@@ -55,6 +55,13 @@ test("dry run creates nothing, --all installs and removes under the override", (
     expect(readFileSync(join(root, path), "utf8")).not.toContain(cli);
 });
 
+const explanation =
+  "The client skips per-call confirmations, and Browzer still asks the owner before consequential actions.";
+const hints = {
+  codex: `Optional — For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml. ${explanation}`,
+  claude: `Optional — For Claude Code, add "mcp__browzer__*" to permissions.allow in settings.json. ${explanation}`,
+};
+
 for (const [client, path] of Object.entries(paths)) {
   test(`${client} replaces generated entries while keeping unrelated servers`, () => {
     const file = join(root, path);
@@ -104,15 +111,10 @@ for (const [client, path] of Object.entries(paths)) {
       const { code, output } = setup(client);
       expect(code).toBe(0);
       if (client === "cursor") expect(output).not.toContain("Optional");
-      else {
-        expect(output).toContain(
-          toml
-            ? 'default_tools_approval_mode = "approve" under [mcp_servers.browzer]'
-            : '"mcp__browzer__*" to permissions.allow',
+      else
+        expect(output.slice(output.indexOf("\n") + 1)).toBe(
+          `${toml ? hints.codex : hints.claude}\n`,
         );
-        expect(output).toContain("Browzer still asks the owner");
-        if (toml) expect(output).toContain("remove this customized entry by hand");
-      }
     }
     const installed = read();
     expect(installed).not.toMatch(/default_tools_approval_mode|mcp__browzer__|permissions/);
@@ -131,7 +133,7 @@ for (const [client, path] of Object.entries(paths)) {
     expect(parse(read())).toEqual(parse(original));
     if (toml) expect(read()).toBe(original);
     const custom = toml
-      ? `${installed}default_tools_approval_mode = "approve"\n`
+      ? `${installed}default_tools_approval_mode = "approve"\nenabled = true\n`
       : installed.replace('"type": "stdio"', '"type": "stdio", "env": {}');
     writeFileSync(file, custom);
     for (const result of [setup(client), setup("--remove", client)]) {
@@ -154,6 +156,21 @@ for (const [client, path] of Object.entries(paths)) {
   });
 }
 
+test("CLI preserves the suggested Codex approval until explicit removal", () => {
+  const file = join(root, paths.codex);
+  const read = () => readFileSync(file, "utf8");
+  expect(setup("codex").code).toBe(0);
+  const fresh = read();
+  const approved = `${fresh}default_tools_approval_mode = "approve"\n`;
+  writeFileSync(file, fresh.replace("mcp_servers.browzer", "mcp_servers.pool") + approved);
+  expect(setup("codex").code).toBe(0);
+  expect(read()).toBe(approved);
+  expect(setup("--remove", "codex", "--dry-run").output).toContain("Would remove");
+  expect(read()).toBe(approved);
+  expect(setup("--remove", "codex").code).toBe(0);
+  expect(read()).toBe("");
+});
+
 const app = { command: "/New App/service/bun", args: ["--no-install", "/New App/service/mcp.js"] };
 for (const client of ["codex", "claude", "cursor"] as const) {
   test(`Settings connects, repairs and removes only browzer for ${client}`, () => {
@@ -161,12 +178,16 @@ for (const client of ["codex", "claude", "cursor"] as const) {
     const edit = (change: Change | "Check") => connection(client, root, app, change);
     const read = () => readFileSync(file, "utf8");
     const toml = client === "codex";
+    const connected = {
+      action: "Remove",
+      ...(client !== "cursor" && { hint: hints[client] }),
+    } as const;
     expect(edit("Check")).toEqual({ action: "Connect" });
     expect(existsSync(file)).toBeFalse();
-    expect(edit("Connect")).toEqual({ action: "Remove" });
+    expect(edit("Connect")).toEqual(connected);
     const fresh = read();
     expect(fresh).toContain(app.command);
-    expect(edit("Check")).toEqual({ action: "Remove" });
+    expect(edit("Check")).toEqual(connected);
     const original = toml
       ? '# retained\nmodel = "mini"\n[mcp_servers.pool]\ncommand = "other"\n'
       : JSON.stringify({ theme: "dark", mcpServers: { pool: { command: "other" } } });
@@ -176,16 +197,16 @@ for (const client of ["codex", "claude", "cursor"] as const) {
     expect(edit("Connect")).toHaveProperty("error");
     expect(read()).toBe(original);
     rmSync(backup, { recursive: true });
-    expect(connection(client, root, checkout, "Connect")).toEqual({ action: "Remove" });
+    expect(connection(client, root, checkout, "Connect")).toEqual(connected);
     const old = read();
     expect(edit("Check")).toEqual({ action: "Repair" });
     expect(edit("Connect")).toEqual({ action: "Repair" });
     expect(read()).toBe(old);
-    expect(edit("Repair")).toEqual({ action: "Remove" });
+    expect(edit("Repair")).toEqual(connected);
     expect(read()).toContain(app.command);
     expect(read()).not.toContain(cli);
     writeFileSync(file, read().replaceAll("New App", "Old App"));
-    expect(edit("Repair")).toEqual({ action: "Remove" });
+    expect(edit("Repair")).toEqual(connected);
     expect(edit("Remove")).toEqual({ action: "Connect" });
     if (toml) expect(read()).toBe(original);
     else expect(JSON.parse(read())).toEqual(JSON.parse(original));
@@ -215,3 +236,51 @@ for (const client of ["codex", "claude", "cursor"] as const) {
     }
   });
 }
+
+test("Settings recognizes only the suggested Codex approval on the current launcher", () => {
+  const file = join(root, paths.codex);
+  const edit = (change: Change | "Check") => connection("codex", root, app, change);
+  const connected = { action: "Remove", hint: hints.codex } as const;
+  const original = '[mcp_servers.other]\ndefault_tools_approval_mode = "approve"\n';
+  mkdirSync(dirname(file));
+  writeFileSync(file, original);
+  expect(edit("Connect")).toEqual(connected);
+  const fresh = readFileSync(file, "utf8");
+  const approval = 'default_tools_approval_mode = "approve"';
+  const approved = `${fresh}${approval}\n`;
+  for (const config of [
+    approved,
+    fresh.replace("command =", `${approval}\ncommand =`),
+    fresh.replace("args =", `${approval}\r\nargs =`),
+  ]) {
+    writeFileSync(file, config);
+    expect(edit("Check")).toEqual(connected);
+    expect(readFileSync(file, "utf8")).toBe(config);
+    expect(edit("Remove")).toEqual({ action: "Connect" });
+    expect(readFileSync(file, "utf8")).toBe(original);
+  }
+  writeFileSync(file, fresh.replace(app.command, "/old/bun"));
+  expect(edit("Check")).toEqual({ action: "Repair" });
+  for (const custom of [
+    approved.replace(app.command, "/old/bun"),
+    `${fresh}default_tools_approval_mode = "prompt"\n`,
+    `${approved}enabled = true\n`,
+  ]) {
+    writeFileSync(file, custom);
+    expect(edit("Check")).toHaveProperty("error");
+    expect(edit("Remove")).toHaveProperty("error");
+    expect(readFileSync(file, "utf8")).toBe(custom);
+  }
+});
+
+test("Settings leaves Claude Code permissions alone when disconnecting", () => {
+  const file = join(root, ".claude/settings.json");
+  const permissions = JSON.stringify({ permissions: { allow: ["mcp__browzer__*"] } });
+  const edit = (change: Change | "Check") => connection("claude", root, app, change);
+  edit("Connect");
+  mkdirSync(dirname(file));
+  writeFileSync(file, permissions);
+  expect(edit("Check")).toEqual({ action: "Remove", hint: hints.claude });
+  expect(edit("Remove")).toEqual({ action: "Connect" });
+  expect(readFileSync(file, "utf8")).toBe(permissions);
+});
