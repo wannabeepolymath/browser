@@ -290,7 +290,41 @@ export function observations(wc: WebContents) {
     const secrets = await privateValues(contexts);
 
     const ids: NodeRef[] = [];
-    function* items(): Generator<dom.Aria | string> {
+    function selectOptions(node: AX, frame: Frame, tree: Map<string, AX>) {
+      let count = 0;
+      const choices = (parent: AX): dom.Aria[] => {
+        const result: dom.Aria[] = [];
+        for (const id of parent.childIds ?? []) {
+          const child = tree.get(id);
+          if (!child) continue;
+          const kind = child.role.value;
+          if (kind === "MenuListPopup") result.push(...choices(child));
+          else if (!child.ignored && (kind === "option" || kind === "group")) {
+            const include = count < 50;
+            if (kind === "option") count++;
+            const children = kind === "group" ? choices(child) : undefined;
+            if (!include) continue;
+            const choice: dom.Aria = {
+              role: kind,
+              name: dom.redact(child.name?.value ?? "", secrets).slice(0, 100),
+            };
+            if (node.role.value === "listbox" && child.backendDOMNodeId)
+              choice.ref = `e${ids.push({ ...frame, backendNodeId: child.backendDOMNodeId })}`;
+            for (const { name, value } of child.properties ?? [])
+              if (name === "disabled" || name === "selected") choice[name] = value.value === true;
+            if (children) choice.children = children;
+            result.push(choice);
+          }
+        }
+        return result;
+      };
+      const options = choices(node);
+      if (count > 50) options.push({ role: `and ${count - 50} more options` });
+      return options;
+    }
+    const isMenu = (n: AX) => n.role.value === "combobox" || n.role.value === "listbox";
+    const selects = new Set<AX>();
+    function* items(probe?: Promise<void>[]): Generator<dom.Aria | string> {
       for (const { frame, nodes } of frames) {
         const tree = new Map(nodes.map((n) => [n.nodeId, n]));
         const start = root
@@ -306,8 +340,24 @@ export function observations(wc: WebContents) {
             if (!node.ignored) yield node.name?.value ?? "";
             continue;
           }
+          const menu = isMenu(node);
+          if (probe && menu && !node.ignored && node.backendDOMNodeId && node.childIds?.length) {
+            probe.push(
+              send(
+                "DOM.describeNode",
+                { backendNodeId: node.backendDOMNodeId },
+                frame.session,
+              ).then(({ node: domNode }) => {
+                if (domNode.localName === "select") selects.add(node);
+              }),
+            );
+          }
           // Never repeat text underneath an editable control as ordinary page text.
-          if (!["textbox", "searchbox", "combobox", "spinbutton"].includes(role))
+          if (
+            !(probe && menu) &&
+            !selects.has(node) &&
+            !["textbox", "searchbox", "combobox", "spinbutton"].includes(role)
+          )
             for (const id of (node.childIds ?? []).toReversed()) stack.push(tree.get(id));
           if (
             node.ignored ||
@@ -329,9 +379,20 @@ export function observations(wc: WebContents) {
               name === "expanded"
             )
               entry[name] = value.value === true || value.value === "true";
+          if (selects.has(node)) {
+            entry.text = "";
+            entry.children = selectOptions(node, frame, tree);
+          }
           yield entry;
         }
       }
+    }
+    // Probe only menus that can fit in this scope, before their options consume space.
+    if (frames.some(({ nodes }) => nodes.some(isMenu))) {
+      const checks: Promise<void>[] = [];
+      dom.describe(items(checks), "", "", secrets, () => {});
+      await Promise.all(checks);
+      ids.length = 0;
     }
     const info: Promise<void>[] = [];
     const markers: dom.Marker[] = [];
