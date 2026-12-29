@@ -50,7 +50,10 @@ export function hostedDiagnostics(downloadsOnly = false) {
       human: () => boolean,
       transfers?: ReturnType<ReturnType<typeof downloads>["watch"]>,
     ) {
-      if (!pages) return;
+      if (!pages) {
+        if (downloadsOnly) transfers?.clear();
+        return;
+      }
       let log: Diagnostics | undefined = { console: [], errors: [], network: [] };
       const pending = new Map<string, Pending>();
       let paused = 0;
