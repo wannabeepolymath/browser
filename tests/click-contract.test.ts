@@ -131,7 +131,9 @@ describe("agent clicks", () => {
       },
     });
     const { origin } = server.url;
+    const choosers: string[] = [];
     const s = await runtime.session(agent, {
+      onFileChooser: ({ id }) => choosers.push(id),
       localOrigins: [origin],
       ...(viewport && { viewport }),
       classifyClick: () => (mode === "approved" ? "send" : mode),
@@ -173,7 +175,7 @@ describe("agent clicks", () => {
     const click = (signal?: AbortSignal) => s.run(agent, action, signal);
     const readClick = (signal?: AbortSignal) =>
       s.run(agent, { ...action, observe: "snapshot" }, signal);
-    return { s, id, page, click, observed, readClick, started };
+    return { s, id, page, click, observed, readClick, started, choosers };
   }
 
   const update = (ms: number) =>
@@ -322,6 +324,74 @@ describe("agent clicks", () => {
     assert("text" in value.observation);
     expect(value.observation.text).toContain("…");
     expect(JSON.stringify(value)).not.toContain(secret);
+  });
+
+  for (const trigger of ["input", "button"]) {
+    test(`agent chooser via ${trigger} preserves owner files and permits replacement`, async () => {
+      const { s, id, page, choosers } = await visit(
+        `<input type="file" id="upload" data-testid="input">
+         <button data-testid="button" onclick="upload.click()">Browse</button>
+         <button data-testid="go">Next</button>`,
+        "browse",
+      );
+      const files = () =>
+        page.evaluate(() =>
+          Array.from(document.querySelector("input")?.files ?? [], (f) => f.name),
+        );
+      async function choose(name: string) {
+        const { generation } = await s.takeover(id);
+        expect(choosers).toEqual([]);
+        const point = await page.evaluate(() => {
+          const box = document.getElementsByTagName("input")[0]?.getBoundingClientRect();
+          if (!box) throw Error("Missing upload");
+          return { x: box.left + 8, y: box.top + 8 };
+        });
+        for (const kind of ["down", "up"] as const)
+          await s.humanInput(id, { kind, ...point }, generation);
+        await until(() => choosers.length > 0);
+        const path = join(s.directory, name);
+        await Bun.write(path, "sample");
+        await s.answerFiles(id, String(choosers.shift()), [path], generation);
+        expect(await files()).toEqual([name]);
+        return client(s, id, agent, await s.handback(id, generation));
+      }
+      const first = client(s, id, agent);
+      await first.click((await first.observe())(trigger));
+      expect(await files()).toEqual([]);
+      const after = await choose("first.txt");
+      await after.click((await after.observe())(trigger));
+      await after.text();
+      expect(await files()).toEqual(["first.txt"]);
+      const next = await choose("second.txt");
+      await next.observe();
+      await next.run({ kind: "reload" });
+      expect(await files()).toEqual([]);
+      await choose("third.txt");
+    });
+  }
+
+  test("file controls explain owner takeover on click and refuse fill without editing", async () => {
+    const { s, id, page, readClick } = await visit(
+      '<input type="file" aria-label="One file" data-testid="go"><input aria-label="Name" data-testid="name">',
+      "browse",
+    );
+    const result = await readClick();
+    assert(result && typeof result === "object" && "observation" in result && result.observation);
+    const { observation } = result;
+    assert("text" in observation);
+    const file = observation.elements.find((el) => el.testId === "go");
+    const name = observation.elements.find((el) => el.testId === "name");
+    assert(file && name);
+    const c = client(s, id, agent);
+    await c.fill(name.ref, "Ada");
+    await expect(c.fill(file.ref, "note.txt")).rejects.toMatchObject({ code: "invalid_request" });
+    expect(
+      await page.evaluate(() => Array.from(document.querySelectorAll("input"), (e) => e.value)),
+    ).toEqual(["", "Ada"]);
+    const note =
+      "Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.";
+    expect(observation.text).toContain(`${note} [ref=${file.ref}]`);
+    expect(observation.text.split(note)).toHaveLength(2);
   });
 
   test("observe stays on the opener even when a link targets a popup", async () => {

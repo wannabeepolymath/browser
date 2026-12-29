@@ -80,6 +80,7 @@ class ClientTests(unittest.TestCase):
                 self.assertIn("wait_for_review=False", doc)
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
             self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Shared saves only same-origin HTTPS or blob downloads.*iframe.*viewport")
+            self.assertIn("Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.", client.act.__doc__)
             self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
             self.assertRegex(client.diagnostics.__doc__, r"name, bytes, state .*in_progress.*completed.*cancelled.*downloadId")
             self.assertRegex(client.diagnostics.__doc__, r"Trust the download state.*network.*ERR_ABORTED")
