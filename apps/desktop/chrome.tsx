@@ -29,6 +29,7 @@ import {
   PanelRight,
   PanelsTopLeft,
   PanelTop,
+  PictureInPicture2,
   Pin,
   Plus,
   Printer,
@@ -629,6 +630,7 @@ const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
   back: [ArrowLeft, "⌘["],
   forward: [ArrowRight, "⌘]"],
   reader: [BookOpen, "⇧⌘R"],
+  pictureInPicture: [PictureInPicture2, "⇧⌘P"],
   reload: [RotateCw, "⌘R"],
   stop: [CircleStop],
   address: [Search, "⌘L"],
@@ -693,6 +695,7 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
 }
 
 const titles: Partial<Record<Command, string>> = {
+  pictureInPicture: "Picture in Picture",
   screenshot: "Screenshot visible page",
   fullScreenshot: "Screenshot full page",
   copyScreenshot: "Copy visible screenshot",
@@ -1173,6 +1176,9 @@ function Browser() {
         }
       const options = commands
         .filter((c) => c !== "reader" || s.reader)
+        .filter(
+          (c) => c !== "pictureInPicture" || (web(tab.url) && !s.peek && s.reader !== "active"),
+        )
         .filter((c) => !!pair || (c !== "split" && c !== "otherPane"))
         .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
         .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
