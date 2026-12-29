@@ -14,6 +14,9 @@ type Schema = {
   enum?: string[];
   const?: string;
   minimum?: number;
+  minLength?: number;
+  maxLength?: number;
+  maxItems?: number;
   format?: string;
 };
 
@@ -42,10 +45,11 @@ export function example(
   name: Operation,
   kind?: string,
   sessionId = "SESSION",
-  { tabId = "TAB", generation = 0, approvalId = "approvalId" } = {},
+  { tabId = "TAB", generation = 0, approvalId = "approvalId", tableRef = "" } = {},
 ) {
   const values = { sessionId, tabId, generation, approvalId, x: 0, y: 600 };
   const input = sample(schema(name), kind ? { ...values, kind } : values);
+  if (tableRef) Object.assign(input.action as Action, { ref: tableRef });
   if (name === "approval_status")
     input.waitMs = operations.approval_status.input.shape.waitMs.unwrap().maxValue;
   const session =
@@ -67,8 +71,14 @@ function fields(s: Schema, prefix = ""): string[] {
   return Object.entries(s.properties ?? {}).flatMap(([key, field]) => {
     const required = s.required?.includes(key) ? "required" : "optional";
     const options = choices(field).join(" | ");
+    const { minLength: min, maxLength: max, maxItems } = field;
+    let limit = "";
+    if (min && max) limit = ` ${min}–${max} characters`;
+    else if (max) limit = ` at most ${max} characters`;
+    else if (min) limit = ` at least ${min} character`;
+    else if (maxItems) limit = ` at most ${maxItems} items`;
     return [
-      `${prefix}${key}: ${field.type ?? "object"} (${required})${options && ` = ${options}`}`,
+      `${prefix}${key}: ${field.type ?? "object"} (${required})${limit}${options && ` = ${options}`}`,
       ...fields(field, `${prefix}${key}.`),
       ...(field.anyOf ?? []).map((b) => `  ${fields(b).join(", ")}`),
     ];
@@ -78,10 +88,17 @@ function fields(s: Schema, prefix = ""): string[] {
 export const pauseHint =
   "CLI disconnects pause the session between commands, and the next --session action tries to resume it, but only the owner can lift an owner pause.";
 
+export const verifyHint =
+  "The page may still be updating, so use wait with the expected text or take a fresh snapshot to confirm the outcome before repeating a click or submit.";
+
 function guidance(name: Operation, kind?: string) {
   if (name === "session_status") return [pauseHint];
   if (name !== "action_run") return [];
   const tips = [];
+  if (!kind || kind === "table")
+    tips.push(
+      "Without ref, table lists tables and their refs, and with ref it returns columns and rows.",
+    );
   if (!kind || kind === "snapshot")
     tips.push("After a truncated snapshot, since returns a full snapshot with the same cap.");
   if (!kind || kind === "scroll")
@@ -91,6 +108,15 @@ function guidance(name: Operation, kind?: string) {
   if (!kind || ["click", "fill", "select", "submit"].includes(kind))
     tips.push(
       'Click, fill, select and submit return null on success. Add "observe":"snapshot" beside action to get the page immediately afterward.',
+    );
+  if (!kind || kind === "fill")
+    tips.push(
+      "Snapshots omit entered values, so check visible page feedback and, after submitting, look for fields marked invalid.",
+    );
+  if (!kind || kind === "click" || kind === "submit")
+    tips.push(
+      verifyHint,
+      "If nothing changes after a submit, take a snapshot and look for fields marked invalid before repeating the action or asking again.",
     );
   return tips;
 }
@@ -110,6 +136,7 @@ export function operationHelp(name: Operation, json: boolean, kind?: string) {
     ...fields(input),
     ...guidance(name, kind),
     example(name, kind),
+    ...(kind === "table" ? [example(name, kind, "SESSION", { tableRef: "REF" })] : []),
   ].join("\n");
 }
 

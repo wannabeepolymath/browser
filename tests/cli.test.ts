@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { actionKinds, operationHelp } from "../apps/cli/help";
 import { cli } from "../apps/cli/setup";
 import { description, isOperation, type Operation, operations } from "../packages/protocol";
@@ -77,6 +80,100 @@ test("operation help works without a session or service", () => {
     JSON.parse(run("--json", "help", "action_run", "click").out).properties.action.anyOf,
   ).toMatchObject([{ properties: { kind: { const: "click" } } }]);
   expect(run("help", "action_run", "missing").code).toBe(1);
+});
+
+test("help shows schema limits, table calls and how to verify a click or submit", () => {
+  const session = operationHelp("session_create", false);
+  expect(session).toMatch(/objective: .*at most 120 characters/);
+  expect(session).toMatch(/profile: .*1–256 characters/);
+  expect(session).toMatch(/localOrigins: .*at most 128 items/);
+  expect(operationHelp("task_complete", false)).toMatch(/result: .*at most 120 characters/);
+  expect(operationHelp("task_progress", false)).toMatch(/message: .*1–256 characters/);
+  expect(operationHelp("handoff_request", false)).toMatch(/reason: .*1–256 characters/);
+  expect(operationHelp("action_run", false, "wait")).toMatch(/text: .*1–1024 characters/);
+  expect(operationHelp("action_run", false, "fill")).toMatch(/ref: .*at least 1 character/);
+  const table = operationHelp("action_run", false, "table") ?? "";
+  expect(table).toMatch(/Without ref.*lists tables.*with ref.*columns and rows/);
+  const calls = table.split("\n").filter((line) => line.startsWith("browzer "));
+  expect(calls).toHaveLength(2);
+  calls.forEach(checkExample);
+  expect(calls[0]).toContain('"kind":"table"}');
+  expect(calls[1]).toContain('"kind":"table","ref":"REF"');
+  for (const kind of [undefined, "click", "submit"]) {
+    expect(operationHelp("action_run", false, kind)).toMatch(verify);
+    expect(operationHelp("action_run", false, kind)).toMatch(
+      /nothing changes.*submit.*snapshot.*marked invalid.*repeating.*asking again/i,
+    );
+  }
+  expect(operationHelp("action_run", false, "fill")).toMatch(
+    /snapshots omit entered values.*visible page feedback.*submit.*marked invalid/i,
+  );
+  expect(operationHelp("action_run", false)).toContain("Without ref, table lists tables");
+  expect(operationHelp("action_run", false, "fill")).not.toMatch(verify);
+});
+
+const verify =
+  /page may still be updating.*wait with the expected text.*fresh snapshot.*before repeating/i;
+
+test("CLI prints page lines, keeps small tables and preserves JSON bytes", async () => {
+  const path = join(tmpdir(), `cli-${crypto.randomUUID()}.sock`);
+  let result: unknown;
+  const server = createServer((socket) =>
+    socket.on("data", (line) => {
+      const { id, method } = JSON.parse(line.toString());
+      const hello = { agentId: "a", connectionId: "c", resumeToken: "r" };
+      socket.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, result: method === "hello" ? hello : result })}\n`,
+      );
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  const runCall = async (name: string, input: object, json = false) => {
+    const args = [process.execPath, cli, "call", name, JSON.stringify(input)];
+    if (json) args.push("--json");
+    const child = Bun.spawn(args, {
+      env: { BROWZER_SOCKET: path, BROWZER_TEST_SERVICE: "1" },
+      stdout: "pipe",
+    });
+    const out = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    return out;
+  };
+  try {
+    const text = `${"A paragraph with spaces and %s\n".repeat(100)}Last line`;
+    const element = { ref: "r", tag: "button", label: "Send", testId: null };
+    const elements = [element];
+    const snapshot = { id: "s", url: "", title: "Page", text, truncated: false, elements };
+    const page = `${text}\nid: s\nurl: \ntitle: Page\ntruncated: false\nelement: ${JSON.stringify(element)}\n`;
+    const tab = { tabId: "t", generation: 0 };
+    const small = { met: true };
+    for (const [action, value, plain] of [
+      [{ kind: "text" }, text, `${text}\n`],
+      [{ kind: "wait", text: "Last line" }, small, Bun.inspect.table([small])],
+      [{ kind: "snapshot" }, snapshot, page],
+    ] as const) {
+      const input = { ...tab, action };
+      result = value;
+      expect(await runCall("action_run", input)).toBe(plain);
+      expect(await runCall("action_run", input, true)).toBe(`${JSON.stringify(value)}\n`);
+    }
+    const click = { ...tab, action: { kind: "click", ref: "r" }, observe: "snapshot" };
+    const blockedOrigin = "https://example.com";
+    result = { actionResult: { actionResult: null, observation: snapshot }, blockedOrigin };
+    expect(await runCall("action_run", click)).toBe(
+      `${page}actionResult: null\nblockedOrigin: ${blockedOrigin}\n`,
+    );
+    result = { actionResult: null, observation: null, observationError: "cancelled" };
+    expect(await runCall("action_run", click)).toBe(Bun.inspect.table([result]));
+    result = { actionResult: null, blockedOrigin };
+    expect(await runCall("action_run", click)).toBe(Bun.inspect.table([result]));
+    result = { id: "a", status: "approved", expiresAt: 1234 };
+    expect(JSON.parse(await runCall("approval_status", { approvalId: "a" }, true)).next).toMatch(
+      verify,
+    );
+  } finally {
+    server.close();
+  }
 });
 
 test("call diagnostics preserve the error and suggest an operation or its fields", () => {
