@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // Pinned tools/list descriptions including the optional approval_status reason.
+    // Pinned tools/list descriptions including the invalid-field marker explanation.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "d844a861b15053649b8508c47a34808ae5103698226f4a2b4949972087e31869",
+      "e83823546a2fb9390485a5766537c79fe377065059759d52caeb4d40090eca67",
     );
     const annotations = {
       session_create: "add",
