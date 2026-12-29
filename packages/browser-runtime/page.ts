@@ -4,7 +4,7 @@ import type { ElementHandle, Locator, Page } from "playwright-core";
 
 import type { Aria, Marker, ReviewTarget } from "./isolated";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { cleanTable, describe, formatReview, markInvalid, redact } from "./isolated.ts";
+import { cleanTable, describe, formatReview, markFields, redact } from "./isolated.ts";
 
 export { redact };
 
@@ -184,8 +184,8 @@ export class Elements {
             .textContent({ timeout: 750 })
             .then((data) => {
               if (data) {
-                const { invalid, ...facts } = JSON.parse(data);
-                if (invalid) markers.push({ at, line, reason: invalid });
+                const { invalid, file, ...facts } = JSON.parse(data);
+                if (invalid || file) markers.push({ at, line, reason: invalid, file });
                 Object.assign(el, facts);
                 el.tag = redact(el.tag, secrets);
                 if (el.testId) el.testId = redact(el.testId, secrets).slice(0, 100);
@@ -197,7 +197,7 @@ export class Elements {
       { lines, refLines },
     );
     await Promise.all(info);
-    markInvalid(observation, markers, lines);
+    markFields(observation, markers, lines);
     const eligible = reader && !scope && !observation.truncated && !secrets.length;
     const clean =
       eligible &&

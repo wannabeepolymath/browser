@@ -307,6 +307,7 @@ class _Client:
         scroll(x, y, ref?) -> None, relative CSS pixels on the page or element (positive x right, y down)
         screenshot(ref?, fullPage?, width?, height?) -> base64 PNG in result["base64"]
 
+        Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.
         Snapshots omit typed values. text(ref) reads visible text, not a text box's value.
         Check page text that repeats it or use screenshot(ref=...) on a visible field.
         Screenshots are blocked while private fields are populated.

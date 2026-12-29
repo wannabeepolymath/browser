@@ -9,6 +9,7 @@ import {
   agentText,
   type ElementInfo,
   expiredAdvice,
+  fileAdvice,
   hostedLimits,
   type Input,
   inputMessage,
@@ -103,7 +104,16 @@ const options = {
   resumeToken: process.env.BROWZER_RESUME_TOKEN,
 };
 
+function fileHint() {
+  const command = callCommand("handoff_request", values.session ?? "", {
+    tabId: lastAction?.tabId ?? "TAB",
+    reason: "Choose FILE for DESTINATION",
+  });
+  return fileAdvice(`Run ${command}`);
+}
+
 function compactOptions(text: string, elements: ElementInfo[]) {
+  text = text.replaceAll(fileAdvice(), fileHint);
   // Headless snapshots put unreferenced options one level below a native select.
   const selects = new Set(elements.filter((el) => el.tag === "select").map((el) => el.ref));
   if (!selects.size) return text;
@@ -168,7 +178,7 @@ function print(value: unknown) {
 }
 let hint: string | undefined;
 let loginMode: LoginMode | undefined;
-let submitting = false;
+let lastAction: ActionRequest | undefined;
 let navigation: ActionRequest | undefined;
 let exportRequest: Input<"download_export"> | undefined;
 function invalid(message = "invalid_request"): never {
@@ -250,7 +260,7 @@ async function execute(c: Client, input: unknown) {
       if (command === "action_run") {
         const request = input as ActionRequest;
         if (request.action.kind === "goto") navigation = request;
-        submitting = request.action.kind === "submit";
+        lastAction = request;
       }
       if (command === "download_export") exportRequest = input as Input<"download_export">;
       return c[command](input as never);
@@ -370,7 +380,8 @@ async function begin(client: Client, mode?: LoginMode) {
     const summary = `${sessionId} (${details})\ntaskId: ${taskId}\ntabId: ${tab.id}`;
     let result: Output<"action_run">;
     try {
-      result = await client.action_run(pageRequest("goto", tab, values.url));
+      lastAction = pageRequest("goto", tab, values.url);
+      result = await client.action_run(lastAction);
     } catch (error) {
       if (error instanceof BrowzerError && error.code === "approval_required") {
         if (values.json) print(info);
@@ -528,7 +539,8 @@ async function main() {
           hint = `Create a tab with ${example("tab_create", undefined, sessionId)} or choose one with --tab.`;
           throw new BrowzerError("tab_not_found");
         }
-        const tab = (await client.tab_list({ sessionId })).find((t) => t.id === tabId);
+        const tabs = await client.tab_list({ sessionId });
+        const tab = tabs.find((t) => t.id === tabId);
         if (!tab) throw new BrowzerError("tab_not_found");
         if (tab.ownership.controller === "human") throw new BrowzerError("not_owner");
         if (page === "downloads") {
@@ -553,7 +565,7 @@ async function main() {
           if (values.json) return print(saved);
           return console.log(`${saved.path}\n${saved.name} ${saved.bytes} bytes`);
         }
-        submitting = page === "submit";
+        lastAction = request;
         const run = () => client.action_run(request);
         let result =
           page === "snapshot" || page === "text" ? await run() : await withReview(client, run);
@@ -588,6 +600,12 @@ async function main() {
                 `This tab has downloads. Run browzer --session ${sessionId} downloads.`,
               );
           }
+          const after = await client.tab_list({ sessionId }).catch(() => []);
+          for (const { id } of after)
+            if (!tabs.some((t) => t.id === id))
+              console.error(
+                `A new tab opened: ${id}. Read it with browzer --session ${sessionId} --tab ${id} snapshot.`,
+              );
         }
         return;
       }
@@ -653,7 +671,9 @@ if (import.meta.main) {
         ? error.message
         : undefined;
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
-    if (code === "invalid_request" && submitting && !message)
+    if (code === "invalid_request" && lastAction?.action.kind === "fill" && !message)
+      hint = fileHint();
+    if (code === "invalid_request" && lastAction?.action.kind === "submit" && !message)
       hint = "Use the ref of a field or submit button instead of the form itself.";
     if (code === "unauthorized")
       hint =

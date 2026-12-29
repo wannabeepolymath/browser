@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
-import { type Aria, describe, isolated, type Marker, markInvalid } from "./isolated";
+import { type Aria, describe, isolated, type Marker, markFields } from "./isolated";
 
 function capture(tree: (Aria | string)[]) {
   const layout = { lines: [] as string[], refLines: [] as number[] };
@@ -129,7 +129,7 @@ test("native user-invalid and agent-filled controls expose a fixed reason, never
       const view = describe(tree, "", "", [], (_ref, _key, _el, at, line) =>
         markers.push({ at, line, reason: data.invalid }),
       );
-      markInvalid(view, markers);
+      markFields(view, markers);
       const [a, b] = view.elements;
       expect(view.text).toBe(
         `textbox Card invalid:${why} [ref=${a?.ref}]\ntext ${fake}\ntextbox Name invalid:${why} [ref=${b?.ref}]\n`,

@@ -111,7 +111,11 @@ export function playwrightPage(
   }
   page.on("filechooser", async (chooser) => {
     if (!human()) {
-      void chooser.setFiles([]).catch(() => {});
+      // Interception already suppresses the picker. setFiles([]) clears the owner's selection.
+      void chooser
+        .element()
+        .dispose()
+        .catch(() => {});
       return;
     }
     const id = crypto.randomUUID();
@@ -266,6 +270,13 @@ export function playwrightPage(
           allowed?.();
         }
         if (action.kind === "paste" || action.kind === "fill" || action.kind === "select") {
+          if (action.kind === "fill") {
+            const file = await node.$("browzernode=file");
+            if (file) {
+              await file.dispose();
+              throw new Refusal("invalid_request", "Only the owner can choose files");
+            }
+          }
           await elements.beforeEdit(node);
           check(expected);
           allowed?.();

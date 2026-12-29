@@ -669,6 +669,10 @@ export const expiredAdvice =
 export const approvalAdvice =
   "On shared navigation, approval_required can mean the owner must allow the site. On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
 
+export function fileAdvice(request = "Use handoff_request with the file and destination") {
+  return `Only the owner can choose files. ${request}, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
+}
+
 export function description(name: Operation) {
   switch (name) {
     case "session_create":
@@ -705,6 +709,7 @@ export function description(name: Operation) {
         'For navigation, click, submit, drag, fill, select, hover or scroll, add observe: "snapshot" beside action to get result.actionResult and result.observation with fresh refs for this tab. After click or submit, the snapshot waits up to 3 seconds for requests the action started. Use wait with text for timers or later changes.',
         "If result.observation is null, the action completed. Check result.observationError and retry only the snapshot when permitted.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
+        fileAdvice(),
         "drag moves between two visible main-page refs (from, to) using synthetic HTML5, pointer and mouse events. Sites that require pointer capture or trusted input may fail. Verify the result. No disk files, cross-tab or cross-frame drags, or pixel offsets.",
         "Use submit to submit a field’s form or activate a submit button or link without key events, and click a visible control instead if native submission is unsupported.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere. A field marked invalid:missing, invalid:format, invalid:range or invalid:other fails the browser's own validation, which normally blocks its form from submitting. Correct the field, or stop and report, before a submit that needs owner review.",

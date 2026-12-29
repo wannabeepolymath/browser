@@ -314,7 +314,10 @@ test("hosted actions mark only successful watched targets and return no coordina
   if (!button) throw Error("missing button");
   const { ref } = button;
   let reads = 0;
-  elements.call = async (_, _fn, value) => {
+  // The fixture's button is not a file control.
+  const fileCheck = (fn: string) => fn.includes('"file"');
+  elements.call = async (_, fn, value) => {
+    if (fileCheck(fn)) return false;
     if (value !== "center") return true;
     reads++;
     return "[34,56]";
@@ -342,7 +345,7 @@ test("hosted actions mark only successful watched targets and return no coordina
     expect(points).toEqual([]);
     for (const step of steps) expect(await act(step)).toBeUndefined();
     expect(points).toEqual([[25, 50], ...Array(4).fill([34, 56])]);
-    elements.call = async (_, _fn, key) => (key === "center" ? null : true);
+    elements.call = async (_, fn, key) => (key === "center" ? null : !fileCheck(fn));
     await act(steps[3]);
     elements.call = async () => false;
     await expect(act(steps[1])).rejects.toMatchObject({ code: "denied" });

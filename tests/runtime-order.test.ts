@@ -1024,7 +1024,7 @@ test("closing a tab interrupts its active wait promptly", async () => {
   expect(codeOf(error)).toBe("action_failed");
 });
 
-test("a queued forced handback cancels choosers and resumes clipboard and diagnostics", async () => {
+test("a queued forced handback ignores choosers and resumes clipboard and diagnostics", async () => {
   const requests: string[] = [];
   const { s, id, c, page } = await visit('<input type="file">', {
     onFileChooser: (req) => requests.push(req.id),
@@ -1055,7 +1055,7 @@ test("a queued forced handback cancels choosers and resumes clipboard and diagno
   expect(requests).toHaveLength(0);
   const files = await input.evaluate((el: HTMLInputElement) => el.files?.length);
   const logged = (await s.diagnostics(id)).console.some((e) => e.text === "agent resumed");
-  expect({ files, written, logged }).toEqual({ files: 0, written: true, logged: true });
+  expect({ files, written, logged }).toEqual({ files: 1, written: true, logged: true });
 });
 
 test("the first snapshot after four queued agent transfers uses the current generation", async () => {

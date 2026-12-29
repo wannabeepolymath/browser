@@ -249,6 +249,11 @@ export function actions(
       await input.dispatch();
       return;
     }
+    if (
+      action.kind === "fill" &&
+      (await elements.call(node, 'function(){return !!browzer.query(this,"file")}', null, ref))
+    )
+      throw new Refusal("invalid_request", "Only the owner can choose files");
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
     try {

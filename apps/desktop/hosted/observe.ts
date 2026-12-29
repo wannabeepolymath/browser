@@ -10,7 +10,7 @@ import { Refusal } from "../../../packages/core/index.ts";
 
 type Facts = {
   [key: `table:${number}`]: TableResult | null;
-  info: { tag: string; testId: string | null; invalid?: dom.Marker["reason"] };
+  info: { tag: string; testId: string | null; file: boolean; invalid?: dom.Marker["reason"] };
   playwright: dom.ReviewTarget;
   dragReview: dom.ReviewTarget;
   submitReview: dom.ReviewTarget;
@@ -407,15 +407,15 @@ export function observations(wc: WebContents) {
       if (!node) throw stale();
       current.set(ref, node);
       info.push(
-        facts(node, "info").then(({ tag, testId, invalid }) => {
-          if (invalid) markers.push({ at, line, reason: invalid });
+        facts(node, "info").then(({ tag, testId, invalid, file }) => {
+          if (invalid || file) markers.push({ at, line, reason: invalid, file });
           el.tag = dom.redact(tag, secrets).slice(0, 100);
           el.testId = testId === null ? null : dom.redact(testId, secrets).slice(0, 100);
         }),
       );
     });
     await Promise.all(info);
-    dom.markInvalid(view, markers);
+    dom.markFields(view, markers);
     if (start !== revision) throw replaced;
     if (current !== refs) throw stale();
     return view;
