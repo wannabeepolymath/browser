@@ -11,6 +11,7 @@ import {
 } from "./contract";
 import {
   destination,
+  engines,
   exportMessage,
   external,
   findCount,
@@ -58,6 +59,16 @@ test("search and browsing", () => {
   expect(go("browzer://history")).toBe("browzer://history/");
   expect(go("mailto:user@example.com")).toBe("mailto:user@example.com");
   expect(go("javascript:alert(1)")).toBeNull();
+});
+test("each search engine opens its own public results page", () => {
+  expect(Object.keys(engines)).toEqual(["DuckDuckGo", "Google", "Bing", "Brave Search"]);
+  const q = "tea & c++";
+  expect(resolve(q, "Google")).toBe("https://www.google.com/search?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "Bing")).toBe("https://www.bing.com/search?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "DuckDuckGo")).toBe("https://duckduckgo.com/?q=tea%20%26%20c%2B%2B");
+  expect(resolve(q, "Brave Search")).toBe("https://search.brave.com/search?q=tea%20%26%20c%2B%2B");
+  // A saved choice from before Brave Search was added still parses.
+  expect(preferences.parse({ ...defaults, engine: "Bing" }).engine).toBe("Bing");
 });
 test("scheme and origin boundaries", () => {
   for (const bad of [
@@ -397,4 +408,72 @@ test("incomplete password exports lead with the omission", () => {
     "2 saved logins couldn't be read on this Mac and were left out. Exported 1 password.",
   );
   expect(exportMessage()).toBe("Passwords exported.");
+});
+
+import { canContinueHttp, httpsFallback, httpsUpgrade, preferences } from "./model";
+
+test("only top-level HTTP reads of public hostnames try HTTPS", () => {
+  const upgrade = (url: string, method = "GET", resourceType = "mainFrame") =>
+    httpsUpgrade({ url, method, resourceType }, true, new Set());
+  for (const [skip, secure] of [
+    ["localhost", "localhost.example"],
+    ["api.localhost", "api.localhost.example"],
+    ["printer.local.", "printer.local.example"],
+    ["intranet", "intranet.example"],
+    ["127.0.0.1", "127.0.0.1.example"],
+    ["[::1]", "ipv6.example"],
+  ] as const) {
+    expect(upgrade(`http://${skip}:8080/docs`)).toBeUndefined();
+    expect(upgrade(`http://${secure}:8080/docs`)).toBe(`https://${secure}:8080/docs`);
+  }
+  const request = {
+    url: "http://shop.example/cart?q=1#bag",
+    method: "GET",
+    resourceType: "mainFrame",
+  };
+  expect(upgrade(request.url)).toBe("https://shop.example/cart?q=1#bag");
+  expect(upgrade(url)).toBeUndefined();
+  expect(upgrade(request.url, "POST")).toBeUndefined();
+  expect(upgrade(request.url, "GET", "subFrame")).toBeUndefined();
+  expect(httpsUpgrade(request, false, new Set())).toBeUndefined();
+  expect(httpsUpgrade(request, true, new Set(["shop.example"]))).toBeUndefined();
+  expect(defaults.httpsFirst).toBeTrue();
+  expect(preferences.parse({ ...defaults, httpsFirst: undefined }).httpsFirst).toBeTrue();
+  expect(preferences.parse({ ...defaults, httpsFirst: false }).httpsFirst).toBeFalse();
+});
+
+test("connection and certificate failures offer HTTP, offline and DNS failures do not", () => {
+  for (const [ordinary, warning] of [
+    [-105, -102],
+    [-106, -202],
+    [-137, -118],
+    [-21, -7],
+    [-109, -107],
+    [-803, -113],
+    [-20, -100],
+    [-138, -101],
+    [-199, -200],
+    [-220, -219],
+  ] as const) {
+    expect(httpsFallback(url, url, ordinary)).toBeFalse();
+    expect(httpsFallback(url, url, warning)).toBeTrue();
+  }
+});
+
+test("only the attempted upgrade can offer HTTP, and only that warning can grant it", () => {
+  const http = "http://example.com/";
+  expect(httpsFallback(url, url, -102)).toBeTrue();
+  expect(httpsFallback(url, url, -202)).toBeTrue();
+  expect(httpsFallback(url, url, -3)).toBeFalse();
+  expect(httpsFallback(url, url, -312)).toBeFalse();
+  expect(httpsFallback(url, "https://other.example/", -102)).toBeFalse();
+  expect(httpsFallback(url, `${http}login`)).toBeTrue();
+  expect(httpsFallback(url, "http://other.example/")).toBeFalse();
+  expect(httpsFallback(url, url)).toBeFalse();
+  const tab = new Tabs().open(http);
+  expect(canContinueHttp(tab, tab.id, http)).toBeFalse();
+  tab.error = "HTTPS unavailable";
+  expect(canContinueHttp(tab, tab.id, http)).toBeTrue();
+  expect(canContinueHttp(tab, crypto.randomUUID(), http)).toBeFalse();
+  expect(canContinueHttp(tab, tab.id, `${http}login`)).toBeFalse();
 });

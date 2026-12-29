@@ -16,6 +16,37 @@ export function web(url: string) {
   const u = URL.parse(url);
   return !!u && (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
 }
+export function httpsUpgrade(
+  { url, method, resourceType }: { url: string; method: string; resourceType: string },
+  enabled: boolean,
+  allowed: ReadonlySet<string>,
+) {
+  // ponytail: leave submissions alone. Continue must never replay a request body over HTTP.
+  if (!enabled || method !== "GET" || resourceType !== "mainFrame") return;
+  const u = new URL(url);
+  const host = u.hostname.replace(/\.$/, "");
+  if (
+    u.protocol !== "http:" ||
+    !host.includes(".") ||
+    /\.(local|localhost|\d+)$/.test(host) ||
+    allowed.has(u.hostname)
+  )
+    return;
+  u.protocol = "https:";
+  return u.href;
+}
+export function httpsFallback(secure: string, url: string, code?: number) {
+  if (code !== undefined) {
+    // Chromium net_error_list.h: timeouts, closed/reset/refused connections, TLS and certificates.
+    const connection = [-7, -100, -101, -102, -107, -113, -118].includes(code);
+    return url === secure && (connection || (code <= -200 && code > -220));
+  }
+  const target = new URL(url);
+  return target.protocol === "http:" && target.hostname === new URL(secure).hostname;
+}
+export function canContinueHttp(t: Tab, id: string, url: string) {
+  return t.error === "HTTPS unavailable" && t.id === id && t.url === url;
+}
 export function frameAllowed(url: string, main: boolean) {
   return web(url) || (!main && /^(about:(blank|srcdoc)([?#]|$)|blob:|data:)/.test(url));
 }
@@ -34,6 +65,8 @@ export const engines = {
   DuckDuckGo: "https://duckduckgo.com/?q=",
   Google: "https://www.google.com/search?q=",
   Bing: "https://www.bing.com/search?q=",
+  // Plain navigation to each provider's public results page: no API, key or proxy.
+  "Brave Search": "https://search.brave.com/search?q=",
 };
 export const sleepMinutes = {
   "15 minutes": 15,
@@ -43,6 +76,7 @@ export const sleepMinutes = {
   Never: Infinity,
 };
 export const preferences = z.strictObject({
+  httpsFirst: z.boolean().default(true),
   sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
   engine: z.enum(Object.keys(engines) as (keyof typeof engines)[]),
   theme: z.enum(["system", "light", "dark"]),
@@ -53,6 +87,7 @@ export const preferences = z.strictObject({
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
+  httpsFirst: true,
   sleep: "2 hours",
   engine: "DuckDuckGo",
   theme: "system",

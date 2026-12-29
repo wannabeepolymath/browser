@@ -143,7 +143,8 @@ export async function connect(options: Options): Promise<Client> {
     try {
       return await new Promise<unknown>((resolve, reject) => {
         const uncertain =
-          method === "action_run" && (params as Input<"action_run">)?.action?.kind === "click";
+          method === "action_run" &&
+          ["click", "drag"].includes((params as Input<"action_run">)?.action?.kind);
         pending.set(id, {
           resolve,
           reject,

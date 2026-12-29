@@ -89,6 +89,7 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
       );
     },
     text: (options: Fields<"text"> = {}) => run({ ...options, kind: "text" }) as Promise<string>,
+    drag: (from: string, to: string) => run({ kind: "drag", from, to }),
     click: (ref: string) => run({ kind: "click", ref }),
     fill: (ref: string, value: string) => run({ kind: "fill", ref, value }),
     select: (ref: string, value: string) => run({ kind: "select", ref, value }),

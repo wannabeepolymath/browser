@@ -777,7 +777,7 @@ function Browser() {
     return () => window.removeEventListener("keydown", onEscape, intercept);
   });
   if (!s || !space || !tab || !list) return null;
-  const { visible, status } = s.agents;
+  const { visible, status, unread = 0 } = s.agents;
   const {
     waiting,
     activity,
@@ -791,7 +791,7 @@ function Browser() {
         : status === "starting"
           ? "Connecting…"
           : counts;
-  const agentLabel = `Agents, ${summary}`;
+  const agentLabel = `Agents, ${summary}${unread ? `, ${unread} unread` : ""}`;
   const horizontal = s.prefs.layout === "horizontal";
   // Watching temporarily borrows the sidebar space without changing the saved layout.
   const compactPanel = stage && panel && narrow;
@@ -967,13 +967,18 @@ function Browser() {
             {visible && (
               <button
                 type="button"
-                title={`Agents · ${summary}`}
+                title={agentLabel}
                 aria-label={agentLabel}
-                className="icon agent-section"
+                className="icon agent-section relative"
                 data-active={tab.url === "browzer://agents/"}
                 onClick={agents}
               >
                 <AgentIcon status={activity} />
+                {unread > 0 && (
+                  <span className="absolute -right-1 -top-1 rounded-full bg-(--accent) px-1 text-[10px] font-semibold text-(--paper)">
+                    {unread}
+                  </span>
+                )}
               </button>
             )}
             {!compact && (
@@ -1016,6 +1021,7 @@ function Browser() {
           {visible && !compact && (
             <button type="button" className="agent-link" onClick={agents}>
               <strong>Agents</strong>
+              {unread > 0 && <small> · {unread} unread</small>}
               <small className="block">
                 {summary.split(" · ").map((count, i, parts) => (
                   <Fragment key={count}>
@@ -1121,6 +1127,7 @@ function Browser() {
             >
               <AgentIcon status={activity} />
               {waiting > 0 && <strong>{waiting}</strong>}
+              {horizontal && unread > 0 && <small>{unread} unread</small>}
             </button>
           )}
           {stage && (

@@ -59,11 +59,14 @@ import {
 } from "./login";
 import { menus } from "./menus";
 import {
+  canContinueHttp,
   canSleep,
   destination,
   external,
   frameAllowed,
   home,
+  httpsFallback,
+  httpsUpgrade,
   internal,
   newId,
   pages,
@@ -76,7 +79,7 @@ import {
   type WindowState,
   web,
 } from "./model";
-import { type Mode, type Notice, notifications } from "./notify";
+import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
@@ -122,6 +125,7 @@ const secure = {
 };
 const windows = new Set<Shell>();
 let regular: Profile;
+let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
 function updateChanged() {
   const item = Menu.getApplicationMenu()?.getMenuItemById("checkUpdates");
@@ -133,7 +137,7 @@ const control = new Control(
   app.getAppPath(),
   () => {
     const { centre, status } = control.state(true);
-    if (centre && status === "connected") notify(centre);
+    if (centre && status === "connected") inbox.record(notify(centre));
     refresh();
   },
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
@@ -191,8 +195,21 @@ const activity = new WeakMap<
   WebContents,
   { typed: boolean; media: boolean; downloads: number; silentSince: number }
 >();
+const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
+// Electron keeps just the last listener. Add future owner request filters here.
+function filterRequests(p: Profile) {
+  p.session.webRequest.onBeforeRequest(
+    { urls: ["http://*/*"], types: ["mainFrame"] },
+    (request, done) => {
+      const start = request.webContents && upgrades.get(request.webContents);
+      const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
+      if (redirectURL) start(request.url, redirectURL);
+      done(redirectURL ? { redirectURL } : {});
+    },
+  );
+}
 function profile(privateMode: boolean) {
-  return new Profile(privateMode, refresh, (wc, needs, done) => {
+  const p = new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
     if (!w) return done(false);
     w.ask(needs, (allowed) => {
@@ -203,6 +220,8 @@ function profile(privateMode: boolean) {
       done(allowed);
     });
   });
+  filterRequests(p);
+  return p;
 }
 
 function sleepTabs(now = Date.now()) {
@@ -447,6 +466,7 @@ class Shell {
       for (const v of this.views.values()) v.webContents.close();
       this.views.clear();
       if (privateMode) {
+        this.profile.allowedHttp.clear();
         for (const d of this.profile.items.values()) d.cancel();
         this.profile.session.removeAllListeners("will-download");
         this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
@@ -531,7 +551,10 @@ class Shell {
       store.updateHints(prefs, !!agents.centre?.agents.length);
       agents.groups = sidebarTasks(agents);
     }
-    if (this.tabs.active.url !== "browzer://agents/") agents.centre = null;
+    agents.visible ||= inbox.entries.length > 0;
+    agents.unread = inbox.unread;
+    if (this.tabs.active.url === "browzer://agents/") agents.inbox = inbox.entries;
+    else agents.centre = null;
     if (!agents.centre) {
       this.watchingTask = null;
       this.reveal = undefined;
@@ -615,7 +638,7 @@ class Shell {
     delete t.error;
     t.crashed = false;
     void wc.loadURL(url).catch((e) => {
-      if (e.code !== "ERR_ABORTED" && this.views.get(t.id)?.webContents === wc) {
+      if (!t.error && e.code !== "ERR_ABORTED" && this.views.get(t.id)?.webContents === wc) {
         t.error = String(e.code ?? "Page unavailable");
         this.paint();
       }
@@ -735,6 +758,27 @@ class Shell {
       }
       return { action: "deny" };
     });
+    let attempt: { http: string; secure: string; timer: ReturnType<typeof setTimeout> } | undefined;
+    const clearUpgrade = () => {
+      clearTimeout(attempt?.timer);
+      attempt = undefined;
+    };
+    const warn = () => {
+      if (!attempt) return;
+      t.url = attempt.http;
+      t.error = "HTTPS unavailable";
+      clearUpgrade();
+      this.changed();
+    };
+    upgrades.set(wc, (http, secure) => {
+      clearUpgrade();
+      const timer = setTimeout(() => {
+        warn();
+        wc.stop();
+      }, 5000);
+      attempt = { http, secure, timer };
+    });
+    wc.once("destroyed", clearUpgrade);
     wc.on("will-navigate", (e) => {
       if (!web(e.url)) e.preventDefault();
     });
@@ -748,8 +792,15 @@ class Shell {
     wc.on("will-redirect", (e) => {
       if (e.isMainFrame) leave(e.url);
       if (!web(e.url)) e.preventDefault();
+      else if (e.isMainFrame && attempt) {
+        if (httpsFallback(attempt.secure, e.url)) {
+          e.preventDefault();
+          warn();
+        } else if (new URL(e.url).hostname !== new URL(attempt.secure).hostname) clearUpgrade();
+      }
     });
     wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame && !e.isSameDocument) clearUpgrade();
       if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
       if (e.isMainFrame && !e.isSameDocument && this.findRequest?.wc === wc)
         this.findRequest = undefined;
@@ -765,10 +816,12 @@ class Shell {
       this.paint();
     });
     wc.on("did-stop-loading", () => {
+      clearUpgrade();
       t.loading = false;
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      clearUpgrade();
       usage.typed = usage.media = false;
       leave(url);
       if (!destination(url)) return;
@@ -781,7 +834,7 @@ class Shell {
       this.changed();
     });
     wc.on("did-navigate-in-page", (_, url, main) => {
-      if (main && web(url)) {
+      if (main && !t.error && web(url)) {
         leave(url);
         t.url = url;
         this.changed();
@@ -798,6 +851,7 @@ class Shell {
       }
     });
     wc.on("did-fail-load", (_, code, reason, url, main) => {
+      if (main && attempt && httpsFallback(attempt.secure, url, code)) return warn();
       if (main && code !== -3 && destination(url)) {
         t.url = url;
         t.error = reason || "Page unavailable";
@@ -999,6 +1053,18 @@ class Shell {
         tabs.state.collapsed = !tabs.state.collapsed;
         break;
       case "back":
+        if (t.error === "HTTPS unavailable") {
+          // A cancelled redirect or timeout leaves the previous page in place.
+          const current = wc.getURL();
+          if (current !== new URL(t.url.replace(/^http:/, "https:")).href) {
+            if (!destination(current)) return this.navigate(t, home);
+            t.url = current;
+            t.title = wc.getTitle();
+            delete t.error;
+            return this.changed();
+          }
+          if (!wc.navigationHistory.canGoBack()) return this.navigate(t, home);
+        }
         wc.navigationHistory.goBack();
         return;
       case "forward":
@@ -1136,6 +1202,12 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "continueHttp": {
+        const t = this.tabs.active;
+        if (!canContinueHttp(t, a[1], a[2])) return;
+        this.profile.allowedHttp.add(new URL(t.url).hostname);
+        return this.navigate(t, t.url);
+      }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
         if (url && destination(url)) this.navigate(this.tabs.active, url);
@@ -1189,6 +1261,10 @@ class Shell {
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
+      case "inbox":
+        if (this.tabs.active.url !== "browzer://agents/") return;
+        inbox.edit(a);
+        return refresh();
       case "watchingTask":
         if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
         return;
@@ -1513,6 +1589,7 @@ void app.whenReady().then(() => {
     item.once("done", () => usage.downloads--);
   });
   setInterval(sleepTabs, 60_000).unref();
+  inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
   if (saved === "everything" || saved === "off") mode = saved;
   if (hidden) Object.assign(app, { notifications: records });

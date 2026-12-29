@@ -1,0 +1,35 @@
+EasyList and EasyPrivacy by The EasyList authors (https://easylist.to/)
+Unmodified copies downloaded 2026-12-29, distributed under CC BY-SA 3.0 Unported.
+https://creativecommons.org/licenses/by-sa/3.0/
+https://easylist.to/pages/licence.html
+
+https://easylist.to/easylist/easylist.txt
+SHA-256: 33775de6c512217997cb07b1f9e615eaee4866c4f580383c0b80a9d0505347e2
+https://easylist.to/easylist/easyprivacy.txt
+SHA-256: c11af9ffbb4a376dd63004c8e099febb8be591ae7141a400507dd550869ccda3
+
+@ghostery/adblocker, adblocker-content and adblocker-extended-selectors 2.20.3
+Copyright (c) 2017-present Ghostery GmbH. All rights reserved.
+https://github.com/ghostery/adblocker/tree/6f0610bf5eec1f31c4975ce0e707cdf47023e5b5
+@ghostery/url-parser 1.3.1: https://github.com/ghostery/url-parser
+@remusao/guess-url-type, small and trie 2.1.0, smaz, smaz-compress and
+smaz-decompress 2.2.0: https://github.com/remusao/mono
+
+The source code for the above packages is available at the linked repositories
+under the Mozilla Public License, v. 2.0 (MPL-2.0).
+You can obtain a copy at https://mozilla.org/MPL/2.0/.
+
+tldts-core and tldts-experimental 7.6.10 (MIT)
+Copyright (c) 2017 Thomas Parisot, 2018 Rémi Berson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and
+associated documentation files (the "Software"), to deal in the Software without restriction,
+including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+ WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
