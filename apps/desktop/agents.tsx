@@ -46,6 +46,7 @@ import {
   forwardInput,
   gridTabs,
   group,
+  inboxTarget,
   orderedTasks,
   pageEvidence,
   pending,
@@ -1062,6 +1063,9 @@ function Effects({
   );
 }
 
+// Matches finishedTaskRetentionMs in packages/storage/index.ts.
+const finishedTaskRetentionDays = 30;
+
 function Task({
   heading,
   privateMode,
@@ -1134,6 +1138,9 @@ function Task({
   const status = taskStatus(card, data);
   const mark = data.display?.[id];
   const pinned = mark === "pinned";
+  let pinLabel = pinned ? "Unpin task" : "Pin task";
+  if (["completed", "failed", "cancelled"].includes(state))
+    pinLabel += `. Finished tasks are kept for ${finishedTaskRetentionDays} days.`;
   const edit = (action: "pin" | "unpin" | "archive" | "restore") => act("display", action, id);
   return (
     <section className="agent-card" data-task={id}>
@@ -1154,7 +1161,7 @@ function Task({
               <Icon
                 icon={pinned ? PinOff : Pin}
                 active={pinned}
-                label={pinned ? "Unpin task" : "Pin task"}
+                label={pinLabel}
                 click={() => edit(pinned ? "unpin" : "pin")}
               />
               {canArchive(card, data) && (
@@ -1714,16 +1721,16 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
       </div>
       {!inbox.length && <p className="subtle">No updates yet.</p>}
       <ol className="max-h-64 overflow-y-auto">
-        {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => (
-          <li key={id} className="flex items-center gap-2">
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 text-left"
-              onClick={() => {
-                send("inbox", "read", id);
-                if (state.centre?.cards.some((c) => c.id === taskId)) reveal(taskId);
-              }}
-            >
+        {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => {
+          const target = inboxTarget(state, taskId);
+          const dismiss = () => send("inbox", "dismiss", id);
+          const select = () => {
+            send("inbox", "read", id);
+            if (target === "open") reveal(taskId);
+          };
+          const row = "flex min-w-0 flex-1 items-center gap-2 py-2 pr-2 text-left";
+          const content = (
+            <>
               <span
                 className={read ? "size-2 shrink-0" : "size-2 shrink-0 rounded-full bg-(--accent)"}
               >
@@ -1738,14 +1745,31 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
                   </small>
                 )}
                 <span className="block subtle">{body}</span>
+                {target === "gone" && <small className="block">Task no longer available</small>}
               </span>
               <time className="subtle" title={new Date(at).toLocaleString()}>
                 {inboxTime.format(at)}
               </time>
-            </button>
-            <Icon label={`Dismiss ${title}`} icon={X} click={() => send("inbox", "dismiss", id)} />
-          </li>
-        ))}
+            </>
+          );
+          return (
+            <li key={id} className="flex items-center gap-2">
+              {target === "gone" ? (
+                <div className={row}>{content}</div>
+              ) : (
+                <button type="button" className={row} onClick={select}>
+                  {content}
+                </button>
+              )}
+              {target === "gone" && !read && (
+                <button type="button" className="link" onClick={select}>
+                  Mark read
+                </button>
+              )}
+              <Icon label={`Dismiss ${title}`} icon={X} click={dismiss} />
+            </li>
+          );
+        })}
       </ol>
     </section>
   );
