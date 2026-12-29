@@ -376,6 +376,7 @@ export const updateAction = z.union([
 export type UpdateAction = z.infer<typeof updateAction>;
 export interface Bridge {
   saved: (...args: SavedAction) => Promise<true | string>;
+  savedResult: (id: string) => Promise<{ at: number; text: string } | null>;
   chooseChatFolder: () => Promise<string | null>;
   chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;

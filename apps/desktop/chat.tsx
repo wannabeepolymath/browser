@@ -605,6 +605,13 @@ export function TaskForm({
         />
       </label>
       <label>
+        Kind
+        <select name="kind" defaultValue={task?.kind ?? "task"} className="block mt-1 w-full">
+          <option value="task">Task</option>
+          <option value="research">Research report</option>
+        </select>
+      </label>
+      <label>
         Instructions
         <textarea
           required

@@ -6,6 +6,7 @@ import type { RunHandle, RunInput, RunResult } from "./runner";
 import type { Store } from "./store";
 
 const fields = z.strictObject({
+  kind: z.enum(["task", "research"]).optional(),
   name: z
     .string()
     .trim()
@@ -31,6 +32,7 @@ export type Draft = z.infer<typeof draft>;
 const saved = fields
   .extend({
     id: z.uuid(),
+    result: z.strictObject({ at: z.int().nonnegative(), text: z.string().max(20_000) }).optional(),
     last: z
       .strictObject({
         at: z.int().nonnegative(),
@@ -42,16 +44,24 @@ const saved = fields
   .refine(validSite);
 const records = z.array(saved).max(50);
 type Saved = z.infer<typeof saved>;
-export type SavedRow = Saved & { progress?: string };
+export type SavedRow = Omit<Saved, "result"> & { progress?: string; resultAt?: number };
 export const savedAction = z.union([
   z.tuple([z.literal("save"), draft]),
   z.tuple([z.literal("edit"), z.uuid(), draft]),
-  z.tuple([z.enum(["run", "stop", "delete"]), z.uuid()]),
+  z.tuple([z.enum(["run", "stop", "delete", "deleteResult"]), z.uuid()]),
 ]);
 export type SavedAction = z.infer<typeof savedAction>;
 
 type Context = { privateMode: boolean; agents: boolean; available: boolean };
 const unavailable = "Couldn’t update saved tasks.";
+const notice = "\nResult was cut at 20,000 characters.";
+
+function writtenResult(text?: string) {
+  if (!text?.trim()) return;
+  if (text.length > 20_000)
+    text = text.slice(0, 20_000 - notice.length).replace(/[\uD800-\uDBFF]$/, "") + notice;
+  return { at: Date.now(), text };
+}
 
 export class SavedTasks {
   private items: Saved[];
@@ -69,10 +79,22 @@ export class SavedTasks {
     return this.items.length > 0;
   }
   list(): SavedRow[] {
-    return this.items.map((task) => {
+    return this.items.map(({ result, ...task }) => {
       const run = this.active.get(task.id);
-      return run ? { ...task, progress: run.progress } : task;
+      return {
+        ...task,
+        ...(result && { resultAt: result.at }),
+        ...(run && { progress: run.progress }),
+      };
     });
+  }
+  readResult(args: unknown[], context?: Pick<Context, "privateMode" | "agents">) {
+    if (!context?.agents || context.privateMode || args.length !== 1) return null;
+    return this.items.find((t) => t.id === args[0])?.result ?? null;
+  }
+
+  clearResults() {
+    this.write(this.items.map(({ result, ...task }) => task));
   }
   private write(next: Saved[]) {
     this.store.set("savedTasks", next);
@@ -94,10 +116,14 @@ export class SavedTasks {
     await Promise.allSettled(runs.map((run) => run.result));
   }
 
-  private finish(id: string, at: number, { outcome, message }: RunResult) {
+  private finish(id: string, at: number, { outcome, message, answer }: RunResult) {
     this.active.delete(id);
-    const last = { at, outcome, message };
-    const next = this.items.map((t) => (t.id === id ? { ...t, last } : t));
+    const next = this.items.map((t) => {
+      if (t.id !== id) return t;
+      const result = outcome === "Done" ? writtenResult(answer) : t.result;
+      if (outcome === "Done" && !result) message = "No result was written.";
+      return { ...t, last: { at, outcome, message }, result };
+    });
     try {
       this.write(next);
     } catch {
@@ -126,6 +152,8 @@ export class SavedTasks {
         }
         if (active) return "This task is already running.";
         if (operation === "delete") this.write(this.items.filter((t) => t.id !== id));
+        else if (operation === "deleteResult")
+          this.write(this.items.map((t) => (t.id === id ? { ...t, result: undefined } : t)));
         else if (action[0] === "edit")
           this.write(this.items.map((t) => (t.id === id ? { ...t, ...action[2] } : t)));
         else {
@@ -137,8 +165,8 @@ export class SavedTasks {
           this.write(
             this.items.map((t) => (t.id === id ? { ...t, last: { at, outcome: "Stopped" } } : t)),
           );
-          const { name: label, instructions, mode, address } = task;
-          const handle = this.run({ label, instructions, mode, address });
+          const { name: label, instructions, mode, address, kind } = task;
+          const handle = this.run({ label, instructions, mode, address, kind });
           this.active.set(id, handle);
           void handle.result.then(
             (result) => this.finish(id, at, result),
