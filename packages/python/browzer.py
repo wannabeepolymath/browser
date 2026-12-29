@@ -42,7 +42,10 @@ The objective and final result each have a 120-character limit.
         else:
             client.task_complete(taskId=session["task"]["id"], result="Survey received")
 
-Sessions default to private. For a saved sign-in use
+Sessions default to private with engine="headless". If client.status()["hostedAvailable"]
+is true, use client.session_create(engine="hosted") to run in the Browzer app.
+
+For a saved sign-in use
 client.session_create(mode="profile", profile="Travel") with a name or ID
 from client.profile_list(). Modes never grant site access or action permissions.
 

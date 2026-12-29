@@ -167,6 +167,8 @@ function print(value: unknown) {
   else console.table(Array.isArray(value) ? value : [value]);
 }
 let hint: string | undefined;
+let loginMode: LoginMode | undefined;
+let submitting = false;
 let navigation: ActionRequest | undefined;
 let exportRequest: Input<"download_export"> | undefined;
 function invalid(message = "invalid_request"): never {
@@ -240,13 +242,16 @@ async function execute(c: Client, input: unknown) {
     case "call": {
       if (!isOperation(command)) invalid();
       if (values.session && !operations[command].readOnly && command !== "session_close")
-        await c.session_resume({ sessionId: values.session });
+        loginMode = (await c.session_resume({ sessionId: values.session })).mode;
       if (command === "events_subscribe") {
         for await (const event of c.events_subscribe(input as never)) print(event);
         return;
       }
-      if (command === "action_run" && (input as ActionRequest).action.kind === "goto")
-        navigation = input as ActionRequest;
+      if (command === "action_run") {
+        const request = input as ActionRequest;
+        if (request.action.kind === "goto") navigation = request;
+        submitting = request.action.kind === "submit";
+      }
       if (command === "download_export") exportRequest = input as Input<"download_export">;
       return c[command](input as never);
     }
@@ -337,6 +342,7 @@ async function begin(client: Client, mode?: LoginMode) {
     invalid(`${error.message} Available profiles: ${choices.join(", ") || "none"}.`);
   });
   const { id: sessionId, mode: login, engine: browser } = session;
+  loginMode = login;
   const taskId = session.task.id;
   const limits =
     login === "shared"
@@ -537,7 +543,7 @@ async function main() {
           return;
         }
         const request = page === "export" ? downloadRequest(tab) : pageRequest(page, tab);
-        await client.session_resume({ sessionId });
+        loginMode = (await client.session_resume({ sessionId })).mode;
         if (tabId !== current) saveToken(path, client.resumeToken, tabId);
         if ("downloadId" in request) {
           exportRequest = request;
@@ -547,6 +553,7 @@ async function main() {
           if (values.json) return print(saved);
           return console.log(`${saved.path}\n${saved.name} ${saved.bytes} bytes`);
         }
+        submitting = page === "submit";
         const run = () => client.action_run(request);
         let result =
           page === "snapshot" || page === "text" ? await run() : await withReview(client, run);
@@ -646,6 +653,8 @@ if (import.meta.main) {
         ? error.message
         : undefined;
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (code === "invalid_request" && submitting && !message)
+      hint = "Use the ref of a field or submit button instead of the form itself.";
     if (code === "unauthorized")
       hint =
         "If task_complete or session close already ran, the session is finished. Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
@@ -675,7 +684,9 @@ if (import.meta.main) {
       (command === "action_run" || page || navigation)
     )
       console.error(
-        "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",
+        loginMode === "shared"
+          ? "browzer: permission_denied. Do not retry. Shared site access must be granted for this session."
+          : "browzer: permission_denied. Do not retry.",
       );
     else
       console.error(

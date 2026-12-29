@@ -346,6 +346,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   };
   const requests: { method: string; params: unknown }[] = [];
   let refusal = "";
+  let message: string | undefined;
   let approvalId: string | undefined = "review";
   const server = createServer((socket) =>
     socket.on("data", (line) => {
@@ -353,7 +354,7 @@ test("page commands remember only the current tab, preserve refs and never repla
       requests.push({ method, params });
       const response =
         method === "action_run" && refusal
-          ? { error: { data: { code: refusal, approvalId } } }
+          ? { error: { data: { code: refusal, approvalId, message } } }
           : { result: results[method] };
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`);
     }),
@@ -483,10 +484,14 @@ test("page commands remember only the current tab, preserve refs and never repla
       submitHint,
     );
     expect(await use(["click", "r"], 1)).toBe("browzer: invalid_request\n");
+    message = "Invalid generation.";
+    expect(await use(["submit", "r"], 1)).toBe(`browzer: ${message}\n`);
+    message = undefined;
     refusal = "permission_denied";
     const local = "http://127.0.0.1:3000/form";
     const denied = "browzer: permission_denied. Do not retry.\n";
     const shared = "Do not retry. Shared site access must be granted for this session.";
+    expect(await use(["goto", url], 1)).toBe(denied);
     const call = [
       "call",
       "action_run",
