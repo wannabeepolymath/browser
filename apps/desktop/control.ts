@@ -865,8 +865,8 @@ export class Control {
     return this.client.events_list({ taskId }).catch(() => null);
   }
 
-  async task(taskId:string, signal:AbortSignal){
-    return (await this.client?.tasks_list({},signal))?.find(t=>t.id===taskId);
+  async task(taskId: string, signal: AbortSignal) {
+    return (await this.client?.tasks_list({}, signal))?.find((t) => t.id === taskId);
   }
 
   async stopAll() {

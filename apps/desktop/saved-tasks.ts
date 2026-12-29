@@ -5,125 +5,150 @@ import { newId, web } from "./model";
 import type { RunHandle, RunInput, RunResult } from "./runner";
 import type { Store } from "./store";
 
-const fields=z.strictObject({
-  name:z.string().trim().min(1).max(60).refine(name=>!!agentText(name)),
-  instructions:z.string().min(1).max(2000).refine(text=>!!text.trim()),
-  address:z.string().trim().max(8192).refine(address=>!address||web(address)),
-  mode:z.enum(["private","shared"]),
+const fields = z.strictObject({
+  name: z
+    .string()
+    .trim()
+    .min(1)
+    .max(60)
+    .refine((name) => !!agentText(name)),
+  instructions: z
+    .string()
+    .min(1)
+    .max(2000)
+    .refine((text) => !!text.trim()),
+  address: z
+    .string()
+    .trim()
+    .max(8192)
+    .refine((address) => !address || web(address)),
+  mode: z.enum(["private", "shared"]),
 });
-const validSite=({address,mode}:z.infer<typeof fields>)=>!address||mode!=="shared"||URL.parse(address)?.protocol==="https:";
-export const draft=fields.refine(validSite);
-export type Draft=z.infer<typeof draft>;
-const saved=fields.extend({
-  id:z.uuid(),
-  last:z.strictObject({
-    at:z.int().nonnegative(),
-    outcome:z.enum(["Done","Stopped","Failed","Timed out"]),
-    message:z.string().max(160).optional(),
-  }).optional(),
-}).refine(validSite);
-const records=z.array(saved).max(50);
-type Saved=z.infer<typeof saved>;
-export type SavedRow=Saved & {progress?:string};
-export const savedAction=z.union([
-  z.tuple([z.literal("save"),draft]),
-  z.tuple([z.literal("edit"),z.uuid(),draft]),
-  z.tuple([z.enum(["run","stop","delete"]),z.uuid()]),
+const validSite = ({ address, mode }: z.infer<typeof fields>) =>
+  !address || mode !== "shared" || URL.parse(address)?.protocol === "https:";
+export const draft = fields.refine(validSite);
+export type Draft = z.infer<typeof draft>;
+const saved = fields
+  .extend({
+    id: z.uuid(),
+    last: z
+      .strictObject({
+        at: z.int().nonnegative(),
+        outcome: z.enum(["Done", "Stopped", "Failed", "Timed out"]),
+        message: z.string().max(160).optional(),
+      })
+      .optional(),
+  })
+  .refine(validSite);
+const records = z.array(saved).max(50);
+type Saved = z.infer<typeof saved>;
+export type SavedRow = Saved & { progress?: string };
+export const savedAction = z.union([
+  z.tuple([z.literal("save"), draft]),
+  z.tuple([z.literal("edit"), z.uuid(), draft]),
+  z.tuple([z.enum(["run", "stop", "delete"]), z.uuid()]),
 ]);
-export type SavedAction=z.infer<typeof savedAction>;
+export type SavedAction = z.infer<typeof savedAction>;
 
-type Context={privateMode:boolean;agents:boolean;available:boolean};
-const unavailable="Couldn’t update saved tasks.";
+type Context = { privateMode: boolean; agents: boolean; available: boolean };
+const unavailable = "Couldn’t update saved tasks.";
 
-export class SavedTasks{
-  private items:Saved[];
-  private active=new Map<string,RunHandle>();
+export class SavedTasks {
+  private items: Saved[];
+  private active = new Map<string, RunHandle>();
 
   constructor(
-    private store:Pick<Store,"get"|"set">,
-    private run:(input:RunInput)=>RunHandle,
-    private changed:()=>void,
-  ){
-    this.items=records.safeParse(store.get("savedTasks")).data??[];
+    private store: Pick<Store, "get" | "set">,
+    private run: (input: RunInput) => RunHandle,
+    private changed: () => void,
+  ) {
+    this.items = records.safeParse(store.get("savedTasks")).data ?? [];
   }
 
-  get visible(){return this.items.length>0;}
-  list():SavedRow[]{
-    return this.items.map(task=>{
-      const run=this.active.get(task.id);
-      return run?{...task,progress:run.progress}:task;
+  get visible() {
+    return this.items.length > 0;
+  }
+  list(): SavedRow[] {
+    return this.items.map((task) => {
+      const run = this.active.get(task.id);
+      return run ? { ...task, progress: run.progress } : task;
     });
   }
-  private write(next:Saved[]){
-    this.store.set("savedTasks",next);
-    this.items=next;
+  private write(next: Saved[]) {
+    this.store.set("savedTasks", next);
+    this.items = next;
   }
 
-  observe(status:Status,emergency:boolean,cards:Card[]){
-    if(!this.active.size) return;
-    if(status!=="connected" || emergency) return this.stopAll();
-    for(const run of this.active.values()){
-      const card=cards.find(c=>c.id===run.sessionId);
-      if(card) run.observe({...card,progress:card.recent.find(r=>r.agent)?.text});
+  observe(status: Status, emergency: boolean, cards: Card[]) {
+    if (!this.active.size) return;
+    if (status !== "connected" || emergency) return this.stopAll();
+    for (const run of this.active.values()) {
+      const card = cards.find((c) => c.id === run.sessionId);
+      if (card) run.observe({ ...card, progress: card.recent.find((r) => r.agent)?.text });
     }
   }
 
-  async stopAll(){
-    const runs=[...this.active.values()];
-    for(const run of runs) run.cancel();
-    await Promise.allSettled(runs.map(run=>run.result));
+  async stopAll() {
+    const runs = [...this.active.values()];
+    for (const run of runs) run.cancel();
+    await Promise.allSettled(runs.map((run) => run.result));
   }
 
-  private finish(id:string,at:number,{outcome,message}:RunResult){
+  private finish(id: string, at: number, { outcome, message }: RunResult) {
     this.active.delete(id);
-    const last={at,outcome,message};
-    const next=this.items.map(t=>t.id===id?{...t,last}:t);
-    try{
+    const last = { at, outcome, message };
+    const next = this.items.map((t) => (t.id === id ? { ...t, last } : t));
+    try {
       this.write(next);
-    }catch{
-      this.items=next;
+    } catch {
+      this.items = next;
     }
     this.changed();
   }
 
-  act(input:unknown,context:Context):true|string{
-    if(context.privateMode) return unavailable;
-    const action=savedAction.safeParse(input).data;
-    if(!action || (action[0]!=="save" && !context.agents)) return unavailable;
-    try{
-      if(action[0]==="save"){
-        if(this.items.length>=50) return "You can save up to 50 tasks. Delete one to save another.";
-        this.write([{...action[1],id:newId()},...this.items]);
-      }else{
-        const [operation,id]=action;
-        const task=this.items.find(t=>t.id===id);
-        if(!task) return "This task is no longer saved.";
-        const active=this.active.get(id);
-        if(operation==="stop"){
+  act(input: unknown, context: Context): true | string {
+    if (context.privateMode) return unavailable;
+    const action = savedAction.safeParse(input).data;
+    if (!action || (action[0] !== "save" && !context.agents)) return unavailable;
+    try {
+      if (action[0] === "save") {
+        if (this.items.length >= 50)
+          return "You can save up to 50 tasks. Delete one to save another.";
+        this.write([{ ...action[1], id: newId() }, ...this.items]);
+      } else {
+        const [operation, id] = action;
+        const task = this.items.find((t) => t.id === id);
+        if (!task) return "This task is no longer saved.";
+        const active = this.active.get(id);
+        if (operation === "stop") {
           active?.cancel();
           return true;
         }
-        if(active) return "This task is already running.";
-        if(operation==="delete") this.write(this.items.filter(t=>t.id!==id));
-        else if(action[0]==="edit") this.write(this.items.map(t=>t.id===id?{...t,...action[2]}:t));
-        else{
-          if(!context.available) return "The agent service isn’t ready. Try again when it’s running.";
-          if(this.active.size>=2) return "You can run two saved tasks at a time.";
-          const at=Date.now();
+        if (active) return "This task is already running.";
+        if (operation === "delete") this.write(this.items.filter((t) => t.id !== id));
+        else if (action[0] === "edit")
+          this.write(this.items.map((t) => (t.id === id ? { ...t, ...action[2] } : t)));
+        else {
+          if (!context.available)
+            return "The agent service isn’t ready. Try again when it’s running.";
+          if (this.active.size >= 2) return "You can run two saved tasks at a time.";
+          const at = Date.now();
           // Only a live handle can claim a task is running, including after a restart.
-          this.write(this.items.map(t=>t.id===id?{...t,last:{at,outcome:"Stopped"}}:t));
-          const {name:label,instructions,mode,address}=task;
-          const handle=this.run({label,instructions,mode,address});
-          this.active.set(id,handle);
+          this.write(
+            this.items.map((t) => (t.id === id ? { ...t, last: { at, outcome: "Stopped" } } : t)),
+          );
+          const { name: label, instructions, mode, address } = task;
+          const handle = this.run({ label, instructions, mode, address });
+          this.active.set(id, handle);
           void handle.result.then(
-            result=>this.finish(id,at,result),
-            ()=>this.finish(id,at,{outcome:"Failed"}),
+            (result) => this.finish(id, at, result),
+            () => this.finish(id, at, { outcome: "Failed" }),
           );
         }
       }
       this.changed();
       return true;
-    }catch{
+    } catch {
       return unavailable;
     }
   }
