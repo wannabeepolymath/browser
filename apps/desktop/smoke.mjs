@@ -223,9 +223,14 @@ async function exercisePasswords(page, captures) {
   assert.equal(await privatePage.getByRole("region", { name: "Passwords" }).count(), 0);
 }
 
+const spaceShots = process.env.BROWZER_SPACE_CAPTURES;
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
+if (spaceShots)
+  startup
+    .prepare("INSERT INTO kv VALUES('spacePartitions',?)")
+    .run(JSON.stringify([crypto.randomUUID()]));
 startup.close();
 let homepageUserAgent;
 const filterShots = process.env.BROWZER_FILTER_CAPTURES;
@@ -330,7 +335,6 @@ const captures = process.env.BROWZER_LOGIN_CAPTURES;
 const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
-const spaceShots = process.env.BROWZER_SPACE_CAPTURES;
 if (blockingSmoke || process.env.BROWZER_TRANSLATE_SMOKE || spaceShots)
   flags.push(
     "--host-resolver-rules=MAP analytics.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
@@ -1158,6 +1162,14 @@ try {
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
   if (spaceShots) {
+    // An interrupted deletion left a partition without a saved workspace.
+    const startupIds = await app.evaluate(async ({ app }) => {
+      const { store } = app.spaceShell.profile;
+      for (let i = 0; i < 100 && store.get("spacePartitions").length; i++)
+        await new Promise((done) => setTimeout(done, 30));
+      return store.get("spacePartitions");
+    });
+    assert.deepEqual(startupIds, []);
     const switcher = page.getByLabel("Workspace", { exact: true });
     const checkbox = page.getByRole("checkbox", { name: "Separate logins" });
     const button = (name) => page.getByRole("button", { name, exact: true });

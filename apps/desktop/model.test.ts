@@ -808,6 +808,8 @@ test("restore rejects later duplicate ids across windows without reserving rejec
   const first = snapshot(a.state);
   const second = snapshot(b.state);
   expect(restore([first, second])).toEqual([first, second]);
+  const repeated = { ...second, spaces: [...second.spaces, ...second.spaces] };
+  expect(restore([first, repeated, second])).toEqual([first, second]);
   for (const duplicate of [a.current.id, a.active.id]) {
     const repeatedSpace = snapshot(b.state);
     const space = repeatedSpace.spaces.at(-1);
