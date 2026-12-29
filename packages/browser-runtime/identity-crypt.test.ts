@@ -1,42 +1,30 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { identitySecrets, startService } from "../../apps/service";
 import { connect } from "../sdk";
-import { seal } from "./identity-crypt";
 import { reserve } from "./identity";
+import { seal } from "./identity-crypt";
 import { Runtime } from "./index";
 
 const marker = "private-storage-content";
+const url = "https://shop.test";
+const records = [{ key: 1, value: "email-body".repeat(16000) }];
+const stores = [{ name: "messages", autoIncrement: false, indexes: [], records }];
+const cookie = { domain: "shop.test", path: "/", expires: -1, secure: true, httpOnly: true };
+const names = ["session", "locale", "user"];
 const state = {
-  cookies: ["session", "locale", "user"].map((name) => ({
+  cookies: names.map((name) => ({
+    ...cookie,
     name,
     value: "cookie-secret",
-    domain: "shop.test",
-    path: "/",
-    expires: -1,
-    secure: true,
-    httpOnly: true,
     sameSite: "Strict" as const,
   })),
-  origins: ["https://shop.test", "https://mail.test"].map((origin) => ({
+  origins: [url, "https://mail.test"].map((origin) => ({
     origin,
     localStorage: [{ name: "cart", value: marker }],
-    indexedDB: [
-      {
-        name: "inbox",
-        version: 1,
-        stores: [
-          {
-            name: "messages",
-            autoIncrement: false,
-            indexes: [],
-            records: [{ key: 1, value: "email-body".repeat(16000) }],
-          },
-        ],
-      },
-    ],
+    indexedDB: [{ name: "inbox", version: 1, stores }],
   })),
 };
 const context = { storageState: async () => state };
@@ -47,9 +35,9 @@ const fail = async (): Promise<never> => {
 let root: string, id: string, profileDir: string, plain: string, file: string, key: string | null;
 const secrets = {
   get: async () => key,
-  set: async (value: string) => {
+  set: mock(async (value: string) => {
     key = value;
-  },
+  }),
 };
 const open = (io?: Parameters<typeof reserve>[2]) =>
   reserve({ id, profileDir, secrets }, new Set(), io);
@@ -62,6 +50,7 @@ beforeEach(async () => {
   plain = join(profileDir, "state.json");
   file = join(profileDir, "state.enc");
   key = null;
+  secrets.set.mockClear();
 });
 afterEach(() => rm(root, { recursive: true, force: true }));
 
@@ -69,13 +58,8 @@ test("concurrent first use shares one key, fresh nonces bind each file to its id
   const other = crypto.randomUUID();
   const a = await open();
   const b = await reserve({ id: other, profileDir: join(root, other), secrets }, new Set());
-  const set = spyOn(secrets, "set");
-  try {
-    expect(await Promise.all([a.load(), b.load()])).toEqual([{}, {}]);
-    expect(set).toHaveBeenCalledTimes(1);
-  } finally {
-    set.mockRestore();
-  }
+  expect(await Promise.all([a.load(), b.load()])).toEqual([{}, {}]);
+  expect(secrets.set).toHaveBeenCalledTimes(1);
   const start = performance.now();
   await a.save(context);
   const loaded = await (await open()).load();
@@ -134,26 +118,28 @@ test("missing, malformed and inaccessible keys never replace encrypted state", a
   await expect(locked.save(context)).rejects.toThrow(/macOS Keychain/);
   expect(await readFile(file)).toEqual(bytes);
   await rm(profileDir, { recursive: true });
+  key = "";
+  await expect(b.load()).rejects.toThrow(/sign in again/);
+  key = null;
   expect(await b.load()).toEqual({});
 });
 
 test("store failures leave legacy files untouched and never fall back to plain writes", async () => {
   await writeFile(plain, json);
-  for (const store of [
-    { ...secrets, get: fail },
-    { ...secrets, set: fail },
-  ]) {
+  for (const op of ["get", "set"]) {
+    const store = { ...secrets, [op]: fail };
     const a = await reserve({ id, profileDir, secrets: store }, new Set());
-    await expect(a.load()).rejects.toThrow(
-      /^Browzer could not unlock saved sign-ins from the macOS Keychain/,
-    );
+    await expect(a.load()).rejects.toThrow(/^Browzer could not unlock .*macOS Keychain/);
     expect(key).toBeNull();
     expect(await readFile(plain, "utf8")).toBe(json);
     expect(await readdir(profileDir)).toEqual(["state.json"]);
   }
-  await writeFile(plain, marker);
-  await expect((await open()).load()).rejects.toThrow(/^This saved sign-in.*invalid/);
-  expect(await readFile(plain, "utf8")).toBe(marker);
+  for (const invalid of [marker, '{"cookies":[]}', '{"origins":[]}']) {
+    await writeFile(plain, invalid);
+    await expect((await open()).load()).rejects.toThrow(/^This saved sign-in.*invalid/);
+    expect(await readFile(plain, "utf8")).toBe(invalid);
+    expect(await readdir(profileDir)).toEqual(["state.json"]);
+  }
 });
 
 test("corruption never falls back to leftover plaintext or echoes file contents", async () => {
@@ -192,11 +178,11 @@ test("only normal launches construct the Keychain store", async () => {
 });
 
 test("a locked store refuses sign-ins over RPC while ordinary sessions still open", async () => {
-  const socketPath = join(root, "agent.sock"),
-    controlToken = crypto.randomUUID();
-  const stub = new Proxy({}, { get: (_, name) => name === "then" ? undefined : () => {} });
+  const options = { socketPath: join(root, "agent.sock"), controlToken: crypto.randomUUID() };
+  const stub = new Proxy({}, { get: (_, name) => (name === "then" ? undefined : () => {}) });
   const browser = {
-    newContext: async () => stub,
+    newContext: async ({ storageState }: { storageState?: unknown }) =>
+      storageState ? fail() : stub,
     isConnected: () => true,
     once: () => {},
     close: async () => {},
@@ -204,33 +190,24 @@ test("a locked store refuses sign-ins over RPC while ordinary sessions still ope
   const start = spyOn(Runtime, "start").mockImplementation(async (scheduler) =>
     Reflect.construct(Runtime, [browser, {}, scheduler]),
   );
+  const secrets = { get: async () => key ?? fail(), set: fail };
+  const service = await startService({ ...options, secrets }).finally(() => start.mockRestore());
   try {
-    const service = await startService({
-      socketPath,
-      controlToken,
-      secrets: { get: fail, set: fail },
+    const c = await connect({ name: "test", ...options });
+    const login = { name: "test", colour: "blue", allowedAgents: [], allowedSites: [url] };
+    const { id: identityId } = await c.identity_create(login);
+    const signIn = () => c.identity_open({ identityId, url });
+    await expect(signIn()).rejects.toMatchObject({
+      code: "permission_denied",
+      message: expect.stringContaining("macOS Keychain"),
     });
-    try {
-      const c = await connect({ name: "test", socketPath, controlToken });
-      const identity = await c.identity_create({
-        name: "test",
-        colour: "blue",
-        allowedAgents: [],
-        allowedSites: ["https://shop.test"],
-      });
-      await expect(
-        c.identity_open({ identityId: identity.id, url: "https://shop.test" }),
-      ).rejects.toMatchObject({
-        code: "permission_denied",
-        message: expect.stringContaining("macOS Keychain"),
-      });
-      const session = await c.session_create();
-      await c.session_close({ sessionId: session.id });
-      await c.close();
-    } finally {
-      await service.close();
-    }
+    const session = await c.session_create();
+    await c.session_close({ sessionId: session.id });
+    key = "22".repeat(32);
+    await writeFile(join(root, "profiles", identityId, "state.json"), json);
+    await expect(signIn()).rejects.toThrow("Browzer could not read or save this saved sign-in.");
+    await c.close();
   } finally {
-    start.mockRestore();
+    await service.close();
   }
 });

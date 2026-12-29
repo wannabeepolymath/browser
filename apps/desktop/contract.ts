@@ -260,7 +260,14 @@ export interface Bridge {
   send: (...args: Action) => void;
   agent: <A extends AgentAction>(
     ...args: A
-  ) => Promise<A extends ["usage", unknown] ? Output<"agent_usage"> | false : boolean | ErrorCode>;
+  ) => Promise<
+    A extends ["usage", unknown]
+      ? Output<"agent_usage"> | false
+      :
+          | boolean
+          | ErrorCode
+          | (A[0] extends "sign_in" | "save_sign_in" ? { signInError: string } : never)
+  >;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
