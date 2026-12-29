@@ -71,7 +71,7 @@ async function fixture() {
     expect(password).toHaveBeenCalledTimes(reads);
     expect(decrypted).toHaveLength(count);
   }
-  return { list, select, refused, vault, first, second, password, decrypted, state, put };
+  return { list, select, refused, vault, first, second, password, decrypted, state, put, deps };
 }
 
 test("the account list exposes only usernames and opaque choices for the exact HTTPS origin", async () => {
@@ -239,3 +239,42 @@ test("code choices require a key and expire with the binding", async () => {
     password: (await vault.code(first.id))?.code ?? "",
   });
 });
+
+for (const otp of [false, true]) {
+  test(`Touch ID consumes a ${otp ? "code" : "password"} choice before prompting and checks again before reading`, async () => {
+    const { fillAccounts, fillLogin } = await import("./login");
+    const { deps, vault, first, password, state } = await fixture();
+    await vault.setCode(first.id, { key: "Zm9vYmFy", algorithm: "SHA1", period: 30, digits: 6 });
+    const code = spyOn(vault, "code");
+    const pick = async () => choice(await fillAccounts(deps, shop, otp), ada.username);
+    let current = true;
+    let prompts = 0;
+    const select = (id: string, auth: () => Promise<boolean>, enabled = true) =>
+      fillLogin(deps, id, shop, () => current, { enabled, auth });
+    for (const result of ["declined", "cancelled", "expired", "navigated"]) {
+      const id = await pick();
+      const attempt = select(id, async () => {
+        prompts++;
+        if (result === "cancelled") throw new Error("cancel");
+        if (result === "expired") state.now += 30_000;
+        if (result === "navigated") current = false;
+        return result !== "declined";
+      });
+      expect(await select(id, async () => true)).toEqual({ error: "not_found" });
+      expect(await attempt).toEqual({ error: "stale" });
+      expect(password).not.toHaveBeenCalled();
+      expect(code).not.toHaveBeenCalled();
+      current = true;
+    }
+    expect(prompts).toBe(4);
+    const expected = otp ? { password: (await vault.code(first.id))?.code ?? "" } : ada;
+    const approve = async () => {
+      prompts++;
+      return true;
+    };
+    expect(await select(await pick(), approve)).toEqual(expected);
+    expect(prompts).toBe(5);
+    expect(await select(await pick(), approve, false)).toEqual(expected);
+    expect(prompts).toBe(5);
+  });
+}

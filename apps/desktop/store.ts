@@ -35,6 +35,12 @@ export class Store {
   set(key: string, value: unknown) {
     this.db.prepare("INSERT OR REPLACE INTO kv VALUES(?,?)").run(key, JSON.stringify(value));
   }
+  get fillTouchID() {
+    return this.get("fillTouchID") === true;
+  }
+  set fillTouchID(enabled: boolean) {
+    this.set("fillTouchID", enabled);
+  }
   updateHints(prefs: Preferences, connected: boolean) {
     if (prefs.hints?.length === 0) return;
     // Earlier profiles didn't retain import provenance.

@@ -524,7 +524,7 @@ class Shell {
       this.paint();
     };
     try {
-      const { vault } = passwordAccess(this, current);
+      const { vault, auth } = passwordAccess(this, current);
       if (choice === "open") {
         const probe = fillProbe.safeParse(await requestFrame(wc, frame, "fill-probe"));
         if (!current()) return finish("stale");
@@ -555,7 +555,10 @@ class Shell {
       this.fillRow = undefined;
       const login = picker.strong
         ? { password: picker.strong }
-        : await fillLogin({ vault, pending }, choice, binding, current);
+        : await fillLogin({ vault, pending }, choice, binding, current, {
+            enabled: this.profile.store.fillTouchID,
+            auth,
+          });
       if (!current()) return finish("stale");
       if ("error" in login) return finish(login.error === "unavailable" ? "unavailable" : "stale");
       const result = await requestFrame(wc, frame, "fill-release", picker.token, login);
@@ -962,6 +965,7 @@ class Shell {
       zoom: this.displayed?.getZoomFactor() ?? 1,
       prompt: this.pending?.prompt ?? null,
     };
+    if (canImport(this)) data.fillTouchID = { enabled: store.fillTouchID, available: canAuth() };
     if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
     else this.filterResult = "";
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
@@ -2140,6 +2144,11 @@ ipcMain.on("update", (e, ...args) => {
   else void updates.check(action === "remove" ? "" : token);
 });
 let passwords: Vault | undefined;
+function canAuth() {
+  return hidden
+    ? !!(app as { smokeCrypto?: VaultCrypto }).smokeCrypto
+    : process.platform === "darwin" && systemPreferences.canPromptTouchID();
+}
 function passwordAccess(w: Shell, active: () => boolean) {
   const smoke = passwordSmoke(
     hidden,
@@ -2152,8 +2161,6 @@ function passwordAccess(w: Shell, active: () => boolean) {
     smoke ? smoke.provider : safeStorage,
     smoke && process.env.BROWZER_TOTP_SMOKE ? () => 30000 : Date.now,
   );
-  const canAuth = () =>
-    !!smoke || (process.platform === "darwin" && systemPreferences.canPromptTouchID());
   async function auth(reason: string) {
     if (smoke) return smoke.approved && active();
     await systemPreferences.promptTouchID(reason);
@@ -2202,6 +2209,7 @@ ipcMain.handle("passwords", async (e, ...args) => {
     const { vault, canAuth, auth, smoke } = passwordAccess(w, active);
     let exported = 0;
     const handle = passwordsHandler({
+      store: w.profile.store,
       vault,
       canAuth,
       auth,
@@ -2235,7 +2243,7 @@ ipcMain.handle("passwords", async (e, ...args) => {
       },
     });
     const result = await handle(args[0]);
-    if (["import", "remove"].includes(args[0]?.op)) refresh();
+    if (["import", "remove", "fill-touch-id"].includes(args[0]?.op)) refresh();
     if (!active()) return refused;
     return "omitted" in result ? { ...result, exported } : result;
   } catch {
@@ -2534,6 +2542,7 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_FILL_TOUCH_ID_SMOKE ||
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_IMPORT_CAPTURES ||
