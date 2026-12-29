@@ -1027,17 +1027,17 @@ export async function createHost(
       const { s, t } = tab(tabId, ctx);
       if (t.ownership.controller === "human") throw new Fault("not_owner");
       if (t.ownership.generation !== generation) throw new Fault("stale_snapshot");
-      if (s.engine === "hosted")
-        throw new Fault("permission_denied", {
-          message: "Download export requires a headless session.",
-        });
+      if (s.engine === "hosted" && s.mode !== "private") throw new Fault("permission_denied");
       expire(s);
       running(s);
       const file = s.browser.download(tabId, downloadId);
       if (!downloads || !file || s.inFlight || !/^[-a-f0-9]+$/i.test(file.guid))
         throw new Fault("permission_denied");
       const { bytes, origin, guid } = file;
-      const path = join(s.browser.directory, guid);
+      const directory =
+        s.engine === "hosted" ? "directory" in file && file.directory : s.browser.directory;
+      if (typeof directory !== "string") throw new Fault("permission_denied");
+      const path = join(directory, guid);
       verify(path, bytes);
       const name = filename(file.name);
       const review = {

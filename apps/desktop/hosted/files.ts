@@ -1,10 +1,14 @@
-import { lstatSync, mkdirSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
+import { type DownloadEvidence, maxDownloadName, maxDownloads } from "@browzer/protocol";
 import type { DownloadItem, WebContents } from "electron";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { message } from "../../../packages/browser-runtime/diagnostics.ts";
 import type { FileRequest } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
+import type { DownloadSource } from "../driver-pipe";
 import type { takeover } from "./takeover";
 
 type Request = {
@@ -123,48 +127,128 @@ export function downloads(directory: string) {
   // Only take ownership of a fresh directory. Never remove a caller's existing files.
   if (!isAbsolute(directory)) throw Error("Expected an absolute download directory");
   mkdirSync(directory, { mode: 0o700 });
-  const records: {
-    path: string;
-    name: string;
-    origin: string;
-    size: number;
-    state: ReturnType<DownloadItem["getState"]>;
-  }[] = [];
-  const active = new Map<DownloadItem, Promise<void>>();
-  let closed = false;
-  function download(event: Electron.Event, item: DownloadItem) {
-    if (closed) return event.preventDefault();
-    const path = join(directory, crypto.randomUUID());
-    item.setSavePath(path);
-    const record = {
-      path,
-      name: item.getFilename(),
-      origin: new URL(item.getURL()).origin,
-      size: 0,
-      state: item.getState(),
+  // Dedicated partitions also receive events without an initiating page.
+  const tabs = new Map<WebContents, ReturnType<typeof watch>>();
+  function watch(wc: WebContents, control: ReturnType<typeof takeover>) {
+    const folder = join(directory, crypto.randomUUID());
+    let directoryId: string | undefined;
+    const stat = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    function ownsFolder() {
+      const current = stat(folder);
+      return current?.isDirectory() && current.ino.toString() === directoryId;
+    }
+    const records: {
+      path: string;
+      name: string;
+      origin: string;
+      size: number;
+      state: ReturnType<DownloadItem["getState"]>;
+      generation: number;
+      evidence: DownloadEvidence;
+      source?: DownloadSource;
+      item?: DownloadItem;
+    }[] = [];
+    const active = new Map<DownloadItem, Promise<void>>();
+    function start(event: Electron.Event, item: DownloadItem) {
+      if (control.human()) return event.preventDefault();
+      const guid = crypto.randomUUID();
+      const path = join(folder, guid);
+      try {
+        if (!directoryId) {
+          mkdirSync(folder, { mode: 0o700 });
+          directoryId = stat(folder)?.ino.toString();
+        }
+        if (!ownsFolder()) return event.preventDefault();
+        item.setSavePath(path);
+      } catch {
+        return event.preventDefault();
+      }
+      const name = item.getFilename();
+      const origin = URL.parse(wc.getURL())?.origin ?? "null";
+      const label =
+        message(name)
+          .split(/[\\/]/)
+          .pop()
+          ?.replace(/[\p{Cc}\p{Cf}]/gu, "")
+          .slice(0, maxDownloadName) || "download";
+      const record: (typeof records)[number] = {
+        item,
+        path,
+        name,
+        origin: new URL(item.getURL()).origin,
+        size: 0,
+        state: item.getState(),
+        generation: control.owner().generation,
+        evidence: { name: label, state: "in_progress", bytes: 0 },
+      };
+      if (records.length === maxDownloads) discard(records.shift());
+      records.push(record);
+      const { promise, resolve } = Promise.withResolvers<void>();
+      active.set(item, promise);
+      item.on("updated", () => {
+        record.evidence.bytes = item.getReceivedBytes();
+      });
+      item.once("done", (_, state) => {
+        active.delete(item);
+        resolve();
+        delete record.item;
+        record.state = state;
+        record.size = record.evidence.bytes = item.getReceivedBytes();
+        record.evidence.state = "cancelled";
+        if (!records.includes(record)) return discard(record);
+        if (state !== "completed" || !directoryId) return;
+        const file = stat(path);
+        if (!file?.isFile()) return;
+        record.evidence.state = "completed";
+        const downloadId = crypto.randomUUID();
+        record.evidence.downloadId = downloadId;
+        record.source = {
+          downloadId,
+          guid,
+          directory: folder,
+          directoryId,
+          origin,
+          name,
+          bytes: record.size,
+          fileId: `${file.ino}:${file.ctimeNs}`,
+        };
+      });
+    }
+    function discard(record: (typeof records)[number] | undefined) {
+      record?.item?.cancel();
+      if (record?.state === "completed" && ownsFolder()) rmSync(record.path, { force: true });
+    }
+    function current() {
+      const { generation } = control.owner();
+      return records.filter((r) => r.generation === generation);
+    }
+    const tab = {
+      start,
+      records,
+      read: () => current().map((r) => r.evidence),
+      download: (id: string) => current().find((r) => r.source?.downloadId === id)?.source,
+      clear() {
+        for (const record of records.splice(0)) discard(record);
+      },
+      async destroy() {
+        tabs.delete(wc);
+        const stopped = [...active.values()];
+        for (const item of active.keys()) item.cancel();
+        await Promise.all(stopped);
+        if (directoryId && ownsFolder()) await rm(folder, { recursive: true, force: true });
+      },
     };
-    records.push(record);
-    const { promise, resolve } = Promise.withResolvers<void>();
-    active.set(item, promise);
-    item.once("done", (_, state) => {
-      record.state = state;
-      record.size = item.getReceivedBytes();
-      active.delete(item);
-      resolve();
-    });
+    tabs.set(wc, tab);
+    return tab;
   }
-  const remove = cleanup(async () => {
-    const stopped = [...active.values()];
-    for (const item of active.keys()) item.cancel();
-    await Promise.all(stopped);
-    await rm(directory, { recursive: true, force: true });
-  });
   return {
-    records,
-    download,
-    destroy() {
-      closed = true;
-      return remove();
+    watch,
+    records: () => [...tabs.values()].flatMap((tab) => tab.records),
+    download(event: Electron.Event, item: DownloadItem, wc: WebContents) {
+      const tab = tabs.get(wc);
+      if (!tab) return event.preventDefault();
+      tab.start(event, item);
     },
+    destroy: cleanup(() => rm(directory, { recursive: true, force: true })),
   };
 }

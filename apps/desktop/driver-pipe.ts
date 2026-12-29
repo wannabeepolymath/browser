@@ -5,6 +5,7 @@ import {
   drag,
   errorCode,
   lines,
+  maxDownloads,
   maxRequestBytes,
   maxResponseBytes,
   operations,
@@ -92,10 +93,23 @@ const reply = z.strictObject({ v, id, dispatched: bool });
 const changed = z.strictObject({ changed: facts });
 const screenshot = z.strictObject({ base64: text });
 const paste = z.strictObject({ sourceOrigin: text, targetOrigin: text });
-// Match the collector's history and message limits. Hosted pages have no download evidence.
+// Match the collector's history and message limits.
 const log = operations.diagnostics.output.shape;
 const message = text.max(maxMessage);
+const source = z.strictObject({
+  downloadId: z.uuid(),
+  guid: z.uuid(),
+  directory: text,
+  directoryId: text,
+  fileId: text,
+  name: text,
+  origin: text,
+  bytes: z.int().nonnegative(),
+});
+export type DownloadSource = z.infer<typeof source>;
 const diagnostics = z.strictObject({
+  downloads: log.downloads.unwrap().element.strict().array().max(maxDownloads).optional(),
+  sources: source.array().max(maxDownloads).optional(),
   console: log.console.element.strict().extend({ text: message }).array().max(100),
   errors: message.array().max(100),
   network: log.network.element

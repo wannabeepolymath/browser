@@ -7,6 +7,8 @@ import type { HumanInput } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { editsPage } from "../../../packages/browser-runtime/input.ts";
 
+import type { downloads } from "./files";
+
 type Pending = { started: number; entry: Diagnostics["network"][number] };
 
 type Argument = {
@@ -43,7 +45,11 @@ export function hostedDiagnostics() {
         if (dispatch && input && (!("kind" in input) || editsPage(input))) stop();
       };
     },
-    async watch(wc: WebContents, human: () => boolean) {
+    async watch(
+      wc: WebContents,
+      human: () => boolean,
+      transfers?: ReturnType<ReturnType<typeof downloads>["watch"]>,
+    ) {
       if (!pages) return;
       let log: Diagnostics | undefined = { console: [], errors: [], network: [] };
       const pending = new Map<string, Pending>();
@@ -54,11 +60,14 @@ export function hostedDiagnostics() {
         pages?.delete(clear);
         log = undefined;
         pending.clear();
-        if (!wc.isDestroyed()) void wc.debugger.sendCommand("Network.disable").catch(() => {});
+        if (!wc.isDestroyed()) {
+          transfers?.clear();
+          void wc.debugger.sendCommand("Network.disable").catch(() => {});
+        }
       }
       pages.add(clear);
       wc.once("destroyed", clear);
-      // OOPIFs need per-target request tracking. Downloads need attribution to the initiating page.
+      // OOPIFs need per-target request tracking.
       wc.debugger.on("message", (_, method, data, session) => {
         if (!log || session || paused) return;
         const { requestId, timestamp } = data;
@@ -148,7 +157,14 @@ export function hostedDiagnostics() {
         })
         .catch(clear);
       return {
-        read: () => (log && !paused && !human() ? structuredClone(log) : undefined),
+        download(id: string) {
+          if (log && !paused && !human()) return transfers?.download(id);
+        },
+        read() {
+          if (!log || paused || human()) return;
+          const downloads = transfers?.read();
+          return structuredClone(downloads?.length ? { ...log, downloads } : log);
+        },
         pause(generation: number) {
           paused = Math.max(paused, generation);
           pending.clear();

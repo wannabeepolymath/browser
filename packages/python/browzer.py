@@ -90,7 +90,7 @@ _OPERATIONS = {
         ' -> session with id, task and engine. Private sessions default to engine="headless". '
         'Check client.status()["hostedAvailable"] before requesting engine="hosted". '
         'Hosted requires dialogs="dismiss" and no profile or identity. prompt() throws. '
-        'One popup tab per click. No download export or clicks and fills in iframes. '
+        'One popup tab per click. Download export requires private mode. Shared cancels downloads. No iframe clicks or fills. '
         'Screenshots must fit the viewport.'
     ),
     "session_status": "(sessionId) -> session with task state",
