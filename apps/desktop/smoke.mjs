@@ -223,9 +223,14 @@ async function exercisePasswords(page, captures) {
   assert.equal(await privatePage.getByRole("region", { name: "Passwords" }).count(), 0);
 }
 
+const spaceShots = process.env.BROWZER_SPACE_CAPTURES;
 const startup = new DatabaseSync(join(dir, "browser.sqlite"));
 startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
+if (spaceShots)
+  startup
+    .prepare("INSERT INTO kv VALUES('spacePartitions',?)")
+    .run(JSON.stringify([crypto.randomUUID()]));
 startup.close();
 let homepageUserAgent;
 const filterShots = process.env.BROWZER_FILTER_CAPTURES;
@@ -330,7 +335,7 @@ const captures = process.env.BROWZER_LOGIN_CAPTURES;
 const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
-if (blockingSmoke || process.env.BROWZER_TRANSLATE_SMOKE)
+if (blockingSmoke || process.env.BROWZER_TRANSLATE_SMOKE || spaceShots)
   flags.push(
     "--host-resolver-rules=MAP analytics.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   );
@@ -1156,6 +1161,134 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (spaceShots) {
+    // An interrupted deletion left a partition without a saved workspace.
+    const startupIds = await app.evaluate(async ({ app }) => {
+      const { store } = app.spaceShell.profile;
+      for (let i = 0; i < 100 && store.get("spacePartitions").length; i++)
+        await new Promise((done) => setTimeout(done, 30));
+      return store.get("spacePartitions");
+    });
+    assert.deepEqual(startupIds, []);
+    const switcher = page.getByLabel("Workspace", { exact: true });
+    const checkbox = page.getByRole("checkbox", { name: "Separate logins" });
+    const button = (name) => page.getByRole("button", { name, exact: true });
+    const create = async (name, separate) => {
+      await switcher.selectOption("new");
+      await page.getByLabel("Workspace name").fill(name);
+      assert.equal(await checkbox.isChecked(), false);
+      if (separate) {
+        await checkbox.check();
+        await page.getByText("Browzer won’t save or fill passwords here.").waitFor();
+        for (const mode of ["light", "dark"]) {
+          await page.emulateMedia({ colorScheme: mode });
+          await delay(170);
+          await page.screenshot({ path: join(spaceShots, mode + ".png"), scale: "css" });
+        }
+      }
+      await button("Create").click();
+      await page.locator(`.workspaces[title="${name}"]`).waitFor();
+    };
+    const navigate = async (suffix) => {
+      await send("navigate", url + suffix);
+      await page.getByTitle("Local library", { exact: true }).first().waitFor();
+      assert.equal(await app.evaluate(({ app }) => app.spaceShell.page.getURL()), url + suffix);
+    };
+    const read = (value) =>
+      app.evaluate(async ({ app }, value) => {
+        const wc = app.spaceShell.page;
+        if (!wc.session.isPersistent()) throw Error("Expected a persistent partition");
+        return wc.executeJavaScript(
+          value
+            ? `document.cookie = 'who=${value}; path=/'; localStorage.setItem('who','${value}'); [document.cookie, localStorage.getItem('who')]`
+            : "[document.cookie, localStorage.getItem('who')]",
+        );
+      }, value);
+    await navigate("personal");
+    assert.deepEqual(await read("owner"), ["who=owner", "owner"]);
+    await create("Reading", false);
+    await navigate("ordinary");
+    assert.deepEqual(await read(), ["who=owner", "owner"]);
+    assert.deepEqual(await read("shared"), ["who=shared", "shared"]);
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await page.waitForFunction(() => document.activeElement.matches(".address-text input"));
+    await create("Work", true);
+    await navigate("work");
+    assert.deepEqual(await read(), ["", null]);
+    assert.deepEqual(await read("work"), ["who=work", "work"]);
+    const work = await switcher.inputValue();
+    await switcher.selectOption({ label: "Personal" });
+    await page.locator('.workspaces[title="Personal"]').waitFor();
+    assert.deepEqual(await read(), ["who=shared", "shared"]);
+    await app.evaluate(({ app }) => app.spaceShell.clearBrowsingData());
+    assert.deepEqual(await read(), ["", null]);
+    await read("personal");
+    await switcher.selectOption(work);
+    await page.locator('.workspaces[title="Work"]').waitFor();
+    assert.deepEqual(await read(), ["", null]);
+    await read("discard");
+    const answer = join(dir, "leave-site");
+    writeFileSync(answer, "Stay");
+    const kept = await app.evaluate(async ({ app }, draft) => {
+      const shell = app.spaceShell;
+      shell.peekLink(shell.front, draft);
+      const peek = shell.page;
+      await new Promise((done) => peek.once("did-finish-load", done));
+      await peek.executeJavaScript(
+        `document.body.innerHTML = "<textarea>unfinished</textarea>";
+         window.onbeforeunload = e => { e.preventDefault(); e.returnValue = true };
+         void 0;`,
+        true,
+      );
+      await shell.deleteSpace(shell.tabs.current.id);
+      return [
+        app.leaveQuestions,
+        peek === shell.page,
+        !peek.isDestroyed() &&
+          (await peek.executeJavaScript('document.querySelector("textarea").value')),
+      ];
+    }, url + "draft");
+    assert.deepEqual(kept, [1, true, "unfinished"]);
+    assert.deepEqual(await read(), ["who=discard", "discard"]);
+    // Outside workspace deletion a preview remains disposable.
+    await app.evaluate(({ app }) => app.spaceShell.finishPeek("close"));
+    assert.equal(await app.evaluate(({ app }) => app.leaveQuestions), 1);
+    writeFileSync(answer, "Leave");
+    await switcher.selectOption("manage");
+    await button("Rename Work").click();
+    await page.getByText("Separate logins", { exact: true }).waitFor();
+    assert.equal(await checkbox.count(), 0);
+    await button("Save").click();
+    await switcher.selectOption("manage");
+    await button("Delete Work").click();
+    await page.getByText("This workspace’s cookies and site data will be deleted.").waitFor();
+    await button("Delete").click();
+    await page.locator('.workspaces[title="Personal"]').waitFor();
+    const cleared = await app.evaluate(async ({ app, session }, id) => {
+      const shell = app.spaceShell;
+      const old = session.fromPartition("persist:space-" + id);
+      for (let i = 0; i < 100; i++) {
+        if (!shell.profile.store.get("spacePartitions").includes(id) && !shell.page.isLoading())
+          break;
+        await new Promise((done) => setTimeout(done, 30));
+      }
+      return [
+        shell.profile.store.get("spacePartitions"),
+        await old.cookies.get({}),
+        shell.page.session === shell.profile.session,
+        shell.page.getURL(),
+      ];
+    }, work);
+    assert.deepEqual(cleared, [[], [], true, url + "work"]);
+    assert.deepEqual(await read(), ["who=personal", "personal"]);
+    assert.equal(await visible(), false);
+    console.log("PASS hidden workspace login separation, shared default, clear, delete and reload");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (process.env.BROWZER_TRANSLATE_SMOKE) {
     await send("navigate", url);
     await page.getByTitle("Local library", { exact: true }).waitFor();
