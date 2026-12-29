@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import type { Connections } from "../cli/connections";
 import type { AgentState } from "./agent-model";
+import type { ChatState } from "./chat/host";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
 import {
@@ -138,6 +139,9 @@ export const agentAction = z.union([
 export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
+  z.tuple([z.literal("chat"), z.enum(["start", "stop", "close"])]),
+  z.tuple([z.literal("chat"), z.literal("send"), text.refine((s) => s.trim().length > 0)]),
+  z.tuple([z.literal("chat"), z.literal("decide"), id, z.enum(["allow", "deny"])]),
   z.tuple([z.literal("command"), z.enum(commands)]),
   z.tuple([z.literal("connections")]),
   z.tuple([
@@ -227,6 +231,7 @@ export const updateAction = z.union([
 ]);
 export type UpdateAction = z.infer<typeof updateAction>;
 export interface Bridge {
+  chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;

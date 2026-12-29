@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { mcpLauncher } from "./launcher";
 import { projectBun as command } from "./runtime";
 
 export const paths = {
@@ -12,7 +13,7 @@ export const paths = {
 export type Client = keyof typeof paths;
 export type Change = "Connect" | "Repair" | "Remove";
 export const cli = join(import.meta.dir, "index.ts");
-export const checkout = { command, args: ["--no-install", cli, "mcp"] };
+export const checkout = mcpLauncher({ command, cli });
 
 export function block({ command, args }: typeof checkout) {
   return `[mcp_servers.browzer]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`;

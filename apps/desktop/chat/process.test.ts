@@ -198,3 +198,54 @@ test("concurrent closes share cleanup and deliver one terminal event", async () 
   await closing;
   expect(count).toBe(1);
 });
+
+test("deferred replies are single-use and share the pending bound", async () => {
+  let count = 0;
+  const agent = start(
+    `
+    lines.once("line",()=> {
+      for(let id=0;id<${MAX_PENDING};id++) send({id,method:"ask"});
+    });`,
+    {
+      onRequest() {
+        count++;
+        return true;
+      },
+    },
+  );
+  await expect(agent.request("wait", {})).rejects.toThrow("Too many");
+  expect(count).toBe(MAX_PENDING - 1);
+});
+
+test("duplicate pending ids and late answers never produce extra replies", async () => {
+  const fake = fakeAgent(`
+    import {appendFileSync} from "node:fs";
+    import {createInterface} from "node:readline";
+    createInterface({input:process.stdin}).on("line",s=>appendFileSync("answers",s+"\\n"));
+    for(const id of [1,1,2])console.log(JSON.stringify({id,method:"ask"}));
+  `);
+  const ready = Promise.withResolvers<void>();
+  const replies: Array<(value?: unknown) => void> = [];
+  const agent = start("", {
+    ...fake,
+    onRequest(_m, _p, reply, id) {
+      replies.push(reply);
+      if (id === 2) ready.resolve();
+      return true;
+    },
+  });
+  await ready.promise;
+  expect(replies).toHaveLength(2);
+  replies[0]?.("yes");
+  replies[0]?.("no");
+  await agent.close();
+  replies[1]?.("late");
+  const answers = (await Bun.file(`${fake.cwd}/answers`).text())
+    .trim()
+    .split("\n")
+    .map((s) => JSON.parse(s));
+  expect(answers).toMatchObject([
+    { id: 1, result: "yes" },
+    { id: 2, error: { code: -32601 } },
+  ]);
+});

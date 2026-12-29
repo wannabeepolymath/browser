@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import type { ChatState } from "./chat/host";
 import type { Bridge, PreviewUpdate, Signal, State } from "./contract";
 
 const bridge: Bridge = {
@@ -7,6 +8,14 @@ const bridge: Bridge = {
   agent: (...args) => ipcRenderer.invoke("agent", args),
   remote: (...args) => ipcRenderer.invoke("remote", args),
   timeline: (taskId) => ipcRenderer.invoke("timeline", taskId),
+  chat(listener) {
+    const receive = (_: unknown, state: ChatState) => listener(state);
+    ipcRenderer.on("chat-state", receive);
+    ipcRenderer.send("chat-state");
+    return () => {
+      ipcRenderer.off("chat-state", receive);
+    };
+  },
   preview(tabId, receive) {
     const key = crypto.randomUUID();
     const update = (_: unknown, token: string, value: PreviewUpdate) => {
