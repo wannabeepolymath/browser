@@ -1,17 +1,18 @@
 import { join } from "node:path";
 import { mcpLauncher } from "./launcher";
-import { block, type Change, type Client, checkout, paths, update } from "./setup";
+import { block, type Change, type Client, checkout, paths, setupHint, update } from "./setup";
 
-export type Connections = Record<Client, { action: Change } | { error: string }>;
+export type Connections = Record<Client, { action: Change; hint?: string } | { error: string }>;
 
 export function connection(
   client: Client,
   root: string,
   launcher: typeof checkout,
   change: Change | "Check",
-) {
+): Connections[Client] {
   try {
     const action = update(client, root, launcher, change);
+    if (action === "Remove" && client !== "cursor") return { action, hint: setupHint(client) };
     if (action) return { action };
   } catch {
     // Never include client configuration or parser diagnostics in the renderer.

@@ -94,6 +94,10 @@ test("invalid requests are refused without prompting, opening files or changing 
   for (const request of [
     null,
     { op: "extra", ...login },
+    { op: "list-notes", body: "no" },
+    { op: "save-note", title: "Test", body: 42 },
+    { op: "open-note", id: "invalid" },
+    { op: "delete-note", id: "invalid" },
     { op: "list", q: 42 },
     { op: "reveal" },
     { op: "update", id, password: 123 },
@@ -452,4 +456,86 @@ test("enabling fill protection is prompt-free and disabling requires one owner a
   expect(await set(false)).toEqual({ ok: true });
   expect(state.fillTouchID).toBeFalse();
   expect(calls).toEqual(["auth", "approved"]);
+});
+
+const note = { title: "Travel details", body: "Synthetic reservation\nfor two" };
+const createNote = { op: "save-note", ...note };
+
+test("only authenticated Open returns a body and exports omit notes", async () => {
+  const { handle, calls, files, vault } = await fixture();
+  expect(await handle({ ...createNote, title: "  Travel details " })).toEqual({ ok: true });
+  const id = (await vault.notes())[0]?.id ?? "";
+  expect(id).toBeTruthy();
+  calls.length = 0;
+  expect(await handle({ op: "list-notes" })).toStrictEqual({
+    notes: [{ id, title: note.title, modifiedAt: 1000 }],
+  });
+  expect(calls.splice(0)).toEqual(["decrypt"]);
+  const open = { op: "open-note", id };
+  expect(await handle(open)).toStrictEqual({ note });
+  expect(calls.splice(0)).toEqual(["auth", "approved", "decrypt", "decrypt"]);
+  expect(await handle({ op: "export" })).toEqual({ ok: true });
+  expect(files[0]).toContain(login.password);
+  for (const text of Object.values(note)) expect(files[0]).not.toContain(text);
+  const updated = { title: "New title", body: "" };
+  calls.length = 0;
+  expect(await handle({ op: "save-note", id, ...updated })).toEqual({ ok: true });
+  expect(calls.splice(0)).toEqual(["auth", "approved"]);
+  expect(await handle(open)).toEqual({ note: updated });
+  calls.length = 0;
+  expect(await handle({ op: "delete-note", id })).toEqual({ ok: true });
+  expect(calls).toEqual(["auth", "approved"]);
+  for (const input of [open, { ...createNote, id }, { op: "delete-note", id }])
+    expect(await handle(input)).toEqual({ error: "note_missing" });
+  expect(await vault.notes()).toEqual([]);
+});
+
+test("denied or cancelled Open, Save and Delete never read or change the note", async () => {
+  let available = true;
+  const { handle, calls, vault, state } = await fixture({ canAuth: () => available });
+  await handle(createNote);
+  expect(calls).toEqual([]);
+  const id = (await vault.notes())[0]?.id;
+  for (const action of [
+    { op: "open-note", id },
+    { ...createNote, id, body: "edited" },
+    { op: "delete-note", id },
+  ]) {
+    for (const refusal of [false, "throw", "unavailable"] as const) {
+      available = refusal !== "unavailable";
+      state.auth = refusal === "throw" ? "throw" : false;
+      calls.length = 0;
+      expect(await handle(action)).toStrictEqual({
+        error: available ? "auth_required" : "auth_unavailable",
+      });
+      expect(calls).toEqual(available ? ["auth"] : []);
+    }
+  }
+  expect(await vault.openNote(id ?? "")).toEqual(note);
+});
+
+test("trimmed note titles and UTF-8 bodies have exact limits without truncation", async () => {
+  const { handle, vault } = await fixture();
+  const title = "📘".repeat(120);
+  const body = "é".repeat(32768);
+  for (const bad of ["  ", `${title}x`])
+    expect(await handle({ ...createNote, title: bad })).toEqual({ error: "note_title" });
+  expect(await handle({ ...createNote, body: `${body}a` })).toEqual({ error: "note_body" });
+  expect(await handle({ ...createNote, title: ` ${title}`, body })).toEqual({ ok: true });
+  const id = (await vault.notes())[0]?.id ?? "";
+  expect(await vault.openNote(id)).toEqual({ title, body });
+  expect(await handle({ ...createNote, id, title: "A" })).toEqual({ ok: true });
+  expect(await handle({ ...createNote, id, body: `${body}a` })).toEqual({ error: "note_body" });
+  expect(await vault.openNote(id)).toEqual({ title: "A", body: note.body });
+});
+
+test("concurrent creates stop at 500 notes without blocking edits", async () => {
+  const { handle, vault } = await fixture();
+  for (let i = 0; i < 499; i++) await handle(createNote);
+  const results = await Promise.all([handle(createNote), handle(createNote)]);
+  expect(results).toContainEqual({ ok: true });
+  expect(results).toContainEqual({ error: "note_limit" });
+  const notes = await vault.notes();
+  expect(notes).toHaveLength(500);
+  expect(await handle({ ...createNote, id: notes[0]?.id })).toEqual({ ok: true });
 });

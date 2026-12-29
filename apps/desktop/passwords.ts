@@ -9,6 +9,14 @@ import { parseSetup } from "./totp";
 import { type Login, type Vault, type VaultCrypto, type VaultEntry, vaultOrigin } from "./vault";
 
 const request = z.union([
+  z.strictObject({ op: z.literal("list-notes") }),
+  z.strictObject({ op: z.enum(["open-note", "delete-note"]), id: z.uuid() }),
+  z.strictObject({
+    op: z.literal("save-note"),
+    id: z.uuid().optional(),
+    title: z.string().trim(),
+    body: z.string(),
+  }),
   z.strictObject({ op: z.literal("fill-touch-id"), enabled: z.boolean() }),
   z.strictObject({ op: z.literal("never-saved") }),
   z.strictObject({
@@ -24,6 +32,8 @@ const request = z.union([
 export type PasswordRequest = z.infer<typeof request>;
 export type PasswordEntry = Omit<VaultEntry, "createdAt"> & { hasCode?: boolean };
 type PasswordResult =
+  | { notes: Awaited<ReturnType<Vault["notes"]>> }
+  | { note: { title: string; body: string } }
   | { entries: PasswordEntry[] }
   | { origins: string[] }
   | { code: string; remaining: number }
@@ -35,6 +45,10 @@ type PasswordResult =
   | { imported: number; stopped: true; code: "unavailable" }
   | {
       error:
+        | "note_title"
+        | "note_body"
+        | "note_missing"
+        | "note_limit"
         | "invalid_request"
         | "auth_required"
         | "auth_unavailable"
@@ -69,10 +83,17 @@ export function passwordsHandler({ store, vault, canAuth, auth, pickCsv, saveCsv
       store.fillTouchID = action.enabled;
       return { ok: true };
     }
+    if (action.op === "save-note") {
+      if (!action.title || [...action.title].length > 120) return { error: "note_title" };
+      if (Buffer.byteLength(action.body) > 65536) return { error: "note_body" };
+    }
     const protectedLogin = action.op === "remove" && vault.hasCode(action.id);
     const setup = action.op === "setup" && action.key !== null ? parseSetup(action.key) : null;
     if (typeof setup === "string") return { invalidSetup: setup };
     if (
+      action.op === "open-note" ||
+      action.op === "delete-note" ||
+      (action.op === "save-note" && action.id) ||
       action.op === "reveal" ||
       action.op === "update" ||
       action.op === "export" ||
@@ -82,6 +103,9 @@ export function passwordsHandler({ store, vault, canAuth, auth, pickCsv, saveCsv
     ) {
       if (canAuth?.() === false) return { error: "auth_unavailable" };
       const reasons = {
+        "open-note": "Open a secure note in Browzer",
+        "save-note": "Change a secure note in Browzer",
+        "delete-note": "Delete a secure note in Browzer",
         setup: "Change a one-time code in Browzer",
         code: "Show a one-time code in Browzer",
         remove: "Delete a login and its one-time code in Browzer",
@@ -93,6 +117,18 @@ export function passwordsHandler({ store, vault, canAuth, auth, pickCsv, saveCsv
     }
     try {
       switch (action.op) {
+        case "list-notes":
+          return { notes: await vault.notes() };
+        case "open-note": {
+          const note = await vault.openNote(action.id);
+          return note ? { note } : { error: "note_missing" };
+        }
+        case "save-note": {
+          const error = await vault.saveNote(action.title, action.body, action.id);
+          return error ? { error } : { ok: true };
+        }
+        case "delete-note":
+          return (await vault.deleteNote(action.id)) ? { ok: true } : { error: "note_missing" };
         case "never-saved":
           return { origins: await vault.neverSaved() };
         case "allow-saving":

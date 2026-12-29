@@ -103,6 +103,48 @@ async function exercisePasswords(page, captures) {
   }
   await section.getByText("No saved passwords.").waitFor();
   assert.deepEqual(await list(page), { entries: [] });
+  if (process.env.BROWZER_NOTES_CAPTURES) {
+    const notes = section.getByRole("region", { name: "Secure notes" });
+    const click = (name) => notes.getByRole("button", { name, exact: true }).first().click();
+    const body = notes.getByLabel("Note body");
+    const theme = async (mode) => {
+      await page.getByLabel("Appearance").selectOption(mode);
+      await page.locator(`[data-theme="${mode}"]`).waitFor();
+    };
+    await notes.getByText("Notes you add are encrypted with your saved passwords.").waitFor();
+    for (const mode of ["light", "dark"]) {
+      await theme(mode);
+      await capture(`${mode}-empty`);
+    }
+    for (const title of ["Home network", "Travel details"]) {
+      await click("New note");
+      await notes.getByLabel("Note title").fill(title);
+      await body.fill("Reservation for two\nCheck in after 3 pm.");
+      await click("Save");
+      await notes.getByText(title).waitFor();
+    }
+    await click("Open");
+    await notes.getByText(/Touch ID is required/).waitFor();
+    assert.equal(await body.count(), 0);
+    await click("New note");
+    await click("Cancel");
+    await app.evaluate(() => {
+      process.env.BROWZER_PASSWORD_AUTH = "yes";
+    });
+    for (const mode of ["light", "dark"]) {
+      await theme(mode);
+      await body.waitFor({ state: "detached" });
+      await capture(`${mode}-list`);
+      await click("Open");
+      assert.equal(await body.inputValue(), "Reservation for two\nCheck in after 3 pm.");
+      await capture(`${mode}-editor`);
+    }
+    await click("Cancel");
+    await click("Delete");
+    await click("Confirm delete");
+    await notes.getByText("Travel details").waitFor({ state: "detached" });
+    return;
+  }
   for (const theme of ["light", "dark"]) {
     await page.getByLabel("Appearance").selectOption(theme);
     await page.locator(`[data-theme="${theme}"]`).waitFor();
@@ -2449,12 +2491,13 @@ try {
     rmSync(dir, { recursive: true, force: true });
     process.exit(0);
   }
-  if (process.env.BROWZER_PASSWORD_CAPTURES) {
-    await exercisePasswords(page, process.env.BROWZER_PASSWORD_CAPTURES);
+  const passwordShots = process.env.BROWZER_NOTES_CAPTURES || process.env.BROWZER_PASSWORD_CAPTURES;
+  if (passwordShots) {
+    await exercisePasswords(page, passwordShots);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
-    console.log("PASS hidden Settings passwords, file round trip, owner and private checks");
+    console.log("PASS hidden Settings vault checks");
     process.exit(0);
   }
   if (process.env.BROWZER_IMPORT_CAPTURES) {

@@ -32,6 +32,7 @@ import { type Mode, modes } from "./notify";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
 import { Icon, run, SiteIcon, send } from "./ui";
 import { updateMessage } from "./update-message";
+import type { NoteTitle } from "./vault";
 
 export function useHistory(q: string, enabled: boolean, revision = 0) {
   const [entries, set] = useState<{ revision: number; rows: StoredVisit[] }>();
@@ -247,6 +248,10 @@ function ImportSection() {
   );
 }
 export const passwordErrors = {
+  note_title: "Use 1 to 120 characters for the note title.",
+  note_body: "This note is too long. Shorten it to 64 KiB or less.",
+  note_limit: "You can save up to 500 notes. Delete a note to add another.",
+  note_missing: "This note is no longer saved.",
   invalid_request: "Open Settings in a regular window.",
   auth_required: "Touch ID is required. It was cancelled or isn’t available right now.",
   auth_unavailable:
@@ -262,6 +267,11 @@ function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
 
 function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"]>) {
   const [entries, setEntries] = useState<PasswordEntry[]>();
+  const [notes, setNotes] = useState<NoteTitle[]>();
+  const [note, editNote] = useState<{ id?: string; title: string; body: string }>();
+  const [deleting, confirmDelete] = useState("");
+  const [noteError, notify] = useState("");
+  const titleField = useRef<HTMLInputElement>(null);
   const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
   const [message, report] = useState<React.ReactNode>("");
@@ -269,7 +279,53 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
   const [edit, select] = useState<{ id: string; op: "update" | "remove" | "setup" }>();
   const hide = useRef<() => void>(undefined);
   // A reveal belongs only to the current render of Settings.
-  useLayoutEffect(() => () => hide.current?.());
+  useLayoutEffect(() => {
+    if (!note) return () => hide.current?.();
+    titleField.current?.focus();
+    function close() {
+      if (hide.current !== close) return;
+      hide.current = undefined;
+      editNote(undefined);
+    }
+    hide.current = close;
+    return close;
+  });
+  const loadNotes = useCallback(async () => {
+    const result = await passwordRequest({ op: "list-notes" });
+    if ("notes" in result) setNotes(result.notes);
+    if ("error" in result) notify(passwordErrors[result.error]);
+  }, []);
+  async function changeNote(op: "open-note" | "delete-note", id: string) {
+    wait(true);
+    notify("");
+    confirmDelete("");
+    const result = await passwordRequest({ op, id });
+    if ("note" in result) editNote({ id, ...result.note });
+    if ("error" in result) notify(passwordErrors[result.error]);
+    if ("ok" in result) await loadNotes();
+    wait(false);
+  }
+  async function saveNote(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const fields = form.querySelector("fieldset");
+    const error = form.querySelector("p");
+    if (!fields || !error) return;
+    fields.disabled = true;
+    const result = await passwordRequest({
+      op: "save-note",
+      id: note?.id,
+      title: String(data.get("title")),
+      body: String(data.get("body")),
+    });
+    fields.disabled = false;
+    if ("error" in result) error.textContent = passwordErrors[result.error];
+    else {
+      if (form.isConnected) hide.current?.();
+      await loadNotes();
+    }
+  }
   const load = useCallback(async () => {
     const result = await passwordRequest({ op: "list" });
     if ("entries" in result) setEntries(result.entries);
@@ -277,11 +333,12 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
   }, []);
   useEffect(() => {
     void load();
+    void loadNotes();
     void passwordRequest({ op: "never-saved" }).then((result) => {
       if ("origins" in result) setSites(result.origins);
       if ("error" in result) report(passwordErrors[result.error]);
     });
-  }, [load]);
+  }, [load, loadNotes]);
   async function run(action: PasswordRequest) {
     wait(true);
     report("");
@@ -468,6 +525,92 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             )}
           </div>
         ))}
+        <section aria-label="Secure notes">
+          <h2 className="flex items-center justify-between">
+            Secure notes
+            <button
+              type="button"
+              className="secondary"
+              disabled={!notes || (!!note && !note.id)}
+              onClick={() => {
+                hide.current?.();
+                notify("");
+                confirmDelete("");
+                editNote({ title: "", body: "" });
+              }}
+            >
+              New note
+            </button>
+          </h2>
+          {noteError && <p role="alert">{noteError}</p>}
+          {note && (
+            <form key={note.id} onSubmit={saveNote} autoComplete="off" spellCheck={false}>
+              <fieldset className="grid gap-2 mb-3">
+                <input
+                  ref={titleField}
+                  className="field w-full"
+                  required
+                  name="title"
+                  aria-label="Note title"
+                  placeholder="Title"
+                  defaultValue={note.title}
+                />
+                <textarea
+                  className="field w-full resize-y"
+                  rows={8}
+                  name="body"
+                  aria-label="Note body"
+                  placeholder="Write a note"
+                  defaultValue={note.body}
+                />
+                <p role="alert" className="empty:hidden" />
+                <div className="flex gap-2">
+                  <button className="primary" type="submit">
+                    Save
+                  </button>
+                  <button className="secondary" type="button" onClick={() => hide.current?.()}>
+                    Cancel
+                  </button>
+                </div>
+              </fieldset>
+            </form>
+          )}
+          {!note && notes?.length === 0 && (
+            <p className="subtle">Notes you add are encrypted with your saved passwords.</p>
+          )}
+          {notes?.map(({ id, title, modifiedAt }) => (
+            <div key={id} className="row flex-wrap">
+              <div className="min-w-0 flex-1">
+                <strong className="block truncate">{title}</strong>
+                <time className="subtle">{new Date(modifiedAt).toLocaleDateString()}</time>
+              </div>
+              {deleting === id ? (
+                <>
+                  Delete this note?
+                  <button
+                    type="button"
+                    className="warning"
+                    onClick={() => changeNote("delete-note", id)}
+                  >
+                    Confirm delete
+                  </button>
+                  <button type="button" onClick={() => confirmDelete("")}>
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" onClick={() => changeNote("open-note", id)}>
+                    Open
+                  </button>
+                  <button type="button" onClick={() => confirmDelete(id)}>
+                    Delete
+                  </button>
+                </>
+              )}
+            </div>
+          ))}
+        </section>
         {sites.length > 0 && (
           <>
             <h2>Sites where Browzer never offers to save</h2>
@@ -676,8 +819,10 @@ function Connections({ rows }: { rows: State["connections"] }) {
                   <span className="subtle">Manual setup</span>
                 )}
               </div>
-              {row && "error" in row && (
+              {row && "error" in row ? (
                 <p className="subtle select-text whitespace-pre-wrap break-all">{row.error}</p>
+              ) : (
+                row?.hint && <p className="subtle select-text wrap-anywhere">{row.hint}</p>
               )}
             </div>
           );

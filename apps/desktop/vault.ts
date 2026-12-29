@@ -19,7 +19,16 @@ export type VaultEntry = Omit<Login, "password"> & {
   modifiedAt: number;
 };
 
+export type NoteTitle = { id: string; title: string; modifiedAt: number };
 export type Vault = {
+  notes(): Promise<NoteTitle[]>;
+  openNote(id: string): Promise<{ title: string; body: string } | undefined>;
+  saveNote(
+    title: string,
+    body: string,
+    id?: string,
+  ): Promise<"note_limit" | "note_missing" | undefined>;
+  deleteNote(id: string): Promise<boolean>;
   has(page: string): boolean;
   save(login: Login): Promise<{ status: "saved" | "exists"; id: string }>;
   list(page?: string, onUnreadable?: () => void): Promise<VaultEntry[]>;
@@ -66,6 +75,10 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     db.exec(`
     CREATE TABLE IF NOT EXISTS passwords(
       id TEXT PRIMARY KEY, origin TEXT NOT NULL, username BLOB NOT NULL, password BLOB NOT NULL,
+      createdAt INTEGER NOT NULL, modifiedAt INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS secure_notes(
+      id TEXT PRIMARY KEY, title BLOB NOT NULL, body BLOB NOT NULL,
       createdAt INTEGER NOT NULL, modifiedAt INTEGER NOT NULL
     );
     CREATE TABLE IF NOT EXISTS password_totp(id TEXT PRIMARY KEY, setup BLOB NOT NULL);
@@ -134,6 +147,50 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
   }
 
   return {
+    async notes() {
+      await available();
+      const rows = db
+        .prepare("SELECT id, title, modifiedAt FROM secure_notes ORDER BY modifiedAt DESC")
+        .all();
+      const notes: NoteTitle[] = [];
+      for (const { id, title, modifiedAt } of rows)
+        notes.push({
+          id: String(id),
+          title: await decrypt(title as Uint8Array),
+          modifiedAt: Number(modifiedAt),
+        });
+      return notes;
+    },
+    async openNote(id) {
+      await available();
+      const row = db.prepare("SELECT title, body FROM secure_notes WHERE id=?").get(id);
+      if (row)
+        return {
+          title: await decrypt(row.title as Uint8Array),
+          body: await decrypt(row.body as Uint8Array),
+        };
+    },
+    async saveNote(title, body, id) {
+      await available();
+      const name = await encrypt(title);
+      const text = await encrypt(body);
+      const time = now();
+      if (id) {
+        const update = db.prepare(
+          "UPDATE secure_notes SET title=?, body=?, modifiedAt=? WHERE id=?",
+        );
+        if (!update.run(name, text, time, id).changes) return "note_missing";
+      } else {
+        const insert = db.prepare(
+          "INSERT INTO secure_notes SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM secure_notes) < 500",
+        );
+        if (!insert.run(crypto.randomUUID(), name, text, time, time).changes) return "note_limit";
+      }
+    },
+    async deleteNote(id) {
+      await available();
+      return !!db.prepare("DELETE FROM secure_notes WHERE id=?").run(id).changes;
+    },
     async save({ origin: page, username, password }) {
       const origin = vaultOrigin(page);
       if (!origin) throw failure("invalid_origin");
