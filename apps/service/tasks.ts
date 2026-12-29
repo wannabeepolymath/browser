@@ -363,12 +363,18 @@ export async function createHost(
     state(s);
     return { id: s.task.id, task: s.task, identityId: s.identityId, mode: s.mode };
   }
-  function reviewStatus(s: Live, status: StoredApproval["status"]) {
+  function reviewStatus(
+    s: Live,
+    status: StoredApproval["status"],
+    decision: TaskEvent["reviewDecision"] = "cancelled",
+  ) {
     const a = s.review;
     if (!a) return;
+    // Consuming or invalidating an already allowed action isn't a second decision.
+    const reviewDecision = a.status === "pending" ? decision : undefined;
     a.status = status;
     store.approvals.update(a.id, status);
-    event(s.task, { operation: `approval_${status}`, approvalId: a.id });
+    event(s.task, { operation: `approval_${status}`, approvalId: a.id, reviewDecision });
     if (status !== "approved" || a.review.operation === "site_access") delete s.review;
   }
   function transfer(s: Live, tabId: string) {
@@ -390,14 +396,16 @@ export async function createHost(
     const owner = transferred(s, tabId, "takeover");
     return { ...owner, ...(await pending) };
   }
-  function reject(s: Live, a: StoredApproval, explicit = true) {
+  function reject(s: Live, a: StoredApproval, reason: "rejected" | "expired" | "cancelled") {
+    const explicit =
+      reason === "rejected" || (reason === "expired" && a.review.operation === "site_access");
     if (a.status === "pending") s.browser.reject(a.review, explicit);
-    reviewStatus(s, "denied");
+    reviewStatus(s, "denied", reason);
     state(s);
   }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) reject(s, a, a.review.operation === "site_access");
+    if (a && a.expiresAt <= Date.now()) reject(s, a, "expired");
   }
   function checkReservation(s: Live, tabId: string) {
     expire(s);
@@ -408,7 +416,7 @@ export async function createHost(
   function cancelExport(s: Live) {
     s.exporting?.abort();
     if (s.review && ["download_export", "site_access"].includes(s.review.review.operation))
-      reject(s, s.review, false);
+      reject(s, s.review, "cancelled");
   }
   function pause(s: Live, human = false, disconnected = false) {
     // A CLI call disconnects between requesting a site and checking the decision.
@@ -569,6 +577,7 @@ export async function createHost(
     event(s.task, fields);
     s.inFlight++;
     let effect: ReturnType<typeof checkVerification>;
+    let actionOrigin: string | undefined;
     const current = () =>
       live.has(s.task.id) &&
       s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation);
@@ -583,7 +592,11 @@ export async function createHost(
         throw new Fault("pending_verification");
     };
     const complete = (current: boolean) => {
-      const detail: Pick<TaskEvent, "host" | "controlLabel"> = {};
+      const detail: Partial<TaskEvent> = {};
+      if (current && effect) {
+        detail.consequence = effect.operation;
+        detail.actionOrigin = actionOrigin;
+      }
       if (current && action.kind === "goto") {
         const origin = s.browser.origin(tabId);
         const host = origin && URL.parse(origin)?.hostname;
@@ -613,8 +626,12 @@ export async function createHost(
         (info) => {
           // Another session may have lost its result while this driver prepared the click.
           effect = checkVerification(info, s.mode === "shared");
-          if (effect)
+          if (effect) {
+            // Verification can fall back to the destination. Only label the actual page.
+            const page = URL.parse(info.site);
+            if (page && /^https?:$/.test(page.protocol)) actionOrigin = page.origin;
             store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
+          }
         },
         observe && { complete: () => complete(current()), check: checkObservation, codeOf },
         onBlocked,
@@ -1044,8 +1061,8 @@ export async function createHost(
       s.inFlight++;
       s.exporting = new AbortController();
       const signal = AbortSignal.any([ctx.signal, s.exporting.signal]);
-      const record = (outcome: TaskEvent["outcome"]) =>
-        event(s.task, { operation: "download_export", tabId, approvalId, outcome });
+      const record = (outcome: TaskEvent["outcome"], savedName?: string) =>
+        event(s.task, { operation: "download_export", tabId, approvalId, outcome, savedName });
       try {
         const result = await publish(downloads, path, name, bytes, signal, () => {
           if (!s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
@@ -1053,7 +1070,7 @@ export async function createHost(
           if (!isDeepStrictEqual(file, s.browser.download(tabId, downloadId)))
             throw new Fault("permission_denied");
         });
-        record("completed");
+        record("completed", result.name);
         return result;
       } catch (error) {
         const code = signal.aborted ? "cancelled" : codeOf(error);
@@ -1108,11 +1125,11 @@ export async function createHost(
       expire(s);
       const a = s.review;
       if (a?.status !== "pending") throw new Fault("permission_denied");
-      if (decision === "reject") reject(s, a);
+      if (decision === "reject") reject(s, a, "rejected");
       else {
         if (a.review.operation === "site_access") await s.browser.approveSite(a.review);
         else s.browser.approve(a.review, a.expiresAt);
-        reviewStatus(s, "approved");
+        reviewStatus(s, "approved", "allowed");
         state(s);
       }
     },

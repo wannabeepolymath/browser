@@ -2155,32 +2155,31 @@ describe("owner step details", () => {
       const page = desktop.lastPage?.page;
       if (!page) throw Error("Missing page");
       const info = await page.inspectClick(0, "book");
-      page.inspectClick = async () => ({
-        ...info,
-        site: request,
-        submits: false,
-        destination: "https://1.1.1.1/pay",
-      });
+      const destination = "https://1.1.1.1/pay";
       const run = () =>
         c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } });
-      await expect(run()).rejects.toMatchObject({ code: "approval_required" });
-      const approval = await c.approval_request({ sessionId: taskId });
-      await human.approval_decide({ ...approval, decision: "approve_once" });
-      expect(await run()).toBeNull();
+      for (const site of [request, "null", "ftp://private.example"]) {
+        page.inspectClick = async () => ({ ...info, site, submits: false, destination });
+        await expect(run()).rejects.toMatchObject({ code: "approval_required" });
+        const approval = await c.approval_request({ sessionId: taskId });
+        await human.approval_decide({ ...approval, decision: "approve_once" });
+        expect(await run()).toBeNull();
+        const keys = Object.keys(await c.approval_status(approval));
+        expect(keys.sort()).toEqual(["expiresAt", "id", "status"]);
+      }
       const events = await human.events_list({ taskId });
-      expect(events.filter((e) => e.consequence || e.actionOrigin)).toMatchObject([
-        { outcome: "completed", consequence: "purchase", actionOrigin: url },
-      ]);
-      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual(["allowed"]);
-      await expect(c.events_list({ taskId })).rejects.toMatchObject({ code: "unauthorized" });
-      await expect(c.events_subscribe({ taskId }).next()).rejects.toMatchObject({
-        code: "unauthorized",
-      });
+      const effects = events.filter((e) => e.consequence || e.actionOrigin);
+      expect(effects.map((e) => e.actionOrigin)).toEqual([url, undefined, undefined]);
+      for (const e of effects)
+        expect(e).toMatchObject({ outcome: "completed", consequence: "purchase" });
+      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual(Array(3).fill("allowed"));
+      const error = { code: "unauthorized" };
+      await expect(c.events_list({ taskId })).rejects.toMatchObject(error);
+      await expect(c.events_subscribe({ taskId }).next()).rejects.toMatchObject(error);
       const replies = [
         await c.session_list(),
         await c.session_status({ sessionId: taskId }),
         await c.tab_list({ sessionId: taskId }),
-        await c.approval_status(approval),
         await c.status(),
       ];
       expect(JSON.stringify(replies)).not.toMatch(
@@ -2192,9 +2191,7 @@ describe("owner step details", () => {
           { env: { BROWZER_SOCKET: service.socketPath }, stderr: "pipe", stdout: "pipe" },
         );
         expect(await proc.exited).toBe(1);
-        expect(await new Response(proc.stderr).json()).toMatchObject({
-          error: { code: "unauthorized" },
-        });
+        expect(await new Response(proc.stderr).json()).toMatchObject({ error });
         expect(await new Response(proc.stdout).text()).toBe("");
       }
     },
@@ -2429,6 +2426,8 @@ describe("owner step details", () => {
           await t.click();
         }
         expect((await c.control_status({ tabId: t.tabId })).generation).toBeGreaterThan(0);
+        const events = await human.events_list({ taskId: t.taskId });
+        expect(events.some((e) => e.actionOrigin || e.consequence)).toBeFalse();
         await t.check();
       },
     );

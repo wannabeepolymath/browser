@@ -285,6 +285,13 @@ const event = z.object({
   kind: z.string().optional(),
   host: z.string().min(1).max(253).optional(),
   controlLabel: z.string().min(1).max(80).optional(),
+  consequence: review.shape.operation.optional(),
+  actionOrigin: z
+    .url({ protocol: /^https?$/ })
+    .refine((s) => URL.parse(s)?.origin === s)
+    .optional(),
+  reviewDecision: z.enum(["allowed", "rejected", "expired", "cancelled"]).optional(),
+  savedName: id.regex(/^[^/\\]+$/).optional(),
   outcome: z.union([z.literal("completed"), errorCode]).optional(),
   message: z.string().optional(),
   approvalId: id.optional(),

@@ -2151,12 +2151,12 @@ test("recorded activity groups completed consequences by site across updates", (
   const submit = {
     ...eventBase,
     operation: "action_run",
-    kind: "click",
+    kind: "submit",
     outcome: "completed",
     consequence: "submit",
     actionOrigin: "https://shop.example",
   } as const;
-  const other = { ...submit, kind: "submit", actionOrigin: "https://other.example:8443" };
+  const other = { ...submit, kind: "click", actionOrigin: "https://other.example:8443" };
   const first = model.taskFacts([submit, other, { ...submit, outcome: "outcome_unknown" }]);
   const facts = model.taskFacts(
     [
@@ -2164,16 +2164,17 @@ test("recorded activity groups completed consequences by site across updates", (
       { ...submit, consequence: "purchase" },
       { ...submit, consequence: "send" },
       { ...submit, consequence: "delete" },
-      { ...submit, operation: "task_progress" },
+      { ...submit, operation: "cancel_too_late" },
+      { ...submit, actionOrigin: undefined, consequence: "delete" },
     ],
     first,
   );
   const text = (f: typeof facts) => model.taskEffects({ facts: f, state: "completed" }).text;
   expect(text(first)).toBe(
-    "Outcome unknown · Submitted a form on shop.example · Submitted a form on other.example:8443",
+    "Outcome unknown · Submitted a form on shop.example · Submitted a request on other.example:8443",
   );
   expect(text(facts)).toBe(
-    "Outcome unknown · Submitted 2 forms on shop.example · Submitted a purchase request on shop.example · Submitted a send request on shop.example · Submitted a deletion request on shop.example · Submitted a form on other.example:8443",
+    "Outcome unknown · Submitted 2 forms on shop.example · Submitted a purchase request on shop.example · Submitted a send request on shop.example · Submitted a deletion request on shop.example · Submitted a request on other.example:8443 · Submitted a deletion request",
   );
 });
 
@@ -2186,7 +2187,7 @@ test("recorded activity distinguishes review endings and names three published f
     { ...review, reviewDecision: "expired" },
     { ...review, reviewDecision: "cancelled" },
     { ...review, reviewDecision: "cancelled" },
-    { ...review, operation: "task_progress", reviewDecision: "rejected" },
+    { ...review, operation: "approval_request", reviewDecision: "rejected" },
     { ...file, savedName: "failed.pdf", outcome: "cancelled" },
     { ...file, savedName: "invoice (2).pdf" },
   ]);
