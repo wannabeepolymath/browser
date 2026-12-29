@@ -198,7 +198,7 @@ export class Elements {
       { lines, refLines },
     );
     await Promise.all(info);
-    markFields(observation, markers, lines);
+    markFields(observation, markers, secrets, lines);
     const eligible = reader && !scope && !observation.truncated && !secrets.length;
     const clean =
       eligible &&

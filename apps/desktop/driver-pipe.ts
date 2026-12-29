@@ -46,7 +46,7 @@ const action = actionRequest.shape.action.refine(
   (a) => a.kind !== "drag" && a.kind !== "click" && a.kind !== "submit" && a.kind !== "wait",
 );
 const target = z.union([id, drag, click]);
-const request = z.discriminatedUnion("op", [
+const calls = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
     options: operations.session_create.input
@@ -83,6 +83,12 @@ const request = z.discriminatedUnion("op", [
   z.strictObject({ v, op: z.literal("ack"), subscriptionId: id }),
   z.strictObject({ v, op: z.literal("cancel"), id }),
 ]);
+
+const request = calls.refine((call) => {
+  if (call.op !== "inspectClick" && call.op !== "activate") return true;
+  const submit = call.op === "inspectClick" ? call.submit : call.expected?.submit;
+  return !submit || typeof call.ref === "string" || call.ref.kind !== "click" || !call.ref.offset;
+});
 
 const snapshot = z.strictObject({
   id,

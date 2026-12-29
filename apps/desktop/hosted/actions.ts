@@ -32,8 +32,13 @@ export function policyFacts<T extends ClickFacts>(facts: T) {
 }
 
 // Runs in the observation's isolated world with the exact original node as receiver.
-function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
+function interact(this: HTMLElement, action: HostedAction & { point?: Point; prepare?: boolean }) {
   if (this.ownerDocument !== document || !this.isConnected) return;
+  const range = action.kind === "fill" && this instanceof HTMLInputElement && this.type === "range";
+  if (action.prepare) {
+    if (Reflect.get(globalThis, "browzer").query(this, "file")) return "file";
+    if (!range) return true;
+  }
   if (action.kind === "scroll") {
     this.scrollBy(action.x, action.y);
     return true;
@@ -69,8 +74,14 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     this.dispatchEvent(new Event("change", { bubbles: true }));
     return true;
   };
-  if (action.kind === "fill" && this instanceof HTMLInputElement && this.type === "range") {
-    this.focus();
+  if (range) {
+    const editable = () => !this.readOnly && Reflect.get(globalThis, "browzer").enabled(this);
+    if (action.prepare) {
+      if (!editable()) return false;
+      this.focus();
+    }
+    if (!this.matches(":focus") || !editable()) return false;
+    if (action.prepare) return true;
     this.value = action.value.trim();
     return changed();
   }
@@ -206,7 +217,7 @@ export function actions(
       throw new Refusal("denied", "Target unavailable");
     return info;
   }
-  async function act(action: HostedAction, before?: () => void) {
+  async function act(action: HostedAction, before?: (dispatch?: boolean) => void) {
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
@@ -260,14 +271,16 @@ export function actions(
       await input.dispatch();
       return;
     }
-    if (
-      action.kind === "fill" &&
-      (await elements.call(node, 'function(){return !!browzer.query(this,"file")}', null, ref))
-    )
-      throw new Refusal("invalid_request", "Only the owner can choose files");
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
     try {
+      if (action.kind === "fill") {
+        // Focus can redirect or disable a slider. Check it before committing the value write.
+        const prepare = { kind: "fill", prepare: true };
+        const ready = await elements.call(node, String(interact), prepare, ref, () => before?.(false));
+        if (ready === "file") throw new Refusal("invalid_request", "Only the owner can choose files");
+        if (!ready) throw new Refusal("denied", "Target unavailable");
+      }
       if (!(await elements.call(node, String(interact), action, ref, before)))
         throw new Refusal("denied", "Target unavailable");
     } finally {

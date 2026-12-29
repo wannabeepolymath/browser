@@ -220,7 +220,7 @@ function pageFor(client: Client, tabId: string, generation: number, options: Opt
       options?: Pick<Fields<"click">, "offset"> & (Observe | { observe?: never }),
     ) =>
       act(
-        { kind: "click", ref, ...(options?.offset && { offset: options.offset }) },
+        { kind: "click", ref, ...(options?.offset !== undefined && { offset: options.offset }) },
         options?.observe ? options : undefined,
       ),
     fill: (ref: string, value: string, options?: Observe) =>

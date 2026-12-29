@@ -28,9 +28,12 @@ export function pointerTarget(input: TargetRef) {
 }
 
 type Point = { x: number; y: number };
+export const canvasAdvice =
+  "Choose a point inside the padding box of a canvas with no transforms except translation.";
+
 export function canvasPoint(offset: Point, box?: Point & { width: number; height: number }) {
   if (!box || offset.x >= box.width || offset.y >= box.height)
-    throw new Refusal("invalid_request", "Choose a point inside the canvas padding box.");
+    throw new Refusal("invalid_request", canvasAdvice);
   return { x: box.x + offset.x, y: box.y + offset.y };
 }
 

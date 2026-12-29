@@ -415,7 +415,7 @@ export function observations(wc: WebContents) {
       );
     });
     await Promise.all(info);
-    dom.markFields(view, markers);
+    dom.markFields(view, markers, secrets);
     if (start !== revision) throw replaced;
     if (current !== refs) throw stale();
     return view;

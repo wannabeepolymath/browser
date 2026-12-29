@@ -14,8 +14,24 @@ export function isolated() {
   function moved(e: PointerEvent) {
     if (e.isTrusted) point = [e.clientX, e.clientY];
   }
-  function* ancestors(el: Element | null) {
-    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) yield el;
+  function* ancestors(el: Element | null, slots = false) {
+    while (el) {
+      yield el;
+      el =
+        (slots ? el.assignedSlot : null) ??
+        el.parentElement ??
+        (el.getRootNode() as ShadowRoot).host;
+    }
+  }
+  function translated(el: Element) {
+    const { transform, scale, rotate } = getComputedStyle(el);
+    if (el.currentCSSZoom !== 1) return false;
+    if (scale !== "none" && scale !== "1") return false;
+    if (rotate !== "none" && rotate !== "0deg") return false;
+    if (transform === "none") return true;
+    const matrix = new DOMMatrix(transform);
+    matrix.m41 = matrix.m42 = matrix.m43 = 0;
+    return matrix.isIdentity;
   }
   function blocked(el: Element, target: Element) {
     // Native :disabled on controls already accounts for a fieldset's first legend.
@@ -531,7 +547,7 @@ export function isolated() {
     if (key === "file") return file ? root : null;
     if (key === "info") {
       let canvas: Marker["canvas"];
-      if (root instanceof HTMLCanvasElement) {
+      if (root instanceof HTMLCanvasElement && ancestors(root, true).every(translated)) {
         const box = root.getBoundingClientRect();
         const css = getComputedStyle(root);
         const left = Number.parseFloat(css.borderLeftWidth);
@@ -708,10 +724,18 @@ export type Marker = {
 };
 
 // Metadata can resolve out of order. Use only positions recorded by the renderer.
-export function markFields(view: Observation, markers: Marker[], lines?: string[]) {
+export function markFields(
+  view: Observation,
+  markers: Marker[],
+  secrets: string[] = [],
+  lines?: string[],
+) {
+  const size = (n: number) => Number(n.toFixed(2));
   for (const { at, line, reason, file, canvas } of markers.sort((a, b) => b.at - a.at)) {
     const marker =
-      (canvas ? ` canvas ${canvas.width}×${canvas.height} CSS px` : "") +
+      (canvas
+        ? redact(` canvas ${size(canvas.width)}×${size(canvas.height)} CSS px`, secrets)
+        : "") +
       (reason ? ` invalid:${reason}` : "") +
       (file ? ` ${fileAdvice()}` : "");
     view.text = view.text.slice(0, at) + marker + view.text.slice(at);
