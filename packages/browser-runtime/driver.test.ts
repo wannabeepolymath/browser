@@ -23,16 +23,18 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
     selectOption: noop,
     evaluate: noop,
     dispose: async () => {},
-    $: async (key: string) => ({
-      dispose: async () => {},
-      textContent: async () => {
-        if (key === "browzernode=hit") return '[32,64,{"x":2,"y":3}]';
-        reads++;
-        if (key === "browzernode=hoverPoint") return '[15,25,{"x":5,"y":6}]';
-        if (key === "browzernode=center") return "[20,30]";
-        return key === "browzernode=dragPoint" ? "[40,50]" : "true";
+    // The fake field is not a file control.
+    $: async (key: string) =>
+      key !== "browzernode=file" && {
+        dispose: async () => {},
+        textContent: async () => {
+          if (key === "browzernode=hit") return '[32,64,{"x":2,"y":3}]';
+          reads++;
+          if (key === "browzernode=hoverPoint") return '[15,25,{"x":5,"y":6}]';
+          if (key === "browzernode=center") return "[20,30]";
+          return key === "browzernode=dragPoint" ? "[40,50]" : "true";
+        },
       },
-    }),
   };
   spyOn(Elements.prototype, "get").mockResolvedValue(node as never);
   const facts = { url: url(), details: "[]", destination: url(), method: "get" };
