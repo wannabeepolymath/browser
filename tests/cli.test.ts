@@ -8,6 +8,7 @@ import { cli } from "../apps/cli/setup";
 import { startService } from "../apps/service";
 import { description, isOperation, type Operation, operations } from "../packages/protocol";
 import { connect } from "../packages/sdk";
+import { until } from "./client";
 import { startFixtureServer } from "./fixtures/server";
 
 function run(...args: string[]) {
@@ -139,7 +140,8 @@ async function invokeCli(path: string, commands: string[], code = 0, diagnostic?
     new Response(child.stderr).text(),
   ]);
   expect(await child.exited, error || out).toBe(code);
-  if (diagnostic) expect(error).toContain(diagnostic);
+  if (diagnostic === "") expect(error).toBe("");
+  else if (diagnostic) expect(error).toContain(diagnostic);
   if (code && commands.includes("--url") && error.includes("approval_required"))
     expect(commands.includes("--json") ? JSON.parse(out).taskId : out).toContain("task");
   return code ? error : out;
@@ -266,26 +268,39 @@ test("call diagnostics preserve the error and suggest an operation or its fields
 });
 
 test("page help and argument errors work offline", () => {
-  expect(run("--help").out.split("\n").slice(0, 5).join("\n")).toMatch(
-    /start --url.*fill.*click.*approval_status.*task_complete/s,
+  expect(run("--help").out).toMatch(
+    /start --url.*click.*downloads.*export DOWNLOAD_ID.*task_complete.*wait.*--no-wait/s,
   );
-  for (const kind of ["goto", "snapshot", "text", "click", "fill", "select", "submit"]) {
+  for (const kind of [
+    "goto",
+    "snapshot",
+    "text",
+    "click",
+    "fill",
+    "select",
+    "submit",
+    "downloads",
+    "export",
+  ]) {
     const help = run("help", kind).out;
     expect(help).toContain(`[--tab TAB] ${kind}`);
     expect(run(kind, "--help").out).toBe(help);
-    expect(help.includes("--since")).toBe(kind !== "text");
+    expect(help.includes("--since")).toBe(!["text", "downloads", "export"].includes(kind));
     expect(help.includes("page may still be updating")).toBe(["click", "submit"].includes(kind));
   }
   for (const args of [
     ["click", "r"],
     ["--session", "s", "text", "extra"],
     ["--session", "s", "select", "r"],
+    ["--session", "s", "downloads", "extra"],
+    ["--session", "s", "export"],
   ])
     expect(run(...args).error).toContain("browzer --session SESSION [--tab TAB]");
   for (const args of [
     ["--tab", "t", "sessions"],
     ["--url", "x", "sessions"],
     ["--since", "a", "--session", "s", "text"],
+    ["--since", "a", "--session", "s", "downloads"],
   ])
     expect(run(...args).error).toStartWith("browzer: browzer session start --url");
 });
@@ -308,6 +323,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   const text = "button Next [ref=r]";
   const snapshot = { id: "view", url, title: "Form", text, elements: [element], truncated: false };
   const observed = { actionResult: null, observation: snapshot };
+  const diagnostics = { console: [], errors: ["private"], network: [] };
   const results: Record<string, unknown> = {
     hello: { agentId: "a", connectionId: "c", resumeToken: "secret" },
     session_create: session,
@@ -316,6 +332,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     tab_create: tab,
     tab_list: [tab, { ...tab, id: "two" }],
     action_run: observed,
+    diagnostics,
   };
   const requests: { method: string; params: unknown }[] = [];
   let refusal = "";
@@ -369,6 +386,8 @@ test("page commands remember only the current tab, preserve refs and never repla
       const read = action.kind === "text" || action.kind === "snapshot";
       results.action_run = action.kind === "text" ? "Next" : read ? snapshot : observed;
       expect(await use(Object.values(action))).toBe(action.kind === "text" ? "Next\n" : compact);
+      if (action.kind === "click" || action.kind === "submit")
+        expect(requests.pop()).toEqual({ method: "diagnostics", params: { tabId: "one" } });
       expect(requests.map((r) => r.method).join(" ")).toBe(
         "hello tab_list session_resume action_run",
       );
@@ -433,6 +452,76 @@ test("page commands remember only the current tab, preserve refs and never repla
     const review = await invokeCli(path, [...open, "--json"], 1);
     expect(JSON.parse(review).hint).toContain(`--session ${id} goto`);
     expect(current()).toBe("secret\none");
+    const short = ["--session", id];
+    const click = [...short, "click", "r"];
+    const decision = { id: "review", expiresAt: Date.now() + 60000 };
+    const waiting = "Waiting for the owner's review (up to 30 seconds)…";
+    const status = { method: "approval_status", params: { approvalId: "review", waitMs: 30000 } };
+    for (const [result, message] of [
+      [{ status: "denied", reason: "rejected" }, "The owner refused. Do not retry."],
+      [
+        { status: "denied", reason: "expired" },
+        "The owner did not answer in time. The action was not performed. Do not retry.",
+      ],
+      [{ status: "denied", reason: "cancelled" }, "The request was withdrawn."],
+      [{ status: "consumed" }, "Already attempted. Verify the result. Do not retry."],
+      [{ status: "approved", expiresAt: 1 }, "The owner did not answer in time."],
+      [
+        { status: "pending" },
+        `--session ${id} call approval_status '{"approvalId":"review","waitMs":30000}'`,
+      ],
+    ] as const) {
+      results.approval_status = { ...decision, ...result };
+      requests.length = 0;
+      const error = await invokeCli(path, click, 1, waiting);
+      expect(error).toContain(message);
+      expect(requests.slice(3).map((r) => r.method)).toEqual(["action_run", "approval_status"]);
+      expect(requests.at(-1)).toEqual(status);
+    }
+    results.approval_status = { ...decision, status: "approved" };
+    requests.length = 0;
+    expect(await invokeCli(path, click, 1, waiting)).toContain("approval_required");
+    expect(requests.slice(3)).toEqual([requests[3], status, requests[3]]);
+    const raw = [
+      "call",
+      "action_run",
+      JSON.stringify({ ...target, action: { kind: "click", ref: "r" } }),
+    ];
+    for (const args of [["--no-wait", "click", "r"], raw, ["snapshot"], ["text"]]) {
+      requests.length = 0;
+      const error = await use(args, 1);
+      expect(error).toContain("repeat the reviewed action once unchanged");
+      expect(error).not.toContain(waiting);
+      expect(requests.slice(-1)[0]?.method).toBe("action_run");
+      expect(requests.some((r) => r.method === "approval_status")).toBeFalse();
+    }
+    refusal = "";
+    results.action_run = observed;
+    expect(await use(["downloads"])).toBe("No downloads on this tab.\n");
+    for (const value of [diagnostics, { ...diagnostics, downloads: [] }, null]) {
+      results.diagnostics = value;
+      expect(await invokeCli(path, click, 0, "")).toBe(compact);
+    }
+    const partial = { name: "invoice.pdf", state: "in_progress", bytes: 4 };
+    results.diagnostics = { ...diagnostics, downloads: [partial] };
+    expect(await use(["downloads"])).toBe("invoice.pdf in_progress 4 bytes\n");
+    const pointer = `This tab has downloads. Run browzer --session ${id} downloads.`;
+    expect(await invokeCli(path, click, 0, pointer)).toBe(compact);
+    const files = ["a.pdf", "b.csv"].map((name) => ({
+      name,
+      state: "completed",
+      bytes: 8,
+      downloadId: crypto.randomUUID(),
+    }));
+    results.diagnostics = { ...diagnostics, downloads: files };
+    expect(
+      JSON.parse(await invokeCli(path, [...short, "submit", "r", "--json"], 0, pointer)),
+    ).toEqual(observed);
+    expect(await use(["--tab", "two", "downloads"])).toBe(
+      files.map((f) => `${f.name} completed 8 bytes ${f.downloadId}\n`).join(""),
+    );
+    expect(requests.at(-1)).toEqual({ method: "diagnostics", params: { tabId: "two" } });
+    expect(JSON.parse(await use(["downloads", "--json"]))).toEqual(files);
     await invokeCli(path, ["session", "close", id]);
     expect(existsSync(file)).toBeFalse();
   } finally {
@@ -441,7 +530,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   }
 }, 15000);
 
-test("register on the local form in ten commands with one approved submit", async () => {
+test("register on the local form in eight commands with one approved submit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-"));
   const socketPath = join(dir, "service.sock");
   const controlToken = crypto.randomUUID();
@@ -474,27 +563,23 @@ test("register on the local form in ten commands with one approved submit", asyn
       view = (await use([kind, ref(field), ...value])).observation;
     expect(view.text).toContain("Bird count");
     const submit = ["submit", ref("submit")];
-    const { error, hint } = await use(submit, 1);
-    expect(error.code).toBe("approval_required");
-    const { approvalId } = error;
-    expect(hint).toContain(`--session ${id} call approval_status '{"approvalId":"${approvalId}"`);
-    expect(hint).toContain("repeat the reviewed action once unchanged");
+    const pending = use(submit);
+    await until(async () => (await owner.approvals_list()).length === 1);
     const [approval] = await owner.approvals_list();
-    expect(approval?.review.request).toEqual({
+    if (!approval) throw Error("Missing review");
+    expect(approval.review.request).toEqual({
       tabId,
       generation: 0,
       action: { kind: "submit", ref: submit[1] },
     });
-    await owner.approval_decide({ approvalId, decision: "approve_once" });
-    const status = await use(["call", "approval_status", JSON.stringify({ approvalId })]);
-    expect(status.status).toBe("approved");
-    const done = await use(submit);
+    await owner.approval_decide({ approvalId: approval.id, decision: "approve_once" });
+    const done = await pending;
     expect(done.actionResult).toBeNull();
     expect(done.observation.text).toMatch(/Registration confirmed.*registration-1/s);
     const events = await owner.events_list({ taskId });
     expect(events.filter((e) => e.kind === "submit" && e.outcome === "completed")).toHaveLength(1);
     await use(["call", "task_complete", JSON.stringify({ taskId, result: "Registered" })]);
-    expect(count).toBe(10);
+    expect(count).toBe(8);
     expect(existsSync(`${socketPath}.${id}.resume`)).toBeFalse();
     const next = await command(start);
     const stale = await command(["--session", next.id, "click", "unknown"], 1);
