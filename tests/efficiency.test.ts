@@ -350,3 +350,45 @@ test("comparison uses signed candidate minus baseline medians and keeps noise vi
   );
   expect(compare(base, base)).toContain("within tolerance");
 });
+
+test("observe + since verifies all cart states and counts compact replies", async () => {
+  function cart(id: string, items: number, dollars: number) {
+    const elements = ["Add notebook", "Add pen", "Clear cart"].map((label, i) => ({
+      ref: `${id}-${i}`,
+      label,
+      tag: "button",
+      testId: null,
+    }));
+    const view = { id, url: "about:blank", title: "Cart", truncated: false, elements };
+    const lines = [
+      `paragraph Items ${items} · Total $${dollars}`,
+      `button Checkout${items ? "" : " disabled"}`,
+    ];
+    const text = [...elements.map((e) => `button ${e.label} [ref=${e.ref}]`), ...lines, ""].join(
+      "\n",
+    );
+    return {
+      actionResult: null,
+      observation:
+        id === "one"
+          ? { ...view, text }
+          : { ...view, prefix: 3, suffix: 0, lines, refLines: [0, 1, 2] },
+    };
+  }
+  const results = [
+    session,
+    tab,
+    cart("one", 0, 0),
+    cart("two", 1, 8),
+    cart("three", 2, 10),
+    cart("four", 0, 0),
+    null,
+  ];
+  await withPeer(
+    (_, id) => frame(id, results[id - 2]),
+    async ({ client, sample }) => {
+      await tasks.cart(client, "http://127.0.0.1:12345", true);
+      expect(sample()).toMatchObject({ calls: 7, actionCalls: 4, ...payload(...results) });
+    },
+  );
+});

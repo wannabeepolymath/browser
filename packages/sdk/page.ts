@@ -1,4 +1,4 @@
-import type { Action, Input, Observation, ObservedResult } from "@browzer/protocol";
+import type { Action, Input, Observation, ObservedResult, SnapshotDelta } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
 /** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
@@ -7,7 +7,9 @@ type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mod
 };
 type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
 type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
-type Observe = { observe: "snapshot" };
+/** Ask for changed lines when possible. Page still returns a full observation. */
+type Incremental = { delta?: boolean };
+type Observe = { observe: "snapshot" } & Incremental;
 type Query = { role?: string; name?: string; text?: string };
 
 export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
@@ -29,11 +31,35 @@ export async function openSession(client: Client, { waitForApproval, ...options 
 export type Session = Awaited<ReturnType<typeof openSession>>;
 export type Page = Awaited<ReturnType<Session["newPage"]>>;
 
+function restore(view: Observation | SnapshotDelta, previous?: Observation): Observation {
+  if ("text" in view) return view;
+  if (!previous) throw new BrowzerError("invalid_request");
+  const { prefix, suffix, lines, refLines, ...full } = view;
+  const refs = new Set(previous.elements.map((element) => element.ref));
+  const base = previous.text
+    .slice(0, -1)
+    .split("\n")
+    .map((line) =>
+      line.replace(/ \[ref=([^\]]+)\]$/, (marker, ref) => (refs.has(ref) ? "" : marker)),
+    );
+  const next = [...base.slice(0, prefix), ...lines, ...base.slice(base.length - suffix)];
+  refLines.forEach((line, index) => {
+    next[line] += ` [ref=${full.elements[index]?.ref}]`;
+  });
+  return { ...full, text: next.length ? `${next.join("\n")}\n` : "" };
+}
+
 function pageFor(client: Client, tabId: string, generation: number, waitForApproval = false) {
   let latest: Observation | undefined;
 
   async function run(action: Action, options?: Observe) {
-    const request = { tabId, generation, action, ...(options && { observe: options.observe }) };
+    const request = {
+      tabId,
+      generation,
+      action,
+      ...(options && { observe: options.observe }),
+      ...(options?.delta && latest && { since: latest.id }),
+    };
     try {
       return await client.action_run(request);
     } catch (error) {
@@ -57,17 +83,28 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
   }
 
   async function act(action: Action, options?: Observe) {
+    const previous = latest;
     const result = (await run(action, options)) as ObservedResult | null;
-    // A failed read may already have expired every previous ref.
-    if (result)
-      latest = result.observation && "text" in result.observation ? result.observation : undefined;
-    return result;
+    if (!result) return null;
+    if (!result.observation) {
+      // A failed read may already have expired every previous ref.
+      latest = undefined;
+      return result;
+    }
+    latest = restore(result.observation, previous);
+    return { actionResult: null, observation: latest };
   }
 
   return {
     goto: (url: string, options?: Observe) => act({ kind: "goto", url }, options),
-    async snapshot(options: Fields<"snapshot"> = {}) {
-      latest = (await run({ ...options, kind: "snapshot" })) as Observation;
+    async snapshot({ delta, ...options }: Omit<Fields<"snapshot">, "since"> & Incremental = {}) {
+      const previous = latest;
+      const view = await run({
+        ...options,
+        kind: "snapshot",
+        ...(delta && previous && { since: previous.id }),
+      });
+      latest = restore(view as Observation | SnapshotDelta, previous);
       return latest;
     },
     // Raw page access could bypass approval and privacy rules. Search snapshot refs only.
