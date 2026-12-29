@@ -137,7 +137,7 @@ if (import.meta.main) {
     const code = error instanceof BrowzerError ? error.code : "invalid_request";
     const message =
       error instanceof BrowzerError &&
-      (code === "busy" || code === "invalid_request") &&
+      (code === "busy" || code === "invalid_request" || code === "emergency_stopped") &&
       error.message !== code
         ? error.message
         : undefined;

@@ -415,6 +415,10 @@ test("revoking a sign-in stops only its agent’s matching sessions and explains
   const access = await grant(human.agentId, ["work"]);
   await human.grant_revoke({ grantId: access.id });
   expect((await human.session_list()).some((s) => s.id === login.session.id)).toBeTrue();
+  await human.emergency_stop();
+  const draft = await human.identity_open({ identityId: "work", url, localOrigins: [url] });
+  await human.session_close({ sessionId: draft.session.id });
+  expect(await human.session_list()).toEqual([]);
 });
 
 test("the owner sees bounded redacted task objectives and results after completion", async () => {
@@ -1799,6 +1803,13 @@ describe("emergency stop", () => {
       () => c.task_complete({ taskId }),
     ])
       await expect(request()).rejects.toMatchObject(stopped);
+    await expect(c.session_pause({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await expect(c.approval_request({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await expect(c.tab_close({ tabId: "" })).rejects.toMatchObject({ code: "invalid_request" });
     expect(await c.tab_close({ tabId })).toBeNull();
     expect(await c.session_close({ sessionId })).toBeNull();
     expect(await c.stop_task({ taskId })).toBeNull();
@@ -1816,28 +1827,76 @@ describe("emergency stop", () => {
     expect((await c.status()).emergencyStopped).toBeFalse();
     expect(await c.session_list()).toEqual([]);
     expect(await human.tasks_list()).toMatchObject([{ id: taskId, state: "cancelled" }]);
+    await expect(c.session_close({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
     await work();
     await restart();
     expect((await c.status()).emergencyStopped).toBeFalse();
     await work();
   });
 
+  test("the stop is durable and blocks work before the first session finishes closing", async () => {
+    await start();
+    await work();
+    const close = browser.close.bind(browser);
+    const closing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    browser.close = () => {
+      closing.resolve();
+      return Promise.all([close(), release.promise]).then(() => {});
+    };
+    const stop = human.emergency_stop();
+    await closing.promise;
+    try {
+      using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+      expect(db.query("SELECT value FROM settings WHERE key='emergencyStopped'").get()).toEqual({
+        value: "true",
+      });
+      await expect(c.session_create()).rejects.toMatchObject(stopped);
+    } finally {
+      release.resolve();
+      await stop;
+    }
+  });
+
+  test("a failed setting write never lets work proceed or prevents immediate cancellation", async () => {
+    await start();
+    await work();
+    using db = new Database(join(dir, "browzer.sqlite"));
+    db.run(
+      "CREATE TRIGGER no_stop BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'busy'); END",
+    );
+    await expect(human.emergency_stop()).rejects.toMatchObject({ code: "action_failed" });
+    expect(await c.session_list()).toEqual([]);
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    db.run("DROP TRIGGER no_stop");
+    await human.emergency_stop();
+    db.run(
+      "CREATE TRIGGER no_resume BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'busy'); END",
+    );
+    await expect(human.emergency_resume()).rejects.toMatchObject({ code: "action_failed" });
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    db.run("DROP TRIGGER no_resume");
+    await human.emergency_resume();
+    await work();
+  });
+
   test("startup finishes an interrupted stop and retains uncertainty after dispatch", async () => {
     await start();
-    const { sessionId, page } = await work();
     await human.emergency_stop();
     // Reconstruct the durable records just after the setting was saved, before cancellation.
     const db = openStore(join(dir, "browzer.sqlite"));
     try {
-      db.tasks.update(sessionId, "running");
-      db.tasks.create({ id: "booking", state: "running", agent: { id: c.agentId } });
+      for (const id of ["reading", "booking"])
+        db.tasks.create({ id, state: "running", agent: { id: c.agentId } });
       db.actions.create({
         id: "book",
         taskId: "booking",
         consequential: true,
-        request: { ...page, action: { kind: "click", ref: "book" } },
+        request: { tabId: "visit", generation: 0, action: { kind: "click", ref: "book" } },
       });
-      db.actions.dispatch("book");
+      expect(db.actions.dispatch("book")).toBeTrue();
     } finally {
       db.close();
     }
@@ -1845,7 +1904,7 @@ describe("emergency stop", () => {
     expect(await c.session_list()).toEqual([]);
     await expect(c.session_create()).rejects.toMatchObject(stopped);
     expect(await human.tasks_list()).toMatchObject([
-      { id: sessionId, state: "cancelled" },
+      { id: "reading", state: "cancelled" },
       { id: "booking", state: "outcome_unknown" },
     ]);
   });
@@ -1877,6 +1936,12 @@ describe("emergency stop", () => {
     );
     await restart();
     expect((await human.tasks_list())[0]?.state).toBe("outcome_unknown");
+    const db = openStore(join(dir, "browzer.sqlite"));
+    try {
+      expect(db.actions.list().at(-1)?.outcome).toMatchObject({ code: "outcome_unknown" });
+    } finally {
+      db.close();
+    }
   });
 
   test("the owner can always stop even at the subscription limit", async () => {

@@ -23,6 +23,8 @@ _MAX_RESPONSE = 16 * _MAX_REQUEST
 
 
 class BrowzerError(Exception):
+    """On emergency_stopped, stop retrying and tell your user. Only the owner can resume."""
+
     def __init__(self, code, message=None, **details):
         self.code = code
         self.message = message or code

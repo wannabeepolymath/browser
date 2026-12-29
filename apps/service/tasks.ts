@@ -390,6 +390,15 @@ export async function createHost(
     await Promise.all(store.tasks.list().map(stopTask));
     discardDrafts();
   }
+  const stopKey = "emergencyStopped";
+  let emergencyStopped = store.settings.get(stopKey)?.value === "true";
+  function persistStop(stopped: boolean) {
+    const value = String(stopped);
+    if (!store.settings.update(stopKey, value)) store.settings.create(stopKey, value);
+  }
+  // Finish cancellation if the last process exited just after persisting the stop.
+  if (emergencyStopped) await stopAll();
+
   function requestApproval(s: Live, review: StoredApproval["review"], tabId: string): never {
     reviewStatus(s, "denied");
     const expiresAt = Date.now() + approvalMs;
@@ -638,6 +647,7 @@ export async function createHost(
     },
     status: () => ({
       healthy: true,
+      emergencyStopped,
       hostedAvailable: hosted?.available ?? false,
       engine,
       pid: process.pid,
@@ -664,6 +674,19 @@ export async function createHost(
       if (task) await stopTask(task);
     },
     stop_all: stopAll,
+    async emergency_stop() {
+      // Fail closed even if storage fails. Only reopen admission after a durable resume.
+      emergencyStopped = true;
+      try {
+        persistStop(true);
+      } finally {
+        await stopAll();
+      }
+    },
+    emergency_resume() {
+      persistStop(false);
+      emergencyStopped = false;
+    },
     async session_create(input, ctx) {
       return info(await create(input, ctx));
     },
@@ -919,6 +942,9 @@ export async function createHost(
   } satisfies Handlers;
   return {
     handlers,
+    get emergencyStopped() {
+      return emergencyStopped;
+    },
     late,
     releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,
