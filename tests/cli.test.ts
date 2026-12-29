@@ -184,7 +184,7 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
       if (engine === "hosted") {
         expect(output.limits).toHaveLength(3);
         expect(output.limits.join(" ")).toMatch(
-          /dismiss.*prompt\(\).*popup tab per click.*download export.*private.*shared.*iframe.*viewport/i,
+          /dismiss.*prompt\(\).*popup tab per click.*shared saves only same-origin HTTPS or blob downloads.*iframe.*viewport/i,
         );
         expect(plain.split(output.limits.join("\n"))).toHaveLength(2);
       } else {
@@ -192,6 +192,14 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
         expect(plain).not.toMatch(/popup tab|download export|prompt\(\)/);
       }
     }
+    result = { ...session, id: crypto.randomUUID(), engine: "hosted", mode: "shared" };
+    const shared = ["session", "start", "--shared", "Read the survey"];
+    const { limits } = JSON.parse(await invoke(shared, true));
+    expect(limits).toHaveLength(4);
+    expect(limits[3]).toMatch(
+      /diagnostics.*downloads only.*--local-origin.*each consequential action.*every time/i,
+    );
+    expect(await invoke(shared)).toContain(limits.join("\n"));
     const text = `${"A paragraph with spaces and %s\n".repeat(100)}Last line`;
     const element = { ref: "r", tag: "button", label: "Send", testId: null };
     const elements = [element];

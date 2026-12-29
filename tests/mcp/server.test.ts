@@ -120,7 +120,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
-      /headless.*dialogs=dismiss.*profile.*identity.*prompt\(\) throws.*popup tab per click.*download export.*private.*shared.*iframe clicks or fills.*viewport/i,
+      /headless.*dialogs=dismiss.*profile.*identity.*prompt\(\) throws.*popup tab per click.*shared saves only same-origin HTTPS or blob downloads.*iframe clicks or fills.*viewport/i,
     );
     expect(tool("tab_create")?.description).toMatch(
       /result.id.*tabId.*result.ownership.generation/,

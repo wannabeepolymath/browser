@@ -195,11 +195,19 @@ test("a hosted native request needs a live trusted main-frame click in the match
   await host.destroy();
 });
 
-function report() {
+const site = "https://reports.example.org";
+const fileURL = `${site}/export`;
+function report(chain = [fileURL], initiator = site) {
   return Object.assign(new EventEmitter(), {
     setSavePath: mock((_path: string) => {}),
     getFilename: () => "report.csv",
-    getURL: () => "https://reports.example.org/export",
+    getURL: () => chain.at(-1) ?? fileURL,
+    getURLChain: () => chain,
+    getInitiatorOrigin: () => initiator,
+    getStartTime: () => Date.now() / 1000,
+    cancel(this: EventEmitter) {
+      this.emit("done", {}, "cancelled");
+    },
     getState: () => "progressing",
     getReceivedBytes: () => 42,
   });
@@ -220,6 +228,18 @@ test("dedicated hosts keep partition-wide denials and the private download path"
   expect(networkCommands(webContents)).toEqual([]);
   const listener = on.mock.calls.find(([event]) => event === "will-download")?.[1];
   if (!listener) throw Error("Missing dedicated download handler");
+  for (const wc of [undefined, {}]) {
+    const preventDefault = mock(noop);
+    const orphan = report();
+    listener(
+      { preventDefault } as unknown as Electron.Event,
+      orphan as unknown as Electron.DownloadItem,
+      wc as WebContents,
+    );
+    expect(preventDefault).toHaveBeenCalled();
+    expect(orphan.setSavePath).not.toHaveBeenCalled();
+    expect(host.downloads).toEqual([]);
+  }
   const item = report();
   listener({} as Electron.Event, item as unknown as Electron.DownloadItem, webContents);
   item.emit("done", {}, "completed");
@@ -375,7 +395,7 @@ for (const first of ["hosted", "owner"]) {
   });
 }
 
-test("shared site policy cancels downloads, raw partition sharing keeps private saves", async () => {
+test("shared site policy cancels unapproved downloads, raw partition sharing keeps private saves", async () => {
   const events = new EventEmitter();
   const owner = Object.assign(events, { ...partition, on: events.on }) as unknown as Session;
   const ownerDownload = mock(noop);
@@ -404,13 +424,101 @@ test("shared site policy cancels downloads, raw partition sharing keeps private 
   }
 });
 
+test("shared downloads require a live approved HTTPS page, initiator and complete same-origin chain", async () => {
+  const events = new EventEmitter();
+  const owner = Object.assign(events, { ...partition, on: events.on }) as unknown as Session;
+  const ownerDownload = mock(noop);
+  ownerHandlers(owner).download = ownerDownload;
+  const other = `${site}:8443`;
+  const allowed = new Set([site, other]);
+  const dir = join(tmpdir(), crypto.randomUUID());
+  const host = createHostedSession(
+    dir,
+    { sharedSites: { allowed, listeners: new WeakMap() } },
+    owner,
+  );
+  try {
+    const { webContents: wc, transfers, takeover } = await host.openPage();
+    const send = (item: ReturnType<typeof report>) => {
+      const preventDefault = mock(noop);
+      events.emit("will-download", { preventDefault }, item, wc);
+      return preventDefault;
+    };
+    const refuse = (item: ReturnType<typeof report>) => {
+      expect(send(item)).toHaveBeenCalledTimes(1);
+      expect(item.setSavePath).not.toHaveBeenCalled();
+      expect(host.downloads).toEqual([]);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    };
+    for (const initiator of ["", "null", other]) refuse(report([fileURL], initiator));
+    for (const url of [
+      other,
+      "http://reports.example.org",
+      "file:///tmp/x",
+      "data:,x",
+      "ftp://reports.example.org/x",
+      "bad",
+      `blob:${other}/id`,
+    ]) {
+      refuse(report([url]));
+      refuse(report([fileURL, url, fileURL]));
+    }
+    refuse(report([]));
+    refuse(Object.assign(report(), { getURL: () => other }));
+    refuse(report([`blob:${fileURL}`, fileURL]));
+    refuse(report([fileURL, `blob:${fileURL}`]));
+    refuse(Object.assign(report(), { getStartTime: () => 1 }));
+    refuse(Object.assign(report(), { getStartTime: () => NaN }));
+    refuse(Object.assign(report(), { getStartTime: () => Infinity }));
+    const destroyed = spyOn(wc, "isDestroyed").mockReturnValue(true);
+    refuse(report());
+    destroyed.mockRestore();
+    const page = spyOn(wc, "getURL").mockReturnValue(`blob:${fileURL}`);
+    refuse(report());
+    page.mockRestore();
+    allowed.delete(site);
+    refuse(report());
+    allowed.add(site);
+    const agent = report([`${site}/first`, fileURL]);
+    expect(send(agent)).not.toHaveBeenCalled();
+    const human = report();
+    const visible = {} as WebContents;
+    events.emit("will-download", {}, human, visible);
+    expect(ownerDownload).toHaveBeenCalledTimes(1);
+    expect(ownerDownload).toHaveBeenCalledWith({}, human, visible);
+    expect(human.setSavePath).not.toHaveBeenCalled();
+    expect(host.downloads).toHaveLength(1);
+    expect(host.downloads[0]?.item).toBe(agent as unknown as Electron.DownloadItem);
+    const saved = agent.setSavePath.mock.calls[0]?.[0];
+    if (!saved) throw Error("Missing agent file");
+    fs.writeFileSync(saved, "x".repeat(42));
+    agent.emit("done", {}, "completed");
+    const id = transfers.read()[0]?.downloadId;
+    if (!id) throw Error("Missing file ID");
+    expect(transfers.download(id)?.origin).toBe(site);
+    allowed.delete(site);
+    expect(transfers.download(id)).toBeUndefined();
+    expect(transfers.read()).toEqual([]);
+    allowed.add(site);
+    await takeover();
+    expect(send(report())).toHaveBeenCalledTimes(1);
+    expect(transfers.download(id)).toBeUndefined();
+    expect(ownerDownload).toHaveBeenCalledTimes(1);
+  } finally {
+    await host.destroy();
+    expect(fs.existsSync(dir)).toBeFalse();
+  }
+});
+
 test("shared documents use live per-session origins, including subframes and redirects", async () => {
   const { hostedDriver } = await import("./hosted/driver");
   const { expectNavigation } = await import("./hosted/network");
   const registered = spyOn(clipboard, "registerClipboard");
   let before: NonNullable<Parameters<Session["webRequest"]["onBeforeRequest"]>[0]> = noop;
+  const on = mock(partition.on);
   const owner = {
     ...partition,
+    on,
     webRequest: {
       onHeadersReceived: noop,
       onBeforeRequest: (fn: typeof before) => {
@@ -501,19 +609,54 @@ test("shared documents use live per-session origins, including subframes and red
       type: "log",
       args: [{ type: "string", value: "secret" }],
     });
-    expect(await first.diagnostics()).toBeUndefined();
+    one.debugger.emit("message", {}, "Runtime.exceptionThrown", {
+      exceptionDetails: { exception: { type: "string", value: "private" } },
+    });
+    expect(await first.diagnostics()).toEqual({
+      console: [],
+      network: [],
+      errors: [],
+      downloads: [],
+    });
+    await first.setControl(1, false);
+    const started = Date.now() / 1000;
+    await Bun.sleep(2);
+    await first.setControl(2, false);
+    const listener = on.mock.calls.find(([name]) => name === "will-download")?.[1];
+    if (!listener) throw Error("No listener");
+    await a.allowOrigin(site);
+    const old = Object.assign(report(), { getStartTime: () => started });
+    const cancel = mock(noop);
+    listener(
+      { preventDefault: cancel } as unknown as Electron.Event,
+      old as unknown as Electron.DownloadItem,
+      one,
+    );
+    expect(cancel).toHaveBeenCalled();
+    await Bun.sleep(2);
+    first.pauseDiagnostics?.(3);
+    listener(
+      { preventDefault: cancel } as unknown as Electron.Event,
+      report() as unknown as Electron.DownloadItem,
+      one,
+    );
+    expect(cancel).toHaveBeenCalledTimes(2);
+    await a.stopDiagnostics();
+    expect(networkCommands(two)).toEqual(bypass);
     expect(JSON.stringify(events)).not.toMatch(/private|secret/);
   } finally {
     await Promise.all([a.close(), b.close()]);
   }
 });
 
-describe("private hosted downloads", () => {
+describe("hosted downloads", () => {
   let dir: string, folder: string, tabId: string, sessionId: string;
   let agent: Client, owner: Client;
   let service: Awaited<ReturnType<typeof startService>>;
   let endpoint: ReturnType<typeof driverEndpoint>;
   let wc: WebContents, receive: PageHandlers["download"];
+  let sharedTab: () => Promise<void>;
+  const approved = "https://192.0.2.1";
   const denied = { code: "permission_denied" };
   const read = async () => (await agent.diagnostics({ tabId })).downloads;
   const send = (downloadId: string, approvalId?: string, generation = 0) =>
@@ -529,7 +672,8 @@ describe("private hosted downloads", () => {
     const hosted = driverClient(requests);
     const fail = () => hosted.close();
     const { hostedDriver } = await import("./hosted/driver");
-    endpoint = driverEndpoint(replies, fail, hostedDriver);
+    const shared = { ...partition, on: mock(partition.on) };
+    endpoint = driverEndpoint(replies, fail, hostedDriver, shared as unknown as Session);
     requests.on("data", pipeReader(fromService, noop, endpoint.receive, fail));
     replies.on("data", pipeReader(fromDesktop, noop, hosted.receive, fail));
     requests.write("ready\n");
@@ -550,6 +694,22 @@ describe("private hosted downloads", () => {
     if (!page || !listener) throw Error("Missing download listener");
     wc = page;
     receive = listener;
+    sharedTab = async () => {
+      sessionId = (await agent.session_create({ mode: "shared" })).id;
+      tabId = (await agent.tab_create({ sessionId })).id;
+      const sharedPage = register.mock.calls.at(-1)?.[0];
+      const handler = shared.on.mock.calls.find(([event]) => event === "will-download")?.[1];
+      if (!sharedPage || !handler) throw Error("Missing shared page");
+      wc = sharedPage;
+      receive = handler;
+      spyOn(wc, "getURL").mockReturnValue(`${approved}/account`);
+      const action = { kind: "goto", url: approved } as const;
+      await expect(agent.action_run({ tabId, generation: 0, action })).rejects.toMatchObject({
+        code: "approval_required",
+      });
+      const { approvalId } = await agent.approval_request({ sessionId });
+      await owner.approval_decide({ approvalId, decision: "approve_once" });
+    };
   });
   afterEach(async () => {
     await agent?.close();
@@ -559,13 +719,17 @@ describe("private hosted downloads", () => {
     fs.rmSync(dir, { force: true, recursive: true });
   });
 
-  function begin(bytes = 42) {
-    const item = Object.assign(report(), {
+  function begin(bytes = 42, download = report()) {
+    const item = Object.assign(download, {
       cancel: () => item.emit("done", {}, "cancelled"),
       getReceivedBytes: () => bytes,
       getFilename: () => "report.v1.csv",
     });
-    receive({} as Electron.Event, item as unknown as Electron.DownloadItem, wc);
+    receive(
+      { preventDefault: noop } as Electron.Event,
+      item as unknown as Electron.DownloadItem,
+      wc,
+    );
     const path = item.setSavePath.mock.calls[0]?.[0];
     if (!path) throw Error("Missing private path");
     fs.writeFileSync(path, "x".repeat(42));
@@ -595,6 +759,78 @@ describe("private hosted downloads", () => {
     await owner.approval_decide({ approvalId, decision });
     return approvalId;
   }
+
+  for (const scheme of ["https", "blob"])
+    test(`shared ${scheme} files stay private until each export is reviewed`, async () => {
+      await sharedTab();
+      const url =
+        scheme === "https" ? `${approved}/report` : `blob:${approved}/${crypto.randomUUID()}`;
+      const { path, item } = begin(42, report([url], approved));
+      item.emit("done", {}, "completed");
+      const [file] = (await read()) ?? [];
+      const id = file?.downloadId;
+      if (!id) throw Error("No shared download");
+      expect(await agent.diagnostics({ tabId })).toEqual({
+        console: [],
+        network: [],
+        errors: [],
+        downloads: [{ name: "report.v1.csv", state: "completed", bytes: 42, downloadId: id }],
+      });
+      await expect(send(id)).rejects.toMatchObject({ code: "approval_required" });
+      const { approvalId } = await agent.approval_request({ sessionId });
+      expect((await owner.approvals_list())[0]?.review).toMatchObject({
+        operation: "download_export",
+        destination: approved,
+        actionLabel: "report_v1.csv",
+        details: "42 bytes",
+        grantableOrigin: null,
+      });
+      expect(fs.existsSync(folder)).toBeFalse();
+      await owner.approval_decide({ approvalId, decision: "approve_once" });
+      const saved = await send(id, approvalId);
+      expect(fs.readFileSync(saved.path, "utf8")).toBe("x".repeat(42));
+      await expect(send(id, approvalId)).rejects.toMatchObject(denied);
+      await review(id, "reject");
+      await agent.session_close({ sessionId });
+      expect(fs.existsSync(path)).toBeFalse();
+      expect(fs.existsSync(saved.path)).toBeTrue();
+    });
+
+  test("shared takeover, handback, expiry and tab close invalidate exports", async () => {
+    await sharedTab();
+    const download = () => report([`${approved}/report`], approved);
+    const { item } = begin(42, download());
+    item.emit("done", {}, "completed");
+    const id = (await read())?.[0]?.downloadId;
+    if (!id) throw Error("No shared download");
+    const approvalId = await review(id, "approve_once");
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+    try {
+      await expect(send(id, approvalId)).rejects.toMatchObject(denied);
+      expect(fs.existsSync(folder)).toBeFalse();
+    } finally {
+      clock.mockRestore();
+    }
+    const { generation } = await owner.takeover({ tabId });
+    const started = Date.now() / 1000;
+    const delayed = Object.assign(download(), { getStartTime: () => started });
+    const { generation: back } = await owner.handback({ tabId, generation });
+    const preventDefault = mock(noop);
+    receive(
+      { preventDefault } as unknown as Electron.Event,
+      delayed as unknown as Electron.DownloadItem,
+      wc,
+    );
+    expect(preventDefault).toHaveBeenCalled();
+    await expect(send(id, undefined, back)).rejects.toMatchObject(denied);
+    expect(await read()).toEqual([]);
+    await Bun.sleep(2);
+    const next = begin(42, download());
+    next.item.emit("done", {}, "completed");
+    expect(await read()).toHaveLength(1);
+    await agent.tab_close({ tabId });
+    expect(fs.existsSync(dirname(next.path))).toBeFalse();
+  });
 
   test("a reviewed file uses the safe name and never replaces an existing file", async () => {
     const { downloadId } = await complete();

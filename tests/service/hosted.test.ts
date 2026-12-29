@@ -1979,7 +1979,7 @@ test("download export does not label unexpected filename errors as type refusals
   }
 });
 
-test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs and shared sessions", async () => {
+test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs in private and shared sessions", async () => {
   const { request, send } = await sample("sales.csv", false);
   await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
   await expect(human.download_export(request)).rejects.toMatchObject({ code: "tab_not_found" });
@@ -1990,13 +1990,89 @@ test("download export requires desktop destination, owned tab and generation, an
     await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
       code: "permission_denied",
     });
-    expect(lookup).toHaveBeenCalledTimes(mode === "private" ? 1 : 0);
+    expect(lookup).toHaveBeenCalledTimes(1);
     lookup.mockRestore();
   }
   await expect(c.download_export({ ...request, generation: 1 })).rejects.toMatchObject({
     code: "stale_snapshot",
   });
 });
+
+async function sharedDownloadTab() {
+  const create = Runtime.createSession;
+  const capture = spyOn(Runtime, "createSession").mockImplementation(async (...args) => {
+    browser = await create(...args);
+    return browser;
+  });
+  const { id: sessionId } = await c
+    .session_create({ mode: "shared" })
+    .finally(() => capture.mockRestore());
+  const { id: tabId } = await c.tab_create({ sessionId });
+  return { sessionId, tabId };
+}
+
+test("shared diagnostics strip ordinary evidence even when the driver supplies it", async () => {
+  await start();
+  const { tabId } = await sharedDownloadTab();
+  const page = desktop.lastPage?.page;
+  if (!page) throw Error("Missing page");
+  const files = [
+    { name: "invoice.pdf", bytes: 8, state: "completed" as const, downloadId: crypto.randomUUID() },
+  ];
+  page.diagnostics = async () => ({ ...log("hosted"), errors: ["private"], downloads: files });
+  expect(await c.diagnostics({ tabId })).toEqual({
+    console: [],
+    errors: [],
+    network: [],
+    downloads: files,
+  });
+  page.diagnostics = async () => undefined;
+  await expect(browser.diagnostics(tabId)).rejects.toThrow(
+    "Shared sessions show download records only",
+  );
+});
+
+test.each(["retry", "publication"])(
+  "shared download export rechecks site approval at %s",
+  async (stage) => {
+    await start(true, true);
+    const { sessionId, tabId } = await sharedDownloadTab();
+    const downloadId = crypto.randomUUID();
+    const origin = "https://192.0.2.1";
+    const file = {
+      origin,
+      guid: crypto.randomUUID(),
+      name: "invoice.pdf",
+      bytes: 8,
+      directory: dir,
+    };
+    desktop.files.set(downloadId, file);
+    writeFileSync(join(dir, file.guid), "invoice\n");
+    const send = (approvalId?: string) =>
+      c.download_export({ tabId, generation: 0, downloadId, approvalId });
+    const approved = [`${origin}:8443`];
+    Object.defineProperty(browser, "allowedOrigins", { get: () => approved });
+    const denied = { code: "permission_denied" };
+    await expect(send()).rejects.toMatchObject(denied);
+    approved.push(origin);
+    await expect(send()).rejects.toMatchObject({ code: "approval_required" });
+    const { approvalId } = await c.approval_request({ sessionId });
+    await human.approval_decide({ approvalId, decision: "approve_once" });
+    const publish = downloads.publish;
+    const save = spyOn(downloads, "publish").mockImplementation(async (...args) => {
+      if (stage === "publication") approved.pop();
+      return publish(...args);
+    });
+    try {
+      if (stage === "retry") approved.pop();
+      await expect(send(approvalId)).rejects.toMatchObject(denied);
+      expect(save).toHaveBeenCalledTimes(stage === "retry" ? 0 : 1);
+      expect(existsSync(join(dir, "Browzer", file.name))).toBeFalse();
+    } finally {
+      save.mockRestore();
+    }
+  },
+);
 
 test.each(["symlink", "file", "full"])(
   "download export refuses unsafe or full Browzer folder %s",
