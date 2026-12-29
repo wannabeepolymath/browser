@@ -93,7 +93,13 @@ export function inputMessage(issues: z.core.$ZodIssue[]) {
           add(`expected one of ${issue.values.join(", ")}`);
           break;
         case "custom":
-          add(path === "observe" ? observationHint : "expected nonblank text");
+          add(
+            path === "observe"
+              ? observationHint
+              : path === "since"
+                ? "use beside observe or inside snapshot"
+                : "expected nonblank text",
+          );
           break;
         default:
           add("invalid format");
@@ -119,13 +125,14 @@ export const tableResult = z.union([
   }),
 ]);
 export type TableResult = z.infer<typeof tableResult>;
-export const observation = z.object({
+export const observation = z.strictObject({
+  id,
   url: z.string(),
   title: z.string(),
   text: z.string(),
   truncated: z.boolean(),
   elements: z.array(
-    z.object({
+    z.strictObject({
       ref: z.string(),
       tag: z.string(),
       label: z.string(),
@@ -134,9 +141,22 @@ export const observation = z.object({
   ),
 }) satisfies z.ZodType<Observation>;
 
+const delta = observation
+  .omit({ text: true })
+  .extend({
+    truncated: z.literal(false),
+    prefix: timestamp,
+    suffix: timestamp,
+    lines: z.array(z.string()),
+    refLines: z.array(timestamp),
+  })
+  .refine(({ elements, refLines }) => elements.length === refLines.length);
+export type SnapshotDelta = z.infer<typeof delta>;
+export const snapshotResult = z.union([observation, delta]);
+
 // All actions supporting observe currently return null on success.
 export const observedResult = z.union([
-  z.strictObject({ actionResult: z.null(), observation }),
+  z.strictObject({ actionResult: z.null(), observation: snapshotResult }),
   z.strictObject({ actionResult: z.null(), observation: z.null(), observationError: errorCode }),
 ]);
 export type ObservedResult = z.infer<typeof observedResult>;
@@ -207,6 +227,16 @@ const approval = z.object({
   id,
   review: z.union([
     review,
+    review
+      .extend({
+        operation: z.literal("site_access"),
+        request: controlledTab,
+        destination: z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url),
+        details: z.literal(""),
+        actionLabel: z.literal("").default(""),
+        grantableOrigin: z.null(),
+      })
+      .strict(),
     review.extend({
       operation: z.literal("download_export"),
       request: exportRequest,
@@ -432,19 +462,12 @@ export const operations = {
     z.union([
       ok,
       z.string(),
-      z.object({ met: z.boolean() }),
-      z.object({ base64: z.string() }),
-      z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
+      z.strictObject({ met: z.boolean() }),
+      z.strictObject({ base64: z.string() }),
+      z.strictObject({ sourceOrigin: z.string(), targetOrigin: z.string() }),
       tableResult,
       observedResult,
-      // Keep standalone snapshots as-is, without accepting malformed combined replies.
-      z.custom<Observation>(
-        (v) =>
-          v !== null &&
-          typeof v === "object" &&
-          !Array.isArray(v) &&
-          !("actionResult" in v || "observation" in v || "observationError" in v),
-      ),
+      snapshotResult,
     ]),
     "consequential",
   ),

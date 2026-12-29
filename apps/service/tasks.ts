@@ -89,11 +89,6 @@ function login(input: Input<"session_create">, resolve: (profile: string) => str
       message:
         "profile mode requires a saved name or UUID in profile, or a UUID in identity or identityId.",
     });
-  if (!availableModes.includes(mode))
-    throw new Fault("mode_unavailable", {
-      message:
-        "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
-    });
   return { mode, identityId };
 }
 
@@ -133,6 +128,7 @@ export async function createHost(
   secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
+  { sharedForTests = false } = {},
 ) {
   const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -348,7 +344,7 @@ export async function createHost(
     a.status = status;
     store.approvals.update(a.id, status);
     event(s.task, { operation: `approval_${status}`, approvalId: a.id });
-    if (status !== "approved") delete s.review;
+    if (status !== "approved" || a.review.operation === "site_access") delete s.review;
   }
   function transfer(s: Live, tabId: string) {
     s.browser.transfer(tabId, s.task.agent);
@@ -376,7 +372,7 @@ export async function createHost(
   }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) reject(s, a, false);
+    if (a && a.expiresAt <= Date.now()) reject(s, a, a.review.operation === "site_access");
   }
   function checkReservation(s: Live, tabId: string) {
     expire(s);
@@ -386,7 +382,8 @@ export async function createHost(
   }
   function cancelExport(s: Live) {
     s.exporting?.abort();
-    if (s.review?.review.operation === "download_export") reject(s, s.review, false);
+    if (s.review && ["download_export", "site_access"].includes(s.review.review.operation))
+      reject(s, s.review, false);
   }
   function pause(s: Live, human = false) {
     cancelExport(s);
@@ -466,7 +463,7 @@ export async function createHost(
     return { site, operation };
   }
   async function run(input: ActionRequest, ctx: Context) {
-    const { observe, ...reviewed } = input;
+    const { observe, since: _, ...reviewed } = input;
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
     if (t.ownership.controller === "human") throw new Fault("not_owner");
@@ -485,13 +482,15 @@ export async function createHost(
     const id = uuid();
     // Keep awaited text, typed values and navigation query strings out of action history.
     const request =
-      "value" in action
-        ? { ...reviewed, action: { ...action, value: "" } }
-        : action.kind === "goto"
-          ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
-          : action.kind === "wait" && "text" in action
-            ? { ...reviewed, action: { ...action, text: "…" } }
-            : reviewed;
+      action.kind === "snapshot"
+        ? { ...reviewed, action: { kind: action.kind, ...(action.ref && { ref: action.ref }) } }
+        : "value" in action
+          ? { ...reviewed, action: { ...action, value: "" } }
+          : action.kind === "goto"
+            ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
+            : action.kind === "wait" && "text" in action
+              ? { ...reviewed, action: { ...action, text: "…" } }
+              : reviewed;
     store.actions.create({
       id,
       taskId: s.task.id,
@@ -646,9 +645,24 @@ export async function createHost(
     });
   }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
-    const { dialogs, viewport, localOrigins, engine = "headless" } = input;
+    const { dialogs, viewport, localOrigins } = input;
     const agent = ctx.principal.agent;
     const { mode, identityId } = login(input, (profile) => resolveProfile(agent.id, profile));
+    if (!availableModes.includes(mode) && !sharedForTests)
+      throw new Fault("mode_unavailable", {
+        message:
+          "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+      });
+    const shared = mode === "shared";
+    const engine = input.engine ?? (shared ? "hosted" : "headless");
+    if (shared) {
+      if (engine !== "hosted" || localOrigins?.length || dialogs === "accept")
+        throw new Fault("invalid_request");
+      if (!hosted?.available)
+        throw new Fault("mode_unavailable", {
+          message: "Open Browzer to use your sign-ins, then try again.",
+        });
+    }
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
       if (mode === "profile")
@@ -677,6 +691,8 @@ export async function createHost(
       const browser = await owner.session(
         agent,
         {
+          shared,
+          checkSiteReview: (tabId) => checkReservation(s, tabId),
           dialogs: dialogs ?? "dismiss",
           localOrigins: localOrigins ?? [],
           ...(viewport && { viewport }),
@@ -689,7 +705,7 @@ export async function createHost(
             reviewStatus(s, "consumed");
           },
           onReviewChanged: (url, info) => {
-            s.grantableOrigin = grantableOrigin(url, info);
+            s.grantableOrigin = shared ? null : grantableOrigin(url, info);
           },
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
@@ -699,7 +715,7 @@ export async function createHost(
             // Check after inspection and before spending a grant or replacing a review.
             checkReservation(s, request.tabId);
             const { operation: op } = effect;
-            const origin = grantableOrigin(url, info);
+            const origin = shared ? null : grantableOrigin(url, info);
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
             // Even a newly issued grant must not skip the retry's exact facts check.
@@ -988,7 +1004,7 @@ export async function createHost(
       for (const s of live.values()) expire(s);
       return store.approvals.pending();
     },
-    approval_decide({ approvalId, decision }) {
+    async approval_decide({ approvalId, decision }) {
       const s = [...live.values()].find((s) => s.review?.id === approvalId);
       if (!s) throw new Fault("permission_denied");
       expire(s);
@@ -996,7 +1012,8 @@ export async function createHost(
       if (a?.status !== "pending") throw new Fault("permission_denied");
       if (decision === "reject") reject(s, a);
       else {
-        s.browser.approve(a.review, a.expiresAt);
+        if (a.review.operation === "site_access") await s.browser.approveSite(a.review);
+        else s.browser.approve(a.review, a.expiresAt);
         reviewStatus(s, "approved");
         state(s);
       }

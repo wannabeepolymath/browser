@@ -153,20 +153,24 @@ test("cancelled calls count once each, only a remote cancellation has response b
 });
 
 test("registration distinguishes the two textboxes from their identically named labels", async () => {
+  const metadata = { id: "s1", url: "about:blank", title: "Register", truncated: false };
   const field = (label: string, ref: string) => [
-    { tag: "label", label, ref: `${ref}-label` },
-    { tag: "input", label, ref },
+    { testId: null, tag: "label", label, ref: `${ref}-label` },
+    { testId: null, tag: "input", label, ref },
   ];
-  const button = (label: string) => ({ tag: "button", label, ref: label });
+  const button = (label: string) => ({ testId: null, tag: "button", label, ref: label });
   const contact = {
+    ...metadata,
     text: "textbox Full name [ref=n]\ntextbox Email [ref=e]",
     elements: [...field("Full name", "n"), ...field("Email", "e"), button("Next")],
   };
   const workshop = {
+    ...metadata,
     text: "combobox Workshop [ref=w]",
-    elements: [{ tag: "select", label: "Workshop", ref: "w" }, button("Review")],
+    elements: [{ testId: null, tag: "select", label: "Workshop", ref: "w" }, button("Review")],
   };
   const review = {
+    ...metadata,
     text: "Ada Reed · ada@example.org · Bird count",
     elements: [button("Submit registration")],
   };
@@ -236,9 +240,14 @@ for (const drop of [false, true]) {
 for (const total of [10, 11]) {
   test(`cart task checks intermediate total $${total} even when clearing succeeds`, async () => {
     const view = (items: number, dollars: number) => ({
+      id: "s2",
+      url: "about:blank",
+      title: "Cart",
+      truncated: false,
       text: `paragraph Items ${items} · Total $${dollars}\n  button Checkout${items ? "" : " disabled"} [ref=c]\n`,
       elements: ["Add notebook", "Add pen", "Clear cart"].map((label, i) => ({
         label,
+        testId: null,
         tag: "button",
         ref: String(i),
       })),
@@ -340,4 +349,46 @@ test("comparison uses signed candidate minus baseline medians and keeps noise vi
     "| cart | -1 | -1 | 0 | -10 | 0 | +70.0 | calls, action calls, wall time, noisy candidate |",
   );
   expect(compare(base, base)).toContain("within tolerance");
+});
+
+test("observe + since verifies all cart states and counts compact replies", async () => {
+  function cart(id: string, items: number, dollars: number) {
+    const elements = ["Add notebook", "Add pen", "Clear cart"].map((label, i) => ({
+      ref: `${id}-${i}`,
+      label,
+      tag: "button",
+      testId: null,
+    }));
+    const view = { id, url: "about:blank", title: "Cart", truncated: false, elements };
+    const lines = [
+      `paragraph Items ${items} · Total $${dollars}`,
+      `button Checkout${items ? "" : " disabled"}`,
+    ];
+    const text = [...elements.map((e) => `button ${e.label} [ref=${e.ref}]`), ...lines, ""].join(
+      "\n",
+    );
+    return {
+      actionResult: null,
+      observation:
+        id === "one"
+          ? { ...view, text }
+          : { ...view, prefix: 3, suffix: 0, lines, refLines: [0, 1, 2] },
+    };
+  }
+  const results = [
+    session,
+    tab,
+    cart("one", 0, 0),
+    cart("two", 1, 8),
+    cart("three", 2, 10),
+    cart("four", 0, 0),
+    null,
+  ];
+  await withPeer(
+    (_, id) => frame(id, results[id - 2]),
+    async ({ client, sample }) => {
+      await tasks.cart(client, "http://127.0.0.1:12345", true);
+      expect(sample()).toMatchObject({ calls: 7, actionCalls: 4, ...payload(...results) });
+    },
+  );
 });

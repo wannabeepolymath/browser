@@ -1452,3 +1452,73 @@ test("headless and hosted fixtures expose the same named actions", async () => {
     );
   }
 });
+
+test("snapshot deltas follow a public fill and an observed click, never a private fill or handback", async () => {
+  const c = await visit("/form");
+  const page = contextOf(c.s).pages()[0];
+  if (!page) throw Error("No page");
+  await page.setContent(`<h1>Workshop registration for the summer field study</h1>
+    <input aria-label="Name" data-testid="name"><input type="password" data-testid="password">
+    <button data-testid="toggle" onclick="document.querySelector('p').textContent='Done'">Check</button>
+    <p>Pending</p><footer>Help and contact information</footer>`);
+  const read = (since?: string) =>
+    c.run({ kind: "snapshot", since }) as Promise<import("../packages/protocol").Observation>;
+  const before = await read();
+  const target = (v: Pick<typeof before, "elements">, id: string) => {
+    const ref = v.elements.find((e) => e.testId === id)?.ref;
+    if (!ref) throw Error("Missing control");
+    return ref;
+  };
+  await c.fill(target(before, "name"), "Ada");
+  const filled = await read(before.id);
+  expect(filled).toMatchObject({ lines: [], truncated: false });
+  await expect(c.click(target(before, "toggle"))).rejects.toMatchObject({ code: "stale" });
+  const change = await c.s.run(a, {
+    tabId: c.id,
+    generation: 0,
+    action: { kind: "click", ref: target(filled, "toggle") },
+    observe: "snapshot",
+    since: filled.id,
+  });
+  if (
+    !change ||
+    typeof change !== "object" ||
+    !("observation" in change) ||
+    !change.observation ||
+    !("lines" in change.observation)
+  )
+    throw Error("No delta");
+  const delta = change.observation;
+  expect(delta.lines.join("\n")).toContain("Done");
+  const after = await read();
+  const plain = (v: typeof before) =>
+    v.text
+      .replace(/ \[ref=[^\]]+\]/g, "")
+      .slice(0, -1)
+      .split("\n");
+  const base = plain(before);
+  expect([
+    ...base.slice(0, delta.prefix),
+    ...delta.lines,
+    ...base.slice(base.length - delta.suffix),
+  ]).toEqual(plain(after));
+  expect(delta.elements.map(({ ref: _, ...el }) => el)).toEqual(
+    after.elements.map(({ ref: _, ...el }) => el),
+  );
+  await c.fill(target(after, "password"), "private-test-42");
+  const privateRead = await read(after.id);
+  expect(privateRead.text).toContain("Done");
+  expect(JSON.stringify(privateRead)).not.toContain("private-test-42");
+  await c.fill(target(privateRead, "password"), "");
+  const cleared = await read(privateRead.id);
+  expect(cleared.text).toContain("Done");
+  const { generation } = await c.s.takeover(c.id);
+  const back = await c.s.handback(c.id, generation);
+  const owner = client(c.s, c.id, a, back);
+  expect(await owner.run({ kind: "snapshot", since: cleared.id })).toHaveProperty("text");
+  const shared = c.s.transfer(c.id, a, [b]);
+  const fresh = (await client(c.s, c.id, a, shared).run({ kind: "snapshot" })) as typeof before;
+  expect(
+    await client(c.s, c.id, b, shared).run({ kind: "snapshot", since: fresh.id }),
+  ).toHaveProperty("text");
+});

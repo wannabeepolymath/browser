@@ -1826,3 +1826,24 @@ test("a permission needs both choices and an idle form", () => {
   expect(model.permissionReady("research", "library", true)).toBeFalse();
   expect(model.permissionReady("research", "library", false)).toBeTrue();
 });
+
+test("site reviews stay out of approval cards, notices and standing grants", async () => {
+  const { control, client, refresh, period } = await connected();
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("Missing task");
+  Object.assign(task, { state: "waiting_approval" });
+  const review = { operation: "site_access", taskId: task.id, request: period };
+  const row = { id: "r", status: "pending", review, expiresAt: Date.now() + 60000 };
+  Object.assign(client, { approvals_list: async () => [row] });
+  await refresh();
+  const data = control.state(true).centre;
+  if (!data) throw Error("Missing centre");
+  expect(data.approvals).toEqual([]);
+  expect(data.cards[0]?.reviewTab).toBeUndefined();
+  const { notifications } = await import("./notify");
+  const noop = () => false;
+  const options = { watching: noop, show: noop, now: Date.now, schedule: noop };
+  expect(notifications({ ...options, mode: () => "everything" })(data)).toEqual([]);
+  expect(await control.act(["always_allow", "r"])).toBeFalse();
+  await control.close();
+});

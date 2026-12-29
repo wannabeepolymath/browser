@@ -248,3 +248,83 @@ for (const first of ["hosted", "owner"]) {
     );
   });
 }
+
+test("shared documents use live per-session origins, including subframes and redirects", async () => {
+  const { hostedDriver } = await import("./hosted/driver");
+  const { expectNavigation } = await import("./hosted/network");
+  const registered = spyOn(clipboard, "registerClipboard");
+  let before: NonNullable<Parameters<Session["webRequest"]["onBeforeRequest"]>[0]> = noop;
+  const owner = {
+    ...partition,
+    webRequest: {
+      onHeadersReceived: noop,
+      onBeforeRequest: (fn: typeof before) => {
+        before = fn;
+      },
+    },
+  } as unknown as Session;
+  const create = () => hostedDriver(join(tmpdir(), crypto.randomUUID()), {}, owner);
+  const a = create(),
+    b = create();
+  const events: unknown[] = [];
+  const origin = "https://1.1.1.1";
+  try {
+    const first = await a.openPage((e) => events.push(e));
+    await b.openPage((e) => events.push(e));
+    const [one, two] = registered.mock.calls.map(([wc]) => wc);
+    if (!one || !two) throw Error("missing pages");
+    expect(one.session).toBe(owner);
+    const preventDefault = mock(noop);
+    for (const url of [origin, "blob:https://1.1.1.1/value", "data:text/html,x"])
+      one.emit("will-frame-navigate", { url, isMainFrame: false, preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(2);
+    const request = (url: string, resourceType = "mainFrame", webContents = one) =>
+      new Promise<boolean | undefined>((resolve) =>
+        before(
+          {
+            url,
+            resourceType,
+            webContents,
+            method: "GET",
+          } as Electron.OnBeforeRequestListenerDetails,
+          (r) => resolve(r.cancel),
+        ),
+      );
+    expect(await request(`${origin}/private?q=secret`)).toBeTrue();
+    expect(await request(origin, "subFrame")).toBeTrue();
+    expect(events).toEqual(Array(2).fill({ type: "siteBlocked", origin }));
+    expect(await request(origin, "script")).toBeFalse();
+    expect(await request("http://127.0.0.1", "image")).toBeTrue();
+    if (!a.allowOrigin) throw Error("missing shared driver");
+    await a.allowOrigin(origin);
+    expectNavigation(one, origin, "GET");
+    expect(await request("https://8.8.8.8/private")).toBeTrue();
+    expect(events.at(-1)).toEqual({ type: "siteBlocked", origin: "https://8.8.8.8" });
+    const firstHop = expectNavigation(one, `${origin}/article`, "GET");
+    expect(await request(`${origin}/article`)).toBeFalse();
+    expect(await request("https://8.8.8.8/private")).toBeTrue();
+    expect(firstHop.guard.refused).toBeFalse();
+    const changed = expectNavigation(one, `${origin}/article`, "GET");
+    expect(await request(`${origin}/different`)).toBeTrue();
+    expect(changed.guard.refused).toBeTrue();
+    await a.allowOrigin("https://127.0.0.1");
+    expect(await request("https://127.0.0.1")).toBeTrue();
+    expect(await request("about:blank")).toBeTrue();
+    expect(await request(origin, "subFrame")).toBeFalse();
+    expect(await request(origin, "mainFrame", two)).toBeTrue();
+    for (const url of [
+      `${origin}:8443`,
+      "http://1.1.1.1",
+      "https://8.8.8.8",
+      "data:text/html,x",
+      `blob:${origin}/x`,
+      "about:blank",
+    ])
+      expect(await request(url, "subFrame")).toBeTrue();
+    expect(events).toContainEqual({ type: "siteBlocked", origin: `${origin}:8443` });
+    expect(await first.diagnostics()).toBeUndefined();
+    expect(JSON.stringify(events)).not.toMatch(/private|secret/);
+  } finally {
+    await Promise.all([a.close(), b.close()]);
+  }
+});

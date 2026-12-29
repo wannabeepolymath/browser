@@ -8,6 +8,7 @@ import type { PageDriver } from "./driver";
 const agent = { id: "reader" };
 const url = "http://127.0.0.1:8080";
 const snapshot: Observation = {
+  id: "sample",
   url,
   title: "Cart",
   text: "Confirm",
@@ -224,4 +225,27 @@ test("a sibling review blocks release of a snapshot already in progress", async 
     observation: null,
     observationError: "action_failed",
   });
+});
+
+test("standalone and observed snapshots carry only the actual reader and matching since", async () => {
+  const { page, run, tab, click } = await fixture("browse");
+  const readers: unknown[] = [];
+  page.execute = async (...args) => {
+    readers.push(args[5]);
+    return snapshot;
+  };
+  await run({ ...tab, action: { kind: "snapshot", since: "one" } });
+  await run({ ...click, ...observe, since: "two" });
+  expect(readers).toEqual(
+    ["one", "two"].map((since) => ({ agent: agent.id, generation: tab.generation, since })),
+  );
+});
+
+test("the observation baseline never enters the click review", async () => {
+  const { click, run, approve } = await fixture();
+  await expect(run({ ...click, ...observe, since: "previous" })).rejects.toMatchObject({
+    code: "approval_required",
+  });
+  approve();
+  await run(click);
 });

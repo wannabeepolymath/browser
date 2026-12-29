@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { ErrorCode } from "@browzer/protocol";
+import type { Session } from "electron";
 import type { ClickFacts, DriverAction } from "../../../packages/browser-runtime/driver";
 import type { HumanInput } from "../../../packages/browser-runtime/input";
 import type { PreviewOptions } from "../../../packages/browser-runtime/preview";
@@ -30,7 +31,12 @@ function facts(info: ClickFacts) {
   return { ...info, url: origin === "null" ? "about:blank" : origin, testId: null };
 }
 
-export function driverEndpoint(output: Writable, fail: () => void, create: typeof hostedDriver) {
+export function driverEndpoint(
+  output: Writable,
+  fail: () => void,
+  create: typeof hostedDriver,
+  owner?: Session,
+) {
   const writer = pipeWriter(fromDesktop, output);
   const sessions = new Map<string, ReturnType<typeof hostedDriver>>();
   const pages = new Map<string, Page>();
@@ -63,18 +69,27 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
     const { sessionId } = call;
     if (call.op === "openSession") {
       if (sessions.has(sessionId)) throw new Refusal("invalid_request", "Duplicate session");
+      if (call.options.shared && !owner) throw new Refusal("closed", "No shared session");
       sessions.set(
         sessionId,
-        create(join(tmpdir(), `browzer-hosted-${randomUUID()}`), {
-          localOrigins: call.options.localOrigins ?? [],
-          ...(call.options.viewport && { viewport: call.options.viewport }),
-        }),
+        create(
+          join(tmpdir(), `browzer-hosted-${randomUUID()}`),
+          {
+            localOrigins: call.options.localOrigins ?? [],
+            ...(call.options.viewport && { viewport: call.options.viewport }),
+          },
+          call.options.shared ? owner : undefined,
+        ),
       );
       return;
     }
     const session = sessions.get(sessionId);
     if (!session) throw new Refusal("closed", "Session closed");
     if (call.op === "closeSession") return end(sessionId);
+    if (call.op === "allowOrigin") {
+      if (!session.allowOrigin) throw new Refusal("denied", "Not a shared session");
+      return session.allowOrigin(call.origin);
+    }
     if (call.op === "stopDiagnostics") return session.stopDiagnostics();
     if (!("pageId" in call)) throw Error("Invalid request");
     const { pageId, generation } = call;
@@ -90,8 +105,8 @@ export function driverEndpoint(output: Writable, fail: () => void, create: typeo
           if (event.type === "chooser") {
             const { id: requestId, ...rest } = event.request;
             emit({ ...base, event: "chooser", generation: current.applied, requestId, ...rest });
-          } else if (event.type === "navigation")
-            emit({ ...base, event: "navigation", origin: event.origin });
+          } else if (event.type === "navigation" || event.type === "siteBlocked")
+            emit({ ...base, event: event.type, origin: event.origin });
           else {
             pages.delete(pageId);
             for (const [id, stream] of streams)

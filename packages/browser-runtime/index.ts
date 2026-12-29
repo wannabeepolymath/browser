@@ -12,8 +12,8 @@ import {
   type ErrorCode,
   type ObservedResult,
   type Ownership,
-  observation,
   type Review,
+  snapshotResult,
   type TaskState,
 } from "@browzer/protocol";
 import { type Browser, type BrowserContext, type CDPSession, chromium } from "playwright-core";
@@ -43,10 +43,13 @@ export type HostedDriver = {
     lost: () => void,
     signal?: AbortSignal,
     viewport?: Options["viewport"],
+    shared?: boolean,
   ): Promise<SessionDriver>;
 };
 type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
+  shared?: boolean;
+  checkSiteReview?: (tabId: string) => void;
   localOrigins?: readonly string[];
   identity?: Identity & { allowedSites: readonly string[]; provisional?: boolean };
   checkWait?: (request: ActionRequest) => void;
@@ -202,6 +205,7 @@ export class Runtime {
     stop = new AbortController().signal,
   ) {
     const headless = source instanceof Runtime;
+    if (headless && options.shared) throw new Refusal("invalid_request", "Shared requires hosted");
     const start = performance.now();
     stop.throwIfAborted();
     const policy = destinations(options.localOrigins, options.identity?.allowedSites);
@@ -251,6 +255,7 @@ export class Runtime {
           () => onLost(),
           stop,
           viewport,
+          options.shared,
         );
         adapter = {
           connect(_dir, _popup, fail) {
@@ -318,6 +323,7 @@ class AgentTab {
   needsObservation = false;
   releasing = false;
   origin: string | null = null;
+  blockedOrigin?: string;
   page!: PageDriver;
   constructor(agent: Agent) {
     this.control = new Control(agent);
@@ -340,6 +346,10 @@ export class AgentSession {
   // The existing review fingerprint binds the target, destination and form values across snapshots.
   #declined = new Map<string, Consequence>();
   #approvals = new Approvals();
+  #allowed = new Set<string>();
+  #denied = new Set<string>();
+  #siteRetry: ActionRequest | undefined;
+  #syncing = false;
   #state: TaskState = transition(transition("created", "queued"), "running");
   #closing?: Promise<void>;
   #dispatching = false;
@@ -429,6 +439,7 @@ export class AgentSession {
     for (const listener of this.#listeners) listener();
   }
   #discardReview(id: string) {
+    if (this.#siteRetry?.tabId === id) this.#siteRetry = undefined;
     if (this.#state === "waiting_approval" && this.pending?.request.tabId === id) {
       this.#approvals = new Approvals();
       this.#state = transition(this.#state, "running");
@@ -438,6 +449,7 @@ export class AgentSession {
     return (event: PageEvent) => {
       if (event.type === "navigation")
         tab.origin = /^https?:/.test(event.origin) ? event.origin : null;
+      else if (event.type === "siteBlocked") tab.blockedOrigin = event.origin;
       else if (event.type === "chooser") {
         if (tab.control.ownership.controller !== "human") return;
         if (this.options.onFileChooser)
@@ -511,6 +523,47 @@ export class AgentSession {
   }
   download(tabId: string, id: string) {
     return this.#tab(tabId).page.download?.(id);
+  }
+  reviewSite(request: ActionRequest, { origin, protocol }: URL) {
+    if (!this.options.shared) return;
+    if (protocol !== "https:" || this.#denied.has(origin))
+      throw new Refusal("denied", "Site unavailable");
+    if (this.#allowed.has(origin)) return;
+    const { tabId, generation } = request;
+    this.options.checkSiteReview?.(tabId);
+    this.driver.cancelEffects?.();
+    this.#siteRetry = request;
+    this.#state = transition(this.#state, "waiting_approval");
+    this.#approvals.require(
+      {
+        operation: "site_access",
+        agentId: this.agent.id,
+        taskId: this.id,
+        request: { tabId, generation },
+        destination: origin,
+        details: "",
+      },
+      Date.now(),
+    );
+  }
+  async approveSite(review: Extract<Review, { operation: "site_access" }>) {
+    if (this.#syncing || !isDeepStrictEqual(this.pending, review))
+      throw new Refusal("denied", "Review changed");
+    const slot = this.#approvals;
+    this.#syncing = true;
+    try {
+      if (!this.driver.allowOrigin) throw new Refusal("closed", "Missing shared driver");
+      await this.driver.allowOrigin(review.destination);
+      if (slot !== this.#approvals) throw new Refusal("closed", "Review changed");
+      this.#allowed.add(review.destination);
+      this.#approvals = new Approvals();
+      this.#state = transition(this.#state, "running");
+    } catch (error) {
+      this.#fail();
+      throw error;
+    } finally {
+      this.#syncing = false;
+    }
   }
   reviewExport(review: Extract<Review, { operation: "download_export" }>, retry: boolean) {
     this.#running();
@@ -643,7 +696,10 @@ export class AgentSession {
   reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))
       throw new Refusal("denied", "Review changed");
-    if (review.operation !== "download_export") {
+    if (review.operation === "site_access") {
+      if (explicit) this.#denied.add(review.destination);
+      this.#siteRetry = undefined;
+    } else if (review.operation !== "download_export") {
       this.#rejected = this.pending;
       if (explicit)
         this.#declined.set(JSON.stringify([review.agentId, review.details]), review.operation);
@@ -680,7 +736,7 @@ export class AgentSession {
   ) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
-    const { observe, ...request } = parsed.data;
+    const { observe, since, ...request } = parsed.data;
     const { tabId, generation, action } = request;
     const tab = this.#tab(tabId);
     const { page } = tab;
@@ -707,7 +763,11 @@ export class AgentSession {
       read: Extract<typeof action, { kind: "snapshot" }>,
       guard?: () => void,
     ) => {
-      const result = await page.execute(generation, read, guard, undefined, guard && signal);
+      const result = await page.execute(generation, read, guard, undefined, guard && signal, {
+        agent: agent.id,
+        generation,
+        since: read.since ?? since,
+      });
       guard?.();
       tab.control.observed(agent, generation);
       const owner = tab.control.ownership.controller;
@@ -716,11 +776,17 @@ export class AgentSession {
     };
     const execute = async () => {
       check();
+      if (mode === "browse" && this.#siteRetry) {
+        if (!isDeepStrictEqual(this.#siteRetry, request))
+          throw new Refusal("denied", "Retry the reviewed action");
+        this.#siteRetry = undefined;
+      }
       switch (action.kind) {
         case "goto":
           if (!(await this.allows(new URL(action.url), true)))
             throw new Refusal("denied", "Destination blocked");
           check();
+          this.reviewSite(request, new URL(action.url));
           break;
         case "wait":
           if (textWait) {
@@ -797,6 +863,8 @@ export class AgentSession {
       if (!(await this.allows(new URL(destination), true)))
         throw new Refusal("denied", "Destination blocked");
       check();
+      if ((info.link || info.submits) && new URL(destination).origin !== info.site)
+        this.reviewSite(request, new URL(destination));
       const declined = this.#declined.get(JSON.stringify([agent.id, details]));
       const match =
         this.options.classifyClick?.(url, testId, info, !!declined, request) ?? "submit";
@@ -911,7 +979,7 @@ export class AgentSession {
         signal.addEventListener("abort", abort, { once: true });
         const read = snapshot({ kind: "snapshot" }, guard);
         const value = await Promise.race([read, stopped.promise]);
-        return { actionResult: null, observation: observation.parse(value) };
+        return { actionResult: null, observation: snapshotResult.parse(value) };
       } catch (error) {
         return {
           actionResult: null,

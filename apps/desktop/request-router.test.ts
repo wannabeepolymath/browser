@@ -120,3 +120,28 @@ test("dedicated hosted partitions keep their own worker and unattributed navigat
   expect(await request(undefined, "http://127.0.0.1:8030", "xhr")).toEqual({ cancel: true });
   expect(await request(undefined, local)).toEqual({ cancel: true });
 });
+
+test("ordinary hosted site restrictions copy hostname entries and retain port matching", async () => {
+  const { session, request } = setup();
+  const agent = page();
+  const allowedSites = ["1.1.1.1"];
+  restrictNetwork(session, { allowedSites }).register(agent);
+  allowedSites[0] = "8.8.8.8";
+  expect(await request(agent, "https://1.1.1.1:8443/article")).toEqual({ cancel: false });
+  expect(await request(agent, "https://8.8.8.8/")).toEqual({ cancel: true });
+});
+
+test("shared bootstrap admits only the initial main frame blank and checks the live set after policy", async () => {
+  const { session, request } = setup();
+  const wc = page();
+  const allowed = new Set<string>(["1.1.1.1"]);
+  restrictNetwork(session, { sharedSites: { allowed, listeners: new WeakMap() } }).register(wc);
+  expect(await request(wc, "about:blank")).toEqual({ cancel: false });
+  expect(await request(wc, "about:blank", "subFrame")).toEqual({ cancel: true });
+  expect(await request(wc, "data:text/html,x")).toEqual({ cancel: true });
+  const origin = "https://1.1.1.1";
+  expect(await request(wc, origin)).toEqual({ cancel: true });
+  const pending = request(wc, origin);
+  allowed.add(origin);
+  expect(await pending).toEqual({ cancel: false });
+});

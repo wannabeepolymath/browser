@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { actionRequest, inputMessage, operations } from ".";
+import { actionRequest, inputMessage, observation, operations } from ".";
 
 test("input hints use only field names and rules, even if the validator includes private input", () => {
   const marker = "nothing-from-this-value";
@@ -87,6 +87,7 @@ test("only committing or moving actions can request an immediate outer snapshot"
 test("observed actions carry a snapshot or an error code, never both", () => {
   const { output } = operations.action_run;
   const observation = {
+    id: "sample",
     url: "https://store.example/orders",
     title: "Orders",
     text: "Review",
@@ -106,4 +107,50 @@ test("observed actions carry a snapshot or an error code, never both", () => {
     { observation },
   ])
     expect(output.safeParse(value).success).toBeFalse();
+});
+
+test("since applies only to a snapshot or to a requested observation", () => {
+  const tab = { tabId: "tab", generation: 2 };
+  const snapshot = { kind: "snapshot", since: "previous" };
+  const click = { kind: "click", ref: "next" };
+  for (const request of [
+    { action: snapshot },
+    { action: click, observe: "snapshot", since: "previous" },
+  ])
+    expect<unknown>(actionRequest.parse({ ...tab, ...request })).toEqual({ ...tab, ...request });
+  for (const request of [
+    { action: click, since: "previous" },
+    { action: { ...snapshot, since: "" } },
+    { action: snapshot, since: "duplicate" },
+    { action: { ...click, since: "previous" } },
+  ])
+    expect(actionRequest.safeParse({ ...tab, ...request }).success).toBeFalse();
+});
+
+test("full and delta snapshots are strict, legacy readers can ignore the id", () => {
+  const { output } = operations.action_run;
+  const shared = { id: "next", url: "about:blank", title: "Trip", truncated: false, elements: [] };
+  const full = { ...shared, text: "Trip\n" };
+  const delta = { ...shared, prefix: 2, suffix: 0, lines: ["Done"], refLines: [] };
+  for (const view of [full, delta]) {
+    expect<unknown>(output.parse(view)).toStrictEqual(view);
+    const observed = { actionResult: null, observation: view };
+    expect<unknown>(output.parse(observed)).toStrictEqual(observed);
+  }
+  const { id: _, ...legacy } = full;
+  expect(observation.omit({ id: true }).strip().parse(full)).toEqual(legacy);
+  for (const view of [
+    legacy,
+    { ...full, other: true },
+    { ...delta, text: "" },
+    { ...delta, prefix: -1 },
+    { ...delta, suffix: 1.5 },
+    { ...delta, lines: [0] },
+    { ...delta, truncated: true },
+    { ...delta, refLines: [2] },
+    { ...delta, met: true },
+  ]) {
+    expect(output.safeParse(view).success).toBeFalse();
+    expect(output.safeParse({ actionResult: null, observation: view }).success).toBeFalse();
+  }
 });
