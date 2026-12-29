@@ -2,6 +2,7 @@ import { agentText } from "@browzer/protocol";
 import { z } from "zod";
 import { type Card, type Centre, canArchive, type Status } from "./agent-model";
 import { newId, web } from "./model";
+import { Projects } from "./projects";
 import { clock, nextRun, schedule } from "./routines";
 import type { RunHandle, RunInput, RunResult } from "./runner";
 import type { Store } from "./store";
@@ -63,7 +64,7 @@ export const savedAction = z.union([
 ]);
 export type SavedAction = z.infer<typeof savedAction>;
 
-type Context = { privateMode: boolean; agents: boolean; available: boolean };
+type Context = { privateMode: boolean; agents: boolean; library?: boolean; available: boolean };
 const unavailable = "Couldn’t update saved tasks.";
 const notice = "\nResult was cut at 20,000 characters.";
 
@@ -75,6 +76,7 @@ function writtenResult(text?: string) {
 }
 
 export class SavedTasks {
+  readonly projects: Projects;
   private items: Saved[];
   private active = new Map<string, RunHandle>();
   private routine: RunHandle | undefined;
@@ -89,6 +91,7 @@ export class SavedTasks {
     private changed: () => void,
     private options = { ...clock, available: () => false },
   ) {
+    this.projects = new Projects(store);
     this.items = records.safeParse(store.get("savedTasks")).data?.map(eligible) ?? [];
     this.arm();
   }
@@ -168,6 +171,28 @@ export class SavedTasks {
       };
     });
   }
+  projectState(privateMode: boolean, url: string, partner?: string) {
+    if (privateMode) return;
+    if (url === "browzer://bookmarks/" || partner === "browzer://bookmarks/")
+      return {
+        projects: this.projects.list(false),
+        projectTasks: this.list().map(({ id, name, mode, last, progress }) => ({
+          id,
+          name,
+          mode,
+          outcome: progress ?? last?.outcome ?? "Never run",
+          running: !!progress,
+        })),
+      };
+    if (web(url) || url === "browzer://agents/")
+      return {
+        projects: this.projects.list(false).map((p) => ({
+          ...p,
+          tasks: url === "browzer://agents/" ? p.tasks : [],
+          pages: p.pages.filter((entry) => entry.url === url),
+        })),
+      };
+  }
   readResult(args: unknown[], context?: Pick<Context, "privateMode" | "agents">) {
     if (!context?.agents || context.privateMode || args.length !== 1) return null;
     return this.items.find((t) => t.id === args[0])?.result ?? null;
@@ -222,7 +247,11 @@ export class SavedTasks {
   act(input: unknown, context: Context, automatic = false): true | string {
     if (context.privateMode) return unavailable;
     const action = savedAction.safeParse(input).data;
-    if (!action || (action[0] !== "save" && !context.agents)) return unavailable;
+    if (!action) return unavailable;
+    if (action[0] !== "save" && !context.agents) {
+      if (!context.library || action[0] !== "run") return unavailable;
+      if (!this.projects.list(false).some((p) => p.tasks.includes(action[1]))) return unavailable;
+    }
     try {
       if (action[0] === "save") {
         if (this.items.length >= 50)
@@ -239,8 +268,11 @@ export class SavedTasks {
           return true;
         }
         if (active) return "This task is already running.";
-        if (operation === "delete") this.write(this.items.filter((t) => t.id !== id));
-        else if (operation === "deleteResult")
+        if (operation === "delete") {
+          this.write(this.items.filter((t) => t.id !== id));
+          // Best effort. Adding a task also clears any stale project links.
+          this.projects.forgetTask(id);
+        } else if (operation === "deleteResult")
           this.write(this.items.map((t) => (t.id === id ? { ...t, result: undefined } : t)));
         else if (action[0] === "schedule") {
           this.write(

@@ -113,6 +113,7 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { openProject } from "./projects";
 import { clock } from "./routines";
 import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
@@ -1027,6 +1028,7 @@ class Shell {
       grants: store.grants,
       historyRevision: store.historyRevision,
       bookmarks: store.bookmarks,
+      ...savedTasks.projectState(privateMode, url, this.tabs.partner?.url),
       downloads: store.downloads,
       back: wc.navigationHistory.canGoBack(),
       forward: wc.navigationHistory.canGoForward(),
@@ -2269,6 +2271,23 @@ class Shell {
         this.profile.prefs = a[1];
         store.set("prefs", a[1]);
         return refresh();
+      case "project": {
+        if (this.profile.privateMode) return;
+        const result = savedTasks.projects.change(a[1], false, this.front, savedTasks.list());
+        if (result !== true)
+          return this.paint(undefined, undefined, result || "Couldn’t update project.");
+        const message = a[1][0] === "add" || a[1][0] === "create" ? "Project saved." : undefined;
+        for (const w of windows) w.paint(undefined, undefined, w === this ? message : undefined);
+        return;
+      }
+      case "openProject": {
+        const project = savedTasks.projects
+          .list(this.profile.privateMode)
+          .find((p) => p.id === a[1]);
+        if (!project) return;
+        openProject(this.tabs, project);
+        break;
+      }
       case "folder": {
         const b = store.bookmarks.find((b) => b.url === a[1]);
         if (b) store.save({ ...b, folder: a[2] });
@@ -2515,6 +2534,7 @@ ipcMain.handle("saved", (e, ...args) => {
   return savedTasks.act(args[0], {
     privateMode: w.profile.privateMode,
     agents: w.tabs.active.url === "browzer://agents/",
+    library: w.tabs.active.url === "browzer://bookmarks/",
     available: canRunTask(),
   });
 });
