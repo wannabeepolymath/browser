@@ -1,10 +1,15 @@
 """Synchronous client for Browzer's local agent service.
 
+client.act waits up to 30 seconds for owner review on goto, click, submit,
+drag, fill and select. If approved before expiry, it repeats the same action once.
+Pass wait_for_review=False to get approval_required immediately.
+Raw operations such as action_run and download_export never wait for review.
+
 Example for a local survey with a results table and a form. List each local
 origin (scheme, host and nondefault port, no path) when creating the session.
 The objective and final result each have a 120-character limit.
 
-    from browzer import BrowzerError, connect
+    from browzer import connect
     origin = "http://127.0.0.1:8080"
     with connect("reader") as client:
         session = client.session_create(objective="Submit the survey", localOrigins=[origin])
@@ -20,20 +25,7 @@ The objective and final result each have a 120-character limit.
             client.act(tab, "snapshot")  # find uses the latest snapshot's refs
             client.act(tab, "fill", ref=client.find(tab, name="Name"), value="Ada", observe="snapshot")
             client.act(tab, "select", ref=client.find(tab, name="Region"), value="West", observe="snapshot")
-            send = client.find(tab, name="Send")
-            try:
-                client.act(tab, "click", ref=send, observe="snapshot")
-            except BrowzerError as error:
-                if error.code != "approval_required":
-                    raise
-                while True:
-                    review = client.approval_status(approvalId=error.approvalId, waitMs=30000)
-                    if review["status"] != "pending":
-                        break
-                if review["status"] != "approved":
-                    print(review["status"], review.get("reason"))
-                    raise
-                client.act(tab, "click", ref=send, observe="snapshot")  # Once, unchanged
+            client.act(tab, "click", ref=client.find(tab, name="Send"), observe="snapshot")
             if not client.act(tab, "wait", text="Survey received")["met"]:
                 raise RuntimeError("Submission unconfirmed")
         except Exception:
@@ -54,8 +46,9 @@ the Browzer app it raises BrowzerError with code "mode_unavailable".
 Shared sessions exclude localOrigins. On shared navigation, approval_required
 can mean the owner must allow the site. For a blocked frame or redirect,
 use goto on blockedOrigin from the reply or error to request access.
-An approvalId may belong to another tab. While pending, leave the reviewed
-tab alone and only use snapshot, text, table or wait with text on other tabs.
+When handling review yourself, remember that an approvalId may belong to
+another tab. While pending, leave the reviewed tab alone and only use
+snapshot, text, table or wait with text on other tabs.
 If approved, retry the reviewed action unchanged once before starting
 another consequential action. For an export, include approvalId.
 On denied, do not retry. A rejected review means the owner refused. An expired
@@ -67,7 +60,8 @@ Save a report from a fresh private tab with a Download link, before task_complet
 Allowed types are pdf, txt, csv, json, xml, md, png, jpg, jpeg, gif, webp, zip,
 docx, xlsx and pptx.
 
-    from time import sleep
+    from browzer import BrowzerError
+    from time import sleep, time_ns
     client.act(tab, "snapshot")
     client.act(tab, "click", ref=client.find(tab, name="Download"))
     for _ in range(120):
@@ -85,7 +79,7 @@ docx, xlsx and pptx.
         if error.code != "approval_required":
             raise
         review = client.approval_status(approvalId=error.approvalId, waitMs=30000)
-        if review["status"] != "approved":
+        if review["status"] != "approved" or review["expiresAt"] <= time_ns() // 1_000_000:
             raise
         saved = client.download_export(**request, approvalId=error.approvalId)
     print(saved["path"])
@@ -108,6 +102,7 @@ import json
 import os
 import re
 import socket
+import time
 from ipaddress import IPv6Address
 from time import monotonic
 from urllib.parse import unquote, urlsplit
@@ -263,8 +258,36 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, *, observe=None, since=None, delta=False, **fields):
+    def _wait_for_review(self, approval_id):
+        review = self.approval_status(approvalId=approval_id, waitMs=30000)
+        status, reason = review["status"], review.get("reason")
+        if status == "approved" and review["expiresAt"] > time.time_ns() // 1_000_000:
+            return
+        code = "permission_denied"
+        if status == "pending":
+            code = "approval_required"
+            message = ("The action has not run. Leave the reviewed tab alone. Check "
+                       "client.approval_status(approvalId=error.approvalId, waitMs=30000). "
+                       "If approved, repeat the reviewed action once unchanged.")
+        elif status == "consumed":
+            message = "Already attempted. Verify the result. Do not retry."
+        elif status == "approved" or reason == "expired":
+            message = "The owner did not answer in time. The action was not performed. Do not retry."
+        elif reason == "rejected":
+            message = "The owner refused. Do not retry."
+        elif reason == "cancelled":
+            message = "The request was withdrawn."
+        else:
+            message = "Approval was not granted. Do not retry."
+        raise BrowzerError(code, message, approvalId=approval_id, status=status, reason=reason)
+
+    def act(self, tab, kind, *, observe=None, since=None, delta=False, wait_for_review=True, **fields):
         """Pass the kind as a string and fields by keyword (? means optional).
+        goto, click, submit, drag, fill and select wait up to 30 seconds for owner
+        review and retry once unchanged if approved before expiry. Pass
+        wait_for_review=False to get approval_required immediately. If review
+        times out or fails, check the error's status, reason and approvalId.
+
         goto(url) -> None
         back() -> None
         forward() -> None
@@ -324,7 +347,11 @@ class _Client:
                     error.message += (' For pages on this machine, start a private session with '
                                       f'localOrigins=[{json.dumps(origin)}].')
                     error.args = (error.message,)
-            raise
+            if (not wait_for_review or kind not in ("goto", "click", "submit", "drag", "fill", "select")
+                    or error.code != "approval_required" or not getattr(error, "approvalId", None)):
+                raise
+            self._wait_for_review(error.approvalId)
+            result = self.action_run(**request)
         if reading and isinstance(result, dict):
             value = result["actionResult"] if "blockedOrigin" in result else result
             view = value if kind == "snapshot" else value["observation"]

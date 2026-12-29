@@ -113,9 +113,11 @@ class ClientTests(unittest.TestCase):
         view = {"id": "new", "text": "button Done [ref=r2]\n",
                 "elements": [{"tag": "button", "label": "Done", "ref": "r2"}]}
         result = {"actionResult": None, "observation": view}
-        for kind, fields in [("click", {"ref": "send"}), ("submit", {"ref": "field"}),
-                             ("drag", {"from": "a", "to": "b"}), ("goto", {"url": "https://survey.test"}),
-                             ("fill", {"ref": "name", "value": "Ada"}), ("select", {"ref": "region", "value": "West"})]:
+        for kind, fields in [
+            ("click", {"ref": "send"}), ("submit", {"ref": "field"}),
+            ("drag", {"from": "a", "to": "b"}), ("goto", {"url": "https://survey.test"}),
+            ("fill", {"ref": "name", "value": "Ada"}), ("select", {"ref": "region", "value": "West"}),
+        ]:
             replies = [welcome(1), frame(2, error=error), frame(3, result=review), frame(4, result=result)]
             with self.subTest(kind=kind), service(replies) as (path, requests):
                 with connect("reader", path) as client:
@@ -131,21 +133,23 @@ class ClientTests(unittest.TestCase):
     def test_act_review_stops_without_live_approval(self):
         tab = {"id": "survey", "ownership": {"generation": 3}}
         error = {"data": {"code": "approval_required", "approvalId": "p"}}
-        for status, reason, hint in [
-            ("denied", "rejected", "The owner refused. Do not retry."),
-            ("denied", "expired", "The owner did not answer in time."),
-            ("denied", "cancelled", "The request was withdrawn."),
-            ("denied", None, "Approval was not granted. Do not retry."),
-            ("consumed", None, "Already attempted. Verify the result. Do not retry."),
-            ("pending", None, "approval_status(approvalId=error.approvalId, waitMs=30000)"),
-            ("approved", None, "The owner did not answer in time."),
-            ("unknown", None, "Approval was not granted. Do not retry."),
+        expired = "The owner did not answer in time. The action was not performed. Do not retry."
+        for status, reason, expires, hint in [
+            ("denied", "rejected", 60000, "The owner refused. Do not retry."),
+            ("denied", "expired", 999, expired),
+            ("denied", "cancelled", 60000, "The request was withdrawn."),
+            ("denied", None, 60000, "Approval was not granted. Do not retry."),
+            ("consumed", None, 60000, "Already attempted. Verify the result. Do not retry."),
+            ("pending", None, 60000, "approval_status(approvalId=error.approvalId, waitMs=30000)"),
+            ("approved", None, 1000, expired),
+            ("approved", None, 999, expired),
+            ("unknown", None, 60000, "Approval was not granted. Do not retry."),
         ]:
-            review = {"id": "p", "status": status, "expiresAt": 1000 if status == "approved" else 60000}
+            review = {"id": "p", "status": status, "expiresAt": expires}
             if reason:
                 review["reason"] = reason
             replies = [welcome(1), frame(2, error=error), frame(3, result=review)]
-            with self.subTest(status=status, reason=reason), service(replies) as (path, requests):
+            with self.subTest(status=status, reason=reason, expires=expires), service(replies) as (path, requests):
                 with connect("reader", path) as client, patch("time.time_ns", return_value=1_000_000_000):
                     with self.assertRaises(BrowzerError) as raised:
                         client.act(tab, "goto", url="http://localhost:8080")
@@ -175,6 +179,7 @@ class ClientTests(unittest.TestCase):
         for kind, options, detail in [
             ("click", {"ref": "send", "wait_for_review": False}, data),
             ("click", {"ref": "send"}, {"code": "approval_required", "message": "No ID"}),
+            ("click", {"ref": "send"}, {**data, "approvalId": ""}),
             ("click", {"ref": "send"}, {**data, "code": "permission_denied"}),
             ("snapshot", {}, data), ("text", {}, data), ("table", {}, data), ("wait", {"text": "Done"}, data),
         ]:
