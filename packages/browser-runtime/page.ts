@@ -188,9 +188,9 @@ export class Elements {
             .textContent({ timeout: 750 })
             .then((data) => {
               if (data) {
-                const { invalid, file, canvas, ...facts } = JSON.parse(data);
-                if (invalid || file || canvas)
-                  markers.push({ at, line, reason: invalid, file, canvas });
+                const { invalid, state, file, canvas, ...facts } = JSON.parse(data);
+                if (invalid || state || file || canvas)
+                  markers.push({ at, line, reason: invalid, state, file, canvas });
                 Object.assign(el, facts);
                 el.tag = redact(el.tag, secrets);
                 if (el.testId) el.testId = redact(el.testId, secrets).slice(0, 100);
