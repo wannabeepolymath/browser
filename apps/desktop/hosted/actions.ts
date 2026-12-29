@@ -65,6 +65,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     );
     if (index < 0 || choices[index].disabled) return false;
     this.selectedIndex = index;
+    query(this, "filled");
     this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
     this.dispatchEvent(new Event("change", { bubbles: true }));
     return true;
@@ -78,7 +79,9 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
       else if (this.isContentEditable) document.execCommand("selectAll");
     }
     const value = action.kind === "type" ? action.text : action.value;
-    return !!query(this, `paste:${encodeURIComponent(value)}`);
+    const inserted = !!query(this, `paste:${encodeURIComponent(value)}`);
+    if (inserted && action.kind === "fill") query(this, "filled");
+    return inserted;
   }
   return false;
 }

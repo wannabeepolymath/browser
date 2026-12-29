@@ -188,10 +188,11 @@ function playwrightPage(
           case "paste":
             return await elements.paste(node, clipboard());
           case "fill":
-            await node.fill(action.value);
-            return;
           case "select":
-            await node.selectOption(action.value);
+            if (action.kind === "fill") await node.fill(action.value);
+            else await node.selectOption(action.value);
+            // An edit can navigate away before we record it in the original document.
+            await node.$("browzernode=filled").catch(() => null);
             return;
           case "hover":
             await node.hover(signal ? { signal } : {});
