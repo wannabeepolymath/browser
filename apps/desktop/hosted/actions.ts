@@ -121,6 +121,7 @@ export function actions(
   wc: WebContents,
   elements: ReturnType<typeof observations>,
   allows: DestinationPolicy,
+  admit?: () => void,
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   let settling: ReturnType<typeof settleRequests> | undefined;
@@ -200,6 +201,7 @@ export function actions(
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
+      admit?.();
       await wc.loadURL(action.url);
       return;
     }

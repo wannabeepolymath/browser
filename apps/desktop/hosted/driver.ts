@@ -20,7 +20,7 @@ import { paste } from "./clipboard.ts";
 import { pointerFor } from "./preview.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDiagnostics } from "./diagnostics.ts";
-import type { HostedOptions } from "./windows";
+import type { HostedOptions, Popup } from "./windows";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { expectNavigation } from "./network.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -38,7 +38,7 @@ export type HostedPageDriver = Omit<PageDriver, "activate"> & {
     ref: Parameters<Activation>[1],
     expected?: Parameters<Activation>[2],
     before?: () => void,
-    scope?: Partial<HostedClickScope>,
+    scope?: Partial<HostedClickScope> & { native?: Popup },
   ): ReturnType<Activation>;
   discardClick?(): void;
   stopSettling?(): void;
@@ -314,7 +314,7 @@ async function adapt(
                 check(generation);
                 // The submit operation binds a temporary ref, even for a link.
                 if (scope && !target.submits && ref === inputRef)
-                  finish = page.capturePopup(elements.main(ref).executionContextId);
+                  finish = page.capturePopup(elements.main(ref).executionContextId, scope.native);
                 effect?.();
                 beforeDispatch?.();
                 pressed = true;
@@ -366,7 +366,21 @@ async function adapt(
   };
 }
 
-export function hostedDriver(directory: string, options: HostedOptions, owner?: Session) {
+type HostedSessionDriver = Omit<SessionDriver, "openPage"> & {
+  openPage(
+    receive: Receive,
+    effect?: Effect,
+    signal?: AbortSignal,
+    popup?: string,
+  ): Promise<HostedPageDriver>;
+  discardPopup?(id: string): Promise<void>;
+};
+
+export function hostedDriver(
+  directory: string,
+  options: HostedOptions,
+  owner?: Session,
+): HostedSessionDriver {
   const allowed = new Set<string>();
   const listeners = new WeakMap<WebContents, (origin: string) => void>();
   const session = createHostedSession(
@@ -382,8 +396,9 @@ export function hostedDriver(directory: string, options: HostedOptions, owner?: 
         allowed.add(origin);
       },
     }),
-    async openPage(receive: Receive, effect?: Effect, signal?: AbortSignal) {
-      const page = await session.openPage(signal);
+    discardPopup: session.discardPopup,
+    async openPage(receive, effect, signal, popup) {
+      const page = await session.openPage(signal, popup);
       if (owner) {
         const wc = page.webContents;
         listeners.set(wc, (origin) => receive({ type: "siteBlocked", origin }));
@@ -396,5 +411,5 @@ export function hostedDriver(directory: string, options: HostedOptions, owner?: 
     },
     stopDiagnostics: async () => logs.stop(),
     close: session.destroy,
-  } satisfies SessionDriver;
+  };
 }

@@ -161,8 +161,31 @@ test("the dispatch callback precedes writing, refusal and blocked navigation rem
   await expect(refused).rejects.toThrow("cancelled");
   expect(sent).toHaveLength(before + 3);
   const unscoped = page.activate(0, "r");
+  const activationId = last().id;
   reply({ popup: "https://example.org/page" }, true);
   expect(await unscoped).toBeNull();
+  expect(last()).toMatchObject({ op: "closePage", pageId: `popup:${activationId}` });
+  reply();
+});
+
+test("hosted popup cleanup skips a session that has already closed", async () => {
+  const { open, session, last, reply } = await pair();
+  const page = await open();
+  const cleanup: (() => Promise<void>)[] = [];
+  const click = page.activate(0, "r", undefined, undefined, {
+    check() {},
+    defer: (dispose) => cleanup.push(dispose),
+    signal: new AbortController().signal,
+  });
+  reply({ popup: "https://example.org/page" }, true);
+  await click;
+  expect(cleanup).toHaveLength(1);
+  const close = session.close();
+  reply();
+  await close;
+  const done = cleanup[0]?.();
+  expect(last().op).toBe("closeSession");
+  await done;
 });
 
 test("only matching replies resolve calls and a broken pipe never replays input", async () => {

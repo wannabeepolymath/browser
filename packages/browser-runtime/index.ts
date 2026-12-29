@@ -39,6 +39,7 @@ export { DestinationChanged };
 // Private to one activation. A hosted popup never becomes an action result.
 export type HostedClickScope = NonNullable<Parameters<PageDriver["activate"]>[4]> & {
   popup?: string;
+  openPopup?: SessionDriver["openPage"];
 };
 export type HostedDriver = {
   readonly available: boolean;
@@ -472,9 +473,9 @@ export class AgentSession {
         tab.closed.abort();
         tab.pending.abort();
         this.#discardReview(tab.id);
-        this.#tabs.delete(tab.id);
+        const published = this.#tabs.delete(tab.id);
         release();
-        this.#notify();
+        if (published) this.#notify();
       }
     };
   }
@@ -512,16 +513,23 @@ export class AgentSession {
   }
   async #openPage(
     signal?: AbortSignal,
-    child?: { url: string; check: () => void; release: () => void },
+    child?: {
+      url: string;
+      check: () => void;
+      release: () => void;
+      open: HostedClickScope["openPopup"];
+      agent: Agent;
+    },
   ) {
     this.#running();
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
     const release = child?.release ?? (await this.#acquire(this.scheduler.pages, stop));
-    const tab = new AgentTab(this.agent);
+    const tab = new AgentTab(child?.agent ?? this.agent);
     try {
       this.#running();
       stop.throwIfAborted();
-      tab.page = await this.driver.openPage(this.#events(tab, release));
+      const receive = this.#events(tab, release);
+      tab.page = child?.open ? await child.open(receive) : await this.driver.openPage(receive);
       if (child) {
         child.check();
         await tab.page.execute(0, { kind: "goto", url: child.url }, child.check, undefined, stop);
@@ -540,7 +548,8 @@ export class AgentSession {
       throw error;
     }
   }
-  async #hostedPopup(opener: AgentTab, url: string, check: () => void, signal: AbortSignal) {
+  async #hostedPopup(opener: AgentTab, url: string, scope: HostedClickScope, agent: Agent) {
+    const { check, signal, openPopup: open } = scope;
     const destination = new URL(url);
     if (!(await this.allows(destination, true))) return;
     check();
@@ -555,7 +564,7 @@ export class AgentSession {
       this.#state = transition(this.#state, "paused");
       return;
     }
-    await this.#openPage(signal, { url, check, release });
+    await this.#openPage(signal, { url, check, release, open, agent });
   }
   origin(id: string) {
     return this.#tab(id).origin;
@@ -1042,7 +1051,7 @@ export class AgentSession {
       // A reviewed click has finished dispatching. A refused child must never
       // turn the opener's successful action into a retryable failure.
       if (action.kind === "click" && scope.popup)
-        await this.#hostedPopup(tab, scope.popup, check, signal).catch(() => {});
+        await this.#hostedPopup(tab, scope.popup, scope, agent).catch(() => {});
       return observe ? await observePage() : result;
     } finally {
       for (const dispose of cleanup) await dispose().catch(() => {});

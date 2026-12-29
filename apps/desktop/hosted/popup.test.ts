@@ -69,7 +69,8 @@ mock.module("electron", () => ({
 }));
 const { createHostedSession } = await import("./windows");
 
-for (const outcome of ["claim", "discard", "timeout", "session", "setup", "stale"]) {
+const claimed = ["claim", "stale", "self-close", "lost", "detached"];
+for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "session", "setup"]) {
   test(`native popup stays gated through debugger setup and service decision: ${outcome}`, async () => {
     const host = createHostedSession(join(tmpdir(), crypto.randomUUID()), { localOrigins: [origin] });
     const opener = await host.openPage();
@@ -80,7 +81,15 @@ for (const outcome of ["claim", "discard", "timeout", "session", "setup", "stale
     let stale = false;
     const check = () => { if (stale) throw Error("stale"); };
     const timers = spyOn(globalThis, "setTimeout");
+    const cleared = spyOn(globalThis, "clearTimeout");
     try {
+      const commands = () => child.debugger.sendCommand.mock.calls.map(([method]) => method);
+      const worker = async () => {
+        child.debugger.emit("message", {}, "Target.attachedToTarget", {
+          targetInfo: { type: "worker" }, sessionId: "script",
+        });
+        await Promise.resolve();
+      };
       const finish = opener.capturePopup(4, { id, check });
       const request = { url, frameName: "_blank" } as HandlerDetails;
       wc.debugger.emit("message", {}, "Runtime.bindingCalled", {
@@ -99,27 +108,46 @@ for (const outcome of ["claim", "discard", "timeout", "session", "setup", "stale
         show: false, focusable: false, webPreferences: { nodeIntegration: false },
       });
       expect(child.attached).toBeTrue();
+      expect(commands()[0]).toBe("Target.setAutoAttach");
+      expect(wc.loads).toEqual(["about:blank"]);
+      expect(wc.debugger.sendCommand.mock.calls.map(([method]) => method)).toContain("Target.setAutoAttach");
+      await worker();
+      expect(commands()).not.toContain("Runtime.runIfWaitingForDebugger");
       expect(child.loads).toEqual([]);
       expect(child.navigate()).toBe(1);
       expect(child.open(request).action).toBe("deny");
       expect(wc.open(request).action).toBe("deny");
       expect(finish()).toBe(url);
       const preventDefault = mock(noop);
-      download({ preventDefault }, {}, child);
+      const save = mock(noop);
+      const file = Object.assign(new EventEmitter(), {
+        getURL: () => url,
+        getFilename: () => "receipt.pdf",
+        getState: () => "progressing",
+        getReceivedBytes: () => 0,
+        setSavePath: save,
+        cancel(this: EventEmitter) { this.emit("done", {}, "cancelled"); },
+      });
+      download({ preventDefault }, file, child);
       expect(preventDefault).toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
       expect(await child.request()).toEqual({ cancel: true });
       await Bun.sleep(0);
       const timeout = timers.mock.calls.find(([, ms]) => ms === 10_000)?.[0];
-      if (outcome === "timeout") {
+      if (outcome === "claimed timeout") await host.openPage(undefined, id);
+      if (outcome.endsWith("timeout")) {
         if (typeof timeout !== "function") throw Error("No expiry");
         timeout();
       }
       if (outcome === "session") await host.destroy();
       if (outcome === "discard") await host.discardPopup(id);
-      if (outcome === "claim" || outcome === "stale") {
+      if (claimed.includes(outcome)) {
         expect(child.navigate()).toBe(1);
         const page = await host.openPage(undefined, id);
         expect(page.webContents).toBe(child as unknown as WebContents);
+        await expect(host.openPage(undefined, id)).rejects.toThrow("Popup closed");
+        expect(commands()).toContain("Page.setInterceptFileChooserDialog");
+        expect(commands()).toContain("Runtime.addBinding");
         expect(child.navigate()).toBe(1);
         stale = outcome === "stale";
         const go = page.driver.act({ kind: "goto", url });
@@ -128,11 +156,42 @@ for (const outcome of ["claim", "discard", "timeout", "session", "setup", "stale
           expect(child.loads).toEqual([]);
           expect(child.navigate()).toBe(1);
           await page.destroy();
+        } else if (outcome !== "claim") {
+          await go;
+          const reason = outcome === "lost" ? "replaced with devtools" : "target closed";
+          child.debugger.emit("detach", {}, reason);
+          if (outcome === "lost") expect(child.destroyed).toBeTrue();
+          if (outcome === "self-close") {
+            child.destroyed = true;
+            child.emit("destroyed");
+          }
+          await new Promise<void>((done) => setImmediate(done));
+          expect(!!page.failure).toBe(outcome !== "self-close");
         } else {
           await go;
           expect(child.loads).toEqual([url]);
+          const index = timers.mock.calls.findIndex(([, ms]) => ms === 10_000);
+          expect(cleared).toHaveBeenCalledWith(timers.mock.results[index]?.value);
+          await worker();
+          expect(commands()).toContain("Runtime.runIfWaitingForDebugger");
+          expect(commands().filter((name) => name === "Target.setAutoAttach")).toHaveLength(1);
+          child.debugger.emit("message", {}, "Target.attachedToTarget", {
+            targetInfo: { type: "iframe" }, sessionId: "frame",
+          });
+          await Bun.sleep(0);
+          expect(commands().slice(-3)).toEqual([
+            "Page.setInterceptFileChooserDialog",
+            "Target.setAutoAttach",
+            "Runtime.runIfWaitingForDebugger",
+          ]);
+          stale = true; // The admitted tab is independent of the opener now.
+          await page.driver.act({ kind: "goto", url });
+          expect(child.loads).toEqual([url, url]);
           expect(child.navigate()).toBe(0);
           expect(await child.request()).toEqual({ cancel: false });
+          download({ preventDefault }, file, child);
+          expect(save).toHaveBeenCalledTimes(1);
+          expect(preventDefault).toHaveBeenCalledTimes(1);
           expect(child.destroyed).toBeFalse();
           await page.destroy();
         }
@@ -141,6 +200,42 @@ for (const outcome of ["claim", "discard", "timeout", "session", "setup", "stale
       await expect(host.openPage(undefined, id)).rejects.toThrow();
     } finally {
       timers.mockRestore();
+      cleared.mockRestore();
+      await host.destroy();
+    }
+  });
+}
+
+test("non-popup debugger loss still closes a live page immediately", async () => {
+  const host = createHostedSession(join(tmpdir(), crypto.randomUUID()));
+  try {
+    const page = await host.openPage();
+    const wc = page.webContents as unknown as FakePage;
+    wc.debugger.emit("detach", {}, "target closed");
+    expect(wc.destroyed).toBeTrue();
+    expect(page.failure).toBeInstanceOf(Error);
+  } finally {
+    await host.destroy();
+  }
+});
+
+for (const reason of ["ownership", "shutdown"]) {
+  test(`a trusted click loses permission before native creation on ${reason}`, async () => {
+    const host = createHostedSession(join(tmpdir(), crypto.randomUUID()));
+    const page = await host.openPage();
+    const wc = page.webContents as unknown as FakePage;
+    try {
+      const finish = page.capturePopup(42, {
+        id: "popup:stale",
+        check() { if (reason === "ownership") throw Error("stale"); },
+      });
+      wc.debugger.emit("message", {}, "Runtime.bindingCalled", {
+        name: "browzerPopupClick", executionContextId: 42, payload: "click",
+      });
+      if (reason === "shutdown") await host.destroy();
+      expect(wc.open({ url, frameName: "" } as HandlerDetails).action).toBe("deny");
+      expect(finish()).toBeUndefined();
+    } finally {
       await host.destroy();
     }
   });

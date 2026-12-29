@@ -95,6 +95,9 @@ export function driverEndpoint(
     if (call.op === "stopDiagnostics") return session.stopDiagnostics();
     if (!("pageId" in call)) throw Error("Invalid request");
     const { pageId, generation } = call;
+    const popup = pageId.startsWith("popup:") ? pageId : undefined;
+    if (popup && !page && call.op === "closePage" && generation === 0)
+      return session.discardPopup?.(popup);
     if (call.op === "openPage") {
       if (page || generation !== 0) throw new Refusal("invalid_request", "Invalid page");
       const controller = new AbortController();
@@ -128,6 +131,7 @@ export function driverEndpoint(
           active(dispatch);
         },
         controller.signal,
+        popup,
       );
       if (ended) throw new Refusal("closed", "Page closed");
       if (!sessions.has(sessionId)) {
@@ -159,10 +163,18 @@ export function driverEndpoint(
       case "inspectClick":
         return facts(await d.inspectClick(generation, call.ref, undefined, call.submit));
       case "activate": {
-        const scope: { popup?: string } = {};
-        const result = await d.activate(generation, call.ref, call.expected, undefined, scope);
-        if (scope.popup) return scope;
-        return result && { changed: facts(result.changed) };
+        const id = `popup:${call.id}`;
+        const scope: NonNullable<Parameters<typeof d.activate>[4]> = {
+          native: { id, check: () => check(false) },
+        };
+        try {
+          const result = await d.activate(generation, call.ref, call.expected, undefined, scope);
+          if (scope.popup) return { popup: scope.popup };
+          return result && { changed: facts(result.changed) };
+        } catch (error) {
+          if (scope.popup) await session.discardPopup?.(id);
+          throw error;
+        }
       }
       case "execute": {
         const value = await d.execute(generation, call.action as DriverAction);

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { HostedClickScope, Options } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
-import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
+import type { PageDriver, PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import type { FrameHandler, PreviewOptions } from "../../packages/browser-runtime/preview";
 import { Fault } from "../service/tasks";
 import {
@@ -115,7 +115,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
   }
   function call<T>(
     request: Call,
-    decode: (result: Result) => T,
+    decode: (result: Result, requestId: string) => T,
     before?: () => void,
     signal?: AbortSignal,
   ) {
@@ -142,7 +142,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         const { sessionId } = request;
         sessions.get(sessionId)?.(true);
         // A lost session already satisfies a request to stop it.
-        if (request.op === "closeSession") return resolve(decode(null));
+        if (request.op === "closeSession") return resolve(decode(null, id));
         reject(reason);
         // The endpoint installs the session synchronously on the ordered pipe.
         const closeId = crypto.randomUUID();
@@ -162,7 +162,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         );
       function abandon() {
         if (!remove()) return;
-        if (request.op === "closeSession") resolve(decode(null));
+        if (request.op === "closeSession") resolve(decode(null, id));
         else fail(false);
       }
       function finish(reply: Reply) {
@@ -182,7 +182,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
           !(request.op === "activate" && request.expected && reply.result)
         )
           invalid();
-        resolve(decode(reply.result));
+        resolve(decode(reply.result, id));
       }
       void writer
         .send({ v: 1, id, ...request }, () => {
@@ -278,9 +278,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
           end(false);
         }
       },
-      async openPage(receive) {
+      openPage: async function openPage(
+        receive: Parameters<SessionDriver["openPage"]>[0],
+        pageId: string = crypto.randomUUID(),
+      ): Promise<PageDriver> {
         if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
-        const pageId = crypto.randomUUID();
         const page = { sessionId, pageId, generation: 0 };
         let sources: DownloadSource[] = [];
         await call({ op: "openPage", ...page }, (result) => {
@@ -336,10 +338,29 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
           activate: (generation, ref, expected, before, scope?: HostedClickScope) =>
             call(
               { ...page, generation, op: "activate", ref, expected },
-              (r) => {
+              (r, id) => {
                 if (r === null || (typeof r === "object" && "changed" in r)) return r;
                 if (typeof r === "object" && "popup" in r) {
-                  if (scope) scope.popup = r.popup;
+                  // The activation id names exactly one gated native child. The service
+                  // either claims it with openPage after admission or discards it.
+                  const child = `popup:${id}`;
+                  let claimed = false;
+                  const discard = async () => {
+                    if (!claimed && sessions.has(sessionId))
+                      await call(
+                        { op: "closePage", sessionId, pageId: child, generation: 0 },
+                        empty,
+                      );
+                  };
+                  if (scope) {
+                    scope.popup = r.popup;
+                    scope.openPopup = async (receive) => {
+                      const driver = await openPage(receive, child);
+                      claimed = true;
+                      return driver;
+                    };
+                    scope.defer(discard);
+                  } else void discard().catch(() => {});
                   return null;
                 }
                 return invalid();

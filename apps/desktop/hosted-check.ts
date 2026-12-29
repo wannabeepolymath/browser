@@ -682,7 +682,11 @@ function checkQuietClicks() {
       if (url.includes("/popup?flow=probe")) {
         wc.session.webRequest.onBeforeSendHeaders((details, done) => {
           if (details.url.includes("/popup/probe/allowed"))
-            assert.equal(details.webContentsId, wc.id, "initial-document fetch must use opener rules");
+            assert.equal(
+              details.webContentsId,
+              wc.id,
+              "initial-document fetch must use opener rules",
+            );
           done({});
         });
       }
@@ -1153,6 +1157,7 @@ async function check() {
         page,
         wc,
         go,
+        claim: (id: string) => driver.openPage(() => {}, undefined, undefined, id),
         checkBlocked,
         blocked,
         allow: driver.allowOrigin,
@@ -1178,6 +1183,28 @@ async function check() {
       assert(hits.includes(`${origin}/status`));
       await checkOwner();
       console.log("PASS owner worker, agent network document and fetch, shared cookie");
+      // The owner worker can serve /account without a network request. The
+      // provisional child must remain empty even while that worker is active.
+      await run(`document.body.insertAdjacentHTML("beforeend",
+        '<button data-testid="popup" onclick="window.child=window.open(\\'/account\\')">Continue</button>')`);
+      const view = await a.page.execute(0, { kind: "snapshot" });
+      assert(view && typeof view === "object" && "elements" in view);
+      const ref = view.elements.find((e) => e.testId === "popup")?.ref;
+      assert(ref);
+      const scope = { native: { id: "popup:shared", check() {} }, popup: "" };
+      await a.page.inspectClick(0, ref);
+      await a.page.activate(0, ref, undefined, undefined, scope);
+      assert.equal(scope.popup, account);
+      const child = await a.claim(scope.native.id);
+      assert.equal(await run("child.location.href"), "about:blank");
+      assert.equal(hits.filter((url) => url === account).length, 1);
+      await child.execute(0, { kind: "goto", url: account });
+      assert.equal(await run("child.document.body.innerText"), "member=Sam");
+      assert.equal(hits.filter((url) => url === account).length, 2);
+      assert.deepEqual(await child.diagnostics(), empty);
+      await child.close();
+      await checkOwner();
+      console.log("PASS shared popup waits for approval and bypasses the owner's worker");
       console.log(
         "Agent page worker registration",
         await run(`

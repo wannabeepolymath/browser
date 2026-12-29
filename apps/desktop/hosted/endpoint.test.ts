@@ -9,6 +9,7 @@ import type { PageDriver, PageEvent } from "../../../packages/browser-runtime/dr
 import { Refusal, Scheduler } from "../../../packages/core";
 import { driverClient } from "../driver-client";
 import { fromDesktop, fromService, pipeReader } from "../driver-pipe";
+import type { HostedPageDriver } from "./driver";
 import { driverEndpoint } from "./endpoint";
 
 const fail = () => {
@@ -189,32 +190,44 @@ const agent = { id: "a" };
 let current: AgentSession;
 afterEach(async () => current?.close());
 
-for (const outcome of ["ordinary", "blocked", "approved", "pressure", "full", "changed", "failed"]) {
-  test(`hosted popup reservation during activation and after ${outcome}`, async () => {
+for (const outcome of [
+  "ordinary", "blocked", "approved", "pressure", "full", "changed", "failed",
+  "cancelled", "threw", "ordinary error", "assigned", "shared site pending", "shared site allowed",
+]) {
+  test(`hosted popup admission after activation: ${outcome}`, async () => {
     const scheduler = new Scheduler({ pages: outcome === "full" ? 1 : 2 }, () =>
       outcome === "pressure" ? 2 : 0,
     );
-    const site = "http://127.0.0.1:8181";
+    const shared = outcome.startsWith("shared");
+    const site = "https://127.0.0.1:8181";
+    const destination = shared ? "https://127.0.0.1:9191" : site;
     const seen: string[] = [];
-    const url = outcome === "blocked" ? "http://127.0.0.1:9191/private" : `${site}/approved`;
+    const url = outcome === "blocked" ? "http://127.0.0.1:9191/private" : `${destination}/approved`;
     const activation = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
+    let native: { id: string; check(): void } | undefined;
     const available = () => {
       const release = scheduler.pages.tryAcquire();
       release?.();
       return !!release;
     };
-    const { session, endpoint } = await pipe(() => ({
+    const { session, client, endpoint } = await pipe(() => ({
+      async allowOrigin(origin) { expect(origin).toBe(destination); },
       async discardPopup(id: string) {
-        seen.push(id.startsWith("popup:") ? "discard" : "wrong-id");
+        seen.push(id === native?.id ? "discard" : "wrong-id");
       },
       async openPage(receive, effect, _signal, popup?: string) {
+        if (popup && popup !== native?.id) throw Error("Claimed the wrong child");
         if (popup) seen.push(available() ? "unreserved" : "claim");
-        return {
-          async execute(_generation: number, action: { kind: string; url: string }) {
+        const driver: Partial<HostedPageDriver> = {
+          async execute(_generation, action) {
+            if (action.kind === "snapshot")
+              return { id: "view", url: site, title: "", text: "", elements: [], truncated: false };
+            if (action.kind !== "goto") throw Error("Expected navigation");
             seen.push(`${action.kind} ${action.url}`);
             if (outcome === "failed") throw new Refusal("denied", "No");
             effect?.();
+            return undefined;
           },
           async close() {
             seen.push("close");
@@ -242,39 +255,68 @@ for (const outcome of ["ordinary", "blocked", "approved", "pressure", "full", "c
           async activate(_g, _ref, _expected, _before, scope) {
             effect?.();
             seen.push(available() ? "spare" : "full");
-            if (scope && outcome !== "ordinary") Object.assign(scope, { popup: url });
+            native = scope?.native;
+            if (scope && !outcome.startsWith("ordinary")) scope.popup = url;
             activation.resolve();
             await release.promise;
+            if (outcome === "threw" || outcome === "ordinary error") throw Error("lost activation");
             return null;
           },
-        } as PageDriver;
+        };
+        return driver as PageDriver;
       },
       async stopDiagnostics() {},
       async close() {},
-    }));
+    }), shared ? {} as Session : undefined);
+    const driver = shared ? await client.session([], fail, undefined, undefined, true) : session;
     current = new AgentSession(
-      () => session,
+      () => driver,
       fail,
       agent,
       scheduler,
-      async (url) => url.origin === site,
-      { classifyClick: () => "browse" },
+      async (url) => url.origin === site || url.origin === destination,
+      { classifyClick: () => "browse", shared },
       mkdtempSync(join(tmpdir(), "browzer-remote-")),
       0,
       async () => {},
     );
     try {
       const tabId = await current.open();
-      const click = current.run(agent, { tabId, generation: 0, action: { kind: "click", ref: "r" } });
+      const notifications: unknown[] = [];
+      current.onTabsChanged(() => notifications.push(current.tabs));
+      const stop = new AbortController();
+      const controller = outcome === "assigned" ? { id: "assigned" } : agent;
+      const generation = controller === agent ? 0 : current.transfer(tabId, controller);
+      if (generation)
+        await current.run(controller, { tabId, generation, action: { kind: "snapshot" } });
+      const request = { tabId, generation, action: { kind: "click", ref: "r" } } as const;
+      if (outcome === "shared site allowed") {
+        expect(() => current.reviewSite(request, new URL(url))).toThrow();
+        const review = current.pending;
+        if (review?.operation !== "site_access") throw Error("Missing site review");
+        await current.approveSite(review);
+      }
+      const click = current.run(controller, request, stop.signal);
       await activation.promise;
+      expect(native?.check).not.toThrow();
       expect(current.tabs).toHaveLength(1);
       expect(seen).toEqual([outcome === "full" ? "full" : "spare"]);
       if (outcome === "changed") current.transfer(tabId, "human");
+      if (outcome === "cancelled") stop.abort();
+      if (outcome === "changed" || outcome === "cancelled") {
+        await Bun.sleep(0);
+        expect(native?.check).toThrow();
+      }
       release.resolve();
-      await click;
-      const admitted = outcome === "approved";
+      if (outcome === "threw" || outcome === "ordinary error")
+        await expect(click).rejects.toMatchObject({ code: "outcome_unknown" });
+      else await click;
+      const admitted = ["approved", "assigned", "shared site allowed"].includes(outcome);
+      expect(current.tabs[0]?.blockedOrigin).toBe(outcome === "shared site pending" ? destination : undefined);
+      if (admitted) expect(current.tabs[1]?.ownership).toMatchObject({ controller, generation: 0 });
+      expect(notifications).toHaveLength(admitted ? 1 : 0);
       const attempt = ["claim", `goto ${url}`];
-      const after = outcome === "ordinary" ? [] : admitted ? attempt
+      const after = outcome.startsWith("ordinary") ? [] : admitted ? attempt
         : outcome === "failed" ? [...attempt, "close"] : ["discard"];
       expect(seen.slice(1)).toEqual(after);
       expect(available()).toBe(!admitted && outcome !== "full");
@@ -407,7 +449,7 @@ for (const reason of ["abort", "takeover", "close"] as const) {
 
 test("a lost session releases endpoint admission before its pending work returns", async () => {
   const held = Promise.withResolvers<void>();
-  let lose = fail;
+  let lose: () => void = fail;
   let count = 0;
   const { session, client, endpoint } = await pipe(() => {
     const delayed = ++count === 2;
@@ -554,6 +596,30 @@ test("ordinary drivers cannot acknowledge allowOrigin", async () => {
     endpoint.receive({ ...base, op: "allowOrigin", id: "add", origin: "https://site.example" });
     await Bun.sleep(0);
     expect(replies[1]).toMatchObject({ id: "add", error: "permission_denied" });
+  } finally {
+    await endpoint.close();
+  }
+});
+
+test("only generation zero can discard an unclaimed native child", async () => {
+  const output = new PassThrough();
+  const discarded: string[] = [];
+  const endpoint = driverEndpoint(output, fail, () => ({
+    async discardPopup(id) { discarded.push(id); },
+    async openPage() { throw Error("not used"); },
+    async close() {},
+    async stopDiagnostics() {},
+  }));
+  const base = { v: 1, sessionId: "private" } as const;
+  try {
+    endpoint.receive({ ...base, op: "openSession", id: "open", options: {} });
+    const close = { ...base, op: "closePage", generation: 0, pageId: "popup:click" } as const;
+    endpoint.receive({ ...close, id: "old", generation: 1 });
+    endpoint.receive({ ...close, id: "unknown", pageId: "ordinary" });
+    endpoint.receive({ ...close, id: "foreign", sessionId: "other" });
+    expect(discarded).toEqual([]);
+    endpoint.receive({ ...close, id: "current" });
+    expect(discarded).toEqual(["popup:click"]);
   } finally {
     await endpoint.close();
   }
