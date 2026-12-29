@@ -525,7 +525,14 @@ export const operations = {
   task_progress: op("agent", byTask.extend({ message: id }), ok),
   task_complete: op("agent", byTask.extend({ result: note }), ok, "consequential"),
 
-  agents_list: op("human", empty, agent.extend({ name: id.nullable() }).array(), "readOnly"),
+  agents_list: op(
+    "human",
+    empty,
+    agent
+      .extend({ name: id.nullable(), connected: z.boolean(), resumeUntil: timestamp.optional() })
+      .array(),
+    "readOnly",
+  ),
   agent_usage: op(
     "human",
     z.strictObject({ days: z.literal([1, 7]) }),

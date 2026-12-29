@@ -199,6 +199,7 @@ const control = new Control(
     const { centre, status } = control.state(true);
     if (centre) void savedTasks.observe(status, centre.emergencyStopped, centre.cards);
     if (centre && status === "connected") {
+      savedTasks.archiveFinished(centre, (id) => void control.act(["display", "archive", id]));
       // Track every transition so an old result cannot replay when its quiet id expires.
       inbox.record(notify(centre).filter((event) => !savedTasks.isScheduled(event.taskId)));
     }

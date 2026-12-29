@@ -223,6 +223,18 @@ function store(db: Database) {
   const pruneFinished = write(`DELETE FROM tasks
     WHERE state IN ('completed','failed','cancelled')
     AND id IN (SELECT taskId FROM events GROUP BY taskId HAVING MAX(at) < ?)`);
+  const pruneGrants = write("DELETE FROM grants WHERE expiresAt<=?");
+  // Closed connections don't affect this set, so it stays the same across both deletes.
+  const unused = `SELECT id FROM agents
+    EXCEPT SELECT agentId FROM connections WHERE NOT closed
+    EXCEPT SELECT agentId FROM tasks
+    EXCEPT SELECT controller FROM tabs
+    EXCEPT SELECT agentId FROM grants
+    EXCEPT SELECT json_extract(o.value, '$.id') FROM tabs, json_each(tabs.observers) o
+    EXCEPT SELECT a.value FROM identities, json_each(identities.allowedAgents) a
+    EXCEPT SELECT json_extract(review, '$.agentId') FROM approvals`;
+  const pruneConnections = write(`DELETE FROM connections WHERE agentId IN (${unused})`);
+  const pruneAgents = write(`DELETE FROM agents WHERE id IN (${unused})`);
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
   const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
@@ -511,6 +523,9 @@ function store(db: Database) {
       // Resolve interrupted dispatches before considering terminal records for removal.
       unknown();
       pruneFinished(now - finishedTaskRetentionMs);
+      pruneGrants(now);
+      pruneConnections();
+      pruneAgents();
       for (const { id: taskId } of abandonSignIns.all()) {
         const at = Date.now();
         append(

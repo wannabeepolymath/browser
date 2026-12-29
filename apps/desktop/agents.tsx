@@ -50,6 +50,7 @@ import {
   orderedTasks,
   pageEvidence,
   pending,
+  permissionAgents,
   permissionReady,
   point,
   pointerMark,
@@ -1546,6 +1547,7 @@ function revokeWarning(data: Centre, grant: Centre["grants"][number]) {
 
 function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
   const [agent, chooseAgent] = useState("");
+  const agents = permissionAgents(data);
   const [resource, chooseResource] = useState("");
   const available = data.identities.filter((i) => i.id !== data.signIn?.identityId);
   const [creating, create] = useState(false);
@@ -1599,7 +1601,7 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
               onChange={(e) => chooseAgent(e.target.value)}
             >
               <option value="">Choose an agent</option>
-              {data.agents.map((a) => (
+              {agents.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name ?? "Agent"} · {a.id.slice(0, 8)}
                 </option>
@@ -1646,7 +1648,7 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
               className="primary"
               disabled={
                 !permissionReady(
-                  data.agents.find((a) => a.id === agent)?.id ?? "",
+                  agents.find((a) => a.id === agent)?.id ?? "",
                   available.find((i) => i.id === resource)?.id ?? "",
                   busy,
                 )
