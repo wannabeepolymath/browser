@@ -128,6 +128,7 @@ async function adapt(
       .toPNG();
   };
   const diagnostics = await logs.watch(wc, control.human, page.transfers);
+  const needsNetwork = () => !shared && !diagnostics?.networkActive();
   if (wc.isDestroyed() || page.failure) throw new Refusal("closed", "Page closed");
   return {
     ...(diagnostics && { download: diagnostics.download }),
@@ -179,14 +180,16 @@ async function adapt(
           case "hover":
             await page.driver.act({ kind: "hover", ref: action.ref }, effect);
             return undefined;
+          case "fill":
+          case "select":
+            await page.driver.act(action, effect);
+            return undefined;
           case "back":
           case "forward":
           case "reload":
           case "goto":
-          case "fill":
-          case "select":
           case "scroll":
-            await page.driver.act(action, effect);
+            await page.driver.act(action, effect, needsNetwork);
             return undefined;
           default:
             throw new Refusal("invalid_request", "Unsupported driver action");
@@ -318,7 +321,7 @@ async function adapt(
                 effect?.();
                 beforeDispatch?.();
                 pressed = true;
-              }, () => !shared && !diagnostics?.networkActive());
+              }, needsNetwork);
               if (notify && point) notify(point.x, point.y);
             } finally {
               const popup = finish?.();

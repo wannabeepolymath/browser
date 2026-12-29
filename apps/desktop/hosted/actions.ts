@@ -124,8 +124,20 @@ export function actions(
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   let settling: ReturnType<typeof settleRequests> | undefined;
-  function watchRequests(node: ReturnType<typeof elements.current>, temporaryNetwork = false) {
+  async function mainContext() {
+    const { frameTree } = await send("Page.getFrameTree");
+    const { executionContextId } = await send("Page.createIsolatedWorld", {
+      frameId: frameTree.frame.id,
+      worldName: "browzer-observe",
+    });
+    return executionContextId;
+  }
+  function watchRequests(
+    target: ReturnType<typeof elements.current> | "navigation" | "scroll",
+    temporaryNetwork = false,
+  ) {
     settling?.stop();
+    const node = typeof target === "string" ? undefined : target;
     const client = wc.debugger;
     if (temporaryNetwork) void send("Network.enable", {
       maxPostDataSize: 0, maxTotalBufferSize: 0, maxResourceBufferSize: 0,
@@ -133,14 +145,17 @@ export function actions(
     const requests = new Set<string>();
     let documentId: string | undefined;
     const wait = settleRequests(
-      () => send("Runtime.evaluate", {
-        contextId: node.executionContextId,
-        expression: "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))",
+      async () => send("Runtime.evaluate", {
+        contextId: node?.executionContextId ?? await mainContext(),
+        expression: node
+          ? "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))"
+          : "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))",
         awaitPromise: true,
-      }, node.session),
+      }, node?.session),
       async (signal) => {
         if (wc.isLoading()) await once(wc, "did-stop-loading", { signal });
       },
+      typeof target === "string" ? target : "click",
     );
     function network(
       _: unknown,
@@ -152,7 +167,7 @@ export function actions(
       const id = `${session ?? ""}:${data.requestId}`;
       if (method === "Network.requestWillBeSent") {
         if (data.redirectResponse || requests.has(id)) return;
-        const document = data.type === "Document" && data.frameId === node.frameId;
+        const document = data.type === "Document" && data.frameId === node?.frameId;
         if ((document || data.type === "Fetch" || data.type === "XHR") && wait.start(document)) {
           if (document) documentId = id;
           requests.add(id);
@@ -196,7 +211,21 @@ export function actions(
       throw new Refusal("denied", "Target unavailable");
     return info;
   }
-  async function act(action: HostedAction, before?: () => void) {
+  async function act(action: HostedAction, before?: () => void, needsNetwork?: () => boolean) {
+    if (!needsNetwork) return perform(action, before);
+    let watch: typeof settling;
+    try {
+      await perform(action, () => {
+        before?.();
+        watch = watchRequests(action.kind === "scroll" ? "scroll" : "navigation", needsNetwork());
+      });
+      watch?.dispatched();
+    } catch (error) {
+      watch?.stop();
+      throw error;
+    }
+  }
+  async function perform(action: HostedAction, before?: () => void) {
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
@@ -219,11 +248,7 @@ export function actions(
       return;
     }
     if (action.kind === "scroll" && !action.ref) {
-      const { frameTree } = await send("Page.getFrameTree");
-      const { executionContextId } = await send("Page.createIsolatedWorld", {
-        frameId: frameTree.frame.id,
-        worldName: "browzer-observe",
-      });
+      const executionContextId = await mainContext();
       before?.();
       await send("Runtime.evaluate", {
         contextId: executionContextId,

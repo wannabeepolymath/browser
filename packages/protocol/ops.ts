@@ -706,7 +706,7 @@ export function description(name: Operation) {
     case "action_run":
       return [
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
-        'For navigation, click, submit, drag, fill, select, hover or scroll, add observe: "snapshot" beside action to get result.actionResult and result.observation with fresh refs for this tab. After click or submit, the snapshot waits up to 3 seconds for requests the action started. Use wait with text for timers or later changes.',
+        'For navigation, click, submit, drag, fill, select, hover or scroll, add observe: "snapshot" beside action to get result.actionResult and result.observation with fresh refs for this tab. After navigation, scroll, click or submit, the snapshot waits up to 3 seconds for requests started by the action. Use wait with text for timers or later changes.',
         "If result.observation is null, the action completed. Check result.observationError and retry only the snapshot when permitted.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
         fileAdvice(),

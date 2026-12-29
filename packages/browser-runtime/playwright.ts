@@ -46,17 +46,23 @@ async function previewPoint(node: ElementHandle<Element>, key: string) {
   if (point) return JSON.parse(point) as [number, number];
 }
 
-function watchRequests(page: Page, signal: AbortSignal) {
+function watchRequests(page: Page, signal?: AbortSignal, kind?: "navigation" | "scroll") {
   const requests = new WeakSet<Request>();
   const wait = settleRequests(
-    (grace) =>
-      grace
+    (afterPaint) =>
+      kind && afterPaint
         ? page.evaluate(
             () =>
-              new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+              new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
           )
-        : page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve))),
+        : afterPaint
+          ? page.evaluate(
+              () =>
+                new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+            )
+          : page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve))),
     (signal) => page.waitForLoadState("domcontentloaded", { signal }),
+    kind,
   );
   function start(request: Request) {
     const type = request.resourceType();
@@ -78,9 +84,9 @@ function watchRequests(page: Page, signal: AbortSignal) {
   page.on("response", response);
   page.on("requestfinished", finish);
   page.on("requestfailed", finish);
-  signal.addEventListener("abort", wait.stop);
+  signal?.addEventListener("abort", wait.stop);
   wait.signal.addEventListener("abort", () => {
-    signal.removeEventListener("abort", wait.stop);
+    signal?.removeEventListener("abort", wait.stop);
     page.off?.("request", start);
     page.off?.("response", response);
     page.off?.("requestfinished", finish);
@@ -104,6 +110,15 @@ export function playwrightPage(
   const keys = new Set<string>();
   const buttons = new Set<"left" | "middle" | "right">();
   let settling: ReturnType<typeof settleRequests> | undefined;
+  function begin(signal?: AbortSignal, kind?: "navigation" | "scroll") {
+    settling?.stop();
+    const watch = watchRequests(page, signal, kind);
+    settling = watch;
+    void watch.done.then(() => {
+      if (settling === watch) settling = undefined;
+    });
+    return watch;
+  }
   let closing = false;
   let pending: { id: string; chooser: FileChooser } | undefined;
   function check(expected: number) {
@@ -209,6 +224,17 @@ export function playwrightPage(
     },
     async execute(expected, action, allowed, acquireCapture, signal, reader) {
       check(expected);
+      async function dispatch(run: () => Promise<unknown>) {
+        const watch = begin(signal, action.kind === "scroll" ? "scroll" : "navigation");
+        try {
+          await run();
+          watch.dispatched();
+          return undefined;
+        } catch (error) {
+          watch.stop();
+          throw error;
+        }
+      }
       if (settling && (action.kind === "snapshot" || (action.kind === "text" && !action.poll))) {
         await settling.done;
         signal?.throwIfAborted();
@@ -217,17 +243,13 @@ export function playwrightPage(
       }
       switch (action.kind) {
         case "goto":
-          await page.goto(action.url);
-          return;
+          return dispatch(() => page.goto(action.url));
         case "back":
-          await page.goBack();
-          return;
+          return dispatch(() => page.goBack());
         case "forward":
-          await page.goForward();
-          return;
+          return dispatch(() => page.goForward());
         case "reload":
-          await page.reload();
-          return;
+          return dispatch(() => page.reload());
         case "snapshot":
           return elements.snapshot(action.ref, reader);
       }
@@ -243,8 +265,11 @@ export function playwrightPage(
             return redact(text, await elements.privateValues());
           }
           case "scroll":
-            if (node) await node.evaluate((el, { x, y }) => el.scrollBy(x, y), action);
-            else await page.evaluate(({ x, y }) => window.scrollBy(x, y), action);
+            await dispatch(() =>
+              node
+                ? node.evaluate((el, { x, y }) => el.scrollBy(x, y), action)
+                : page.evaluate(({ x, y }) => window.scrollBy(x, y), action),
+            );
             return;
           case "screenshot": {
             const release = await acquireCapture?.();
@@ -423,12 +448,7 @@ export function playwrightPage(
         // A cover arriving after the hit check can still steal the press. Proving
         // delivery across that gap would require an in-page event witness.
         const dispatch = async () => {
-          settling?.stop();
-          const watch = watchRequests(page, scope.signal);
-          settling = watch;
-          void watch.done.then(() => {
-            if (settling === watch) settling = undefined;
-          });
+          const watch = begin(scope.signal);
           try {
             if (facts.implicit) {
               // requestSubmit queues a navigation outside Playwright's pointer wait.
