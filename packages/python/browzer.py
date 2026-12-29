@@ -27,6 +27,7 @@ another consequential action. For an export, include approvalId.
 
 import json
 import os
+import re
 import socket
 from time import monotonic
 
@@ -63,11 +64,30 @@ def connect(name, socket_path=None):
     return _Client(name, os.fspath(socket_path))
 
 
+def _restore(view, previous):
+    """Expand a snapshot delta in the reply, keeping page-authored markers intact."""
+    if "text" in view:
+        return
+    if previous is None:
+        raise BrowzerError("invalid_request")
+    refs = {e["ref"] for e in previous["elements"]}
+    base = previous["text"][:-1].split("\n")
+    for i, line in enumerate(base):
+        marker = re.search(r" \[ref=([^\]]+)\]$", line)
+        if marker and marker[1] in refs:
+            base[i] = line[:marker.start()]
+    lines = base[:view.pop("prefix")] + view.pop("lines") + base[len(base) - view.pop("suffix"):]
+    for index, element in zip(view.pop("refLines"), view["elements"]):
+        lines[index] += f' [ref={element["ref"]}]'
+    view["text"] = "\n".join(lines) + "\n" if lines else ""
+
+
 class _Client:
     def __init__(self, name, path, resume_token=None):
         self._name = name
         self._path = path
         self._sequence = 0
+        self._snapshots = {}
         self._buffer = bytearray()
         self._socket = socket.socket(socket.AF_UNIX)
         try:
@@ -94,6 +114,7 @@ class _Client:
         self.close()
 
     def close(self):
+        self._snapshots.clear()
         if self._socket.fileno() == -1:
             return
         # The service makes the resume token available when it observes disconnect.
@@ -111,21 +132,64 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, *, observe=None, since=None, **fields):
+    def act(self, tab, kind, *, observe=None, since=None, delta=False, **fields):
         """Use observe="snapshot" for an immediate read after a successful action.
-        Pass since=previous["id"] with snapshot or observe to request changed lines.
+        With snapshot or observe, delta=True requests changed lines and returns full text.
+        Pass since=previous["id"] instead to receive the raw reply.
         If observation is None, the action completed. Retry only the read.
         After handback, set tab["ownership"] = client.control_status(tabId=tab["id"]).
         """
+        tab_id = tab["id"]
+        reading = kind == "snapshot" or observe == "snapshot"
+        previous = self._snapshots.get(tab_id)
+        manual = since is not None
+        if reading and delta and not manual and previous:
+            since = previous.get("id")
         if since is not None and kind == "snapshot":
             fields["since"] = since
-        return self.action_run(
-            tabId=tab["id"],
+        result = self.action_run(
+            tabId=tab_id,
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
             **({"since": since} if since is not None and kind != "snapshot" else {}),
             **({"observe": observe} if observe is not None else {}),
         )
+        if reading and isinstance(result, dict):
+            value = result["actionResult"] if "blockedOrigin" in result else result
+            view = value if kind == "snapshot" else value["observation"]
+            if view is None or (manual and "text" not in view):
+                self._snapshots.pop(tab_id, None)
+            else:
+                _restore(view, previous)
+                self._snapshots[tab_id] = view
+        elif kind in ("goto", "back", "forward", "reload"):
+            self._snapshots.pop(tab_id, None)
+        return result
+
+    def find(self, tab, *, role=None, name=None, text=None):
+        """Return a unique ref from the latest snapshot. Name is exact, text is a substring."""
+        view = self._snapshots.get(tab["id"])
+        if view is None:
+            raise BrowzerError("invalid_request", 'Call client.act(tab, "snapshot") before client.find()')
+        elements = view["elements"]
+        # Headless snapshots can expose the HTML tag in place of the role.
+        lines = [line for line in view["text"].split("\n") if role and line.lstrip().startswith(role + " ")]
+        candidates = [e for e in elements if role is None or role == e["tag"]
+                      or any(line.endswith(f' [ref={e["ref"]}]') for line in lines)]
+        hits = [e for e in candidates if (name is None or e["label"] == name)
+                and (text is None or text in e["label"])]
+        controls = [e for e in hits if e["tag"] != "label"] if role is None else hits
+        if len(controls) == 1:
+            return controls[0]["ref"]
+        if len(hits) == 1:
+            return hits[0]["ref"]
+        query = {"role": role, "name": name, "text": text}
+        detail = json.dumps({k: v for k, v in query.items() if v is not None},
+                            ensure_ascii=False, separators=(",", ":"))
+        near = ", ".join(f'{e["tag"]} "{e["label"]}" [{e["ref"]}]' for e in (hits or candidates or elements)[:5])
+        reason = "Ambiguous" if hits else "No match for"
+        raise BrowzerError("invalid_request" if hits else "element_not_found",
+                           f"{reason} {detail}. Near matches: {near or 'none'}")
 
     def table(self, tab, ref=None, *, offset=None, all=False):
         """List tables or read one page of rows from a table ref.
@@ -207,6 +271,7 @@ class _Client:
                 return reply["result"]
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._socket.close()
+            self._snapshots.clear()
             action = params.get("action") if method == "action_run" else None
             if isinstance(action, dict) and action.get("kind") in ("click", "drag", "submit"):
                 code = "outcome_unknown"
@@ -219,7 +284,10 @@ class _Client:
 
 def _operation(name):
     def call(self, **params):
-        return self._call(name, params)
+        result = self._call(name, params)
+        if name == "tab_close":
+            self._snapshots.pop(params["tabId"], None)
+        return result
 
     call.__name__ = name
     return call
