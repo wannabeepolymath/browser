@@ -85,7 +85,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     }
     const page = pages.get(message.pageId);
     if (!page) invalid();
-    if (message.event === "navigation") page({ type: "navigation", origin: message.origin });
+    if (message.event === "navigation" || message.event === "siteBlocked")
+      page({ type: message.event, origin: message.origin });
     else if (message.event === "chooser") {
       const { requestId: id, multiple, extensions } = message;
       page({ type: "chooser", request: { id, multiple, extensions } }, message.generation);
@@ -106,7 +107,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
   ) {
     const id = crypto.randomUUID();
     const closing = request.op === "closeSession" || request.op === "closePage";
-    const lifecycle = closing || request.op === "openSession" || request.op === "openPage";
+    const lifecycle =
+      request.op === "allowOrigin" ||
+      closing ||
+      request.op === "openSession" ||
+      request.op === "openPage";
     let timer: ReturnType<typeof setTimeout> | undefined;
     let abort = () => cancel(id);
     const promise = new Promise<T>((resolve, reject) => {
@@ -202,6 +207,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     lost: () => void,
     signal?: AbortSignal,
     viewport?: Options["viewport"],
+    shared?: boolean,
   ): Promise<SessionDriver> {
     const sessionId = crypto.randomUUID();
     const owned = new Set<string>();
@@ -227,7 +233,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
       {
         op: "openSession",
         sessionId,
-        options: { localOrigins: [...localOrigins], ...(viewport && { viewport }) },
+        options: {
+          localOrigins: [...localOrigins],
+          ...(viewport && { viewport }),
+          ...(shared && { shared }),
+        },
       },
       (result) => {
         empty(result);
@@ -238,6 +248,9 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     );
     if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
     return {
+      ...(shared && {
+        allowOrigin: (origin: string) => call({ op: "allowOrigin", sessionId, origin }, empty),
+      }),
       cancelEffects() {
         for (const [id, entry] of pending)
           if (entry.sessionId === sessionId && entry.cancellable === "agent") cancel(id);

@@ -13,6 +13,7 @@ import {
   type Card,
   type Centre,
   cardGroup,
+  type DesktopRequest,
   engineUnavailable,
   type ListedTask,
   type LiveEvent,
@@ -213,6 +214,7 @@ export class Control {
     private socketPath = defaultSocketPath(),
     private downloads?: string,
     private resources?: string,
+    private regularSession?: () => Electron.Session,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -291,7 +293,7 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
-      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver);
+      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver, this.regularSession?.());
       this.endpoint = endpoint;
       child.stdin.once("error", invalid);
       child.stdin.write(`${controlToken}\n`);
@@ -433,7 +435,11 @@ export class Control {
       const signIn = this.signIn;
       const [status, approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
         c.status(),
-        c.approvals_list(),
+        c
+          .approvals_list()
+          .then((rows) =>
+            rows.filter((a): a is DesktopRequest => a.review.operation !== "site_access"),
+          ),
         c.grants_list(),
         c.agents_list(),
         c.session_list(),
