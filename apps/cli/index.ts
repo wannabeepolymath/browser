@@ -19,8 +19,8 @@ if (process.argv[2] === "--version") {
 if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
 
-const usage = `browzer session start "<objective>"                    Service default
-browzer session start --shared "<objective>"           Owner’s sign-in (unavailable in this version)
+const usage = `browzer session start "<objective>"                    Private by default
+browzer session start --shared "<objective>"           Owner’s sign-in
 Shared requires the Browzer app and asks the owner for each HTTPS site per session.
 browzer session start --profile <name-or-id> "<objective>"
 browzer session start --private "<objective>"          Signed out, discarded on close
@@ -268,8 +268,9 @@ if (import.meta.main) {
       error.message !== code
         ? error.message
         : undefined;
-    const blockedOrigin = error instanceof BrowzerError ? error.blockedOrigin : undefined;
-    if (values.json) console.error(JSON.stringify({ error: { code, message, blockedOrigin } }));
+    const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (values.json)
+      console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin } }));
     else if (blockedOrigin)
       console.error(
         `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.`,

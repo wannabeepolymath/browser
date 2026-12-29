@@ -46,6 +46,7 @@ export function driverEndpoint(
   >();
   const pending = new Map<string, string | undefined>();
   const cancelled = new Set<string>();
+  const opening = new Map<string, { pageId: string; controller: AbortController }>();
   let sequence = 0;
   let closed = false;
   let closing: Promise<void[]> | undefined;
@@ -95,6 +96,8 @@ export function driverEndpoint(
     const { pageId, generation } = call;
     if (call.op === "openPage") {
       if (page || generation !== 0) throw new Refusal("invalid_request", "Invalid page");
+      const controller = new AbortController();
+      opening.set(call.id, { pageId, controller });
       let ended = false;
       const driver = await session.openPage(
         (event) => {
@@ -123,6 +126,7 @@ export function driverEndpoint(
           if (!active) throw new Refusal("closed", "Page closed");
           active(dispatch);
         },
+        controller.signal,
       );
       if (ended) throw new Refusal("closed", "Page closed");
       if (!sessions.has(sessionId)) {
@@ -180,6 +184,7 @@ export function driverEndpoint(
     const { id } = call;
     if (call.op === "cancel") {
       if (pending.has(id)) cancelled.add(id);
+      opening.get(id)?.controller.abort();
       return;
     }
     const closing = call.op === "closeSession" || call.op === "closePage";
@@ -189,6 +194,11 @@ export function driverEndpoint(
       "sessionId" in call ? call.sessionId : streams.get(call.subscriptionId)?.sessionId,
     );
     const page = "pageId" in call ? pages.get(call.pageId) : undefined;
+    if ((call.op === "closePage" && call.generation === 0) ||
+        (call.op === "setControl" && call.generation === 1 && call.human))
+      for (const [key, item] of opening)
+        if (item.pageId === call.pageId && pending.get(key) === call.sessionId)
+          item.controller.abort(new Refusal("closed", "Page opening cancelled"));
     // Ownership changes invalidate work immediately, even behind an awaited effect.
     if (
       page &&
@@ -244,6 +254,7 @@ export function driverEndpoint(
         }
         emit({ v: 1, id, dispatched, error: code });
       } finally {
+        opening.delete(id);
         if (page) delete page.check;
         pending.delete(id);
         cancelled.delete(id);

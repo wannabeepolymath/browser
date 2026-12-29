@@ -54,7 +54,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Headless by default. Private starts signed out, discarded on close. Profile takes a name or ID from profile_list. Shared sign-in (unavailable) asks the owner per HTTPS site for this session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Hosted requires hostedAvailable, dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
+      return "Private and headless by default. Private starts signed out and resets on close. Profile takes a name or ID from profile_list. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Hosted requires hostedAvailable, dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins from profiles, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
     case "profile_list":
       return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":

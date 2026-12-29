@@ -66,12 +66,11 @@ export function grantableOrigin(frameUrl: string, info: ClickInfo) {
     ? info.site
     : null;
 }
-// The first advertised mode is the default. Add shared first once its runtime is ready.
-const availableModes: [LoginMode, ...LoginMode[]] = ["private", "profile"];
+const defaultMode = "private";
 
 function login(input: Input<"session_create">, resolve: (profile: string) => string) {
   const selected = input.profile ?? input.identity ?? input.identityId;
-  const mode = input.mode ?? (selected ? "profile" : availableModes[0]);
+  const mode = input.mode ?? (selected ? "profile" : defaultMode);
   if (selected && mode !== "profile")
     throw new Fault("invalid_request", {
       message: `${mode} mode cannot be combined with profile, identity or identityId.`,
@@ -128,7 +127,6 @@ export async function createHost(
   secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
-  { sharedForTests = false } = {},
 ) {
   const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -655,11 +653,6 @@ export async function createHost(
     const { dialogs, viewport, localOrigins } = input;
     const agent = ctx.principal.agent;
     const { mode, identityId } = login(input, (profile) => resolveProfile(agent.id, profile));
-    if (!availableModes.includes(mode) && !sharedForTests)
-      throw new Fault("mode_unavailable", {
-        message:
-          "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
-      });
     const shared = mode === "shared";
     const engine = input.engine ?? (shared ? "hosted" : "headless");
     if (shared) {
@@ -795,8 +788,8 @@ export async function createHost(
     status: (_, { principal }) => ({
       ...(principal.human && { verifications: store.verifications.list() }),
       healthy: true,
-      availableModes,
-      defaultMode: availableModes[0],
+      availableModes: hosted?.available ? ["private", "profile", "shared"] : ["private", "profile"],
+      defaultMode,
       emergencyStopped,
       hostedAvailable: hosted?.available ?? false,
       engine,
