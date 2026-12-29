@@ -1212,8 +1212,11 @@ class Shell {
           });
         };
         if (web(url)) {
-          if (link !== undefined && (known || (!referrer.url && link === url))) open();
-          else if (known)
+          if (link !== undefined && (known || (!referrer.url && link === url))) {
+            // A trusted button click can also open a window. Only peek the clicked link itself.
+            if (disposition === "new-window" && !this.peek && link === url) this.peekLink(t, url);
+            else open();
+          } else if (known)
             this.ask(["popups"], (ok) => {
               if (ok) open();
             });
@@ -1388,7 +1391,11 @@ class Shell {
           { label: "Copy Link", click: () => clipboard.writeText(p.linkURL) },
         );
       if (canPeek(t, this.front, p.linkURL))
-        items.push({ label: "Peek Link", click: () => this.peekLink(t, p.linkURL) });
+        items.push({
+          label: "Peek Link",
+          sublabel: this.peek ? "" : "Shift-click",
+          click: () => this.peekLink(t, p.linkURL),
+        });
       if (p.mediaType === "image" && wc === this.page) {
         items.push({ label: "Copy Image", click: () => wc.copyImageAt(p.x, p.y) });
         if (web(p.srcURL))

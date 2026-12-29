@@ -19,6 +19,29 @@ export async function exercise(
   await assert.rejects(run({ kind: "goto", url: url.replace("127.0.0.1", "127.0.0.2") }), {
     code: "denied",
   });
+  await act({ kind: "goto", url: `${url}/shop` });
+  await act({ kind: "click", ref: await ref("add-book") });
+  await act({ kind: "click", ref: await ref("checkout") });
+  // Remove the printed example so even a repeated copy of the valid value would fail.
+  await read(`get('payment').querySelector('p').remove();
+    window.attempts = 0;
+    for (const event of ['invalid', 'submit'])
+      get('payment').addEventListener(event, () => attempts++, true);`);
+  const spaced = "4242 4242 4242 4242";
+  const correct = spaced.replaceAll(" ", "");
+  await act({ kind: "fill", ref: await ref("card"), value: spaced });
+  const invalid = await snapshot();
+  assert.match(invalid.text, /textbox Test card number invalid:format /);
+  assert(!invalid.text.includes("invalid:missing"));
+  assert(!JSON.stringify(invalid).includes(spaced));
+  assert(!JSON.stringify(invalid).includes(correct));
+  await act({ kind: "fill", ref: await ref("card"), value: correct });
+  const fixed = await snapshot();
+  assert(!fixed.text.includes("invalid:"));
+  assert(!JSON.stringify(fixed).includes(correct));
+  assert.equal(await read("attempts"), 0);
+  console.log("PASS card format marked then cleared on correction, no submit or invalid events");
+
   await act({ kind: "goto", url: url + "/form" });
   const old = await ref("name");
   const name = await ref("name");
@@ -29,6 +52,8 @@ export async function exercise(
   assert.equal(await read("get('name').value"), "Ada Lovelace!");
   await act({ kind: "press", ref: name, key: "Backspace" });
   assert.equal(await read("get('name').value"), "Ada Lovelace");
+  await act({ kind: "fill", ref: await ref("email"), value: "incomplete" });
+  assert(!(await snapshot()).text.includes("invalid:"));
   await act({ kind: "fill", ref: await ref("email"), value: "ada@example.test" });
   const next = await ref("next");
   await read("get('next').replaceWith(get('next').cloneNode(true))");
@@ -57,9 +82,13 @@ export async function exercise(
     link: false,
   });
   assert.match(JSON.parse(String(details))[1], /^[0-9a-f]{64}$/);
-  const select = await ref("workshop");
-  await act({ kind: "select", ref: select, value: "birds" });
+  await read("get('registration').noValidate = false");
+  await act({ kind: "select", ref: await ref("workshop"), value: "" });
+  assert.match((await snapshot()).text, /combobox Workshop invalid:missing /);
+  await act({ kind: "select", ref: await ref("workshop"), value: "birds" });
+  assert(!(await snapshot()).text.includes("invalid:"));
   assert.equal(await read("get('workshop').value"), "birds");
+  const select = await ref("workshop");
   await act({ kind: "back" });
   assert.equal(await read("location.pathname+location.search"), "/form");
   await assert.rejects(run({ kind: "select", ref: select, value: "plants" }), stale);

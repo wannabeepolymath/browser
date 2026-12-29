@@ -228,9 +228,14 @@ class _Client:
         scroll(x, y, ref?) -> None
         screenshot(ref?, fullPage?, width?, height?) -> base64 PNG in result["base64"]
 
-        Snapshots omit typed field values and mark browser-rejected fields invalid:…
+        Snapshots omit typed values. Even right after your own fill, a field can show
+        invalid:missing (required), invalid:format (type or pattern mismatch),
+        invalid:range (length, bounds or step) or invalid:other (another validation error).
         Each snapshot replaces the refs. For actions returning None (except wait),
         observe="snapshot" returns actionResult and an immediate observation.
+        The page may still be updating, so confirm with another snapshot or wait for
+        known text with client.act(tab, "wait", text="Survey received").
+        Never repeat a consequential action to check its outcome.
         With snapshot or observe, delta=True requests changed lines and returns full text.
         Pass since=previous["id"] instead to receive the raw reply.
         If observation is None, the action completed. Retry only the read.
@@ -274,7 +279,11 @@ class _Client:
         return result
 
     def find(self, tab, *, role=None, name=None, text=None):
-        """Return a unique ref from the latest snapshot. Name is exact, text is a substring."""
+        """Return a unique ref from the latest snapshot. Name is exact, text is a substring.
+
+        An ambiguous match raises BrowzerError with near matches. If a link and a
+        heading share a name, use client.find(tab, role="link", name="Findings").
+        """
         view = self._snapshots.get(tab["id"])
         if view is None:
             raise BrowzerError("invalid_request", 'Call client.act(tab, "snapshot") before client.find()')

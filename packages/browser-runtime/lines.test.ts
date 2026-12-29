@@ -55,7 +55,7 @@ test("truncation preserves the old budget and emits no partial marker", () => {
   expect(refLines).toEqual([]);
 });
 
-test("only native user-invalid controls expose a fixed reason, never field data", () => {
+test("native user-invalid and agent-filled controls expose a fixed reason, never field data", () => {
   class Node {
     isConnected = true;
     localName = "input";
@@ -63,6 +63,8 @@ test("only native user-invalid controls expose a fixed reason, never field data"
     pattern = "private-pattern";
     validationMessage = "private-message";
     validity = {};
+    willValidate = true;
+    form: { noValidate: boolean } | null = { noValidate: false };
     touched = false;
     matches = (selector: string) => selector === ":user-invalid" && this.touched;
     getAttribute = () => null;
@@ -84,8 +86,24 @@ test("only native user-invalid controls expose a fixed reason, never field data"
   const fake = "Card invalid:other [ref=e1]";
   const tree = [node, fake, { ...node, ref: "e2", name: "Name" }];
   expect(info().invalid).toBeUndefined();
-  field.validity = { valueMissing: true };
+  field.validity = { valid: false, valueMissing: true };
   expect(info().invalid).toBeUndefined();
+  const filled = new Input();
+  filled.validity = { valid: false, patternMismatch: true };
+  query(filled, "filled");
+  expect(info(filled).invalid).toBe("format");
+  expect(info().invalid).toBeUndefined();
+  expect(JSON.parse(query(field, "private").textContent)).toEqual([]);
+  filled.willValidate = false;
+  expect(info(filled).invalid).toBeUndefined();
+  filled.willValidate = true;
+  filled.form = { noValidate: true };
+  expect(info(filled).invalid).toBeUndefined();
+  filled.form = null;
+  expect(info(filled).invalid).toBe("format");
+  filled.validity = { valid: true };
+  expect(info(filled).invalid).toBeUndefined();
+  field.form = { noValidate: true };
   field.touched = true;
   for (const [why, flags] of Object.entries({
     missing: ["valueMissing"],
