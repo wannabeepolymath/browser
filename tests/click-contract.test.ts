@@ -10,6 +10,7 @@ import { driverClient } from "../apps/desktop/driver-client";
 import { fromDesktop, pipeReader } from "../apps/desktop/driver-pipe";
 import { startService } from "../apps/service";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
+import { cleanTable } from "../packages/browser-runtime/isolated";
 import { Scheduler } from "../packages/core";
 import type { Action, Observation } from "../packages/protocol";
 import { type Client, connect } from "../packages/sdk";
@@ -63,6 +64,14 @@ const target =
 const button = `<button type="button" ${target}>Send</button>`;
 const cover = '<div id="cover" style="position:fixed;inset:0"></div>';
 type Input = { type: string; time: number };
+
+test("table leaves unrelated cells and exact-match context intact", () => {
+  const rows = [["$19.50", "2026-12-01", "ID:48269173"]];
+  const table = { columns: [], rows, total: 1, offset: 0, truncated: false };
+  expect(cleanTable(table, ["48269173", "\n"], new Map())).toMatchObject({
+    rows: [["$19.50", "2026-12-01", "ID:…"]],
+  });
+});
 
 describe("agent clicks", () => {
   let runtime: Pick<Runtime, "session" | "close">;
@@ -143,6 +152,46 @@ describe("agent clicks", () => {
     const click = (signal?: AbortSignal) =>
       s.run(agent, { tabId: id, generation: 0, action: { kind: "click", ref } }, signal);
     return { s, id, page, click, observed };
+  }
+
+  for (const [layout, value, cells, visible] of [
+    [
+      "inline",
+      "48269173",
+      "<td>48269173<td><span>4826</span><span>9173</span><td><span>4826</span><span>9173</span><input>",
+      ["48269173", "48269173", "4826 9173"],
+    ],
+    [
+      "preserved whitespace",
+      "Cedar  Grove\nWest",
+      "<td>Cedar  Grove\nWest<input><td>Cedar  Grove\nWest",
+      ["Cedar Grove West", "Cedar  Grove\nWest"],
+    ],
+  ] as const) {
+    test(`table masks private ${layout} text after handback`, async () => {
+      const { s, id } = await visit(
+        `<textarea autofocus data-testid="go"></textarea><table style="white-space:pre">
+         <tr>${cells}</tr><tr><td>Ada Lee<td>$19.50<td>2026-12-01<td>12 Oak St\nPortland</td>
+         <td><span>Jo</span><span>Lee</span><input value="omit"></table>`,
+        "browse",
+      );
+      const ordinary = ["Ada Lee", "$19.50", "2026-12-01", "12 Oak St\nPortland", "Jo Lee"];
+      async function read(generation: number) {
+        const c = client(s, id, agent, generation);
+        const snapshot = (await c.run({ kind: "snapshot" })) as Observation;
+        const list = await c.run({ kind: "table" });
+        assert(list && typeof list === "object" && "tables" in list && list.tables[0]);
+        const table = await c.run({ kind: "table", ref: list.tables[0].ref });
+        return { snapshot, table, text: await c.text() };
+      }
+      expect((await read(0)).table).toMatchObject({ rows: [visible, ordinary] });
+      const { generation } = await s.takeover(id);
+      await s.humanInput(id, { kind: "text", text: value }, generation);
+      const back = await read(await s.handback(id, generation));
+      expect(String(back.text).split("\n")[0]).toBe(visible.map(() => "…").join("\t"));
+      expect(back.snapshot.text).not.toContain(value);
+      expect(back.table).toMatchObject({ rows: [visible.map(() => "…"), ordinary] });
+    });
   }
 
   test("custom viewport applies at first script and accepts clicks at its far edge", async () => {
