@@ -732,6 +732,41 @@ test("login CLI rotates a private token between processes, respects owner pause 
   expect(await human.session_list()).toEqual([]);
 });
 
+test("CLI guides local navigation and keeps hints off plain stdout", async () => {
+  await start();
+  const local = ["--local-origin", url, "--local-origin", "http://localhost:5173"];
+  const { id } = JSON.parse((await command(["--json", "session", "start", "Read", ...local])).out);
+  expect(headless.origins).toEqual([url, "http://localhost:5173"]);
+  const call = (...args: string[]) => command(["--session", id, "call", ...args]);
+  const tab = JSON.parse(
+    (await call("tab_create", JSON.stringify({ sessionId: id }), "--json")).out,
+  );
+  expect(tab.next).toContain(
+    `--session ${id} call action_run '{"tabId":"${tab.id}","generation":${tab.ownership.generation},"action":{"kind":"goto"`,
+  );
+  const go = (url: string, ...flags: string[]) =>
+    call(
+      "action_run",
+      JSON.stringify({ tabId: tab.id, generation: 0, action: { kind: "goto", url } }),
+      ...flags,
+    );
+  expect((await go("http://localhost:9001/article")).error).toContain(
+    "--local-origin http://localhost:9001",
+  );
+  const denied = await go("http://localhost:9001/private", "--json");
+  expect(JSON.parse(denied.error).hint).toEndWith("--local-origin http://localhost:9001.");
+  expect((await go("http://10.0.0.1")).error).toBe(
+    "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.\n",
+  );
+  if (!headless.lastPage) throw Error("missing tab");
+  spyOn(headless.lastPage.page, "execute").mockResolvedValue(undefined);
+  const read = `browzer --session ${id} call action_run '{"tabId":"${tab.id}","generation":0,"action":{"kind":"text"}}'`;
+  expect(await go(url)).toEqual({ code: 0, out: "OK\n", error: `${read}\n` });
+  expect(JSON.parse((await go(url, "--json")).out)).toEqual({ result: null, next: read });
+  expect((await call("action_run", read.split("'")[1] ?? "")).error).toBe("");
+  expect((await command(["session", "close", id])).out).toBe("OK\n");
+});
+
 test("login CLI refuses non-files and unsafe token locations", async () => {
   await start();
   const id = crypto.randomUUID();

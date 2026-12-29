@@ -4,9 +4,17 @@ import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { inputMessage, isOperation, type LoginMode, operations } from "@browzer/protocol";
+import {
+  type ActionRequest,
+  inputMessage,
+  isOperation,
+  type LoginMode,
+  operations,
+} from "@browzer/protocol";
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import { version } from "../../package.json";
+import { isLocal } from "../../packages/browser-runtime/destinations";
+import { actionKinds, catalog, example, examples, operationHelp, suggest } from "./help";
 import { runWithProjectBun } from "./runtime";
 
 await runWithProjectBun(import.meta.path);
@@ -27,8 +35,16 @@ browzer session start --private "<objective>"          Signed out, discarded on 
 UUID-shaped names are treated as IDs. Use the profile’s actual ID.
 Private supports --engine headless or --engine hosted. Profiles require headless. Shared requires hosted.
 Flags choose logins and never grant site access or action permissions.
-Use browzer --session <id> call <operation> '<json>' within 30 seconds between commands.
-Finish with browzer session close <id>.`;
+Objectives are limited to ${operations.session_create.input.shape.objective.unwrap().maxLength} characters.
+For pages on this machine add --local-origin http://127.0.0.1:3000 to session start (repeat for each origin).
+Use browzer --session <id> call <operation> '<json>'.
+The resume token expires 30 seconds after a command disconnects. On unauthorized after that gap, start a new session.
+Run browzer operations to list calls, browzer help <operation> for fields, or browzer help action_run <kind>.
+action_run kinds: ${actionKinds.join(", ")}
+
+Replace SESSION with the session id, TAB with the new tab id and 0 with ownership.generation.
+Use refs from the latest snapshot. On approval_required use the returned approvalId, then retry once only if approved.`;
+const help = [usage, ...examples].join("\n");
 
 function args() {
   try {
@@ -37,6 +53,7 @@ function args() {
       tokens: true,
       options: {
         json: { type: "boolean" },
+        "local-origin": { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
         shared: { type: "boolean" },
         private: { type: "boolean" },
@@ -46,7 +63,7 @@ function args() {
       },
     });
   } catch {
-    console.error(usage);
+    console.error(help);
     process.exit(1);
   }
 }
@@ -63,6 +80,8 @@ function print(value: unknown) {
   else if (value === null || value === undefined) console.log("OK");
   else console.table(Array.isArray(value) ? value : [value]);
 }
+let hint: string | undefined;
+let navigation: ActionRequest | undefined;
 function invalid(message = "invalid_request"): never {
   throw Object.assign(new BrowzerError("invalid_request"), { message });
 }
@@ -92,7 +111,7 @@ async function start() {
   throw new BrowzerError("busy");
 }
 
-async function execute(c: Client) {
+async function execute(c: Client, input: unknown) {
   switch (group) {
     case "service":
       if (command === "status") return c.status();
@@ -132,17 +151,16 @@ async function execute(c: Client) {
       }
     }
     case "call": {
-      if (!isOperation(command) || command === "approval_decide" || command === "service_hold")
-        invalid();
-      const input = operations[command].input.safeParse(JSON.parse(id ?? "{}"));
-      if (!input.success) invalid(inputMessage(input.error.issues));
+      if (!isOperation(command)) invalid();
       if (values.session && !operations[command].readOnly && command !== "session_close")
         await c.session_resume({ sessionId: values.session });
       if (command === "events_subscribe") {
-        for await (const event of c.events_subscribe(input.data as never)) print(event);
+        for await (const event of c.events_subscribe(input as never)) print(event);
         return;
       }
-      return c[command](input.data as never);
+      if (command === "action_run" && (input as ActionRequest).action.kind === "goto")
+        navigation = input as ActionRequest;
+      return c[command](input as never);
     }
     default:
       return invalid();
@@ -183,7 +201,13 @@ function saveToken(path: string, token: string) {
 
 async function begin(client: Client, mode?: LoginMode) {
   const { profile, engine } = values;
-  const input = operations.session_create.input.safeParse({ objective: id, mode, profile, engine });
+  const input = operations.session_create.input.safeParse({
+    objective: id,
+    mode,
+    profile,
+    engine,
+    localOrigins: values["local-origin"],
+  });
   if (!input.success) invalid(inputMessage(input.error.issues));
   const session = await client.session_create(input.data).catch(async (error) => {
     if (!profile || !(error instanceof BrowzerError) || error.code !== "invalid_request")
@@ -198,13 +222,41 @@ async function begin(client: Client, mode?: LoginMode) {
     await client.session_close({ sessionId });
     throw error;
   }
-  const next = `Within 30 seconds run browzer --session ${sessionId} call tab_create '${JSON.stringify({ sessionId })}'`;
+  const next = `Within 30 seconds run ${example("tab_create", undefined, sessionId)}`;
   if (values.json) print({ id: sessionId, mode: session.mode, next });
   else console.log(`${sessionId} (${session.mode})\n${next}`);
 }
 
 async function main() {
-  if (values.help) return console.log(usage);
+  let input: unknown;
+  if (group === "operations" || (group === "call" && values.help && !command))
+    return console.log(
+      values.json
+        ? JSON.stringify(catalog)
+        : catalog.map((o) => `${o.name}  ${o.description}`).join("\n"),
+    );
+  if (group === "help" || group === "call") {
+    if (!isOperation(command)) {
+      hint = suggest(command ?? "");
+      invalid();
+    }
+    if (group === "help" || values.help) {
+      if (operations[command].role === "human") invalid(`${command} is owner-only.`);
+      const output = operationHelp(command, !!values.json, group === "help" ? id : undefined);
+      if (!output) invalid(`Run browzer help ${command}.`);
+      return console.log(output);
+    }
+    if (command === "approval_decide" || command === "service_hold") invalid();
+    if (operations[command].role !== "human") hint = `Run browzer help ${command}.`;
+    const parsed = operations[command].input.safeParse(JSON.parse(id ?? "{}"));
+    if (!parsed.success) invalid(inputMessage(parsed.error.issues));
+    hint = undefined;
+    input = parsed.data;
+  }
+  if (values.help)
+    return console.log(
+      values.json ? JSON.stringify({ usage, operations: catalog, examples }) : help,
+    );
   const starting = group === "session" && command === "start";
   const closing = group === "session" && command === "close";
   const modes = tokens.flatMap((t) =>
@@ -214,11 +266,11 @@ async function main() {
   );
   if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
   if (
-    (!starting && (modes.length || values.engine !== undefined)) ||
+    (!starting && (modes.length || values.engine !== undefined || values["local-origin"])) ||
     (values.session !== undefined && group !== "call") ||
     (group === "session" && ((!starting && !closing) || !id || positionals.length !== 3))
   )
-    invalid(usage);
+    invalid(help);
   if (group === "service" && command === "start") return print(await start());
   const sessionId = closing ? id : values.session;
   const path = sessionId === undefined ? undefined : tokenPath(sessionId);
@@ -235,8 +287,20 @@ async function main() {
         return print(null);
       }
     }
-    const result = await execute(client);
+    const result = await execute(client, input);
     if (path && (command === "session_close" || command === "task_complete")) unlinkSync(path);
+    if (
+      group === "call" &&
+      sessionId &&
+      (command === "tab_create" || (navigation && result === null))
+    ) {
+      const tab = result as Awaited<ReturnType<Client["tab_create"]>>;
+      const next = navigation
+        ? example("action_run", "text", sessionId, navigation.tabId, navigation.generation)
+        : example("action_run", "goto", sessionId, tab.id, tab.ownership.generation);
+      if (values.json) return print(navigation ? { result, next } : { ...tab, next });
+      console.error(next);
+    }
     if (result !== undefined) print(result);
     if (!values.json && command === "approval_status") {
       const { status } = result as Awaited<ReturnType<Client["approval_status"]>>;
@@ -271,8 +335,13 @@ if (import.meta.main) {
         ? error.message
         : undefined;
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (code === "permission_denied" && navigation?.action.kind === "goto") {
+      const url = new URL(navigation.action.url);
+      if (isLocal(url))
+        hint = `Pages on this machine require an explicit origin. If missing, start a new session with --local-origin ${url.origin}.`;
+    }
     if (values.json)
-      console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin } }));
+      console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin }, hint }));
     else if (blockedOrigin)
       console.error(
         `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.`,
@@ -281,6 +350,7 @@ if (import.meta.main) {
       console.error(
         `browzer: approval_required. Shared navigation may need the owner’s approval for this site. Run browzer --session <id> call approval_status '{"approvalId":"${error.approvalId}","waitMs":30000}'. If approved, repeat the reviewed action once unchanged.`,
       );
+    else if (code === "permission_denied" && hint) console.error(`browzer: ${code}. ${hint}`);
     else if (code === "permission_denied" && command === "action_run")
       console.error(
         "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",
@@ -289,6 +359,7 @@ if (import.meta.main) {
       console.error(
         `browzer: ${code === "mode_unavailable" ? "mode_unavailable: " : ""}${message ?? code}`,
       );
+    if (!values.json && code === "invalid_request" && hint) console.error(hint);
     process.exitCode = 1;
   }
 }
