@@ -169,14 +169,10 @@ describe("agent clicks", () => {
       s.approve(review, Date.now() + 15000);
       expect(await observed()).toEqual({ events: [], handled: 0 });
     }
-    const click = (signal?: AbortSignal) =>
-      s.run(agent, { tabId: id, generation: 0, action: { kind: "click", ref } }, signal);
+    const action = { tabId: id, generation: 0, action: { kind: "click", ref } };
+    const click = (signal?: AbortSignal) => s.run(agent, action, signal);
     const readClick = (signal?: AbortSignal) =>
-      s.run(
-        agent,
-        { tabId: id, generation: 0, action: { kind: "click", ref }, observe: "snapshot" },
-        signal,
-      );
+      s.run(agent, { ...action, observe: "snapshot" }, signal);
     return { s, id, page, click, observed, readClick, started };
   }
 
@@ -222,9 +218,7 @@ describe("agent clicks", () => {
         observation: { text: expect.stringContaining("Idle") },
       });
       if (probe)
-        expect(probe.mock.calls.filter(([fn]) => String(fn).includes("setTimeout"))).toHaveLength(
-          0,
-        );
+        expect(probe.mock.calls.some(([fn]) => String(fn).includes("setTimeout"))).toBeFalse();
     } finally {
       if (probe) probe.mockRestore();
     }
@@ -254,16 +248,11 @@ describe("agent clicks", () => {
     const page = !hosted && f.s["context"].pages()[0];
     const counts = () =>
       page &&
-      ["request", "requestfinished", "requestfailed"].map((name) =>
+      ["request", "response", "requestfinished", "requestfailed"].map((name) =>
         (page as unknown as NodeJS.EventEmitter).listenerCount(name),
       );
     const before = counts();
-    await Promise.race([
-      f.click(),
-      Bun.sleep(1000).then(() => {
-        throw Error("activation stalled");
-      }),
-    ]);
+    expect(await Promise.race([f.click(), Bun.sleep(1000).then(() => "stalled")])).toBeUndefined();
     await until(() => !!f.started.length);
     if (page) expect(counts()).not.toEqual(before);
     const start = performance.now();

@@ -16,13 +16,7 @@ import {
   snapshotResult,
   type TaskState,
 } from "@browzer/protocol";
-import {
-  type Browser,
-  type BrowserContext,
-  type CDPSession,
-  chromium,
-  selectors,
-} from "playwright-core";
+import { type Browser, type BrowserContext, type CDPSession, chromium } from "playwright-core";
 import {
   DestinationChanged,
   type DestinationPolicy,
@@ -32,9 +26,8 @@ import {
 import type { DriverAction, PageDriver, PageEvent, SessionDriver } from "./driver";
 import { type Identity, reserve } from "./identity";
 import type { FileRequest, HumanInput } from "./input";
-import { isolated } from "./isolated";
 import type { ClickInfo } from "./page";
-import { playwrightSession } from "./playwright";
+import { playwrightSession, registered } from "./playwright";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { Diagnostics } from "./diagnostics";
@@ -125,8 +118,6 @@ async function confirmedExit(pid: number) {
   for (let i = 0; i < 20 && !gone(pid); i++) await Bun.sleep(20);
   if (!gone(pid)) throw Error("Browser exit unconfirmed");
 }
-
-const registered = selectors.register("browzernode", isolated, { contentScript: true });
 
 export class Runtime {
   #identities = new Set<string>();

@@ -33,6 +33,8 @@ export function settleRequests(
   let accepting = true,
     seen = false,
     navigation = false,
+    followed = false,
+    responseUntil = 0,
     pending = 0;
   let drained: (() => void) | undefined;
   function stop() {
@@ -41,8 +43,16 @@ export function settleRequests(
     drained?.();
     done.resolve();
   }
+  // A fetch handler can dispatch its next request at headers, before loadingFinished.
+  function response() {
+    if (!followed) responseUntil = performance.now() + 50;
+  }
   function start(document: boolean) {
-    if (!accepting || end.signal.aborted) return false;
+    if (end.signal.aborted) return false;
+    if (!accepting) {
+      if (followed || performance.now() >= responseUntil) return false;
+      followed = true;
+    }
     seen = true;
     navigation ||= document;
     pending++;
@@ -51,33 +61,32 @@ export function settleRequests(
   function finish() {
     if (--pending === 0) drained?.();
   }
-  function drain(reopen: boolean) {
+  function drain() {
     accepting = false;
     if (pending && !end.signal.aborted)
       return new Promise<void>((resolve) => {
-        drained = () => {
-          accepting = reopen;
-          resolve();
-        };
+        drained = resolve;
       });
-    accepting = reopen;
   }
   async function settle() {
     if (end.signal.aborted) return;
     await frame(false).catch(() => {}); // Navigation can destroy the dispatch context.
     if (!seen || end.signal.aborted) return;
     // Reopen just once for requests issued by the response handler.
-    await drain(true);
+    await drain();
     if (end.signal.aborted) return;
+    accepting = !followed;
+    followed = true;
     await Promise.race([
       frame(true).catch(() => {}),
       new Promise((resolve) => setTimeout(resolve, 50)),
     ]);
-    await drain(false);
+    await drain();
     if (navigation && !end.signal.aborted) await loaded(end.signal);
   }
   return {
     start,
+    response,
     finish,
     stop,
     signal: end.signal,

@@ -126,7 +126,9 @@ export function actions(
   let settling: ReturnType<typeof settleRequests> | undefined;
   function watchRequests(node: ReturnType<typeof elements.current>) {
     settling?.stop();
+    const client = wc.debugger;
     const requests = new Set<string>();
+    let documentId: string | undefined;
     const wait = settleRequests(
       (grace) => send("Runtime.evaluate", {
         contextId: node.executionContextId,
@@ -150,15 +152,26 @@ export function actions(
       if (method === "Network.requestWillBeSent") {
         if (data.redirectResponse || requests.has(id)) return;
         const document = data.type === "Document" && data.frameId === node.frameId;
-        if ((document || data.type === "Fetch" || data.type === "XHR") && wait.start(document))
+        if ((document || data.type === "Fetch" || data.type === "XHR") && wait.start(document)) {
+          if (document) documentId = id;
           requests.add(id);
+        }
+      } else if (method === "Network.responseReceived" && requests.has(id)) {
+        wait.response();
       } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
         if (requests.delete(id)) wait.finish();
       }
     }
-    wc.debugger.on("message", network);
+    // A document replacement can discard the old renderer's outstanding fetches
+    // without delivering their loadingFinished events.
+    function committed() {
+      for (const id of requests) if (id !== documentId && requests.delete(id)) wait.finish();
+    }
+    client.on("message", network);
+    wc.on("did-navigate", committed);
     wait.signal.addEventListener("abort", () => {
-      wc.debugger.off("message", network);
+      client.off("message", network);
+      wc.off("did-navigate", committed);
       if (settling === wait) settling = undefined;
     });
     settling = wait;

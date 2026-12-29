@@ -2,13 +2,15 @@ import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@browzer/core";
 import type { Ownership } from "@browzer/protocol";
-import type {
-  Browser,
-  CDPSession,
-  ElementHandle,
-  FileChooser,
-  Page,
-  Request,
+import {
+  type Browser,
+  type CDPSession,
+  type ElementHandle,
+  type FileChooser,
+  type Page,
+  type Request,
+  type Response,
+  selectors,
 } from "playwright-core";
 import { actionTimeout, contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
@@ -25,8 +27,11 @@ import type { reserve } from "./identity";
 import { IdentityError } from "./identity-crypt";
 import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
+import { isolated } from "./isolated";
 import { capture, Elements, redact, settleRequests } from "./page";
 import type { Previews } from "./preview";
+
+export const registered = selectors.register("browzernode", isolated, { contentScript: true });
 
 async function previewPoint(node: ElementHandle<Element>, key: string) {
   const marker = await node.$(`browzernode=${key}`);
@@ -63,16 +68,21 @@ function watchRequests(page: Page, signal: AbortSignal) {
     }
     if (wait.start(type === "document")) requests.add(request);
   }
+  function response(event: Response) {
+    if (requests.has(event.request())) wait.response();
+  }
   function finish(request: Request) {
     if (requests.delete(request)) wait.finish();
   }
   page.on("request", start);
+  page.on("response", response);
   page.on("requestfinished", finish);
   page.on("requestfailed", finish);
   signal.addEventListener("abort", wait.stop);
   wait.signal.addEventListener("abort", () => {
     signal.removeEventListener("abort", wait.stop);
     page.off?.("request", start);
+    page.off?.("response", response);
     page.off?.("requestfinished", finish);
     page.off?.("requestfailed", finish);
   });
