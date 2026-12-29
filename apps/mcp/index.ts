@@ -1,5 +1,6 @@
 import {
   description,
+  expiredAdvice,
   type Input,
   inputMessage,
   type Operation,
@@ -84,9 +85,14 @@ function build(getService: typeof open) {
       const result = await client[name](args as never, signal);
       if (name === "handoff_request" && "tabId" in args)
         return reply({ result, pending: true, tabId: args.tabId, ...extra });
-      if (name === "approval_status" && (result as Output<"approval_status">).status === "denied")
-        extra.notice =
-          "Stop the reviewed action. Do not retry it. Use session_close if this ends the task. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
+      if (name === "approval_status") {
+        const review = result as Output<"approval_status">;
+        if (review.status === "denied")
+          extra.notice =
+            review.reason === "expired"
+              ? expiredAdvice
+              : "Stop the reviewed action. Do not retry it. Use session_close if this ends the task. The person may have declined the request or it may have timed out. Do not call it automatic or guess a reason.";
+      }
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof BrowzerError)) return failure("busy", extra);

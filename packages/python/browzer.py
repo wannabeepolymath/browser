@@ -55,8 +55,23 @@ An approvalId may belong to another tab. While pending, leave the reviewed
 tab alone and only use snapshot, text, table or wait with text on other tabs.
 If approved, retry the reviewed action unchanged once before starting
 another consequential action. For an export, include approvalId.
-On denied (reason may be rejected, expired or cancelled), consumed or
-permission_denied, do not retry. Verify consumed actions before reporting success.
+On denied, do not retry. A rejected review means the owner refused. An expired
+review means the owner did not answer in time. A request can also be cancelled.
+If reason is absent, do not guess. On consumed or permission_denied, do not
+retry. Verify consumed actions before reporting success.
+
+To continue in a second process, securely pass client.resumeToken, session["id"]
+and the socket path before disconnecting. Reconnect within 30 seconds using
+the internal constructor (connect does not accept a token). For a session
+paused by disconnect, resume it and refresh tab ownership before acting.
+
+    from browzer import _Client
+    with _Client("reader", socket_path, resume_token=saved_token) as client:
+        session = client.session_resume(sessionId=session_id)
+        if session["task"]["state"] != "running":
+            raise RuntimeError(session["task"]["state"])
+        tabs = client.tab_list(sessionId=session_id)
+
 A ? marks an optional keyword parameter in method and action docs.
 """
 
@@ -74,7 +89,10 @@ _OPERATIONS = {
     "session_create": (
         "(engine?, mode?, profile?, objective?, identityId?, identity?, localOrigins?, viewport?, dialogs?)"
         ' -> session with id, task and engine. Private sessions default to engine="headless". '
-        'Check client.status()["hostedAvailable"] before requesting engine="hosted".'
+        'Check client.status()["hostedAvailable"] before requesting engine="hosted". '
+        'Hosted requires dialogs="dismiss" and no profile or identity. prompt() throws. '
+        'No popup tabs, download export, or clicks and fills inside iframes. '
+        'Screenshots must fit the viewport.'
     ),
     "session_status": "(sessionId) -> session with task state",
     "session_list": "() -> list of live sessions",
@@ -229,10 +247,13 @@ class _Client:
         submit(ref) -> None
         fill(ref, value) -> None
         select(ref, value) -> None, use the option label or value
-        scroll(x, y, ref?) -> None
+        scroll(x, y, ref?) -> None, relative CSS pixels on the page or element (positive x right, y down)
         screenshot(ref?, fullPage?, width?, height?) -> base64 PNG in result["base64"]
 
-        Snapshots omit typed values. Even right after your own fill, a field can show
+        Snapshots omit typed values. text(ref) reads visible text, not a text box's value.
+        Check page text that repeats it or use screenshot(ref=...) on a visible field.
+        Screenshots are blocked while private fields are populated.
+        Even right after your own fill, a field can show
         invalid:missing (required), invalid:format (type or pattern mismatch),
         invalid:range (length, bounds or step) or invalid:other (another validation error).
         Each snapshot replaces the refs. For actions returning None (except wait),

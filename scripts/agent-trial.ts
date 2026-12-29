@@ -169,7 +169,7 @@ function launchDesktop() {
       "--no-proxy-server",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     ],
-    { BROWZER_SMOKE_DIR: dir, PLAYWRIGHT_BROWSERS_PATH: cwd },
+    { BROWZER_SMOKE_DIR: dir, BROWZER_SMOKE_APPROVAL_MS: "60000", PLAYWRIGHT_BROWSERS_PATH: cwd },
     cwd,
   );
 }
@@ -216,12 +216,18 @@ async function selfCheck(origin: string) {
   await act({ kind: "click", ref: ref("review") });
   ref = await snapshot();
   const submit = { kind: "submit", ref: ref("submit") } as const;
+  const before = Date.now();
   const { approvalId } = await act(submit, true);
+  const after = Date.now();
   let review: Output<"approval_status">;
   do {
     review = await call("approval_status", { approvalId, waitMs: 30000 });
   } while (review.status === "pending");
   assert.equal(review.status, "approved", review.reason);
+  assert(
+    review.expiresAt >= before + 60000 && review.expiresAt <= after + 60000,
+    "Expected a 60-second review",
+  );
   await act(submit);
   assert((await act({ kind: "wait", text: "Registration confirmed" })).met);
   const id = /Confirmation ID\s+(registration-\d+)/.exec(await act({ kind: "text" }))?.[1];

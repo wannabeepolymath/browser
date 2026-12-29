@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type ActionRequest,
+  expiredAdvice,
+  hostedLimits,
   inputMessage,
   isOperation,
   type LoginMode,
@@ -258,11 +260,13 @@ async function begin(client: Client, mode?: LoginMode) {
   }
   const next = `Within 30 seconds run ${example("tab_create", undefined, sessionId)}`;
   const taskId = session.task.id;
+  const limits = session.engine === "hosted" ? hostedLimits : undefined;
   if (values.json)
-    print({ id: sessionId, mode: session.mode, engine: session.engine, taskId, next });
+    print({ id: sessionId, mode: session.mode, engine: session.engine, taskId, next, limits });
   else {
     const details = [session.mode, session.engine].filter(Boolean).join(", ");
     console.log(`${sessionId} (${details})\n${next}\nUse taskId ${taskId} for task_complete.`);
+    if (limits) console.log(limits.join("\n"));
   }
 }
 
@@ -271,18 +275,17 @@ function checkApproval(approvalId: string) {
 }
 
 function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status">) {
+  const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
   switch (status) {
-    case "pending": {
-      const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+    case "pending":
       return `${seconds} seconds remaining. Check again with ${checkApproval(id)}`;
-    }
     case "approved":
-      return `The action has not run yet. Repeat the reviewed command now, once and unchanged. For exports, include approvalId. Then check the result. ${verifyHint}`;
+      return `The action has not run yet. Repeat the reviewed command now, once and unchanged (${seconds} seconds remaining). For exports, include approvalId. Then check the result. ${verifyHint}`;
     case "consumed":
       return "Already attempted. Verify the result. Do not retry.";
     case "denied":
       if (reason === "rejected") return "The owner refused. Do not retry.";
-      if (reason === "expired") return "Nobody answered in time. The action was not performed.";
+      if (reason === "expired") return expiredAdvice;
       if (reason === "cancelled") return "The request was withdrawn.";
       return "Approval was not granted. Do not retry.";
   }
@@ -414,7 +417,7 @@ if (import.meta.main) {
       hint =
         "Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
     if (code === "approval_required" && approvalId)
-      hint = `The action has not run. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
+      hint = `The action has not run. If this is a repeat, an earlier approval for the same action may have expired. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
     if (code === "permission_denied" && navigation?.action.kind === "goto") {
       const url = new URL(navigation.action.url);
       if (isLocal(url))

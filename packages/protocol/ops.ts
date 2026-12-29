@@ -659,13 +659,20 @@ export function lines(limit: number, receive: (line: string) => void, overflow: 
 
 export const siteHint =
   "blockedOrigin identifies a site Browzer did not open because the owner has not allowed it. Use goto on that site to ask.";
+export const hostedLimits = [
+  "Hosted requires dialogs=dismiss and no profile or identity. prompt() throws.",
+  "No popup tabs, download export, or clicks and fills inside iframes.",
+  "Screenshots must fit the viewport.",
+] as const;
+export const expiredAdvice =
+  "The owner did not answer in time. The action was not performed. Do not retry.";
 export const approvalAdvice =
   "On shared navigation, approval_required can mean the owner must allow the site. On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
 
 export function description(name: Operation) {
   switch (name) {
     case "session_create":
-      return "Defaults to private, engine=headless. Private starts signed out and resets on close. Profile uses profile_list names or IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. Hosted requires dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins from profiles, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
+      return `Defaults to private, engine=headless. Private starts signed out and resets on close. Profile uses profile_list names or IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. ${hostedLimits.join(" ")}`;
     case "profile_list":
       return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":
@@ -713,7 +720,7 @@ export function description(name: Operation) {
     case "approval_request":
       return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":
-      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. The ID may refer to another tab. While pending, only read other tabs. If approved, retry the reviewed action unchanged once before another consequential action. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. For denied, reason can be rejected, expired or cancelled. If absent, do not infer why.";
+      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. The ID may refer to another tab. While pending, only read other tabs. If approved, retry the reviewed action unchanged once before another consequential action. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. For denied, reason can be rejected, expired or cancelled. If absent, do not infer why. If expired, the owner did not answer in time.";
     case "handoff_request":
       return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":
