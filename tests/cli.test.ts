@@ -241,6 +241,14 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     );
     result = { actionResult: null, observation: null, observationError: "cancelled" };
     expect(await runCall("action_run", click)).toBe(Bun.inspect.table([result]));
+    result = null;
+    const scroll = { ...tab, action: { kind: "scroll", x: 40, y: -200 } };
+    expect(await runCall("action_run", scroll)).toBe("OK\n");
+    expect(await runCall("action_run", scroll, true)).toBe("null\n");
+    result = { controller: { id: "a" }, observers: [], generation: 2 };
+    expect(await runCall("control_status", { tabId: "t", afterGeneration: 1 })).toContain(
+      `browzer call action_run '{"tabId":"t","generation":2,"action":{"kind":"snapshot"}}'`,
+    );
     result = { actionResult: null, blockedOrigin };
     expect(await runCall("action_run", click)).toBe(Bun.inspect.table([result]));
     result = { id: "a", status: "approved", expiresAt: 1234 };
@@ -290,6 +298,12 @@ test("page help and argument errors work offline", () => {
   expect(run("--help").out).toMatch(
     /start --url.*click.*downloads.*export DOWNLOAD_ID.*task_complete.*wait.*--no-wait/s,
   );
+  expect(run("--help").out).toContain(" | scroll [<ref>] <pixels> | ");
+  const scroll = run("help", "scroll").out;
+  expect(scroll).toMatch(/scroll \[<ref>\] <pixels>.*element.*negative.*up/is);
+  for (const args of [[], ["many"], ["r", "1.5"], ["r", "1", "2"], [""], ["9007199254740992"]])
+    expect(run("--session", "s", "scroll", ...args).error).toBe(`browzer: ${scroll}`);
+  expect(run("--session", "s", "fill", "scroll", "-200").error).toBe(run("--help").out);
   for (const kind of [
     "goto",
     "snapshot",
@@ -298,6 +312,7 @@ test("page help and argument errors work offline", () => {
     "fill",
     "select",
     "submit",
+    "scroll",
     "downloads",
     "export",
   ]) {
@@ -351,6 +366,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     tab_create: tab,
     tab_list: [tab, { ...tab, id: "two" }],
     action_run: observed,
+    handoff_request: null,
     diagnostics,
   };
   const requests: { method: string; params: unknown }[] = [];
@@ -369,12 +385,19 @@ test("page commands remember only the current tab, preserve refs and never repla
           ? { error: { data: { code: refusal, approvalId, message } } }
           : { result: results[method] };
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`);
+      if (method === "action_run" && results.action_run === failedObservation)
+        results.action_run = snapshot;
     }),
   );
   await new Promise<void>((resolve) => server.listen(path, resolve));
   const start = ["session", "start", "Register"];
   const use = (args: string[], code = 0) => invokeCli(path, ["--session", id, ...args], code);
   const current = () => readFileSync(file, "utf8");
+  const failedObservation = {
+    actionResult: null,
+    observation: null,
+    observationError: "cancelled",
+  };
   try {
     await invokeCli(path, start);
     expect(current()).toBe("secret");
@@ -397,6 +420,25 @@ test("page commands remember only the current tab, preserve refs and never repla
     expect(await invokeCli(path, open)).toBe(
       `${id} (private, headless)\ntaskId: task\ntabId: one\n${compact}`,
     );
+    const down = { ...target, action: { kind: "scroll", x: 0, y: 10000 }, observe: "snapshot" };
+    expect(await use(["scroll", "10000"])).toBe(compact);
+    expect(requests.at(-1)?.params).toEqual(down);
+    const up = ["--tab", "two", "scroll", "r", "-200", "--since", "view", "--json"];
+    expect(JSON.parse(await use(up))).toEqual(observed);
+    expect(requests.at(-1)?.params).toEqual({
+      ...down,
+      tabId: "two",
+      action: { kind: "scroll", ref: "r", x: 0, y: -200 },
+      since: "view",
+    });
+    expect(current()).toBe("secret\ntwo");
+    results.action_run = failedObservation;
+    requests.length = 0;
+    expect(await use(["--tab", "one", "scroll", "-50"])).toBe(compact);
+    expect(requests.filter((r) => r.method === "action_run").map((r) => r.params)).toEqual([
+      { ...down, action: { kind: "scroll", x: 0, y: -50 } },
+      { ...target, action: { kind: "snapshot" } },
+    ]);
     for (const action of [
       { kind: "goto", url },
       { kind: "click", ref: "r" },
@@ -663,6 +705,49 @@ test("page commands remember only the current tab, preserve refs and never repla
     );
     expect(requests.at(-1)).toEqual({ method: "diagnostics", params: { tabId: "two" } });
     expect(JSON.parse(await use(["downloads", "--json"]))).toEqual(files);
+    const ask = ["call", "handoff_request", '{"tabId":"two","reason":"Choose a file"}'];
+    const control = (afterGeneration?: number) =>
+      JSON.stringify({ tabId: "two", afterGeneration, waitMs: 30000 });
+    const wait = (generation?: number) =>
+      `browzer --session ${id} call control_status '${control(generation)}'`;
+    requests.length = 0;
+    expect(await use(ask)).toBe(`The owner has been asked to take over. Wait with ${wait()}\n`);
+    expect(requests.map((r) => r.method)).toEqual(["hello", "session_resume", "handoff_request"]);
+    expect(await use([...ask, "--json"])).toBe("null\n");
+    results.control_status = ownership;
+    const check = async (after: number | undefined, expected: string) => {
+      const args = ["call", "control_status", control(after)];
+      requests.length = 0;
+      expect(await use(args)).toBe(`${expected}\n`);
+      expect(requests.map((r) => r.method)).toEqual(["hello", "control_status"]);
+      expect(await use([...args, "--json"])).toBe(`${JSON.stringify(ownership)}\n`);
+    };
+    ownership.generation = 0;
+    const unchanged = `You control the tab (generation 0). The owner has not taken over yet. Wait again with ${wait(0)}`;
+    await check(undefined, unchanged);
+    await check(0, unchanged);
+    ownership.controller = "human";
+    ownership.generation = 1;
+    await check(0, `The owner controls the tab (generation 1). Wait for handback with ${wait(1)}`);
+    ownership.controller = task.agent;
+    ownership.generation = 2;
+    await check(
+      1,
+      `You control the tab again (generation 2). After handback, short commands use this generation automatically. Take a fresh snapshot and verify the result with browzer --session ${id} snapshot`,
+    );
+    results.action_run = snapshot;
+    expect(await use(["snapshot"])).toBe(compact);
+    expect(requests.at(-1)?.params).toEqual({
+      tabId: "two",
+      generation: 2,
+      action: { kind: "snapshot" },
+    });
+    await check(
+      undefined,
+      `You control the tab (generation 2). To wait for a change, run ${wait(2)}`,
+    );
+    ownership.controller = { id: "c" };
+    await check(1, `Another agent controls the tab (generation 2). Wait with ${wait(2)}`);
     await invokeCli(path, ["session", "close", id]);
     expect(existsSync(file)).toBeFalse();
   } finally {
@@ -725,6 +810,11 @@ test("register on the local form in nine commands with one approved submit", asy
     const next = await command(start);
     const stale = await command(["--session", next.id, "click", "unknown"], 1);
     expect(stale.error.code).toBe("stale_snapshot");
+    const scroll = (args: string[]) => invokeCli(socketPath, ["--session", next.id, ...args]);
+    await scroll(["goto", `${url}/scroll`]);
+    await until(async () => (await scroll(["text"])).includes("Observation 25"));
+    expect(await scroll(["scroll", "10000"])).toMatch(/Observation 25.*\nid: .*\nurl: .*\/scroll/s);
+    await until(async () => (await scroll(["text"])).includes("Observation 50"));
     await command(["session", "close", next.id]);
   } finally {
     await owner.close();
