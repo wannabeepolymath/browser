@@ -14,7 +14,8 @@ function pointerFixture(mouse?: (type: string) => void) {
     debugger: {
       on() {},
       off() {},
-      async sendCommand(name: string, params: { type: string }) {
+      async sendCommand(name: string, params: { type: string; expression?: string }) {
+        if (params.expression?.includes("setTimeout")) moves.push("grace");
         if (name === "Input.dispatchMouseEvent") mouse?.(params.type);
         if (name === "DOM.getContentQuads") return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
         moves.push(name);
@@ -33,6 +34,16 @@ function pointerFixture(mouse?: (type: string) => void) {
   const { pointer, act } = actions(wc, elements, async () => true);
   return { elements, moves, pointer, act };
 }
+
+test("a hosted click without requests skips the response grace step", async () => {
+  const { elements, pointer, moves } = pointerFixture();
+  elements.call = async () => true;
+  const click = pointer("r", false);
+  await click.hover();
+  await click.dispatch();
+  await Bun.sleep(0);
+  expect(moves).not.toContain("grace");
+});
 
 test("only a successful hosted fill records the field for validation", async () => {
   const { elements, act } = pointerFixture();
