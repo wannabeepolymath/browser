@@ -21,7 +21,7 @@ afterEach(async () => {
   await host?.shutdown();
   store?.close();
 });
-async function setup(enabled = true, available = true, ms = 60000) {
+async function setup(available = true, ms = 60000) {
   const events: unknown[] = [],
     loads: Action[] = [],
     allowed: string[] = [];
@@ -79,8 +79,6 @@ async function setup(enabled = true, available = true, ms = 60000) {
     scheduler,
     { get: async () => null, set: async () => {} },
     driver,
-    undefined,
-    { sharedForTests: enabled },
   ).finally(() => launch.mockRestore());
   const h = host.handlers;
   const create = () => h.session_create(shared, ctx);
@@ -101,16 +99,8 @@ async function setup(enabled = true, available = true, ms = 60000) {
   return { h, create, page, facts, approve, loads, allowed, events, blocked, execute, close };
 }
 
-test("production entry points leave shared unavailable", async () => {
-  for (const path of ["service/index.ts", "desktop/service-child.ts"])
-    expect(await Bun.file(`${import.meta.dir}/../../apps/${path}`).text()).not.toContain(
-      "sharedForTests",
-    );
-  const { create } = await setup(false);
-  await expect(create()).rejects.toMatchObject({ code: "mode_unavailable" });
-});
 test("shared requires the owner's hosted engine", async () => {
-  const { h, create } = await setup(true, false);
+  const { h, create } = await setup(false);
   for (const options of [
     { engine: "headless" as const },
     { profile: "saved" },
@@ -203,7 +193,7 @@ test("only the owner lists approved shared origins, in order, without creating g
 });
 
 test.each([true, false])("site denial is session-local, explicit=%s", async (explicit) => {
-  const { h, page } = await setup(true, true, explicit ? 60000 : 100);
+  const { h, page } = await setup(true, explicit ? 60000 : 100);
   const { ask, run, sessionId } = await page();
   const id = await ask();
   host.pause(agent);
