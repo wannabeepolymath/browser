@@ -1203,6 +1203,104 @@ try {
       if (theme === "light") await log.getByText("Checking hours").waitFor();
       else assert.equal(await log.getByRole("listitem").count(), 1);
     }
+    const [fullId, sitesId, emptyId] = await app.evaluate(async ({ app }) => {
+      const client = app.control.client;
+      const [agent] = await client.agents_list();
+      const tasks = ["Save the invoice", "Check library hours", "Start research"].map(
+        (objective) => ({
+          id: crypto.randomUUID(),
+          agent,
+          objective,
+          state: "completed",
+        }),
+      );
+      const [full, sites] = tasks;
+      full.result = "Saved the December invoice.";
+      sites.state = "running";
+      const visit = { operation: "action_run", kind: "goto", outcome: "completed" };
+      const rows = [
+        [
+          { ...visit, host: "shop.example" },
+          { ...visit, kind: "click", actionOrigin: "https://billing.example" },
+          { operation: "approval_request", approvalId: "one" },
+          { operation: "approval_denied", approvalId: "one", reviewDecision: "expired" },
+          { operation: "approval_request", approvalId: "two" },
+          { operation: "approval_approved", approvalId: "two", reviewDecision: "allowed" },
+          { operation: "download_export", outcome: "completed", savedName: "December invoice.pdf" },
+          { state: "completed", message: full.result },
+        ],
+        [
+          { operation: "tab_create", tabId: crypto.randomUUID() },
+          { ...visit, host: "catalog.example" },
+          { ...visit, host: "library.example" },
+          { ...visit, host: "catalog.example" },
+        ],
+        [{ state: "completed" }],
+      ];
+      app.summaryReads = [];
+      client.tasks_list = async () => tasks;
+      client.session_list = async () => [sites];
+      client.events_list = async ({ taskId, from }) => {
+        if (from === undefined) app.summaryReads.push(taskId);
+        const start = Date.now() - (taskId === sites.id ? 30000 : 172800000);
+        return rows[tasks.findIndex((task) => task.id === taskId)].map((event, index) => ({
+          type: "state",
+          taskId,
+          state: "running",
+          at: start + index * 3000,
+          ...event,
+        }));
+      };
+      app.control.refresh();
+      return tasks.map((task) => task.id);
+    });
+    const task = (id) => page.locator(`[data-task="${id}"]`);
+    const full = task(fullId);
+    const sites = task(sitesId);
+    const summary = (card) => card.locator('dl[aria-label="Task summary"]');
+    await task(emptyId).waitFor();
+    assert.equal(await summary(task(emptyId)).count(), 0);
+    assert.deepEqual(await summary(full).locator("dd").allTextContents(), [
+      "shop.example, billing.example",
+      "2 reviews · 1 allowed · 1 expired",
+      "December invoice.pdf",
+      "Saved the December invoice.",
+    ]);
+    assert.deepEqual(await summary(sites).locator("dd").allTextContents(), [
+      "catalog.example, library.example",
+    ]);
+    const reads = () => app.evaluate(({ app }) => app.summaryReads);
+    assert.deepEqual(await reads(), []);
+    await full.getByText("Full activity log").click();
+    await full
+      .getByRole("list", { name: "Task activity" })
+      .getByText(/Task ID/)
+      .waitFor();
+    await full.getByText("Hide activity log").click();
+    assert.equal(await full.getByRole("list", { name: "Task activity" }).count(), 0);
+    assert.deepEqual(await reads(), [fullId]);
+    const win = await app.browserWindow(page);
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await cmd("agents");
+      for (const width of [1250, 760]) {
+        await win.evaluate((w, width) => w.setContentSize(width, 850), width);
+        await page.waitForFunction((w) => innerWidth === w, width);
+        for (const [name, card] of [
+          ["all", full],
+          ["sites", sites],
+        ]) {
+          await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
+          assert.ok(await card.evaluate((node) => node.scrollWidth <= node.clientWidth));
+          assert.equal(await visible(), false);
+          await card.screenshot({ path: join(timelineShots, `${name}-${width}-${theme}.png`) });
+        }
+      }
+    }
+    assert.deepEqual(await reads(), [fullId]);
+    console.log("PASS retained, running and empty task summaries, one full log read");
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
