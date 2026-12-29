@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { homedir } from "node:os";
 import { BrowzerError, type Client } from "@browzer/sdk";
+import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
@@ -2571,4 +2572,27 @@ test("permission choices include taskless agents, expire without new events and 
   expect(model.permissionAgents(data)).toEqual([active]);
   expect(model.permissionAgents(control.state(true).centre ?? data)).toEqual([active]);
   await control.close();
+});
+
+test("the rendered New permission picker excludes historical agents", async () => {
+  const { control } = await connected();
+  const data = control.state(true).centre;
+  if (!data) throw Error("Missing snapshot");
+  data.agents = [
+    { id: "active", name: "Reader", connected: true },
+    { id: "gone", name: "Reader", connected: false },
+  ];
+  // Open collapsed controls in the server render, including New permission.
+  const useState = React.useState;
+  const state = spyOn(React, "useState").mockImplementation((v) =>
+    useState(v === false ? true : v),
+  );
+  try {
+    const picker = (await centreHtml(control)).match(/<select[^>]*name="agent".*?<\/select>/s)?.[0];
+    expect(picker).toContain('value="active"');
+    expect(picker).not.toContain('value="gone"');
+  } finally {
+    state.mockRestore();
+    await control.close();
+  }
 });

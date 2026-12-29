@@ -922,4 +922,14 @@ test("scheduled cards archive once on either side of run cleanup, manual and own
     check();
   }
   expect(archives).toEqual(["session", "cancelled", "failed"]);
+
+  // Reusing the oldest synthetic ID proves its archive marker left with the quiet history.
+  for (let i = 0; i <= 100; i++) {
+    session.id = card.id = i === 100 ? "session" : String(i);
+    expect(saved.act(["run", id], context, true)).toBe(true);
+    runs.at(-1)?.resolve(completed);
+    await runs.at(-1)?.promise;
+    check();
+  }
+  expect(archives.at(-1)).toBe("session");
 });
