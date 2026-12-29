@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   Config,
@@ -35,21 +35,40 @@ export function buildBlocker(easyList: string, easyPrivacy: string): Blocker {
 
 // ponytail: refresh both lists and their hashes only with releases.
 // Call after the first window opens. Reading is async, parsing is synchronous.
-export async function loadBlocker(directory: string): Promise<Blocker> {
+export async function loadBlocker(directory: string, cache?: string): Promise<Blocker> {
   try {
     const [ads, privacy] = await Promise.all([
       readFile(join(directory, "easylist.txt")),
       readFile(join(directory, "easyprivacy.txt")),
     ]);
     // Arbitrary text can be a valid filter. Reject damaged snapshots before parsing.
+    const adsHash = createHash("sha256").update(ads).digest("hex");
+    const privacyHash = createHash("sha256").update(privacy).digest("hex");
     if (
-      createHash("sha256").update(ads).digest("hex") !==
-        "33775de6c512217997cb07b1f9e615eaee4866c4f580383c0b80a9d0505347e2" ||
-      createHash("sha256").update(privacy).digest("hex") !==
-        "c11af9ffbb4a376dd63004c8e099febb8be591ae7141a400507dd550869ccda3"
+      adsHash !== "33775de6c512217997cb07b1f9e615eaee4866c4f580383c0b80a9d0505347e2" ||
+      privacyHash !== "c11af9ffbb4a376dd63004c8e099febb8be591ae7141a400507dd550869ccda3"
     )
       return "unavailable";
-    return buildBlocker(ads.toString(), privacy.toString());
+    if (cache) {
+      try {
+        const saved = FiltersEngine.deserialize(await readFile(cache));
+        if (saved.hasList("easylist", adsHash) && saved.hasList("easyprivacy", privacyHash))
+          return saved;
+      } catch {
+        // Missing, corrupt or from another engine version. Rebuild from the verified lists.
+      }
+    }
+    const engine = buildBlocker(ads.toString(), privacy.toString());
+    if (cache && engine !== "unavailable") {
+      try {
+        engine.lists.set("easylist", adsHash);
+        engine.lists.set("easyprivacy", privacyHash);
+        await writeFile(cache, engine.serialize());
+      } catch {
+        // A read-only cache still leaves a working in-memory engine.
+      }
+    }
+    return engine;
   } catch {
     return "unavailable";
   }

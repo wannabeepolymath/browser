@@ -176,7 +176,7 @@ export class Store {
   clear() {
     for (const run of this.runs) run.historyRowIds.length = 0;
     this.db.exec(
-      "DELETE FROM history; DELETE FROM grants; DELETE FROM downloads WHERE state NOT IN ('progressing','paused'); DELETE FROM kv WHERE key LIKE 'zoom:%' OR key='session'",
+      "DELETE FROM history; DELETE FROM grants; DELETE FROM downloads WHERE state NOT IN ('progressing','paused'); DELETE FROM kv WHERE key LIKE 'zoom:%' OR key IN ('session','exemptHosts')",
     );
     this.historyRevision++;
   }

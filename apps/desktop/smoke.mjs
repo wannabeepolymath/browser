@@ -184,7 +184,22 @@ startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
 startup.close();
 let homepageUserAgent;
+const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
+let trackerHits = 0;
 const server = createServer((req, res) => {
+  if (blockingSmoke && req.url === "/blocking") {
+    res.setHeader("Content-Type", "text/html");
+    // EasyPrivacy's ://analytics.*/collect rule. Same path, different loopback hosts.
+    return res.end(`<!doctype html><body>
+      <script src="/collect.js"></script><script src="${tracker}collect.js"></script>
+      <script>document.title = document.body.textContent = window.scripts</script>`);
+  }
+  if (blockingSmoke && req.url === "/collect.js") {
+    const listed = req.headers.host === new URL(tracker).host;
+    if (listed) trackerHits++;
+    res.setHeader("Content-Type", "application/javascript");
+    return res.end(listed ? 'window.scripts += " and tracker"' : 'window.scripts = "First party"');
+  }
   if (req.url === "/submit") {
     let data = "";
     req.on("data", (chunk) => {
@@ -215,10 +230,15 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
+const tracker = url.replace("127.0.0.1", "analytics.localhost");
 const captures = process.env.BROWZER_LOGIN_CAPTURES;
 const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
+if (blockingSmoke)
+  flags.push(
+    "--host-resolver-rules=MAP analytics.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+  );
 let posts = 0;
 const origins = [];
 if (captures || httpsShots) {
@@ -879,6 +899,93 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (blockingSmoke) {
+    const fixture = `${url}blocking`;
+    const both = "First party and tracker";
+    async function observe(p) {
+      p.setDefaultTimeout(7000);
+      await p.evaluate(() => {
+        window.browzer.subscribe((s) => {
+          window.latest = s;
+        });
+      });
+      await p.waitForFunction(() => window.latest?.blocking.available);
+    }
+    async function check(p, blocked, exempt) {
+      await p.getByTitle(blocked ? "First party" : both, { exact: true }).waitFor();
+      assert.deepEqual(await p.evaluate(() => window.latest.blocking), {
+        available: true,
+        blocked,
+        exempt,
+      });
+    }
+    const exempt = (p, value) =>
+      p.evaluate((value) => {
+        const { current, spaces } = window.latest;
+        const id = spaces.find((s) => s.id === current).active;
+        window.browzer.send("exemptSite", id, "127.0.0.1", value);
+      }, value);
+    await observe(page);
+    await send("navigate", fixture);
+    await check(page, 1, false);
+    assert.equal(trackerHits, 0);
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.latest.blocking.blocked), 0);
+    await send("navigate", fixture);
+    await check(page, 1, false);
+    await page.waitForFunction(() => window.latest.agents.status === "connected");
+    const agent = await connect({ name: "Blocking checks", socketPath });
+    try {
+      const { id: sessionId } = await agent.session_create({
+        engine: "hosted",
+        localOrigins: [url, tracker],
+      });
+      const { id: tabId, ownership } = await agent.tab_create({ sessionId });
+      const run = (action) => agent.action_run({ tabId, generation: ownership.generation, action });
+      await run({ kind: "goto", url: fixture });
+      assert.equal((await run({ kind: "text" })).trim(), both);
+      await agent.session_close({ sessionId });
+    } finally {
+      await agent.close();
+    }
+    assert.equal(trackerHits, 1);
+    await exempt(page, true);
+    await check(page, 0, true);
+    for (const first of [true, false]) {
+      const opened = app.waitForEvent("window", { timeout: 5000 });
+      await cmd("private");
+      const p = await opened;
+      await p.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+      await observe(p);
+      await p.evaluate((href) => window.browzer.send("navigate", href), fixture);
+      await check(p, 1, false);
+      if (first) {
+        await exempt(p, true);
+        await check(p, 0, true);
+      }
+      const closed = p.waitForEvent("close");
+      await p.evaluate(() => window.browzer.send("command", "close"));
+      await closed;
+    }
+    await exit();
+    const restored = await launch();
+    await observe(restored);
+    await check(restored, 0, true);
+    await exempt(restored, false);
+    await check(restored, 1, false);
+    await restored.evaluate(() => {
+      window.browzer.send("prefs", { ...window.latest.prefs, blocking: false });
+      window.browzer.send("command", "reload");
+    });
+    await check(restored, 0, false);
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS owner blocking, count reset, restart, private isolation, off and hosted");
+    process.exit(0);
+  }
   if (httpsShots) {
     const plain = `${url.replace("127.0.0.1", "books.browzer.test")}read?q=paper#page`;
     const secure = origins[0].replace("127.0.0.1", "shop.browzer.test");
