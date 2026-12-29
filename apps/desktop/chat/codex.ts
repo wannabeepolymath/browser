@@ -1,14 +1,12 @@
 import { z } from "zod";
+import { type Activity, activity, itemSchema, type Permission, prompt } from "./codex-events";
 import { ChatProcess } from "./process";
 
 export type ChatEvent =
   | { type: "textDelta"; turnId: string; itemId: string; text: string }
-  | {
-      type: "itemStarted" | "itemCompleted";
-      turnId: string;
-      itemId: string;
-      tool?: { name: string; server?: string; status?: string };
-    }
+  | Activity
+  | Permission
+  | { type: "permissionResolved"; requestId: string }
   | { type: "turnCompleted"; turnId: string; status: "completed" | "interrupted" | "failed" }
   | { type: "error" | "signedOut"; message: string }
   | { type: "closed" };
@@ -30,15 +28,7 @@ const notification = z.object({
   delta: z.string().optional(),
   turn: turn.optional(),
   error: z.object({ message: z.string() }).optional(),
-  item: z
-    .object({
-      id,
-      type: id,
-      tool: id.optional(),
-      server: id.optional(),
-      status: id.optional(),
-    })
-    .optional(),
+  item: itemSchema.optional(),
 });
 
 export class CodexChat {
@@ -48,6 +38,12 @@ export class CodexChat {
   private starting = false;
   private turnId: string | undefined;
   private closed = false;
+  private readonly approvals = new Map<
+    string,
+    { decision: (allow: boolean) => void; wireId: number | string }
+  >();
+  private readonly files = new Map<string, string>();
+  private stopping = false;
   private checkingAccount = false;
 
   constructor(
@@ -61,22 +57,24 @@ export class CodexChat {
       args: ["app-server"],
       // Let the turn/start continuation set the id before processing coalesced notifications.
       onNotification: (method, params) => queueMicrotask(() => this.receive(method, params)),
-      onRequest: (method) => {
-        this.emit({ type: "error", message: `Refused Codex request: ${method}` });
-        switch (method) {
-          case "item/commandExecution/requestApproval":
-          case "item/fileChange/requestApproval":
-            return { decision: "decline" };
-          case "item/permissions/requestApproval":
-            return { permissions: {}, scope: "turn" };
-          case "mcpServer/elicitation/request":
-            return { action: "decline", content: null };
-          default:
-            return undefined;
-        }
+      onRequest: (method, params, reply, wireId) => {
+        queueMicrotask(() => {
+          if (this.closed) return;
+          const ask = prompt(method, params, this.threadId, this.turnId, this.files, reply);
+          if (!ask || this.stopping || ask.summary.length > 320) {
+            reply();
+            this.emit({ type: "error", message: `Refused Codex request: ${method.slice(0, 80)}` });
+            return;
+          }
+          const requestId = crypto.randomUUID();
+          this.approvals.set(requestId, { decision: ask.decision, wireId });
+          this.emit({ type: "permission", requestId, kind: ask.kind, summary: ask.summary });
+        });
+        return true;
       },
       onClose: (error) => {
         this.closed = true;
+        this.denyAll();
         if (error && this.checkingAccount) this.signedOut();
         else if (error) this.emit({ type: "error", message: error.message });
         this.emit({ type: "closed" });
@@ -101,7 +99,7 @@ export class CodexChat {
       this.checkingAccount = false;
       // https://developers.openai.com/codex/agent-approvals-security/
       // https://developers.openai.com/codex/config-reference/#approval_policy
-      // Read-only commands, no escalation. Only MCP prompts may reach the user.
+      // Read-only by default. Allow individual prompts but never persist rule changes.
       const response = await this.rpc.request("thread/start", {
         cwd,
         ephemeral: true,
@@ -109,10 +107,10 @@ export class CodexChat {
         approvalsReviewer: "user",
         approvalPolicy: {
           granular: {
-            sandbox_approval: false,
+            sandbox_approval: true,
             rules: false,
             skill_approval: false,
-            request_permissions: false,
+            request_permissions: true,
             mcp_elicitations: true,
           },
         },
@@ -147,23 +145,52 @@ export class CodexChat {
     }
   }
 
+  decide(requestId: string, answer: "allow" | "deny") {
+    const request = this.approvals.get(requestId);
+    if (!request) return false;
+    this.approvals.delete(requestId);
+    request.decision(answer === "allow");
+    this.emit({ type: "permissionResolved", requestId });
+    return true;
+  }
+
+  private denyAll() {
+    for (const id of this.approvals.keys()) this.decide(id, "deny");
+    this.files.clear();
+  }
+
   async interrupt() {
-    if (this.turnId && !this.closed)
+    if (this.turnId && !this.closed && !this.stopping) {
+      this.stopping = true;
+      this.denyAll();
       await this.rpc.request("turn/interrupt", { threadId: this.threadId, turnId: this.turnId });
+    }
   }
 
   close() {
+    this.denyAll();
     return this.rpc.close();
   }
 
   private receive(method: string, params: unknown) {
     const turnId = this.turnId;
     if (!turnId || this.closed) return;
+    if (method === "serverRequest/resolved") {
+      const resolved = z
+        .object({ threadId: id, requestId: z.union([z.number(), z.string()]) })
+        .safeParse(params).data;
+      if (resolved?.threadId === this.threadId)
+        for (const [key, request] of this.approvals)
+          if (request.wireId === resolved?.requestId) this.decide(key, "deny");
+      return;
+    }
     const data = notification.safeParse(params).data;
     if (!data || data.threadId !== this.threadId) return;
     if (method === "turn/completed") {
       if (data.turn?.id !== turnId) return;
       this.turnId = undefined;
+      this.stopping = false;
+      this.denyAll();
       if (data.turn.error) this.emit({ type: "error", message: data.turn.error.message });
       this.emit({ type: "turnCompleted", turnId, status: data.turn.status });
       return;
@@ -174,23 +201,20 @@ export class CodexChat {
       this.emit({ type: "textDelta", turnId, itemId, text: delta });
     if (method === "error" && data.error) this.emit({ type: "error", message: data.error.message });
     if ((method === "item/started" || method === "item/completed") && item) {
-      const name =
-        item.tool ??
-        (["commandExecution", "fileChange", "webSearch"].includes(item.type)
-          ? item.type
-          : undefined);
-      this.emit({
-        type: method === "item/started" ? "itemStarted" : "itemCompleted",
-        turnId,
-        itemId: item.id,
-        ...(name && {
-          tool: {
-            name,
-            ...(item.server && { server: item.server }),
-            ...(item.status && { status: item.status }),
-          },
-        }),
-      });
+      const event = activity(item, turnId, method === "item/started");
+      if (!event) return;
+      if (event.kind === "file") {
+        if (event.status === "running" && this.files.size < 64)
+          this.files.set(
+            item.id,
+            (item.changes ?? [])
+              .map((c) => c.path)
+              .join(", ")
+              .slice(0, 321),
+          );
+        else this.files.delete(item.id);
+      }
+      this.emit(event);
     }
   }
 }

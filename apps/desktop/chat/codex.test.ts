@@ -47,8 +47,8 @@ function session(
           assert.deepEqual(params,{
             cwd:process.cwd(), ephemeral:true, sandbox:"read-only",approvalsReviewer:"user",
             approvalPolicy:{granular:{
-              sandbox_approval:false,rules:false,skill_approval:false,
-              request_permissions:false,mcp_elicitations:true,
+              sandbox_approval:true,rules:false,skill_approval:false,
+              request_permissions:true,mcp_elicitations:true,
             }},
           });
           return reply({thread:{id:"t"}});
@@ -59,8 +59,10 @@ function session(
     });`);
   const events: ChatEvent[] = [];
   const done = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<string>();
   const chat = new CodexChat(file, cwd, (event) => {
     events.push(event);
+    if (event.type === "permission") asked.resolve(event.requestId);
     if (event.type === "closed" || event.type === "turnCompleted") done.resolve();
   });
   chats.push(chat);
@@ -68,6 +70,7 @@ function session(
     chat,
     events,
     done: done.promise,
+    asked: asked.promise,
     requests: () => readFileSync(`${cwd}/requests`, "utf8").trim().split("\n"),
   };
 }
@@ -94,12 +97,19 @@ test("handshake, restrictive fresh thread, scoped streaming, tool metadata and c
   `);
   await chat.send("hello");
   await done;
-  const activity = { name: "tabs", server: "demo" };
+  const activity = {
+    type: "activity",
+    kind: "mcp",
+    turnId: "u",
+    id: "a",
+    title: "tabs",
+    detail: "demo",
+  } as const;
   expect(events).toEqual([
     { type: "error", message: "transient" },
     { type: "textDelta", turnId: "u", itemId: "m", text: "Hi" },
-    { type: "itemStarted", turnId: "u", itemId: "a", tool: { ...activity, status: "inProgress" } },
-    { type: "itemCompleted", turnId: "u", itemId: "a", tool: { ...activity, status: "completed" } },
+    { ...activity, status: "running" },
+    { ...activity, status: "done" },
     { type: "textDelta", turnId: "u", itemId: "m", text: " there" },
     { type: "turnCompleted", turnId: "u", status: "completed" },
   ]);
@@ -125,35 +135,6 @@ for (const answer of [
     expect(requests()).toEqual(["initialize", "initialized", "account/read"]);
   });
 }
-
-test("refuses approvals, permission grants, MCP prompts and unknown methods", async () => {
-  const methods = [
-    "item/commandExecution/requestApproval",
-    "item/fileChange/requestApproval",
-    "item/permissions/requestApproval",
-    "mcpServer/elicitation/request",
-    "future/request",
-  ];
-  const { chat, events, done } = session(`
-    if (method) {
-      reply({turn:{id:"u"}});
-      ${JSON.stringify(methods)}.forEach((method,i)=>send({method,id:String(i),params:{}}));
-    } else {
-      if (id === "0" || id === "1") assert.deepEqual(msg.result,{decision:"decline"});
-      if (id === "2") assert.deepEqual(msg.result,{permissions:{},scope:"turn"});
-      if (id === "3") assert.deepEqual(msg.result,{action:"decline",content:null});
-      if (id === "4") {assert.equal(msg.error.code,-32601); complete();}
-    }`);
-  await chat.send("hello");
-  await done;
-  expect(events).toEqual([
-    ...methods.map((method) => ({
-      type: "error" as const,
-      message: `Refused Codex request: ${method}`,
-    })),
-    { type: "turnCompleted", turnId: "u", status: "completed" },
-  ]);
-});
 
 test("interrupt targets the active turn only and completion permits another turn", async () => {
   const { chat, events, done, requests } = session(`
@@ -215,4 +196,117 @@ test("startup errors outside account/read are not sign-out", async () => {
   );
   expect(await chat.ready).toBeFalse();
   expect(events.map((e) => e.type)).toEqual(["error", "closed"]);
+});
+
+const askCommand = `
+  const ask = {id:42, method:"item/commandExecution/requestApproval",
+    params:{threadId:"t",turnId:"u",itemId:"x",command:"pwd",cwd:"/work"}};
+`;
+
+for (const answer of ["allow", "deny"] as const) {
+  test(`owner can ${answer} each scoped request once`, async () => {
+    const { chat, events, done, asked, requests } = session(`${askCommand}
+      if(method){
+        reply({turn:{id:"u"}});
+        event("item/started",{item:{type:"fileChange",id:"x",changes:[{path:"a.txt",diff:"private"}]}});
+        send(ask);
+        const params={threadId:"t",turnId:"u",itemId:"x"};
+        send({id:43,method:"item/fileChange/requestApproval",params});
+        send({id:44,method:"item/permissions/requestApproval",params:{...params,permissions:{network:{enabled:true},fileSystem:{read:["/work"]}}}});
+        send({id:45,method:"mcpServer/elicitation/request",params:{...params,serverName:"demo",message:"Confirm",mode:"form",requestedSchema:{properties:{}}}});
+      } else {
+        const ok="${answer}"==="allow";
+        if(id<=43) assert.deepEqual(msg.result,{decision:ok?"accept":"decline"});
+        if(id===44) assert.deepEqual(msg.result,{scope:"turn",permissions:ok?{network:{enabled:true},fileSystem:{read:["/work"]}}:{}});
+        if(id===45){
+          assert.deepEqual(msg.result,{action:ok?"accept":"decline",content:ok?{}:null});
+          const item={id:"b",type:"mcpToolCall",server:"browzer",tool:"tabs"};
+          event("item/started",{item});
+          event("item/completed",{item:{...item,status:"completed"}});
+          complete();
+        }
+      }`);
+    await chat.send("hello");
+    await asked;
+    const prompts = events.filter((e) => e.type === "permission");
+    expect(prompts.map((p) => p.summary)).toEqual([
+      "pwd in /work",
+      "a.txt",
+      "Network access, Read /work",
+      "demo: Confirm",
+    ]);
+    for (const p of prompts) {
+      expect(chat.decide(p.requestId, answer)).toBeTrue();
+      expect(chat.decide(p.requestId, "allow")).toBeFalse();
+    }
+    await done;
+    expect(requests().slice(5)).toEqual(["42", "43", "44", "45"]);
+    expect(events.at(-2)).toMatchObject({
+      type: "activity",
+      kind: "mcp",
+      detail: "browzer",
+      status: "done",
+    });
+    expect(events.at(-1)?.type).toBe("turnCompleted");
+  });
+}
+
+for (const end of ["interrupt", "complete", "close", "exit", "resolved"]) {
+  test(`pending command expires at ${end}`, async () => {
+    const { chat, asked, events, done, requests } = session(`${askCommand}
+      if(method==="turn/start") {
+        reply({turn:{id:"u"}}); send(ask);
+        if("${end}"==="exit") setTimeout(()=>process.exit(3),25);
+        if("${end}"==="complete") complete();
+        if("${end}"==="resolved") event("serverRequest/resolved",{requestId:42});
+      } else if(method) {reply({});send({...ask,id:43});}
+      else if(id===43){assert(msg.error);complete("interrupted");}
+      else {assert.equal(msg.result.decision,"decline");if("${end}"==="resolved") complete();}
+    `);
+    await chat.send("hello");
+    const key = await asked;
+    if (end === "interrupt") await chat.interrupt();
+    if (end === "close") await chat.close();
+    await done;
+    await chat.close();
+    expect(chat.decide(key, "allow")).toBeFalse();
+    expect(events.filter((e) => e.type === "permissionResolved")).toHaveLength(1);
+    if (end !== "exit") expect(requests()[5]).toBe("42");
+    if (end === "interrupt")
+      expect(events.at(-2)).toMatchObject({ type: "turnCompleted", status: "interrupted" });
+  });
+}
+
+test("unknown, stale, unsupported or overlong approvals fail closed", async () => {
+  const { chat, events, done } = session(`${askCommand}
+    if(method){
+      reply({turn:{id:"u"}});
+      event("item/started",{item:{id:"x",type:"fileChange",changes:[{path:"f"}]}});
+      const cases=[["command",{command:"pwd",turnId:"no"}],["permissions",{permissions:{}}],
+        ["mcp",{mode:"url",message:"Go",serverName:"test",requestedSchema:{properties:{}}}],
+        ["fileChange",{itemId:"absent"}],["future",{}],["command",{turnId:"old"}],["command",{threadId:"other"}],
+        ["command",{command:"x".repeat(321)}],["command",{command:""}],["fileChange",{grantRoot:"/"}],
+        ["permissions",{permissions:{network:{enabled:true},future:true}}],
+        ["mcp",{serverName:"demo",message:"Form",mode:"form",requestedSchema:{properties:{input:{}}}}]];
+      cases.forEach(([type,extra],id)=>send({id,method:type==="command"?ask.method:type==="mcp"?"mcpServer/elicitation/request":"item/"+type+"/requestApproval",params:{...ask.params,...extra}}));
+    }else {assert(msg.error);if(id===11)complete();}
+  `);
+  await chat.send("hello");
+  await done;
+  expect(events.filter((e) => e.type === "error")).toHaveLength(12);
+  expect(events.at(-1)?.type).toBe("turnCompleted");
+  expect(chat.decide("unknown", "allow")).toBeFalse();
+});
+
+test("activity details are bounded, terminal failures are distinct", async () => {
+  const { chat, events, done } = session(`
+    reply({turn:{id:"u"}});
+    event("item/completed",{item:{type:"commandExecution",id:"c",command:"x".repeat(400),status:"declined"}});
+    event("item/completed",{item:{type:"fileChange",id:"f",changes:[{path:"p",diff:"secret"}],status:"failed"}});
+    complete();
+  `);
+  await chat.send("hello");
+  await done;
+  expect(events[0]).toMatchObject({ kind: "command", detail: "x".repeat(320), status: "declined" });
+  expect(events[1]).toMatchObject({ kind: "file", detail: "p", status: "failed" });
 });

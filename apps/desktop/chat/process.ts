@@ -9,13 +9,15 @@ export const MAX_PENDING = 64;
 
 const rpcError = z.object({ code: z.number(), message: z.string() });
 
+export type Reply = (result?: unknown) => void;
+
 type Options = {
   file: string;
   args: string[];
   cwd: string;
   onNotification(method: string, params: unknown): void;
-  // Undefined (including an absent handler) refuses the request.
-  onRequest?(method: string, params: unknown): Record<string, unknown> | undefined;
+  // Return true to take ownership of a deferred reply.
+  onRequest?(method: string, params: unknown, reply: Reply, id: string | number): boolean;
   onClose?(error?: Error): void;
 };
 
@@ -24,6 +26,7 @@ type Pending = { resolve(value: unknown): void; reject(error: Error): void };
 export class ChatProcess {
   private readonly child;
   private readonly pending = new Map<number, Pending>();
+  private readonly incoming = new Map<string | number, Reply>();
   private nextId = 1;
   private readonly line = Buffer.allocUnsafe(MAX_LINE_BYTES);
   private length = 0;
@@ -58,7 +61,7 @@ export class ChatProcess {
 
   request(method: string, params: unknown): Promise<unknown> {
     if (this.closing) return Promise.reject(new Error("Agent closed"));
-    if (this.pending.size >= MAX_PENDING) {
+    if (this.pending.size + this.incoming.size >= MAX_PENDING) {
       const error = new Error("Too many pending agent requests");
       this.close(error);
       return Promise.reject(error);
@@ -116,17 +119,28 @@ export class ChatProcess {
         if (typeof method !== "string") continue;
         if (!("id" in message)) this.options.onNotification(method, params);
         else if (typeof id === "number" || typeof id === "string") {
-          let reply: unknown;
-          try {
-            reply = this.options.onRequest?.(method, params);
-          } catch {
-            // Handler failures must also get a refusal.
+          if (this.incoming.has(id)) continue;
+          if (this.pending.size + this.incoming.size >= MAX_PENDING) {
+            this.close(new Error("Too many pending agent requests"));
+            return;
           }
-          this.write(
-            reply === undefined
-              ? { id, error: { code: -32601, message: "Request refused" } }
-              : { id, result: reply },
-          );
+          let answered = false;
+          const reply: Reply = (result) => {
+            if (answered || this.closing) return;
+            answered = true;
+            this.incoming.delete(id);
+            this.write(
+              result === undefined
+                ? { id, error: { code: -32601, message: "Request refused" } }
+                : { id, result },
+            );
+          };
+          this.incoming.set(id, reply);
+          try {
+            if (!this.options.onRequest?.(method, params, reply, id)) reply();
+          } catch {
+            reply();
+          }
         }
         continue;
       }
@@ -145,9 +159,12 @@ export class ChatProcess {
 
   close(error?: Error): Promise<void> {
     if (this.closing) return this.closing;
+    if (!error) for (const reply of this.incoming.values()) reply();
+    if (this.closing) return this.closing;
     this.closing = this.shutdown();
     for (const request of this.pending.values()) request.reject(error ?? new Error("Agent closed"));
     this.pending.clear();
+    this.incoming.clear();
     this.options.onClose?.(error);
     return this.closing;
   }
