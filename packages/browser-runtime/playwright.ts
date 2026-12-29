@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@browzer/core";
 import type { Ownership } from "@browzer/protocol";
-import type { Browser, CDPSession, FileChooser, Page } from "playwright-core";
+import type { Browser, CDPSession, ElementHandle, FileChooser, Page } from "playwright-core";
 import { actionTimeout, contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
@@ -20,6 +20,19 @@ import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
 import { capture, Elements, redact } from "./page";
 import type { Previews } from "./preview";
+
+async function previewPoint(node: ElementHandle<Element>, key: string) {
+  const marker = await node.$(`browzernode=${key}`);
+  if (!marker) return;
+  let point = await marker.textContent().finally(() => marker.dispose());
+  for (let f = await node.ownerFrame(); f?.parentFrame(); f = f.parentFrame()) {
+    const owner = await f.frameElement();
+    const parent = await owner.$(`browzernode=frame:${point}`).finally(() => owner.dispose());
+    if (!parent) return;
+    point = await parent.textContent().finally(() => parent.dispose());
+  }
+  if (point) return JSON.parse(point) as [number, number];
+}
 
 export function playwrightPage(
   page: Page,
@@ -179,6 +192,12 @@ export function playwrightPage(
           }
         }
         if (!node) throw new Refusal("stale", "Missing target");
+        const notify = previews.pointer(page);
+        if (notify && action.kind === "hover") {
+          await node.$("browzernode=watchHover").catch(() => null);
+          check(expected);
+          allowed?.();
+        }
         if (action.kind === "paste" || action.kind === "fill" || action.kind === "select") {
           await elements.beforeEdit(node);
           check(expected);
@@ -193,10 +212,15 @@ export function playwrightPage(
             else await node.selectOption(action.value);
             // An edit can navigate away before we record it in the original document.
             await node.$("browzernode=filled").catch(() => null);
-            return;
+            break;
           case "hover":
             await node.hover(signal ? { signal } : {});
-            return;
+            break;
+        }
+        if (notify) {
+          const key = action.kind === "hover" ? "hoverPoint" : "center";
+          const point = await previewPoint(node, key).catch(() => null);
+          if (point) notify(point[0], point[1]);
         }
       } finally {
         await node?.dispose().catch(() => {});

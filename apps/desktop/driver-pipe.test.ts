@@ -265,6 +265,35 @@ test("a paused child cannot exceed the ordinary write budget", async () => {
   expect(result[1]?.status).toBe("rejected");
 });
 
+test("only smoke runs can override the service child's approval lifetime", () => {
+  const script = `
+    import { mock } from "bun:test";
+    mock.module("@browzer/service", () => ({
+      identitySecrets() {},
+      startService({ approvalMs }) {
+        console.log(approvalMs ?? "default");
+        process.exit(0);
+      },
+    }));
+    await import("./service-child.ts");
+  `;
+  const smoke = { BROWZER_SMOKE_DIR: tmpdir() };
+  const override = { BROWZER_SMOKE_APPROVAL_MS: "60000" };
+  for (const [env, expected] of [
+    [smoke, "5000"],
+    [{ ...smoke, ...override }, "60000"],
+    [override, "default"],
+  ] as const) {
+    const child = Bun.spawnSync([process.execPath, "-e", script], {
+      cwd: import.meta.dir,
+      env,
+      stdin: Buffer.from("test-token\n"),
+    });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(child.stdout.toString().trim()).toBe(expected);
+  }
+});
+
 test("service releases its socket and lock on loss of the parent before or after ready", async () => {
   const dir = mkdtempSync(join(tmpdir(), "browzer-pipe-"));
   const socket = join(dir, "s");

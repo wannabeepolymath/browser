@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,7 +126,8 @@ const verify =
   /page may still be updating.*wait with the expected text.*fresh snapshot.*before repeating/i;
 
 test("CLI accepts older sessions, prints page lines and preserves JSON bytes", async () => {
-  const path = join(tmpdir(), `cli-${crypto.randomUUID()}.sock`);
+  const dir = mkdtempSync(join(tmpdir(), "cli-"));
+  const path = join(dir, "cli.sock");
   let result: unknown;
   const server = createServer((socket) =>
     socket.on("data", (line) => {
@@ -137,8 +139,8 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     }),
   );
   await new Promise<void>((resolve) => server.listen(path, resolve));
-  const runCall = async (name: string, input: object, json = false) => {
-    const args = [process.execPath, cli, "call", name, JSON.stringify(input)];
+  const invoke = async (commands: string[], json = false) => {
+    const args = [process.execPath, cli, ...commands];
     if (json) args.push("--json");
     const child = Bun.spawn(args, {
       env: { BROWZER_SOCKET: path, BROWZER_TEST_SERVICE: "1" },
@@ -148,6 +150,8 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     expect(await child.exited).toBe(0);
     return out;
   };
+  const runCall = (name: string, input: object, json = false) =>
+    invoke(["call", name, JSON.stringify(input)], json);
   try {
     const task = { id: "s", agent: { id: "a" }, state: "running" };
     const session = { id: "s", task, identityId: null, mode: "private" };
@@ -158,6 +162,22 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     expect(JSON.parse(await runCall("session_list", {}, true))).toEqual([
       { ...session, engine: "headless" },
     ]);
+    for (const engine of ["hosted", "headless"]) {
+      result = { ...session, id: crypto.randomUUID(), engine };
+      const start = ["session", "start", "Read the survey"];
+      const plain = await invoke(start);
+      const output = JSON.parse(await invoke(start, true));
+      if (engine === "hosted") {
+        expect(output.limits).toHaveLength(3);
+        expect(output.limits.join(" ")).toMatch(
+          /dismiss.*prompt\(\).*popup tab per click.*download export.*iframes.*viewport/i,
+        );
+        expect(plain.split(output.limits.join("\n"))).toHaveLength(2);
+      } else {
+        expect(output).not.toHaveProperty("limits");
+        expect(plain).not.toMatch(/popup tab|download export|prompt\(\)/);
+      }
+    }
     const text = `${"A paragraph with spaces and %s\n".repeat(100)}Last line`;
     const element = { ref: "r", tag: "button", label: "Send", testId: null };
     const elements = [element];
@@ -188,11 +208,13 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     result = { id: "a", status: "approved", expiresAt: 1234 };
     const hint = JSON.parse(await runCall("approval_status", { approvalId: "a" }, true)).next;
     expect(hint).toMatch(verify);
+    expect(hint).toContain("0 seconds remaining");
     expect(hint).toMatch(
       /has not run yet.*repeat the reviewed command now, once and unchanged.*exports.*approvalId.*then.*page may still be updating/i,
     );
   } finally {
     server.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

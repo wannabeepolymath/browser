@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import patch
 
-from browzer import BrowzerError, connect
+from browzer import BrowzerError, _Client, connect
 
 
 def frame(request_id, **fields):
@@ -72,6 +72,8 @@ class ClientTests(unittest.TestCase):
     def test_agent_surface(self):
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
+            self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*download export.*iframes.*viewport")
+            self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
             for name in (
                 "approval_decide", "service_hold", "service_shutdown", "takeover",
                 "grant_create", "events_subscribe", "call",
@@ -453,6 +455,15 @@ class ClientTests(unittest.TestCase):
                 with self.assertRaises(BrowzerError) as raised:
                     client.action_run(tabId="t", generation=0, action={"kind": "submit", "ref": "r1"}, **options)
                 self.assertEqual(raised.exception.code, "outcome_unknown")
+
+    def test_resume_from_saved_token(self):
+        session = {"task": {"state": "running"}}
+        with service([welcome(2), frame(2, result=session), frame(3, result=[])]) as (path, requests):
+            with connect("reader", path, resume_token="r1") as client:
+                self.assertEqual(client.session_resume(sessionId="s"), session)
+                self.assertEqual(client.tab_list(sessionId="s"), [])
+        self.assertEqual(requests[0]["params"], {"name": "reader", "resumeToken": "r1"})
+        self.assertEqual([r["method"] for r in requests], ["hello", "session_resume", "tab_list"])
 
     def test_reconnect_rotates_token_and_restarts_ids(self):
         with service([welcome(1)], [welcome(2)], [welcome(3)]) as (path, requests):

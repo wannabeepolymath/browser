@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import type { Session, WebContents } from "electron";
 import * as clipboard from "./hosted/clipboard";
 import { ownerHandlers, type PageHandlers } from "./request-router";
@@ -36,7 +37,7 @@ mock.module("electron", () => ({
         sendCommand: mock(async () => ({ frameTree: { frame: { id: 1 } } })),
       }),
       loadURL: noop,
-      setWindowOpenHandler: noop,
+      setWindowOpenHandler: mock(noop),
       isDestroyed: () => false,
     });
     isDestroyed = () => false;
@@ -96,6 +97,84 @@ function networkCommands(wc: WebContents) {
     ([name]) => name.startsWith("Network.") || name === "Runtime.runIfWaitingForDebugger",
   );
 }
+
+test("a hosted native request needs a live trusted main-frame click in the matching isolated context", async () => {
+  const { host } = setup();
+  const { webContents: wc, capturePopup } = await host.openPage();
+  const open = (wc.setWindowOpenHandler as Mock<WebContents["setWindowOpenHandler"]>).mock.calls.at(
+    -1,
+  )?.[0];
+  const script = (
+    wc.debugger.sendCommand as Mock<WebContents["debugger"]["sendCommand"]>
+  ).mock.calls.find(
+    ([method, params]) =>
+      method === "Page.addScriptToEvaluateOnNewDocument" &&
+      params &&
+      Reflect.get(params, "worldName") === "browzer-observe",
+  )?.[1];
+  if (!open || !script) throw Error("Missing popup handler");
+  const url = "https://example.org/news";
+  const request = (details = {}) => {
+    expect(open({ url, frameName: "_blank", ...details } as Electron.HandlerDetails)).toEqual({
+      action: "deny",
+    });
+  };
+  const bindings = new Map<string, (e: object) => void>();
+  let expire = () => {};
+  const signal = (payload: string, extra = {}, session = "", method = "Runtime.bindingCalled") => {
+    const event = { name: "browzerPopupClick", executionContextId: 3, payload, ...extra };
+    (wc.debugger as EventEmitter).emit("message", {}, method, event, session);
+  };
+  const window = {};
+  const childListener = mock(noop);
+  runInNewContext(Reflect.get(script, "source"), {
+    window,
+    top: {},
+    addEventListener: childListener,
+  });
+  expect(childListener).not.toHaveBeenCalled();
+  runInNewContext(Reflect.get(script, "source"), {
+    window,
+    top: window,
+    browzerPopupClick: signal,
+    setTimeout: (end: () => void) => {
+      expire = end;
+    },
+    addEventListener: (name: string, fn: (e: object) => void) => bindings.set(name, fn),
+  });
+  const click = (isTrusted = true, button = 0) => bindings.get("click")?.({ isTrusted, button });
+  click();
+  request();
+  for (const attempt of [
+    () => click(false),
+    () => click(true, 1),
+    () => signal("click", { executionContextId: 4 }),
+    () => signal("click", {}, "frame"),
+    () => signal("click", { name: "other" }),
+    () => signal("click", {}, "", "Runtime.consoleAPICalled"),
+    () => {
+      click();
+      expire();
+    },
+    () => {
+      click();
+      bindings.get("submit")?.({});
+    },
+  ]) {
+    const finish = capturePopup(3);
+    attempt();
+    request();
+    expect(finish()).toBeUndefined();
+  }
+  for (const details of [{ frameName: "named" }, { postBody: {} }, { url: "data:,no" }, {}]) {
+    const finish = capturePopup(3);
+    click();
+    request(details);
+    request({ url: "https://example.org/second" });
+    expect(finish()).toBe(Object.keys(details).length ? undefined : url);
+  }
+  await host.destroy();
+});
 
 function report() {
   return Object.assign(new EventEmitter(), {

@@ -1772,6 +1772,11 @@ try {
     const toolbar = page.getByRole("button", { name: "Chat with agents", exact: true });
     const dock = page.getByRole("complementary", { name: "Agent chat" });
     const button = (name) => dock.getByRole("button", { name, exact: true });
+    const summary = button("Summarise this page");
+    const explain = button("Explain the selected text");
+    const projectPrompt = button("What does this project do?");
+    const prompts = projectPrompt.or(summary).or(explain);
+    const heading = dock.locator(".panel-heading");
     const shot = async (name) => {
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
@@ -1824,11 +1829,12 @@ try {
     for (const [fixture, label] of [
       ["old", "Unsupported version"],
       ["signedOut", "Signed out"],
-      ["installed", "Ready"],
+      ["installed", "Choose a folder"],
     ]) {
       writeFileSync(join(bin, "state"), fixture);
       await button("Retry").click();
-      await dock.getByText(label, { exact: true }).waitFor();
+      await heading.getByText(label, { exact: true }).waitFor();
+      assert.equal(await prompts.count(), 0);
       await dock.getByText("Detected — chat support is not available yet").waitFor();
       await shot(fixture);
     }
@@ -1841,11 +1847,22 @@ try {
     assert.ok(await input.isDisabled());
     await button("Choose folder").click();
     await dock.getByText("Browser tools connected (2 tools)").waitFor();
+    const ready = heading.getByText("Ready", { exact: true });
+    await ready.waitFor();
     const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
     assert.ok(pid > 1);
     await shot("ready");
     assert.ok(await input.evaluate((el) => el === document.activeElement));
+    const attach = button("Attach this page");
+    const remove = button("Remove attached page");
+    assert.ok(await attach.isDisabled());
+    assert.equal(await summary.or(explain).count(), 0);
+    await projectPrompt.click();
+    assert.equal(await input.inputValue(), "What does this project do?");
+    assert.equal(await remove.count(), 0);
+    assert.equal(await prompts.count(), 0);
     await input.fill("Check the project for local changes and list the open tabs.");
+    assert.equal(await prompts.count(), 0);
     await input.press("Enter");
     const allow = button("Allow");
     await allow.waitFor();
@@ -1861,6 +1878,8 @@ try {
     await activity.click();
     await dock.getByText("browzer", { exact: true }).waitFor();
     await dock.getByText("The working tree is clean.", { exact: false }).first().waitFor();
+    await ready.waitFor();
+    assert.equal(await prompts.count(), 0);
     await shot("completed");
     await button("Dismiss notice").click();
     await input.fill("Check again.");
@@ -1872,8 +1891,6 @@ try {
     assert.equal(await button("Dismiss notice").count(), 0);
     await button("Stop response").click();
     await dock.getByText("Stopped", { exact: true }).waitFor();
-    const attach = button("Attach this page");
-    const remove = button("Remove attached page");
     assert.ok(await attach.isDisabled());
     await send("navigate", `${url}books?private=1#fragment`);
     await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
@@ -1937,6 +1954,61 @@ try {
     await input.press("Enter");
     await dock.getByText("Selection received.", { exact: true }).first().waitFor();
     assert.equal(await reads(), 3);
+    await ready.waitFor();
+    assert.equal(await prompts.count(), 0);
+    await win.evaluate((w) => w.setSize(1250, 850));
+    await page.waitForFunction(() => innerWidth === 1250);
+    await button("New conversation").click();
+    await summary.waitFor();
+    await gone([pid]);
+    const nextPid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    assert.ok(nextPid > 1);
+    assert.equal(await prompts.count(), 3);
+    const separator = dock.getByRole("separator");
+    for (const [width, steps] of [
+      [384, 3],
+      [320, 4],
+    ]) {
+      for (let i = 0; i < steps; i++) await separator.press("ArrowRight");
+      assert.equal((await dock.boundingBox()).width, width);
+      await shot(`suggestions-${width}`);
+    }
+    await input.fill(" ");
+    assert.equal(await prompts.count(), 0);
+    await input.fill("");
+    await explain.click();
+    assert.equal(await input.inputValue(), "Explain the selected text");
+    await remove.waitFor();
+    await input.fill("");
+    assert.ok(await attach.isDisabled());
+    assert.equal(await summary.or(explain).count(), 0);
+    await remove.click();
+    await summary.press("Enter");
+    await remove.waitFor();
+    assert.equal(await input.inputValue(), "Summarise this page");
+    assert.ok(
+      await input.evaluate(
+        (el) =>
+          el === document.activeElement &&
+          el.selectionStart === el.value.length &&
+          el.selectionEnd === el.value.length,
+      ),
+    );
+    assert.equal(await prompts.count(), 0);
+    await shot("suggested-draft");
+    assert.equal(await reads(), 3);
+    assert.ok(await ready.isVisible());
+    await owner.evaluate((wc) =>
+      wc.executeJavaScript(
+        'getSelection().removeAllRanges(); document.querySelector("p").textContent = "Updated reading list"',
+      ),
+    );
+    await page.keyboard.insertText(" in one line.");
+    await page.keyboard.press("Enter");
+    await dock.getByText("Summary received.", { exact: true }).first().waitFor();
+    await ready.waitFor();
+    assert.equal(await reads(), 4);
+    assert.equal(await prompts.count(), 0);
     await cmd("private");
     const privateChrome = () =>
       app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
@@ -1947,9 +2019,15 @@ try {
     await priv
       .getByText("Chat with agents is unavailable in private windows.", { exact: true })
       .waitFor();
+    assert.equal(
+      await priv
+        .getByRole("button", { name: /Summarise this page|Explain the selected text/ })
+        .count(),
+      0,
+    );
     assert.equal(await visible(), false);
     await (await app.browserWindow(page)).evaluate((w) => w.close());
-    await gone([pid]);
+    await gone([nextPid]);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });

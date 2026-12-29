@@ -1,5 +1,6 @@
 import type { Action } from "@browzer/protocol";
 import type { Session, WebContents } from "electron";
+import type { HostedClickScope } from "../../../packages/browser-runtime";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type {
@@ -30,7 +31,15 @@ type Page = Awaited<ReturnType<ReturnType<typeof createHostedSession>["openPage"
 type Receive = (event: PageEvent) => void;
 type Effect = (dispatch?: boolean) => void;
 
-export type HostedPageDriver = PageDriver & {
+type Activation = PageDriver["activate"];
+export type HostedPageDriver = Omit<PageDriver, "activate"> & {
+  activate(
+    generation: number,
+    ref: Parameters<Activation>[1],
+    expected?: Parameters<Activation>[2],
+    before?: () => void,
+    scope?: Partial<HostedClickScope>,
+  ): ReturnType<Activation>;
   discardClick?(): void;
   pauseDiagnostics?(generation: number): void;
 };
@@ -235,7 +244,7 @@ async function adapt(
         }
       })();
     },
-    async activate(generation, inputRef, expected, beforeDispatch) {
+    async activate(generation, inputRef, expected, beforeDispatch, scope) {
       check(generation);
       return control.agent(async () => {
         let ref = typeof inputRef === "string" ? inputRef : inputRef.to;
@@ -283,13 +292,22 @@ async function adapt(
           let pressed = false;
           const dispatch = async () => {
             const notify = !expected?.submit && pointerFor(wc);
-            const point = await input.dispatch(() => {
-              check(generation);
-              effect?.();
-              beforeDispatch?.();
-              pressed = true;
-            });
-            if (notify && point) notify(point.x, point.y);
+            let finish: (() => string | undefined) | undefined;
+            try {
+              const point = await input.dispatch(() => {
+                check(generation);
+                // The submit operation binds a temporary ref, even for a link.
+                if (scope && !target.submits && ref === inputRef)
+                  finish = page.capturePopup(elements.main(ref).executionContextId);
+                effect?.();
+                beforeDispatch?.();
+                pressed = true;
+              });
+              if (notify && point) notify(point.x, point.y);
+            } finally {
+              const popup = finish?.();
+              if (scope && popup) scope.popup = popup;
+            }
           };
           if (!expected) {
             if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
