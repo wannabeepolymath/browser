@@ -899,6 +899,12 @@ export class Control {
       return true;
     } catch (error) {
       const failure = this.engineFailed(c, error);
+      if (
+        a[0] === "sign_in" &&
+        error instanceof BrowzerError &&
+        error.message === "A saved sign-in already uses that name. Choose another name."
+      )
+        return "invalid_request";
       if (a[0] === "delete_identity" && error instanceof BrowzerError) return error.code;
       return failure;
     } finally {

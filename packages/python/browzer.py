@@ -7,8 +7,9 @@ README
         print(session["mode"])
         client.session_close(sessionId=session["id"])
 
-Omit mode for the service default. For a saved sign-in use mode="profile" and
-profile=<identity UUID>. Shared login raises BrowzerError with code
+Omit mode for the service default. For a saved sign-in use
+client.session_create(mode="profile", profile="Travel") with a name or ID
+from client.profile_list(). Shared login raises BrowzerError with code
 "mode_unavailable". Modes never grant site access or action permissions.
 """
 
