@@ -15,8 +15,10 @@ const draft = {
   mode: "private",
 } as const;
 const context = { privateMode: false, agents: true, available: true };
-function setup() {
-  const db = new Map<string, unknown>();
+function setup(
+  options?: ConstructorParameters<typeof SavedTasks>[3],
+  db = new Map<string, unknown>(),
+) {
   const inputs: RunInput[] = [];
   const observations: unknown[] = [];
   const runs: ReturnType<typeof Promise.withResolvers<RunResult>>[] = [];
@@ -35,6 +37,7 @@ function setup() {
       };
     },
     () => {},
+    options,
   );
   const act = (...args: unknown[]) => saved.act(args, context);
   function add() {
@@ -434,7 +437,7 @@ test("Agents offers New task even when empty and reuses the chat form's kind cho
   try {
     const { Agents } = await import("./agents");
     const { TaskForm } = await import("./chat");
-    const { saved } = await withResult();
+    const { saved, id, act } = await withResult();
     const render = (privateMode: boolean, rows = saved.list()) =>
       renderToStaticMarkup(
         createElement(Agents, {
@@ -455,6 +458,15 @@ test("Agents offers New task even when empty and reuses the chat form's kind cho
     expect(render(false)).not.toContain("Saturday hours");
     expect(render(true)).not.toContain("New task");
     expect(render(true)).not.toContain("View result");
+    expect(render(false)).toContain("Schedule");
+    expect(render(true)).not.toContain("Schedule");
+    expect(act("schedule", id, { time: "08:30", day: 2 })).toBe(true);
+    const weekly = render(false);
+    for (const label of ["Every week", "08:30", "Tuesday", "Next run", "Done", "View result"])
+      expect(weekly).toContain(label);
+    expect(act("edit", id, { ...draft, mode: "shared" })).toBe(true);
+    expect(render(false)).toContain("Sign-ins need your approval");
+    expect(render(false)).not.toContain("Every week");
     const form = renderToStaticMarkup(createElement(TaskForm, { instructions: "", close() {} }));
     expect(form).toContain("Kind");
     expect(form).toContain('value="task" selected="">Task');
@@ -482,4 +494,194 @@ test("only bounded stored results with a valid timestamp can be read", async () 
   expect(read(123, `${exact}!`)).toBeNull();
   expect(read(-1, answer)).toBeNull();
   expect(read(1.5, answer)).toBeNull();
+});
+
+const nine = +new Date(2026, 11, 28, 9);
+const minute = 60_000;
+function routines(start = nine - minute, db?: Map<string, unknown>) {
+  let now = start;
+  let available = true;
+  const timers = new Map<() => void, number>();
+  const options = {
+    now: () => now,
+    available: () => available,
+    after(fire: () => void, ms: number) {
+      timers.set(fire, now + ms);
+      return () => timers.delete(fire);
+    },
+  };
+  return {
+    ...setup(options, db),
+    timers,
+    ready(value: boolean) {
+      available = value;
+    },
+    jump(at: number) {
+      now = at;
+    },
+    tick(at?: number) {
+      expect(timers.size).toBe(1);
+      for (const [fire, due] of timers) {
+        now = at ?? due;
+        timers.delete(fire);
+        fire();
+        return;
+      }
+    },
+  };
+}
+
+test("scheduling is opt-in, bounded and only available in regular Agents", () => {
+  const { act, saved, add, timers } = routines();
+  const id = add();
+  expect(saved.list()[0]?.next).toBeUndefined();
+  expect(timers.size).toBe(0);
+  expect(act("save", { ...draft, schedule: "hourly" })).not.toBe(true);
+  expect(act("edit", id, { ...draft, schedule: "hourly" })).not.toBe(true);
+  for (const change of [{ privateMode: true }, { agents: false }])
+    expect(saved.act(["schedule", id, "hourly"], { ...context, ...change })).not.toBe(true);
+  for (const bad of [
+    "cron",
+    {},
+    { time: "24:00" },
+    { time: "07:32:23" },
+    { time: "07:32", day: -1 },
+    { time: "07:32", day: 7 },
+    { time: "07:32", day: 2.5 },
+    { time: "07:32", extra: true },
+  ])
+    expect(act("schedule", id, bad)).not.toBe(true);
+  expect(timers.size).toBe(0);
+  for (const valid of [
+    "hourly",
+    { time: "00:00", day: 0 },
+    { time: "23:59", day: 6 },
+    { time: "09:00" },
+  ])
+    expect(act("schedule", id, valid)).toBe(true);
+  expect(timers.size).toBe(1);
+  expect(saved.list()[0]?.next).toBe(nine);
+  expect(act("schedule", id, null)).toBe(true);
+  expect(timers.size).toBe(0);
+});
+
+test("sign-in tasks cannot be scheduled through IPC, editing or stored schedules", () => {
+  const { act, add, db, timers, saved } = routines();
+  const id = add();
+  const shared = { ...draft, mode: "shared" };
+  expect(act("schedule", id, "hourly")).toBe(true);
+  expect(act("edit", id, { ...draft, name: "Hours" })).toBe(true);
+  expect(saved.list()[0]?.next).toBe(nine);
+  expect(act("edit", id, shared)).toBe(true);
+  expect(saved.list()[0]?.schedule).toBeUndefined();
+  expect(act("schedule", id, "hourly")).not.toBe(true);
+  expect(timers.size).toBe(0);
+  db.set("savedTasks", [{ ...shared, id, schedule: "hourly" }]);
+  const reopened = routines(nine - minute, db);
+  expect(reopened.saved.list()[0]?.id).toBe(id);
+  expect(reopened.timers.size).toBe(0);
+  expect(reopened.act("edit", id, draft)).toBe(true);
+  expect(reopened.timers.size).toBe(0);
+});
+
+test("deletion removes the earliest timer and clearing browsing data removes all schedules", () => {
+  const { act, add, saved, db, timers, tick, runs } = routines();
+  const a = add(),
+    b = add();
+  act("schedule", a, "hourly");
+  act("schedule", b, { time: "09:01" });
+  expect([...timers.values()]).toEqual([nine]);
+  act("delete", a);
+  tick();
+  expect(runs).toHaveLength(0);
+  expect([...timers.values()]).toEqual([nine + minute]);
+  saved.clearResults();
+  expect(timers.size).toBe(0);
+  expect(
+    routines(nine, db)
+      .saved.list()
+      .map((t) => [t.id, t.schedule]),
+  ).toEqual([[b, undefined]]);
+});
+
+test("only one simultaneous firing runs, quietly, using the stored result path", async () => {
+  const { act, add, saved, runs, inputs, tick } = routines();
+  const a = add(),
+    b = add();
+  act("schedule", b, { time: "09:00", day: 1 });
+  act("schedule", a, "hourly");
+  tick(nine + 100);
+  expect(runs).toHaveLength(1);
+  expect(inputs[0]).toMatchObject({ mode: "private", instructions: draft.instructions });
+  expect(saved.isScheduled("session")).toBeTrue();
+  expect(saved.isScheduled("other")).toBeFalse();
+  expect(saved.list().map((t) => t.next)).toEqual([nine + 7 * 86400000, nine + 3600000]);
+  runs[0]?.resolve(completed);
+  await runs[0]?.promise;
+  expect(saved.isScheduled("session")).toBeTrue();
+  expect(saved.readResult([b], context)?.text).toBe(answer);
+  expect(saved.list()[0]?.last).toMatchObject({ at: nine + 100, outcome: "Done" });
+  expect(act("run", a)).toBe(true);
+  await saved.stopAll();
+});
+
+test("a busy or unavailable runner skips a firing without queuing", async () => {
+  const { act, add, saved, runs, ready, tick } = routines();
+  const a = add(),
+    b = add();
+  act("schedule", a, "hourly");
+  act("schedule", b, { time: "09:01" });
+  expect(act("run", b)).toBe(true);
+  expect(saved.isScheduled("session")).toBeFalse();
+  tick();
+  expect(runs).toHaveLength(1);
+  await saved.stopAll();
+  ready(false);
+  tick();
+  ready(true);
+  tick();
+  expect(runs).toHaveLength(1);
+  expect(saved.list()[1]?.last).toBeUndefined();
+});
+
+test("a running routine skips the next scheduled firing until cleanup completes", async () => {
+  const { act, add, saved, runs, tick } = routines();
+  const a = add(),
+    b = add();
+  act("schedule", a, "hourly");
+  act("schedule", b, { time: "09:01" });
+  tick();
+  expect(act("run", b)).not.toBe(true);
+  tick();
+  expect(runs).toHaveLength(1);
+  await saved.stopAll();
+  tick();
+  expect(runs).toHaveLength(1);
+});
+
+test("restart, wake and clock jumps skip missed times and rearm for the future", () => {
+  const { act, add, saved, jump, db, timers } = routines();
+  act("schedule", add(), "hourly");
+  saved.suspend();
+  expect(timers.size).toBe(0);
+  act("schedule", add(), "hourly");
+  expect(timers.size).toBe(0);
+  jump(nine);
+  saved.resume();
+  expect(saved.list()[0]?.next).toBe(nine + 3600000);
+  const reopened = routines(nine + 3600000, db);
+  expect(reopened.runs).toHaveLength(0);
+  expect(reopened.saved.list()[0]?.next).toBe(nine + 7200000);
+  reopened.tick(nine + 7200000);
+  expect(reopened.runs).toHaveLength(0);
+  reopened.tick(nine - 500);
+  expect(reopened.runs).toHaveLength(0);
+  expect([...reopened.timers.values()]).toEqual([nine]);
+  reopened.tick(nine - 100);
+  expect(reopened.runs).toHaveLength(0);
+  reopened.tick(nine + 10_000);
+  expect(reopened.runs).toHaveLength(0);
+  reopened.tick(nine + 3600000 - 300);
+  reopened.tick();
+  expect(reopened.runs).toHaveLength(1);
 });
