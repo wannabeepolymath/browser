@@ -1,6 +1,8 @@
 import type { Session, WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { destinations } from "../../../packages/browser-runtime/destinations.ts";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { registerHosted } from "../request-router.ts";
 
 export type NetworkOptions = {
   localOrigins?: readonly string[];
@@ -25,7 +27,7 @@ export function restrictNetwork(
 ) {
   const policy = destinations(localOrigins, allowedSites);
   // ponytail: interception cannot pin DNS against rebinding. Stronger isolation needs an egress proxy.
-  partition.webRequest.onBeforeRequest(async (request, respond) => {
+  const register = registerHosted(partition, async (request, respond) => {
     let allow = false;
     try {
       const url = new URL(request.url);
@@ -53,5 +55,5 @@ export function restrictNetwork(
     }
     respond({ cancel: !allow });
   });
-  return policy;
+  return { allows: policy, register };
 }

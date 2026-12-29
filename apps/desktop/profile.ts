@@ -4,6 +4,7 @@ import { app, type DownloadItem, session, shell, type WebContents } from "electr
 import { decision, type Right, requested, sameOrigin, sameSite, type Transfer } from "./contract";
 import { filePath } from "./download";
 import { defaults, internal, newId, pages, preferences, web } from "./model";
+import { ownerHandlers } from "./request-router";
 import { Store } from "./store";
 export class Profile {
   readonly allowedHttp = new Set<string>();
@@ -40,7 +41,8 @@ export class Profile {
           })
         : new Response(null, { status: 404 }),
     );
-    ses.setPermissionCheckHandler((wc, kind, origin, details) => {
+    const owner = ownerHandlers(ses);
+    owner.check = (wc, kind, origin, details) => {
       if (!wc || wc.isDestroyed() || !sameSite(wc.getURL(), origin, details.isMainFrame))
         return false;
       return (
@@ -50,8 +52,8 @@ export class Profile {
           requested(kind, details.mediaType ? [details.mediaType] : []),
         ) === "allow"
       );
-    });
-    ses.setPermissionRequestHandler((wc, kind, done, details) => {
+    };
+    owner.request = (wc, kind, done, details) => {
       const needs = requested(kind, "mediaTypes" in details ? details.mediaTypes : []);
       if (
         !wc ||
@@ -61,8 +63,8 @@ export class Profile {
       )
         return done(false);
       ask(wc, needs, done);
-    });
-    ses.on("will-download", (event, item, wc) => {
+    };
+    owner.download = (event, item, wc) => {
       if (!wc || wc.isDestroyed() || (!web(wc.getURL()) && !web(item.getURL())))
         return event.preventDefault();
       // Browser-initiated downloads can have no initiating origin.
@@ -94,7 +96,7 @@ export class Profile {
         update(state);
       });
       update("progressing");
-    });
+    };
   }
   download(id: string, op: "pause" | "resume" | "cancel" | "show") {
     if (op === "show") {

@@ -21,7 +21,7 @@ import {
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
-import { type Blocker, loadBlocker, shouldBlock } from "./blocking";
+import { type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
 import { ChatHost } from "./chat/host";
@@ -51,6 +51,7 @@ import {
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
+import { closeInOrder, handleUnload } from "./leave";
 import {
   answerLogin,
   type Binding,
@@ -73,7 +74,6 @@ import {
   frameAllowed,
   home,
   httpsFallback,
-  httpsUpgrade,
   incomingLink,
   internal,
   newId,
@@ -92,9 +92,10 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
-import { prepareUpdate, updater } from "./updater";
+import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 import { desktopVersion } from "./version";
 
@@ -145,7 +146,18 @@ let updates: ReturnType<typeof updater>;
 function updateChanged() {
   const item = Menu.getApplicationMenu()?.getMenuItemById("checkUpdates");
   if (item) item.sublabel = updateMessage(updates.state);
-  for (const w of windows) if (w.tabs.active.url === "browzer://settings/") w.paint();
+  for (const w of windows) {
+    // An installer error or Later can leave an approved window without views.
+    if (
+      !checkingQuit &&
+      !quitting &&
+      !w.views.size &&
+      ["later", "install"].includes(updates.state.status)
+    ) {
+      for (const tab of w.tabs.all) if (!tab.asleep) w.attach(tab);
+    }
+    if (w.tabs.active.url === "browzer://settings/") w.paint();
+  }
 }
 let connections: State["connections"];
 let quitting = false;
@@ -220,31 +232,6 @@ const activity = new WeakMap<
 >();
 let blocker: Blocker | undefined;
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
-// Electron keeps just the last listener. Add future owner request filters here.
-function filterRequests(p: Profile) {
-  p.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, done) => {
-    const { webContents: wc, url, resourceType } = request;
-    if (!wc || wc.isDestroyed()) return done({});
-    if (resourceType !== "mainFrame") {
-      const tab = activity.get(wc);
-      const cancel =
-        !!tab &&
-        shouldBlock(blocker ?? "unavailable", {
-          url,
-          resourceType,
-          documentUrl: wc.getURL(),
-          enabled: p.prefs.blocking,
-          exemptHosts: p.exemptHosts,
-        });
-      if (cancel) tab.onBlock();
-      return done({ cancel });
-    }
-    const start = upgrades.get(wc);
-    const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
-    if (redirectURL) start(request.url, redirectURL);
-    done(redirectURL ? { redirectURL } : {});
-  });
-}
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
@@ -257,7 +244,7 @@ function profile(privateMode: boolean) {
       done(allowed);
     });
   });
-  filterRequests(p);
+  filterRequests(p, activity, upgrades, () => blocker);
   return p;
 }
 
@@ -329,6 +316,28 @@ function requestFrame(
       finish(undefined);
     }
   });
+}
+
+function leaveSite(win: BrowserWindow) {
+  if (hidden) {
+    const smoke = app as { leaveQuestions?: number };
+    smoke.leaveQuestions = (smoke.leaveQuestions ?? 0) + 1;
+    try {
+      return readFileSync(join(hidden, "leave-site"), "utf8").trim() !== "Stay";
+    } catch {
+      return true;
+    }
+  }
+  return (
+    dialog.showMessageBoxSync(win, {
+      type: "question",
+      title: "Leave site?",
+      message: "Changes you made may not be saved.",
+      buttons: ["Leave", "Stay"],
+      defaultId: 1,
+      cancelId: 1,
+    }) === 0
+  );
 }
 
 class Shell {
@@ -527,6 +536,13 @@ class Shell {
     chrome.on("render-process-gone", stopPreview);
     chrome.on("did-start-navigation", stopPreview);
     win.on("resize", () => this.layout());
+    win.on("close", (event) => {
+      if (quitting || !this.views.size || chrome.isCrashed()) return;
+      event.preventDefault();
+      void this.closePages().then((closed) => {
+        if (closed && !win.isDestroyed()) win.close();
+      });
+    });
     win.on("closed", () => {
       windows.delete(this);
       this.clearFill();
@@ -736,6 +752,7 @@ class Shell {
     view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
+    handleUnload(wc, () => leaveSite(this.win));
     let pendingPaint = false;
     const usage = {
       typed: false,
@@ -1047,18 +1064,30 @@ class Shell {
     this.changed();
     if (!background && url === home) this.paint("address");
   }
-  close(id: string) {
-    if (!this.tabs.current.tabs.some((t) => t.id === id)) return;
+  closing = false;
+  async closePages(targets = this.tabs.all) {
+    if (this.closing) return false;
+    this.closing = true;
+    try {
+      const closed = await closeInOrder(this, targets);
+      if (!closed) this.changed();
+      return closed;
+    } finally {
+      this.closing = false;
+    }
+  }
+  async close(id: string) {
+    const tab = this.tabs.current.tabs.find((t) => t.id === id);
+    if (!tab) return;
     if (this.tabs.all.length === 1) {
       this.win.close();
       return;
     }
-    const view = this.views.get(id);
+    if (!(await this.closePages([tab]))) return;
+    if (!this.tabs.current.tabs.includes(tab)) this.tabs.select(id);
     this.tabs.close(id);
-    this.views.delete(id);
     if (!this.page) this.attach(this.tabs.active);
     this.changed();
-    view?.webContents.close();
   }
   tabMenu(t: Tab) {
     const option = (label: string, command: Command): Item => ({
@@ -1710,6 +1739,24 @@ ipcMain.handle("timeline", (e, ...args) => {
     ? control.timeline(task.data)
     : [];
 });
+let checkingQuit = false;
+async function closeForQuit() {
+  if (checkingQuit) return false;
+  checkingQuit = true;
+  const closed: Shell[] = [];
+  try {
+    for (const w of [...windows]) {
+      if (!(await w.closePages())) {
+        for (const previous of closed) previous.win.close();
+        return false;
+      }
+      closed.push(w);
+    }
+    return true;
+  } finally {
+    checkingQuit = false;
+  }
+}
 function prepareQuit() {
   if (regular) save();
   const pending = regular?.store.runs.find((r) => !r.imported);
@@ -1724,7 +1771,9 @@ function prepareQuit() {
 app.on("before-quit", (e) => {
   if (quitting) return;
   e.preventDefault();
-  void prepareQuit().finally(() => app.quit());
+  void closeForQuit().then((closed) => {
+    if (closed) void prepareQuit().finally(() => app.quit());
+  });
 });
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
@@ -1779,12 +1828,15 @@ void app.whenReady().then(() => {
     return new Response(null, { status: 404 });
   });
   regular = profile(false);
-  regular.session.on("will-download", (event, item, wc) => {
+  const owner = ownerHandlers(regular.session);
+  const download = owner.download;
+  owner.download = (event, item, wc) => {
+    download(event, item, wc);
     const usage = activity.get(wc);
     if (!usage || event.defaultPrevented) return;
     usage.downloads++;
     item.once("done", () => usage.downloads--);
-  });
+  };
   setInterval(sleepTabs, 60_000).unref();
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
@@ -1807,8 +1859,9 @@ void app.whenReady().then(() => {
       : fetch,
     prepareUpdate,
     updateChanged,
-    () => control.canRestart({ allowDisconnected: true }),
-    () => control.cancelRestart(),
+    control,
+    () => hasDownloads(regular, windows),
+    closeForQuit,
   );
   if (updates.state.status !== "unavailable") {
     const check = () => void updates.check();

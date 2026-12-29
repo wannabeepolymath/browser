@@ -18,7 +18,7 @@ test("Settings and menu distinguish progress, access, and restart states", () =>
   expect(label("downloading")).toContain("71%");
   expect(label("verifying")).toBe("Verifying update…");
   expect(label("ready")).toBe("Ready to restart");
-  expect(label("waiting")).toBe("Waiting for agents to finish");
+  expect(label("waiting")).toBe("Preparing to restart…");
 });
 
 test("token changes require regular Settings and accept only a single token", () => {

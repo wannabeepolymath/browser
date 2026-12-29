@@ -924,6 +924,191 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  if (process.argv.includes("--shared-host")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { ownerHandlers } = await import("./request-router.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { paste } = await import("./hosted/clipboard.ts");
+    const owner = new BrowserWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      hiddenInMissionControl: true,
+      webPreferences: { partition: "persist:shared-smoke", sandbox: true },
+    });
+    const wc = owner.webContents;
+    const { session } = wc;
+    assert(session.isPersistent());
+    const handlers = ownerHandlers(session);
+    let requested = false;
+    handlers.check = (page, kind) => {
+      if (!page) return false;
+      assert.equal(page, wc);
+      return kind === "persistent-storage";
+    };
+    handlers.request = (page, kind, done) => {
+      assert.equal(page, wc);
+      if (kind === "persistent-storage") requested = true;
+      done(kind === "persistent-storage");
+    };
+    const path = join(root, "owner.txt");
+    let completed = 0;
+    handlers.download = (_, item, page) => {
+      assert.equal(page, wc);
+      item.setSavePath(path);
+      item.once("done", (_, state) => {
+        assert.equal(state, "completed");
+        completed++;
+      });
+    };
+    await signIn(wc, "member");
+    await wc.executeJavaScript("localStorage.test = 'owner'");
+    const host = () =>
+      createHostedSession(join(root, crypto.randomUUID()), { localOrigins: [url] }, session);
+    const a = host(),
+      b = host();
+    const left = (await a.openPage()).webContents,
+      right = (await b.openPage()).webContents;
+    const signedIn = async (page: WebContents) => {
+      await page.loadURL(`${url}/auth/account`);
+      assert.equal(
+        await page.executeJavaScript("get('identity').textContent"),
+        "Signed in as member",
+      );
+    };
+    await signedIn(left);
+    for (const page of [wc, left, right]) {
+      const human = page === wc;
+      const run = (code: string) => page.executeJavaScript(code, true);
+      assert.equal(page.session, session);
+      assert.equal(page.audioMuted, !human);
+      const win = BrowserWindow.fromWebContents(page);
+      assert(win && !win.isVisible() && !win.isFocusable() && !win.isFocused());
+      await page.loadURL(`${url}/files`);
+      assert.equal(
+        await run("navigator.permissions.query({name:'persistent-storage'}).then(p=>p.state)"),
+        human ? "granted" : "denied",
+      );
+      assert.equal(await run("navigator.storage.persist()"), human);
+      assert.equal(await run("document.pictureInPictureEnabled"), human);
+      assert.deepEqual(await run("['usb','hid','serial'].map(k=>k in navigator)"), [
+        human,
+        human,
+        human,
+      ]);
+      assert.equal(await run("document.featurePolicy.allowsFeature('display-capture')"), human);
+      assert.equal(
+        await run("typeof Object.getOwnPropertyDescriptor(Navigator.prototype,'clipboard').get"),
+        human ? "function" : "undefined",
+      );
+      await run("get('attachment').click()");
+    }
+    assert(requested, "owner permission request reached its handler");
+    await until(
+      () =>
+        completed === 1 &&
+        [a, b].every((h) => h.downloads.length === 1 && h.downloads[0]?.state === "completed"),
+    );
+    for (const page of [left, right]) {
+      await page.loadURL(`${url}/media`);
+      assert(await page.executeJavaScript("Object.isFrozen(navigator.clipboard)"));
+      await page.executeJavaScript(`navigator.clipboard.writeText('${page.id}')`);
+    }
+    const checkPaste = async (page: WebContents) => {
+      const { result } = await page.debugger.sendCommand("Runtime.evaluate", {
+        expression: "clipboard.value=''; clipboard.focus(); clipboard",
+      });
+      const { node } = await page.debugger.sendCommand("DOM.describeNode", {
+        objectId: result.objectId,
+      });
+      await paste({ webContents: page }, node.backendNodeId);
+      assert.equal(await page.executeJavaScript("clipboard.value"), String(page.id));
+    };
+    await checkPaste(left);
+    await assert.rejects(paste({ webContents: wc }, 1), /focused editable/);
+    await left.loadURL(`${url}/popup`);
+    assert(await left.executeJavaScript("window.open('/article') === null", true));
+    await left.executeJavaScript("get('beforeunload').click()", true);
+    await navigate(left, "get('leave').click()");
+    assert.equal(left.getURL(), `${url}/article`);
+    await a.destroy();
+    assert(left.isDestroyed() && !right.isDestroyed());
+    await checkPaste(right);
+    await b.destroy();
+    assert(right.isDestroyed() && !wc.isDestroyed());
+    await signedIn(wc);
+    assert.equal(await wc.executeJavaScript("localStorage.test"), "owner");
+    assert.equal(readFileSync(path, "utf8"), "Station report\n");
+    assert.deepEqual(readdirSync(root), ["owner.txt"]);
+    assert.deepEqual(readdirSync(fallback), []);
+    owner.destroy();
+    console.log("PASS shared login, owner data, permissions, downloads, headers and clipboards");
+    return;
+  }
+  if (process.argv.includes("--request-router")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { filterRequests } = await import("./request-router.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { restrictNetwork } = await import("./hosted/network.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { defaults } = await import("./model.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { buildBlocker } = await import("./blocking.ts");
+    const window = () =>
+      new BrowserWindow({
+        show: false,
+        focusable: false,
+        webPreferences: { partition: "persist:pages", sandbox: true },
+      });
+    const owner = window();
+    const agent = window();
+    const wc = owner.webContents;
+    const { session } = wc;
+    assert.equal(session, agent.webContents.session);
+    const blocker = buildBlocker("/sponsored/banner/", "||metrics.example.net^");
+    let blocked = 0;
+    let upgrade = "";
+    filterRequests(
+      { session, prefs: defaults, allowedHttp: new Set(), exemptHosts: new Set() },
+      new WeakMap([[wc, { onBlock: () => blocked++ }]]),
+      new WeakMap([
+        [
+          wc,
+          (_, secure) => {
+            upgrade = secure;
+          },
+        ],
+      ]),
+      () => blocker,
+    );
+    // Exercise the hosted network installer only. No shared mode or account access.
+    restrictNetwork(session, {}).register(agent.webContents);
+    // The fixture resolver rejects external hosts. Check which URL actually failed.
+    await assert.rejects(wc.loadURL("http://upgrade.browzer.test/"), {
+      url: "https://upgrade.browzer.test/",
+      code: "ERR_NAME_NOT_RESOLVED",
+    });
+    assert.equal(upgrade, "https://upgrade.browzer.test/");
+    await wc.loadURL(url);
+    const fetchPath = (path: string) =>
+      wc.executeJavaScript(`fetch("${path}").then(() => true, () => false)`);
+    assert.equal(await fetchPath("/app.js"), true);
+    assert.equal(await fetchPath("/sponsored/banner/ad.js"), false);
+    assert.equal(blocked, 1);
+    await assert.rejects(agent.webContents.loadURL(url), /BLOCKED_BY_CLIENT/);
+    const isolated = create({ localOrigins: [url] });
+    const page = (await isolated.openPage()).webContents;
+    assert.notEqual(page.session, session);
+    await page.loadURL(url);
+    await assert.rejects(page.loadURL(crossSite), /BLOCKED_BY_CLIENT/);
+    await isolated.destroy();
+    agent.destroy();
+    owner.destroy();
+    console.log(
+      "PASS owner upgrade and blocking, shared-session routing and isolated hosted policy",
+    );
+    return;
+  }
   const policy = () => {
     const directory = join(root, crypto.randomUUID());
     return checkPolicy(
