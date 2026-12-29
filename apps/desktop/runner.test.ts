@@ -122,6 +122,7 @@ test("an independent private run leaves the sidebar conversation and owner tab u
     privateMode: false,
     now: Date.now,
     active: () => owner,
+    readMemory: () => [],
     readPage: async () => {
       throw Error();
     },

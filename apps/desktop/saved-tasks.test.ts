@@ -229,6 +229,8 @@ test("Save as task is available between turns and never competes with Stop or a 
     const state: ChatState = {
       status: "ready",
       reading: false,
+      memoryCount: 0,
+      memoryDeleted: false,
       sent: 1,
       minimum: "1",
       folder: "/work",
