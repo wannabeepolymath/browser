@@ -910,6 +910,245 @@ async function check() {
     assert(dir);
     return checkPipe(root, dir);
   }
+  if (process.argv.includes("--shared-sites")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { hostedDriver } = await import("./hosted/driver.ts");
+    hooks.deregister();
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { ownerHandlers } = await import("./request-router.ts");
+    const { execFileSync } = await import("node:child_process");
+    const { createServer } = await import("node:https");
+    const { X509Certificate } = await import("node:crypto");
+    assert(dir);
+    const key = join(dir, "fixture.key");
+    const cert = execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "rsa:2048",
+        "-nodes",
+        "-days",
+        "1",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-keyout",
+        key,
+      ],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const tls = { key: readFileSync(key), cert };
+    const fingerprint = new X509Certificate(cert).fingerprint256;
+    const hits: string[] = [];
+    const start = async () => {
+      const server = createServer(tls, (req, res) => {
+        const path = req.url;
+        hits.push(`https://${req.headers.host}${path}`);
+        res.setHeader("Cache-Control", "no-store");
+        res.setHeader("Access-Control-Allow-Origin", "*");
+        res.setHeader("Content-Type", "text/html");
+        switch (path) {
+          case "/redirect":
+            res.writeHead(302, { Location: `${other}/hop` });
+            return res.end();
+          case "/sw.js":
+            res.setHeader("Content-Type", "text/javascript");
+            return res.end(`onfetch = e => {
+              if (["/account", "/status"].includes(new URL(e.request.url).pathname))
+                e.respondWith(new Response("worker", {headers:{"Content-Type":"text/html"}}));
+            }`);
+          case "/status":
+            return res.end("network");
+          case "/image":
+            res.setHeader("Content-Type", "image/svg+xml");
+            return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"/>');
+          case "/script":
+            res.setHeader("Content-Type", "text/javascript");
+            return res.end("window.scriptLoaded = true");
+          case "/file":
+            res.setHeader("Content-Disposition", "attachment; filename=report.csv");
+            return res.end("report");
+          default:
+            return res.end(`<link rel="icon" href="data:,"><body>${req.headers.cookie ?? "guest"}`);
+        }
+      });
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      assert(address && typeof address !== "string");
+      return { server, origin: `https://127.0.0.1:${address.port}` };
+    };
+    const { server, origin } = await start();
+    const alternate = await start();
+    const other = origin.replace("127.0.0.1", "frame.localhost");
+    const third = origin.replace("127.0.0.1", "assets.localhost");
+    const http = origin.replace("https:", "http:");
+    const localOrigins = [origin, other, third, alternate.origin, http];
+    const owner = new BrowserWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      hiddenInMissionControl: true,
+      webPreferences: { partition: "persist:shared-sites", sandbox: true },
+    });
+    const human = owner.webContents;
+    const { session } = human;
+    assert(session.isPersistent());
+    session.setCertificateVerifyProc(({ certificate }, done) =>
+      done(new X509Certificate(certificate.data).fingerprint256 === fingerprint ? 0 : -2),
+    );
+    const account = `${origin}/account`;
+    const body = "document.body.innerText";
+    const status = "fetch('/status').then(r => r.text())";
+    const checkOwner = async () => {
+      assert.equal(human.getURL(), account);
+      assert.equal(await human.executeJavaScript(body), "worker");
+      assert.equal(await human.executeJavaScript(status), "worker");
+      assert.equal(await human.executeJavaScript("document.cookie"), "member=Sam");
+      assert.equal(await human.executeJavaScript("localStorage.marker"), "owner");
+    };
+    await human.loadURL(origin);
+    await human.executeJavaScript(`(async () => {
+      document.cookie="member=Sam; Secure; Path=/";
+      localStorage.marker="owner";
+      await navigator.serviceWorker.register("/sw.js");
+      await navigator.serviceWorker.ready;
+    })()`);
+    await human.loadURL(account);
+    await checkOwner();
+    const open = async () => {
+      const directory = join(root, crypto.randomUUID());
+      const driver = hostedDriver(directory, { localOrigins }, session);
+      assert(driver.allowOrigin);
+      const blocked: unknown[] = [];
+      const existing = new Set(webContents.getAllWebContents());
+      const page = await driver.openPage((event) => {
+        if (event.type === "siteBlocked") blocked.push(event);
+      });
+      const wc = webContents.getAllWebContents().find((tab) => !existing.has(tab));
+      assert(wc && wc.session === session);
+      const go = (url: string) => page.execute(0, { kind: "goto", url });
+      const checkBlocked = (origin: string) =>
+        assert.deepEqual(blocked.splice(0), [{ type: "siteBlocked", origin }]);
+      return {
+        directory,
+        page,
+        wc,
+        go,
+        checkBlocked,
+        blocked,
+        allow: driver.allowOrigin,
+        close: driver.close,
+      };
+    };
+    const a = await open();
+    const b = await open();
+    const run = (script: string) => a.wc.executeJavaScript(script, true);
+    const denied = /BLOCKED_BY_CLIENT/;
+    try {
+      await assert.rejects(a.go(account), denied);
+      a.checkBlocked(origin);
+      await a.allow(origin);
+      assert(!hits.includes(account));
+      await a.go(account);
+      assert.equal(await run(body), "member=Sam");
+      assert.equal(await run(status), "network");
+      await run("console.log('private shared page message')");
+      assert.equal(await a.page.diagnostics(), undefined);
+      assert.equal(hits.filter((url) => url === account).length, 1);
+      assert(hits.includes(`${origin}/status`));
+      await checkOwner();
+      console.log("PASS owner worker, agent network document and fetch, shared cookie");
+      console.log(
+        "Agent page worker registration",
+        await run(`
+        navigator.serviceWorker.register('/sw.js', {scope:'/agent/'})
+          .then(r => r.scope, e => e.name)`),
+      );
+      await assert.rejects(b.go(account), denied);
+      b.checkBlocked(origin);
+      await b.allow(other);
+      await b.go(`${other}/sibling`);
+      await assert.rejects(a.go(`${alternate.origin}/port`), denied);
+      a.checkBlocked(alternate.origin);
+      await assert.rejects(a.go(`${http}/scheme`), denied);
+      assert.deepEqual(a.blocked, []);
+      await assert.rejects(a.go(`${origin}/redirect`), denied);
+      a.checkBlocked(other);
+      assert(hits.includes(`${origin}/redirect`));
+      for (const script of [
+        `location.href = "${other}/script-navigation"`,
+        `const link = document.createElement("a"); link.href = "${other}/click"; link.click()`,
+      ]) {
+        await a.go(account);
+        await run(`{ ${script}; }`);
+        await until(() => a.blocked.length > 0 && !a.wc.isLoading());
+        a.checkBlocked(other);
+      }
+      await a.go(account);
+      await run(
+        `{ const f = document.createElement('iframe'); f.src='${other}/blocked-frame'; document.body.append(f) }`,
+      );
+      await until(() => a.blocked.length > 0);
+      a.checkBlocked(other);
+      assert.equal(await run(body), "member=Sam");
+      await a.allow(other);
+      const frame = await addFrame(a.wc, `${other}/allowed-frame`);
+      assert.equal(await frame.executeJavaScript(body), "guest");
+      assert.deepEqual(
+        await run(`(async () => {
+        const img = new Image(); img.src='${third}/image'; await img.decode();
+        await new Promise((resolve, reject) => {
+          const script=document.createElement("script"); script.src='${third}/script';
+          script.onload=resolve; script.onerror=reject; document.body.append(script);
+        });
+        return [img.naturalWidth, window.scriptLoaded, await fetch('${third}/status').then(r => r.text())];
+      })()`),
+        [7, true, "network"],
+      );
+      let ownerDownloads = 0;
+      ownerHandlers(session).download = (event) => {
+        ownerDownloads++;
+        event.preventDefault();
+      };
+      const cancelled = new Promise<boolean>((resolve) => {
+        session.once("will-download", (event, _item, wc) => {
+          resolve(wc === a.wc && event.defaultPrevented);
+          event.preventDefault(); // No save dialog even on regression.
+        });
+      });
+      await run(`{ const link = document.createElement('a'); link.href='/file'; link.click() }`);
+      assert(await cancelled);
+      assert.equal(await run(status), "network");
+      assert.equal(ownerDownloads, 0);
+      assert.equal(a.page.download, undefined);
+      assert.equal(await a.page.diagnostics(), undefined);
+      // Chromium may stage bytes in a temporary file before will-download.
+      await until(() => readdirSync(fallback).length === 0);
+      assert.deepEqual(readdirSync(a.directory), []);
+      assert.deepEqual(readdirSync(fallback), []);
+      assert.deepEqual(a.blocked, []);
+      await a.close();
+      assert(a.wc.isDestroyed());
+      await b.go(`${other}/still-allowed`);
+      await assert.rejects(b.go(account), denied);
+      b.checkBlocked(origin);
+      await checkOwner();
+      for (const path of ["hop", "script-navigation", "click", "blocked-frame"])
+        assert(!hits.includes(`${other}/${path}`), path);
+      assert(!hits.includes(`${alternate.origin}/port`));
+      console.log(
+        "PASS exact sites, redirects, scripts, clicks, frames, resources, downloads and isolation",
+      );
+    } finally {
+      await Promise.all([a.close(), b.close()]);
+      owner.destroy();
+      server.close();
+      alternate.server.close();
+    }
+    return;
+  }
   if (process.argv.includes("--driver")) {
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { checkDriver } = await import("./hosted/driver-cases.ts");

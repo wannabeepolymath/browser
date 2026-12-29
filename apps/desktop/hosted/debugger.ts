@@ -6,6 +6,7 @@ export async function attachDebugger(
   wc: WebContents,
   human: () => boolean,
   fail: (error: Error) => void,
+  sharedLogin: boolean,
 ) {
   const client = wc.debugger;
   client.attach();
@@ -15,6 +16,13 @@ export async function attachDebugger(
   await wc.loadURL("about:blank");
   const installClipboard = await watchClipboard(wc, human);
   async function intercept(session?: string) {
+    // Page-less worker requests use the owner's rules. Keep document and resource
+    // loads on the hosted page, including each paused out-of-process frame.
+    if (sharedLogin) {
+      // Chromium accepts the bypass without enabling Network but ignores it.
+      await send("Network.enable", {}, session);
+      await send("Network.setBypassServiceWorker", { bypass: true }, session);
+    }
     await send("Page.enable", {}, session);
     await send("Accessibility.enable", {}, session);
     // print and video PiP have no Blink runtime switch. Remove their native
