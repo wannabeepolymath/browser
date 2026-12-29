@@ -546,6 +546,13 @@ export function isolated() {
     const file = root instanceof HTMLInputElement && root.type === "file";
     if (key === "file") return file ? root : null;
     if (key === "info") {
+      // Validation tracks agent edits. Presence follows the live value, including autofill.
+      let state: Marker["state"];
+      if (implicitField(root) || root instanceof HTMLTextAreaElement) {
+        if (root.value) state = "filled";
+      } else if (root instanceof HTMLMediaElement) {
+        state = `${root.paused ? "paused" : "playing"}${root.muted ? " muted" : ""}`;
+      }
       let canvas: Marker["canvas"];
       if (root instanceof HTMLCanvasElement && ancestors(root, true).every(translated)) {
         const box = root.getBoundingClientRect();
@@ -561,6 +568,7 @@ export function isolated() {
       }
       return metadata({
         canvas,
+        state,
         invalid: invalid(root),
         file,
         tag: root.localName,
@@ -718,6 +726,7 @@ export function formatReview(
 export type Marker = {
   at: number;
   line: number;
+  state?: "filled" | `${"playing" | "paused"}${"" | " muted"}` | undefined;
   reason?: Invalid | undefined;
   file?: boolean;
   canvas?: { x: number; y: number; width: number; height: number } | undefined;
@@ -731,12 +740,13 @@ export function markFields(
   lines?: string[],
 ) {
   const size = (n: number) => Number(n.toFixed(2));
-  for (const { at, line, reason, file, canvas } of markers.sort((a, b) => b.at - a.at)) {
+  for (const { at, line, reason, state, file, canvas } of markers.sort((a, b) => b.at - a.at)) {
     const marker =
       (canvas
         ? redact(` canvas ${size(canvas.width)}×${size(canvas.height)} CSS px`, secrets)
         : "") +
       (reason ? ` invalid:${reason}` : "") +
+      (state ? ` ${state}` : "") +
       (file ? ` ${fileAdvice()}` : "");
     view.text = view.text.slice(0, at) + marker + view.text.slice(at);
     if (lines) lines[line] += marker;

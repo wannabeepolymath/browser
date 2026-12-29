@@ -176,6 +176,31 @@ async function buttonFixture(selectId?: number) {
   return { window, emit, elements, wc, replies };
 }
 
+test("hosted snapshots show fixed field and playback states before the ref", async () => {
+  const { replies, elements } = await buttonFixture();
+  for (const [role, tag, state] of [
+    ["textbox", "input", ""],
+    ["textbox", "input", "filled"],
+    ["Audio", "audio", "playing muted"],
+    ["Video", "video", "paused"],
+  ] as const) {
+    const node = {
+      backendDOMNodeId: 2,
+      role: { value: role },
+      name: { value: "Sample" },
+      value: { value: role === "textbox" && state ? "Ω雪" : "" },
+    };
+    replies["Accessibility.getFullAXTree"] = { nodes: [node] };
+    replies["Runtime.callFunctionOn"] = {
+      result: { value: JSON.stringify({ tag, testId: null, state }) },
+    };
+    const view = await elements.snapshot();
+    const line = [role, "Sample", state].filter(Boolean).join(" ");
+    expect(view.text).toBe(`${line} [ref=${view.elements[0]?.ref}]\n`);
+    expect(JSON.stringify(view)).not.toMatch(/[Ω雪]/);
+  }
+});
+
 test("hosted native selects list only option and group labels, keeping typed text private", async () => {
   const { replies, elements } = await buttonFixture(2);
   const ax = (id: number, role: string, name: string, ...children: number[]) => ({

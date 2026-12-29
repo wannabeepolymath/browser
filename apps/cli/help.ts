@@ -89,7 +89,10 @@ const pages = {
     "<ref> [<x> <y>]",
     "Click a control and show the page. Only canvas clicks accept x and y in CSS pixels from the padding box’s top-left.",
   ],
-  fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
+  fill: [
+    "<ref> <value>",
+    'Set a field and show the page. Snapshots mark nonempty text fields as "filled" and omit entered values.',
+  ],
   select: ["<ref> <value>", "Choose an option by label or value and show the page."],
   submit: ["<ref>", "Submit a form using a field or submit button and show the page."],
   scroll: [
