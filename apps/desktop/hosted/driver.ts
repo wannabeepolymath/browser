@@ -326,8 +326,8 @@ export function hostedDriver(directory: string, options: HostedOptions, owner?: 
         allowed.add(origin);
       },
     }),
-    async openPage(receive: Receive, effect?: Effect) {
-      const page = await session.openPage();
+    async openPage(receive: Receive, effect?: Effect, signal?: AbortSignal) {
+      const page = await session.openPage(signal);
       if (owner) {
         const wc = page.webContents;
         listeners.set(wc, (origin) => receive({ type: "siteBlocked", origin }));
