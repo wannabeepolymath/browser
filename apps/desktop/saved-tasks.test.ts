@@ -849,21 +849,35 @@ test("a manual run on a rewound clock keeps its real time without reopening a co
 test("scheduled cards archive once on either side of run cleanup, manual and owner work stay visible", async () => {
   const { saved, add, act, tick, runs, session } = routines();
   const id = add();
-  const card = {
+  const card: Card = {
     id: "session",
+    agent: { id: "scheduled" },
     state: "completed",
+    humanSignIn: false,
+    currentOrigin: null,
     live: false,
     tabs: [],
     handoffs: [],
-  } as Card;
-  const data = {
+    start: nine,
+    lastAt: nine,
+    recent: [],
+    revision: 1,
+    tail: 0,
+  };
+  const data: Centre = {
     cards: [card],
+    emergencyStopped: false,
+    identities: [],
+    signIn: null,
+    grants: [],
+    changes: [],
+    agents: [],
     approvals: [],
     held: {},
     verifications: [],
     display: {},
     stale: false,
-  } as Centre;
+  };
   const archives: string[] = [];
   function check() {
     saved.archiveFinished(data, (taskId) => {

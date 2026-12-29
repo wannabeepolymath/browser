@@ -13,7 +13,7 @@ test("permission targets follow registration, grace, resume and expiry across sa
   const launch = spyOn(Runtime, "start").mockResolvedValue({
     onDisconnect() {},
     async close() {},
-  } as Runtime);
+  } as unknown as Runtime);
   const start = () => startService({ socketPath, controlToken, graceMs: 250 });
   let service: Awaited<ReturnType<typeof startService>> | undefined;
   try {

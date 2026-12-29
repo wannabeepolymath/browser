@@ -2552,9 +2552,9 @@ test("permission choices include taskless agents, expire without new events and 
   const { control, client, refresh } = await connected();
   const [old] = await client.agents_list();
   if (!old) throw Error("Missing agent");
-  const active = { id: "new", name: "Reader", connected: true };
+  const active = { id: crypto.randomUUID(), name: "Reader", connected: true };
   const until = Date.now() + 80;
-  const grace = { id: "resuming", name: "Writer", connected: false, resumeUntil: until };
+  const grace = { id: crypto.randomUUID(), name: "Writer", connected: false, resumeUntil: until };
   let reads = 0;
   client.agents_list = async () => {
     reads++;
@@ -2568,6 +2568,7 @@ test("permission choices include taskless agents, expire without new events and 
   expect(data.cards.some((c) => c.agent.id === active.id)).toBeFalse();
   await Bun.sleep(130);
   expect(reads).toBeGreaterThan(1);
+  expect(model.permissionAgents(data)).toEqual([active]);
   expect(model.permissionAgents(control.state(true).centre ?? data)).toEqual([active]);
   await control.close();
 });

@@ -444,16 +444,32 @@ test("a failed unlock rolls back recovery of tasks and connections", () => {
   const db = open(path);
   seed(db);
   db.connections.create({ id: "client", agent });
+  const idle = { id: "idle" };
+  db.agents.create(idle);
+  db.connections.create({ id: "closed", agent: idle });
+  db.connections.close("closed");
+  db.grants.create({
+    id: "expired",
+    agentId: idle.id,
+    operation: "identity",
+    resources: [identity.id],
+    expiresAt: 0,
+    reusable: false,
+  });
   using inspect = new Database(path);
   inspect.run(`CREATE TRIGGER fail_unlock BEFORE UPDATE ON sessions
     BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
   expect(() => db.recoverAfterRestart()).toThrow(/interrupted/);
   expect(db.tasks.get(task.id)?.state).toBe("running");
   expect(db.connections.get("client")?.closed).toBe(false);
+  expect(db.connections.get("closed")?.closed).toBeTrue();
+  expect(db.grants.get("expired")?.agentId).toBe(idle.id);
+  expect(db.agents.get(idle.id)?.id).toBe(idle.id);
   expect(db.sessions.get(session.id)?.held).toBe(true);
   inspect.run("DROP TRIGGER fail_unlock");
   db.recoverAfterRestart();
   expect(db.tasks.get(task.id)?.state).toBe("recovering");
+  expect(db.agents.get(idle.id)).toBeNull();
 });
 
 test("error messages survive serialization of Error-based failures", () => {
