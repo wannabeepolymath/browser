@@ -72,7 +72,7 @@ import {
   type PendingLogin,
   pendingLogins,
 } from "./login";
-import { menus } from "./menus";
+import { menus, updateRecent } from "./menus";
 import {
   canContinueHttp,
   canExempt,
@@ -215,6 +215,9 @@ const notify = notifications({
 });
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
+function syncRecent() {
+  updateRecent(focused()?.recent ?? []);
+}
 function updateTakeover() {
   const w = focused();
   const view = control.preview.current;
@@ -558,6 +561,7 @@ class Shell {
       // Keep the session in last-used order, including across restores.
       windows.delete(this);
       windows.add(this);
+      syncRecent();
       if (canImport(this)) this.paint();
     });
     const chrome = win.webContents;
@@ -619,6 +623,7 @@ class Shell {
     });
     win.on("closed", () => {
       windows.delete(this);
+      syncRecent();
       this.clearFill();
       this.clearLogin();
       this.cancel();
@@ -759,6 +764,7 @@ class Shell {
       update: updates.state,
       ...this.tabs.state,
       undoClear: this.tabs.undo,
+      recent: this.recent,
       private: privateMode,
       prefs,
       folder,
@@ -1202,11 +1208,24 @@ class Shell {
     this.closing = true;
     try {
       const closed = await closeInOrder(this, targets);
-      if (!closed) this.changed();
+      if (!closed) {
+        syncRecent();
+        this.changed();
+      }
       return closed;
     } finally {
       this.closing = false;
     }
+  }
+  get recent() {
+    return this.tabs.recent(this.profile.privateMode);
+  }
+  reopen(id?: string) {
+    if (id !== undefined && !this.recent.some((row) => row.id === id)) return;
+    const tab = this.tabs.reopen(id);
+    if (tab) this.attach(tab);
+    syncRecent();
+    this.changed();
   }
   async close(id: string) {
     const tab = this.tabs.current.tabs.find((t) => t.id === id);
@@ -1218,6 +1237,7 @@ class Shell {
     if (!(await this.closePages([tab]))) return;
     if (!this.tabs.current.tabs.includes(tab)) this.tabs.select(id);
     this.tabs.close(id);
+    syncRecent();
     if (!this.page) this.attach(this.tabs.active);
     this.changed();
   }
@@ -1413,11 +1433,8 @@ class Shell {
         return this.open();
       case "close":
         return this.close(t.id);
-      case "reopen": {
-        const tab = tabs.reopen();
-        if (tab) this.attach(tab);
-        break;
-      }
+      case "reopen":
+        return this.reopen();
       case "pin":
         t.pinned = !t.pinned;
         tabs.sort();
@@ -1586,6 +1603,7 @@ class Shell {
                   w.tabs.closed = [];
                 }
               if (importing?.owner.profile === profile) importing.cancelled = true;
+              syncRecent();
               store.clear();
               profile.exemptHosts.clear();
               refresh();
@@ -1664,6 +1682,7 @@ class Shell {
         return this.layout();
       case "ready":
         this.ready = true;
+        syncRecent();
         this.paint(this.tabs.active.url === home ? "address" : undefined);
         if (!hidden) this.win.show();
         if (blocker === undefined) {
@@ -1689,15 +1708,19 @@ class Shell {
         break;
       case "close":
         return this.close(a[1]);
+      case "reopen":
+        return this.reopen(a[1]);
       case "clearStale":
         for (const id of this.tabs.clearStale(a[1], a[2])) {
           const view = this.views.get(id);
           this.views.delete(id);
           view?.webContents.close();
         }
+        syncRecent();
         break;
       case "undoClear":
         for (const tab of this.tabs.undoClear(a[1])) this.attach(tab);
+        syncRecent();
         break;
       case "tabsMenu": {
         const t = this.tabs.current.tabs.find((t) => t.id === a[1]);
@@ -1761,6 +1784,10 @@ class Shell {
         if (b) store.save({ ...b, folder: a[2] });
         return refresh();
       }
+      case "deleteVisit":
+        if (this.tabs.active.url !== "browzer://history/") return;
+        store.deleteVisit(a[1]);
+        return refresh();
       case "remove":
         store.remove(a[1]);
         return refresh();
@@ -2188,7 +2215,14 @@ void app.whenReady().then(() => {
     autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
   }
   // Standalone owner smoke runs don't need a second browser.
-  if (!hidden || !(process.env.BROWZER_SPLIT_CAPTURES || process.env.BROWZER_CAPTURE_DIR))
+  if (
+    !hidden ||
+    !(
+      process.env.BROWZER_SPLIT_CAPTURES ||
+      process.env.BROWZER_CAPTURE_DIR ||
+      process.env.BROWZER_RECENT_CAPTURES
+    )
+  )
     void control.start();
   popup = menus(
     (c) => {
@@ -2200,6 +2234,7 @@ void app.whenReady().then(() => {
     },
     (i) => focused()?.select(i),
     () => updateTakeover()?.send("takeover"),
+    (id) => focused()?.reopen(id),
   );
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];

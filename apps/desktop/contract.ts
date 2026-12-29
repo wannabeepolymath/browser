@@ -92,6 +92,13 @@ export type Decision = "allow" | "block";
 export type Grant = { origin: string; right: Right; decision: Decision };
 export type Entry = { url: string; title: string };
 export type Visit = Entry & { time: number };
+const storedVisit = z.object({
+  rowid: z.int().positive(),
+  url: z.string().refine(web),
+  time: z.number(),
+  title: z.string(),
+});
+export type StoredVisit = z.infer<typeof storedVisit>;
 export type Bookmark = Entry & { folder: string };
 export type Transfer = {
   id: string;
@@ -119,6 +126,7 @@ export type State = WindowState & {
   prefs: Preferences;
   folder: string;
   grants: Grant[];
+  recent: (Entry & { id: string })[];
   historyRevision: number;
   bookmarks: Bookmark[];
   downloads: Transfer[];
@@ -180,7 +188,7 @@ export const action = z.union([
     z.enum(["codex", "claude", "cursor"]),
     z.enum(["Connect", "Repair", "Remove"]),
   ]),
-  z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair"]), id]),
+  z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair", "reopen"]), id]),
   z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
@@ -197,6 +205,7 @@ export const action = z.union([
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
+  z.tuple([z.literal("deleteVisit"), storedVisit]),
   z.tuple([z.literal("remove"), text.refine(web)]),
   z.tuple([z.literal("download"), id, z.enum(["cancel", "pause", "resume", "show"])]),
   z.tuple([z.literal("fill"), z.union([id, z.enum(["open", "dismiss"])])]),
@@ -301,7 +310,7 @@ export interface Bridge {
           | (A[0] extends "sign_in" | "save_sign_in" ? { signInError: string } : never)
   >;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
-  history: (q: string) => Promise<Visit[]>;
+  history: (q: string) => Promise<StoredVisit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
 }
 export function trusted(

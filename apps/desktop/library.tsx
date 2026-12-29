@@ -1,6 +1,5 @@
 import {
   Activity,
-  ArrowUpRight,
   Bookmark,
   Clock3,
   Download,
@@ -17,7 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents } from "./agents";
-import type { Entry, State, Visit } from "./contract";
+import type { Entry, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import {
   engines,
@@ -35,7 +34,7 @@ import { Icon, run, SiteIcon, send } from "./ui";
 import { updateMessage } from "./update-message";
 
 export function useHistory(q: string, enabled: boolean, revision = 0) {
-  const [entries, set] = useState<{ revision: number; rows: Visit[] }>();
+  const [entries, set] = useState<{ revision: number; rows: StoredVisit[] }>();
   useEffect(() => {
     let valid = true;
     if (enabled)
@@ -897,10 +896,14 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
           )}
           {history.map((v) => (
-            <div key={v.url + v.time} className="row">
+            <div key={v.rowid} className="row">
               <Link entry={v} />
               <time className="subtle">{new Date(v.time).toLocaleString()}</time>
-              <ArrowUpRight size={14} />
+              <Icon
+                label={`Remove visit to ${v.title}`}
+                icon={Trash2}
+                click={() => send("deleteVisit", v)}
+              />
             </div>
           ))}
         </>

@@ -1,6 +1,15 @@
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import type { Bookmark, Decision, Entry, Grant, Right, Transfer, Visit } from "./contract";
+import type {
+  Bookmark,
+  Decision,
+  Entry,
+  Grant,
+  Right,
+  StoredVisit,
+  Transfer,
+  Visit,
+} from "./contract";
 import type { ImportRows, ImportRun } from "./import";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { type Preferences, web } from "./model.ts";
@@ -129,6 +138,17 @@ export class Store {
     if (!preview && !run.imported) this.runs.pop();
     return { imported: run.imported, skipped: run.skipped, bookmarkUrls, historyRowIds };
   }
+  deleteVisit({ rowid, url, time, title }: StoredVisit) {
+    const result = this.db
+      .prepare("DELETE FROM history WHERE rowid=? AND url=? AND time=? AND title=?")
+      .run(rowid, url, time, title);
+    if (!result.changes) return;
+    for (const { historyRowIds } of this.runs) {
+      const index = historyRowIds.indexOf(rowid);
+      if (index >= 0) historyRowIds.splice(index, 1);
+    }
+    this.historyRevision++;
+  }
   search(input: string) {
     const terms = input
       .match(/[\p{L}\p{N}]+/gu)
@@ -137,9 +157,9 @@ export class Store {
       .join(" ");
     return this.db
       .prepare(
-        `SELECT url,title,time FROM history ${terms ? "WHERE history MATCH ?" : ""} ORDER BY time DESC, rowid DESC LIMIT 500`,
+        `SELECT rowid,url,title,time FROM history ${terms ? "WHERE history MATCH ?" : ""} ORDER BY time DESC, rowid DESC LIMIT 500`,
       )
-      .all(...(terms ? [terms] : [])) as Visit[];
+      .all(...(terms ? [terms] : [])) as StoredVisit[];
   }
   get bookmarks() {
     return this.db.prepare("SELECT * FROM bookmarks ORDER BY rowid DESC").all() as Bookmark[];
