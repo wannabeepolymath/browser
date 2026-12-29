@@ -23,6 +23,44 @@ import { preview } from "./preview.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { takeover } from "./takeover.ts";
 
+// ponytail: the fixed gap ignores owner activity. Pre-created spare windows could avoid the stall.
+const creationGapMs = 30;
+
+export function creationQueue(wait: (next: () => void) => void) {
+  const pending = new Set<() => void>();
+  let busy = false;
+  function next() {
+    const start = pending.values().next().value;
+    busy = !!start;
+    if (!start) return;
+    pending.delete(start);
+    start();
+    // Only pace synchronous construction. Debugger setup can finish independently.
+    wait(next);
+  }
+  return <T>(signal: AbortSignal, create: () => T) =>
+    new Promise<T>((resolve, reject) => {
+      signal.throwIfAborted();
+      function cancel() {
+        pending.delete(start);
+        reject(signal.reason);
+      }
+      function start() {
+        signal.removeEventListener("abort", cancel);
+        try {
+          resolve(create());
+        } catch (error) {
+          reject(error);
+        }
+      }
+      pending.add(start);
+      signal.addEventListener("abort", cancel, { once: true });
+      if (!busy) next();
+    });
+}
+
+const enqueue = creationQueue((next) => setTimeout(next, creationGapMs));
+
 function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: boolean }>) {
   if (!frameAllowed(event.url, event.isMainFrame)) event.preventDefault();
 }
@@ -78,11 +116,10 @@ export function createHostedSession(directory: string, options: HostedOptions = 
     for (const result of [...closed, cleared])
       if (result.status === "rejected") throw result.reason;
   });
-  let destroyed = false;
-  return {
+  const lifetime = new AbortController();
+  const host = {
     downloads: files.records,
     async openPage() {
-      if (destroyed) throw Error("Hosted session closed");
       const win = new BrowserWindow({
         ...(options.viewport && {
           width: options.viewport.width,
@@ -174,8 +211,15 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       };
     },
     destroy() {
-      destroyed = true;
+      lifetime.abort(Error("Hosted session closed"));
       return finish();
+    },
+  };
+  return {
+    ...host,
+    openPage(signal?: AbortSignal) {
+      const alive = lifetime.signal;
+      return enqueue(signal ? AbortSignal.any([alive, signal]) : alive, host.openPage);
     },
   };
 }
