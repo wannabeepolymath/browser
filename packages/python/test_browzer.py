@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import browzer
 from browzer import BrowzerError, _Client, connect
 
 
@@ -70,6 +71,9 @@ class ClientTests(unittest.TestCase):
         ])
 
     def test_agent_surface(self):
+        self.assertIn('engine="headless"', browzer.__doc__)
+        self.assertIn('client.status()["hostedAvailable"]', browzer.__doc__)
+        self.assertIn('client.session_create(engine="hosted")', browzer.__doc__)
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
             self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Shared saves only same-origin HTTPS or blob downloads.*iframe.*viewport")

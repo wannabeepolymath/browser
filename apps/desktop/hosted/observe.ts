@@ -153,7 +153,11 @@ export function observations(wc: WebContents) {
       true,
     );
     if (main(ref) !== source) throw stale();
-    if (!backendNodeId) throw new Refusal("denied", "No available submit target");
+    if (!backendNodeId) {
+      if ((await facts(source, "info")).tag === "form")
+        throw new Refusal("invalid_request", "Expected a field or submit button");
+      throw new Refusal("denied", "No available submit target");
+    }
     return { ...source, backendNodeId, submit: true };
   }
 

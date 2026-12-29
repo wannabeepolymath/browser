@@ -1526,6 +1526,23 @@ describe("transaction approval", () => {
       });
     }
 
+    test("a form ref is invalid and leaves the submit button available for review", async () => {
+      const f = await form(`<form data-testid="order" method="post">
+        <fieldset hidden><button>Next</button></fieldset>
+        ${field}${buy}</form>`);
+      await expect(f.act("submit", "order")).rejects.toMatchObject({ code: "invalid_request" });
+      expect(await human.approvals_list()).toEqual([]);
+      const pending = await f.review("submit", "buy");
+      expect(pending.review).toMatchObject({
+        operation: "purchase",
+        destination: `${f.origin}/order`,
+      });
+      await approve(pending.id);
+      expect(await f.act("submit", "buy")).toBeNull();
+      expect(f.events).toEqual(pressed("buy"));
+      expect(f.requests).toEqual(["POST /order"]);
+    });
+
     test("field submission requires the same purchase review and digest as its default button", async () => {
       const f = await form(order);
       const click = await f.review("click", "buy");

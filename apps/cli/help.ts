@@ -112,7 +112,7 @@ browzer --session SESSION downloads
 browzer --session SESSION export DOWNLOAD_ID
 browzer --session SESSION call task_complete '{"taskId":"TASK","result":"Report saved"}'
 
-Use the returned session and task IDs, fresh refs and the completed download’s ID. Verify success before task_complete.
+Use the returned session and task IDs, fresh refs and the completed download’s ID. Verify success before task_complete (result up to ${operations.task_complete.input.shape.result.unwrap().maxLength} characters).
 browzer --session SESSION [--tab TAB] ${Object.keys(pages).join(" | ")}
 ${reviewHelp}
 Run browzer help <command> for arguments.
