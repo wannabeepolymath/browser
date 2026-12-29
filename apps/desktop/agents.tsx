@@ -68,7 +68,9 @@ import {
   watchLabel,
   watchSteps,
 } from "./agent-model";
+import { accessLabels, TaskForm } from "./chat";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
+import type { SavedRow } from "./saved-tasks";
 import { Icon, run, send, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -2006,6 +2008,105 @@ function TaskOptions({ act }: { act: Act }) {
   );
 }
 
+function Saved({ tasks }: { tasks: SavedRow[] }) {
+  const [editing, edit] = useState("");
+  const [deleting, confirm] = useState("");
+  const [error, show] = useState("");
+  async function act(action: "delete" | "run" | "stop", id: string) {
+    show("");
+    const result = await window.browzer
+      .saved(action, id)
+      .catch(() => "Couldn’t update saved tasks.");
+    if (result !== true) show(result);
+    confirm("");
+  }
+  return (
+    <section aria-label="Saved tasks" className="mb-4">
+      <div className="agent-row task-heading">
+        <h2>Saved</h2>
+      </div>
+      {error && (
+        <p role="alert" className="warning">
+          {error}
+        </p>
+      )}
+      <div className={editing ? "" : "max-h-80 overflow-y-auto"}>
+        {tasks.map((task) => {
+          const { id, name, mode, last, progress } = task;
+          return (
+            <div className="agent-card" key={id}>
+              {editing === id && !progress ? (
+                <TaskForm instructions={task.instructions} task={task} close={() => edit("")} />
+              ) : (
+                <div className="agent-row">
+                  <div className="flex-1 min-w-40">
+                    <strong>
+                      <bdi>{name}</bdi>
+                    </strong>
+                    <p className="subtle">
+                      {accessLabels[mode]} ·{" "}
+                      {last ? (
+                        <>
+                          <time dateTime={new Date(last.at).toISOString()}>
+                            {new Date(last.at).toLocaleString(undefined, {
+                              dateStyle: "medium",
+                              timeStyle: "short",
+                            })}
+                          </time>
+                          {" · "}
+                          <bdi>{progress ?? last.outcome}</bdi>
+                        </>
+                      ) : (
+                        "Never run"
+                      )}
+                    </p>
+                    {!progress && last?.message && <p className="warning">{last.message}</p>}
+                  </div>
+                  {progress ? (
+                    <button
+                      type="button"
+                      className="secondary warning agent-row"
+                      onClick={() => act("stop", id)}
+                    >
+                      <CircleStop size={14} /> Stop
+                    </button>
+                  ) : deleting === id ? (
+                    <>
+                      <span>Delete this saved task?</span>
+                      <button type="button" className="secondary" onClick={() => confirm("")}>
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary warning"
+                        onClick={() => act("delete", id)}
+                      >
+                        Delete task
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" className="secondary" onClick={() => act("run", id)}>
+                        Run
+                      </button>
+                      <button type="button" className="link" onClick={() => edit(id)}>
+                        Edit
+                      </button>
+                      <button type="button" className="link subtle" onClick={() => confirm(id)}>
+                        Delete
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function Agents({ state, privateMode }: { state: AgentState; privateMode?: boolean }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
@@ -2228,6 +2329,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         </>
       )}
       {!grid && overview}
+      {!privateMode && !!state.saved?.length && <Saved tasks={state.saved} />}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
