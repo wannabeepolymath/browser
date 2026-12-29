@@ -950,6 +950,17 @@ try {
   if (blockingSmoke) {
     const fixture = `${url}blocking`;
     const both = "First party and tracker";
+    const shots = process.env.BROWZER_BLOCKING_CAPTURES;
+    const counted = "1 ad or tracker blocked on this page";
+    const siteOff = "Ad and tracker blocking is off for this site";
+    const off = "Ad and tracker blocking is off everywhere";
+    const shield = (p, name) => p.getByRole("button", { name, exact: true });
+    const panel = (p) => p.getByRole("region", { name: "Ad and tracker blocking" });
+    const setting = (p) => p.getByRole("checkbox", { name: "Block ads and trackers", exact: true });
+    async function capture(theme, name, target = page) {
+      assert.equal(await visible(), false);
+      if (shots) await target.screenshot({ path: join(shots, `${theme}-${name}.png`) });
+    }
     async function observe(p) {
       p.setDefaultTimeout(7000);
       await p.evaluate(() => {
@@ -974,12 +985,15 @@ try {
         window.browzer.send("exemptSite", id, "127.0.0.1", value);
       }, value);
     await observe(page);
+    await page.getByLabel("Address or search").blur();
     await send("navigate", fixture);
     await check(page, 1, false);
+    assert.equal(await shield(page, counted).textContent(), "1");
     assert.equal(trackerHits, 0);
     await send("navigate", url);
     await page.getByTitle("Local library", { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.latest.blocking.blocked), 0);
+    await shield(page, "Ad and tracker blocking is on. Nothing blocked on this page").waitFor();
     await send("navigate", fixture);
     await check(page, 1, false);
     await page.waitForFunction(() => window.latest.agents.status === "connected");
@@ -998,8 +1012,52 @@ try {
       await agent.close();
     }
     assert.equal(trackerHits, 1);
-    await exempt(page, true);
-    await check(page, 0, true);
+    const siteSwitch = panel(page).getByRole("checkbox", {
+      name: "Block ads and trackers on this site",
+    });
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      assert.equal(await page.locator("[popovertarget=blocking]").count(), 0);
+      assert.ok(await setting(page).isChecked());
+      await setting(page).evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await capture(theme, "settings");
+      await cmd("close");
+      await shield(page, counted).waitFor();
+      await capture(theme, "count", page.locator("header"));
+      await shield(page, counted).click();
+      await panel(page).getByText("127.0.0.1").waitFor();
+      await panel(page).getByText(counted).waitFor();
+      await page.locator("main .palette-still").evaluate((img) => img.decode());
+      const anchor = await shield(page, counted).boundingBox();
+      const box = await panel(page).boundingBox();
+      assert.ok(
+        Math.abs(box.x + box.width - anchor.x - anchor.width) < 1,
+        JSON.stringify({ anchor, box }),
+      );
+      assert.ok(box.y >= anchor.y + anchor.height && box.y < anchor.y + anchor.height + 12);
+      assert.ok(await siteSwitch.isChecked());
+      await capture(theme, "popover");
+      await siteSwitch.click();
+      await check(page, 0, true);
+      await shield(page, siteOff).waitFor();
+      await capture(theme, "exempt", page.locator("header"));
+      await shield(page, siteOff).click();
+      assert.equal(await siteSwitch.isChecked(), false);
+      await siteSwitch.press("Escape");
+      await panel(page).waitFor({ state: "hidden" });
+      await page.locator("main .palette-still").waitFor({ state: "detached" });
+      assert.equal(await visible(), false);
+      if (theme === "light") {
+        await shield(page, siteOff).click();
+        await page.locator("main").click();
+        await panel(page).waitFor({ state: "hidden" });
+        await shield(page, siteOff).press("Enter");
+        await siteSwitch.click();
+        await check(page, 1, false);
+      }
+    }
     for (const first of [true, false]) {
       const opened = app.waitForEvent("window", { timeout: 5000 });
       await cmd("private");
@@ -1016,17 +1074,27 @@ try {
       await p.evaluate(() => window.browzer.send("command", "close"));
       await closed;
     }
+    assert.equal(await visible(), false);
     await exit();
     const restored = await launch();
     await observe(restored);
     await check(restored, 0, true);
-    await exempt(restored, false);
+    await shield(restored, siteOff).click();
+    await panel(restored).getByRole("checkbox").click();
     await check(restored, 1, false);
-    await restored.evaluate(() => {
-      window.browzer.send("prefs", { ...window.latest.prefs, blocking: false });
-      window.browzer.send("command", "reload");
-    });
+    const command = (name) => restored.evaluate((c) => window.browzer.send("command", c), name);
+    await command("settings");
+    await setting(restored).click();
+    await restored.waitForFunction(() => !window.latest.prefs.blocking);
+    await command("close");
+    await shield(restored, off).waitFor();
+    await command("reload");
     await check(restored, 0, false);
+    await shield(restored, off).click();
+    await panel(restored).getByText("Blocking is turned off in Settings").waitFor();
+    assert.equal(await panel(restored).getByRole("checkbox").count(), 0);
+    await panel(restored).getByRole("button", { name: "Settings" }).click();
+    assert.equal(await setting(restored).isChecked(), false);
     assert.equal(await visible(), false);
     await exit();
     server.close();

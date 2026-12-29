@@ -54,6 +54,27 @@ export function canContinueHttp(t: Tab, id: string, url: string) {
 export function canExempt(t: Tab, id: string, hostname: string) {
   return t.id === id && !t.error && web(t.url) && new URL(t.url).hostname === hostname;
 }
+export function blockingStatus(
+  enabled: boolean,
+  { blocked, exempt }: { blocked: number; exempt: boolean },
+) {
+  const summary = blocked
+    ? `${blocked} ${blocked === 1 ? "ad or tracker" : "ads and trackers"} blocked on this page`
+    : "Nothing blocked on this page";
+  if (!enabled || exempt)
+    return {
+      summary,
+      label: enabled
+        ? "Ad and tracker blocking is off for this site"
+        : "Ad and tracker blocking is off everywhere",
+      badge: "",
+    };
+  return {
+    summary,
+    label: blocked ? summary : `Ad and tracker blocking is on. ${summary}`,
+    badge: blocked > 99 ? "99+" : String(blocked || ""),
+  };
+}
 export function frameAllowed(url: string, main: boolean) {
   return web(url) || (!main && /^(about:(blank|srcdoc)([?#]|$)|blob:|data:)/.test(url));
 }
