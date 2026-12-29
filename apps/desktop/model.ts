@@ -117,6 +117,7 @@ export const preferences = z.strictObject({
   layout: z.enum(["vertical", "horizontal"]),
   startup: z.enum(["restore", "new"]),
   bar: z.boolean(),
+  chatMemory: z.boolean().default(false),
   chatNoticeDismissed: z.boolean().optional(),
   chatModel: z.string().max(256).optional(),
   chatEffort: z.string().max(64).optional(),
@@ -134,6 +135,7 @@ export const defaults: Preferences = {
   layout: "vertical",
   startup: "restore",
   bar: true,
+  chatMemory: false,
 };
 export function resolve(input: string, engine: keyof typeof engines) {
   const s = input.trim();

@@ -90,10 +90,12 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const canAttach = ready && !!chat.page && !page;
   const changed = attached && !page;
   const [draft, write] = useState("");
+  const [skipMemory, skip] = useState(false);
   useLayoutEffect(() => {
     if (chat.sent) {
       write("");
       attach(undefined);
+      skip(false);
     }
   }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -117,12 +119,14 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
     send("chat", "start", cwd);
     write("");
     attach(undefined);
+    skip(false);
     focus.current = true;
     follow.current = true;
   }
   function submit() {
     if (!ready || !draft.trim() || changed) return;
-    if (attached) send("chat", "send", draft, attached);
+    if (skipMemory || !chat.memoryCount) send("chat", "send", draft, attached, "skipMemory");
+    else if (attached) send("chat", "send", draft, attached);
     else send("chat", "send", draft);
   }
   function suggestion(text: string, withPage = false) {
@@ -302,7 +306,34 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           />
         </div>
       )}
+      {chat.memoryDeleted && (
+        <div className="mx-3 mt-3 flex items-center gap-2 text-xs subtle" role="status">
+          This chat may have seen deleted entries.
+          <button
+            className="secondary ml-auto shrink-0"
+            type="button"
+            disabled={!ready}
+            onClick={start}
+          >
+            New conversation
+          </button>
+        </div>
+      )}
       {chat.models.length > 0 && <ModelControls models={chat.models} prefs={prefs} ready={ready} />}
+      {chat.memoryCount > 0 && (
+        <label
+          className="mx-4 mt-3 flex items-center gap-2 text-xs subtle"
+          title="Include memory with this message"
+        >
+          <input
+            type="checkbox"
+            checked={!skipMemory}
+            disabled={!ready}
+            onChange={(e) => skip(!e.target.checked)}
+          />
+          Memory · {chat.memoryCount}
+        </label>
+      )}
       <div className="chat-compose field m-3 flex items-end gap-2">
         <button
           type="button"
