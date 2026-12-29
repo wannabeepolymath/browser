@@ -32,6 +32,7 @@ beforeEach(async () => {
           return {
             close: async () => receive({ type: "closed" }),
             execute: async () => ({
+              id: "view",
               url: "https://public.example",
               title: "Public page",
               text: "",

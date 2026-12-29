@@ -179,7 +179,14 @@ async function remote() {
         async execute(generation: number, action: { kind: string; y: number }) {
           if (action.kind === "snapshot") {
             reads.push(generation);
-            return { url: "http://localhost", title: "", text: "", elements: [], truncated: false };
+            return {
+              id: "view",
+              url: "http://localhost",
+              title: "",
+              text: "",
+              elements: [],
+              truncated: false,
+            };
           }
           if (++pending === 1) first.resolve();
           else both.resolve();
