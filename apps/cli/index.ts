@@ -409,6 +409,7 @@ if (import.meta.main) {
         code === "tab_not_found" ||
         code === "busy" ||
         code === "invalid_request" ||
+        (code === "permission_denied" && command === "download_export") ||
         code === "emergency_stopped" ||
         code === "pending_verification") &&
       error.message !== code

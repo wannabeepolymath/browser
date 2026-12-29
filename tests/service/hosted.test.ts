@@ -1932,18 +1932,23 @@ test.each([
 
 test("download export refuses missing, unsupported, empty, oversize, linked or changed files", async () => {
   const { file, path, request, send, approve, browzer } = await sample();
+  const denied = { code: "permission_denied", message: "permission_denied" };
   headless.files.delete(request.downloadId);
-  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(send()).rejects.toMatchObject(denied);
   headless.files.set(request.downloadId, file);
-  for (const name of ["invoice.pdf.command", "payload.dmg", "unnamed"]) {
+  for (const name of ["private.bin", "invoice.pdf.command", "payload.dmg", "unnamed"]) {
     file.name = name;
-    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(send()).rejects.toMatchObject({
+      code: "permission_denied",
+      message: "This file type cannot be exported.",
+    });
   }
+  expect(await human.approvals_list()).toEqual([]);
   file.name = "invoice.pdf";
   for (const bytes of [0, 100 * 1024 ** 2 + 1]) {
     file.bytes = bytes;
     truncateSync(path, bytes);
-    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(send()).rejects.toMatchObject(denied);
   }
   file.bytes = 8;
   truncateSync(path, 8);
@@ -1960,6 +1965,18 @@ test("download export refuses missing, unsupported, empty, oversize, linked or c
   symlinkSync(target, path);
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
   expect(existsSync(browzer)).toBeFalse();
+});
+
+test("download export does not label unexpected filename errors as type refusals", async () => {
+  const { send } = await sample();
+  const filename = spyOn(downloads, "filename").mockImplementationOnce(() => {
+    throw Error("Unexpected failure");
+  });
+  try {
+    await expect(send()).rejects.toMatchObject({ code: "action_failed" });
+  } finally {
+    filename.mockRestore();
+  }
 });
 
 test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs and shared sessions", async () => {

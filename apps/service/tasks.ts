@@ -1041,7 +1041,13 @@ export async function createHost(
       if (typeof directory !== "string") throw new Fault("permission_denied");
       const path = join(directory, guid);
       verify(path, bytes);
-      const name = filename(file.name);
+      let name: string;
+      try {
+        name = filename(file.name);
+      } catch (error) {
+        if (!(error instanceof Refusal)) throw error;
+        throw new Fault("permission_denied", { message: "This file type cannot be exported." });
+      }
       const review = {
         operation: "download_export" as const,
         agentId: s.task.agent.id,

@@ -99,6 +99,8 @@ class ClientTests(unittest.TestCase):
     def test_shared_guidance(self):
         self.assertIn("approval_status", str(BrowzerError("approval_required")))
         self.assertIn("Do not retry", str(BrowzerError("permission_denied")))
+        message = "This file type cannot be exported."
+        self.assertEqual(str(BrowzerError("permission_denied", message)), message)
         message = "Open Browzer to use your sign-ins, then try again."
         self.assertEqual(str(BrowzerError("mode_unavailable", message)), message)
         blocked = {"actionResult": None, "blockedOrigin": "https://example.com"}

@@ -668,6 +668,20 @@ test("shared navigation guidance over CLI and MCP", async () => {
       expect(result.structuredContent).toMatchObject(data);
       expect(rpcError.parse(result.structuredContent).message).toMatch(expected);
     }
+    const refused = { code: "permission_denied", message: "This file type cannot be exported." };
+    reply = { error: { data: refused } };
+    const file = { tabId: "t", generation: 0, downloadId: crypto.randomUUID() };
+    expect(await run("download_export", file)).toContain(refused.message);
+    expect(JSON.parse(await run("download_export", file, true)).error).toEqual(refused);
+    expect((await call(client, "download_export", file)).structuredContent).toEqual(refused);
+    const plain = await run();
+    expect(plain).toMatch(/Shared site access/);
+    expect(plain).not.toContain(refused.message);
+    expect(JSON.parse(await run("action_run", request, true)).error).toEqual({
+      code: refused.code,
+    });
+    reply = { error: { data: { code: "action_failed", message: "Private detail" } } };
+    expect(await run("download_export", file)).not.toContain("Private detail");
     const hints = { pending: "again", approved: "unchanged", denied: "Do not", consumed: "Verify" };
     for (const [status, advice] of Object.entries(hints)) {
       reply = { result: { status, id: approvalId, expiresAt: Date.now() + 15000 } };
