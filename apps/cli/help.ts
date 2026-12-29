@@ -52,6 +52,10 @@ export function example(
   if (tableRef) Object.assign(input.action as Action, { ref: tableRef });
   if (name === "approval_status")
     input.waitMs = operations.approval_status.input.shape.waitMs.unwrap().maxValue;
+  return callCommand(name, sessionId, input);
+}
+
+export function callCommand(name: Operation, sessionId: string, input: object) {
   const session =
     !sessionId || name === "session_create" || name === "status" ? "" : ` --session ${sessionId}`;
   return `browzer${session} call ${name} '${JSON.stringify(input).replaceAll("'", "\\u0027")}'`;
@@ -75,6 +79,8 @@ const pages = {
   fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
   select: ["<ref> <value>", "Choose an option by label or value and show the page."],
   submit: ["<ref>", "Submit a form using a field or submit button and show the page."],
+  downloads: ["", "List downloads. Check again while in_progress. Completed files have an ID."],
+  export: ["<download-id>", "Save a completed download and print its path, name and bytes."],
 } as const;
 export type PageCommand = keyof typeof pages;
 export function isPageCommand(name?: string): name is PageCommand {
@@ -89,23 +95,27 @@ export function pageHelp(kind: PageCommand) {
   return [
     `browzer --session SESSION [--tab TAB] ${kind} ${args}`.trimEnd(),
     `${description} Use --tab to switch the current tab.`,
-    kind !== "text" && changes,
+    !["text", "downloads", "export"].includes(kind) && changes,
+    !["text", "snapshot", "downloads"].includes(kind) && reviewHelp,
     (kind === "click" || kind === "submit") && verifyHint,
   ]
     .filter(Boolean)
     .join("\n");
 }
 
-export const quickStart = `browzer session start --url https://example.com/register "Register for the workshop"
-browzer --session SESSION fill NAME_REF "Ada"
-browzer --session SESSION click SUBMIT_REF
-${example("approval_status")}
-browzer --session SESSION call task_complete '{"taskId":"TASK","result":"Registration confirmed"}'
+const reviewHelp =
+  "Short actions wait up to 30 seconds for owner review. Use --no-wait to return immediately.";
 
-Use the returned SESSION and task ID, and fresh refs from each page. Check approval_status only on approval_required.
-If approved, repeat the same command once unchanged. Verify success before task_complete.
+export const quickStart = `browzer session start --url https://example.com/reports "Save the report"
+browzer --session SESSION click DOWNLOAD_REF
+browzer --session SESSION downloads
+browzer --session SESSION export DOWNLOAD_ID
+browzer --session SESSION call task_complete '{"taskId":"TASK","result":"Report saved"}'
+
+Use the returned session and task IDs, fresh refs and the completed download’s ID. Verify success before task_complete.
 browzer --session SESSION [--tab TAB] ${Object.keys(pages).join(" | ")}
-Actions show the page immediately. Use browzer help <command> for arguments.
+${reviewHelp}
+Run browzer help <command> for arguments.
 ${changes}`;
 
 function fields(s: Schema, prefix = ""): string[] {

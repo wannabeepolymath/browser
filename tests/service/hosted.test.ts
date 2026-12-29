@@ -1930,6 +1930,34 @@ test.each([
   expect(statSync(browzer).mode & 0o777).toBe(0o700);
 });
 
+test.each(["rejected", "expired", "cancelled"])(
+  "CLI never clicks when review is %s",
+  async (reason) => {
+    await start(true, false, reason === "expired" ? 100 : 60000);
+    const { id } = JSON.parse(
+      (await command(["--json", "session", "start", "--local-origin", url, "Book"])).out,
+    );
+    const run = (...args: string[]) => command(["--session", id, ...args]);
+    const tab = await run("--json", "call", "tab_create", JSON.stringify({ sessionId: id }));
+    const pending = run("click", "book");
+    if (reason !== "expired") {
+      await until(async () => (await human.approvals_list()).length === 1);
+      const [review] = await human.approvals_list();
+      if (!review) throw Error("Missing review");
+      if (reason === "rejected")
+        await human.approval_decide({ approvalId: review.id, decision: "reject" });
+      else await human.takeover({ tabId: JSON.parse(tab.out).id });
+    }
+    const { code, error } = await pending;
+    expect(code).toBe(1);
+    expect(error).toContain("Waiting for the owner's review");
+    expect(headless.clicks).toBe(0);
+    const events = await human.events_list({ taskId: id });
+    expect(events.some((e) => e.reviewDecision === reason)).toBeTrue();
+    expect(events.filter((e) => e.kind === "click" && e.outcome === "completed")).toHaveLength(0);
+  },
+);
+
 const typeRefusal =
   "This file type cannot be exported. Allowed: pdf, txt, csv, json, xml, md, png, jpg, jpeg, gif, webp, zip, docx, xlsx, pptx.";
 

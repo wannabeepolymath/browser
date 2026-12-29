@@ -336,13 +336,14 @@ test("page commands remember only the current tab, preserve refs and never repla
   };
   const requests: { method: string; params: unknown }[] = [];
   let refusal = "";
+  let approvalId: string | undefined = "review";
   const server = createServer((socket) =>
     socket.on("data", (line) => {
       const { id, method, params } = JSON.parse(line.toString());
       requests.push({ method, params });
       const response =
         method === "action_run" && refusal
-          ? { error: { data: { code: refusal, approvalId: "review" } } }
+          ? { error: { data: { code: refusal, approvalId } } }
           : { result: results[method] };
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`);
     }),
@@ -454,6 +455,9 @@ test("page commands remember only the current tab, preserve refs and never repla
     expect(current()).toBe("secret\none");
     const short = ["--session", id];
     const click = [...short, "click", "r"];
+    approvalId = undefined;
+    expect(await invokeCli(path, click, 1)).toBe("browzer: approval_required\n");
+    approvalId = "review";
     const decision = { id: "review", expiresAt: Date.now() + 60000 };
     const waiting = "Waiting for the owner's review (up to 30 seconds)…";
     const status = { method: "approval_status", params: { approvalId: "review", waitMs: 30000 } };
@@ -474,14 +478,22 @@ test("page commands remember only the current tab, preserve refs and never repla
       results.approval_status = { ...decision, ...result };
       requests.length = 0;
       const error = await invokeCli(path, click, 1, waiting);
+      const code = result.status === "pending" ? "approval_required" : "permission_denied";
+      expect(error).toStartWith(`${waiting}\nbrowzer: ${code}. `);
       expect(error).toContain(message);
       expect(requests.slice(3).map((r) => r.method)).toEqual(["action_run", "approval_status"]);
       expect(requests.at(-1)).toEqual(status);
     }
+    results.approval_status = { ...decision, status: "denied", reason: "rejected" };
+    expect(await use(["goto", local], 1)).toContain("The owner refused. Do not retry.");
     results.approval_status = { ...decision, status: "approved" };
     requests.length = 0;
     expect(await invokeCli(path, click, 1, waiting)).toContain("approval_required");
-    expect(requests.slice(3)).toEqual([requests[3], status, requests[3]]);
+    const attempt = {
+      method: "action_run",
+      params: { ...target, action: { kind: "click", ref: "r" }, observe: "snapshot" },
+    };
+    expect(requests.slice(3)).toEqual([attempt, status, attempt]);
     const raw = [
       "call",
       "action_run",
@@ -492,7 +504,7 @@ test("page commands remember only the current tab, preserve refs and never repla
       const error = await use(args, 1);
       expect(error).toContain("repeat the reviewed action once unchanged");
       expect(error).not.toContain(waiting);
-      expect(requests.slice(-1)[0]?.method).toBe("action_run");
+      expect(requests.at(-1)?.method).toBe("action_run");
       expect(requests.some((r) => r.method === "approval_status")).toBeFalse();
     }
     refusal = "";
@@ -502,7 +514,12 @@ test("page commands remember only the current tab, preserve refs and never repla
       results.diagnostics = value;
       expect(await invokeCli(path, click, 0, "")).toBe(compact);
     }
-    const partial = { name: "invoice.pdf", state: "in_progress", bytes: 4 };
+    const partial = {
+      name: "invoice.pdf",
+      state: "in_progress",
+      bytes: 4,
+      downloadId: crypto.randomUUID(),
+    };
     results.diagnostics = { ...diagnostics, downloads: [partial] };
     expect(await use(["downloads"])).toBe("invoice.pdf in_progress 4 bytes\n");
     const pointer = `This tab has downloads. Run browzer --session ${id} downloads.`;

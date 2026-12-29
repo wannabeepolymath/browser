@@ -8,6 +8,7 @@ import {
   type ActionRequest,
   expiredAdvice,
   hostedLimits,
+  type Input,
   inputMessage,
   isOperation,
   type LoginMode,
@@ -19,6 +20,7 @@ import { version } from "../../package.json";
 import { isLocal } from "../../packages/browser-runtime/destinations";
 import {
   actionKinds,
+  callCommand,
   catalog,
   example,
   examples,
@@ -72,6 +74,7 @@ function args() {
       tokens: true,
       options: {
         json: { type: "boolean" },
+        "no-wait": { type: "boolean" },
         "local-origin": { type: "string", multiple: true },
         help: { type: "boolean", short: "h" },
         shared: { type: "boolean" },
@@ -147,6 +150,7 @@ function print(value: unknown) {
 }
 let hint: string | undefined;
 let navigation: ActionRequest | undefined;
+let exportRequest: Input<"download_export"> | undefined;
 function invalid(message = "invalid_request"): never {
   throw Object.assign(new BrowzerError("invalid_request"), { message });
 }
@@ -225,6 +229,7 @@ async function execute(c: Client, input: unknown) {
       }
       if (command === "action_run" && (input as ActionRequest).action.kind === "goto")
         navigation = input as ActionRequest;
+      if (command === "download_export") exportRequest = input as Input<"download_export">;
       return c[command](input as never);
     }
     default:
@@ -265,7 +270,11 @@ function saveToken(path: string, token: string, tabId?: string) {
   }
 }
 
-function pageRequest(kind: PageCommand, tab: Output<"tab_create">, arg = command) {
+function pageRequest(
+  kind: Exclude<PageCommand, "downloads" | "export">,
+  tab: Output<"tab_create">,
+  arg = command,
+) {
   let action: unknown;
   if (kind === "goto") action = { kind, url: arg };
   else if (kind === "snapshot") action = { kind, since: values.since };
@@ -280,6 +289,16 @@ function pageRequest(kind: PageCommand, tab: Output<"tab_create">, arg = command
   });
   if (!parsed.success) invalid(inputMessage(parsed.error.issues));
   if (kind === "goto") navigation = parsed.data;
+  return parsed.data;
+}
+
+function downloadRequest(tab: Output<"tab_create">) {
+  const parsed = operations.download_export.input.safeParse({
+    tabId: tab.id,
+    generation: tab.ownership.generation,
+    downloadId: command,
+  });
+  if (!parsed.success) invalid(inputMessage(parsed.error.issues));
   return parsed.data;
 }
 
@@ -369,6 +388,27 @@ function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status
   }
 }
 
+async function withReview<T>(client: Client, run: (approvalId?: string) => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    if (
+      values["no-wait"] ||
+      !(error instanceof BrowzerError) ||
+      error.code !== "approval_required" ||
+      !error.approvalId
+    )
+      throw error;
+    const { approvalId } = error;
+    console.error("Waiting for the owner's review (up to 30 seconds)…");
+    const review = await client.approval_status({ approvalId, waitMs: 30000 });
+    if (review.status === "pending") throw error;
+    if (review.status === "approved" && review.expiresAt > Date.now()) return run(approvalId);
+    hint = review.status === "approved" ? expiredAdvice : approvalHint(review);
+    throw new BrowzerError("permission_denied", approvalId);
+  }
+}
+
 function truncated(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   if ("observation" in value) return truncated(value.observation);
@@ -422,14 +462,17 @@ async function main() {
   );
   if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
   if (page) {
-    const count =
-      page === "snapshot" || page === "text" ? 1 : page === "fill" || page === "select" ? 3 : 2;
+    const count = ["snapshot", "text", "downloads"].includes(page)
+      ? 1
+      : page === "fill" || page === "select"
+        ? 3
+        : 2;
     if (!values.session || positionals.length !== count) invalid(pageHelp(page));
   }
   if (
     (!starting && values.url !== undefined) ||
     (!page && values.tab !== undefined) ||
-    ((!page || page === "text") && values.since !== undefined) ||
+    ((!page || ["text", "downloads", "export"].includes(page)) && values.since !== undefined) ||
     (!starting && (modes.length || values.engine !== undefined || values["local-origin"])) ||
     (values.session !== undefined && group !== "call" && !page) ||
     (group === "session" && ((!starting && !closing) || !id || positionals.length !== 3))
@@ -453,10 +496,31 @@ async function main() {
         const tab = (await client.tab_list({ sessionId })).find((t) => t.id === tabId);
         if (!tab) throw new BrowzerError("tab_not_found");
         if (tab.ownership.controller === "human") throw new BrowzerError("not_owner");
-        const request = pageRequest(page, tab);
+        if (page === "downloads") {
+          const files = (await client.diagnostics({ tabId })).downloads ?? [];
+          if (tabId !== current) saveToken(path, client.resumeToken, tabId);
+          if (values.json) return print(files);
+          if (!files.length) return console.log("No downloads on this tab.");
+          for (const { name, state, bytes, downloadId } of files) {
+            const suffix = state === "completed" && downloadId ? ` ${downloadId}` : "";
+            console.log(`${name} ${state} ${bytes} bytes${suffix}`);
+          }
+          return;
+        }
+        const request = page === "export" ? downloadRequest(tab) : pageRequest(page, tab);
         await client.session_resume({ sessionId });
         if (tabId !== current) saveToken(path, client.resumeToken, tabId);
-        let result = await client.action_run(request);
+        if ("downloadId" in request) {
+          exportRequest = request;
+          const saved = await withReview(client, (approvalId) =>
+            client.download_export({ ...request, approvalId }),
+          );
+          if (values.json) return print(saved);
+          return console.log(`${saved.path}\n${saved.name} ${saved.bytes} bytes`);
+        }
+        const run = () => client.action_run(request);
+        let result =
+          page === "snapshot" || page === "text" ? await run() : await withReview(client, run);
         if (result && typeof result === "object" && "observationError" in result) {
           // ponytail: one read-only re-read when the page moved under the action's own snapshot; the action is never repeated
           const again = await client
@@ -473,7 +537,23 @@ async function main() {
               `The action completed. Read the page with browzer --session ${sessionId} snapshot.`,
             );
         }
-        return print(result);
+        print(result);
+        if ((page === "click" || page === "submit") && result && typeof result === "object") {
+          const observed = "blockedOrigin" in result ? result.actionResult : result;
+          if (
+            observed &&
+            typeof observed === "object" &&
+            "observation" in observed &&
+            observed.observation
+          ) {
+            const log = await client.diagnostics({ tabId }).catch(() => undefined);
+            if (log?.downloads?.length)
+              console.error(
+                `This tab has downloads. Run browzer --session ${sessionId} downloads.`,
+              );
+          }
+        }
+        return;
       }
       if (closing) {
         await client.session_close({ sessionId });
@@ -530,7 +610,7 @@ if (import.meta.main) {
         code === "tab_not_found" ||
         code === "busy" ||
         code === "invalid_request" ||
-        (code === "permission_denied" && command === "download_export") ||
+        (code === "permission_denied" && exportRequest) ||
         code === "emergency_stopped" ||
         code === "pending_verification") &&
       error.message !== code
@@ -540,11 +620,15 @@ if (import.meta.main) {
     if (code === "unauthorized")
       hint =
         "If task_complete or session close already ran, the session is finished. Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
-    if (code === "approval_required" && approvalId)
-      hint = `The action has not run. If this is a repeat, an earlier approval for the same action may have expired. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
+    if (code === "approval_required" && approvalId) {
+      const retry = exportRequest
+        ? `repeat once with "approvalId":"${approvalId}" added: ${callCommand("download_export", values.session ?? "", { ...exportRequest, approvalId })}`
+        : "repeat the reviewed action once unchanged.";
+      hint = `The action has not run. If this is a repeat, an earlier approval for the same action may have expired. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, ${retry}`;
+    }
     if (code === "approval_required" && values.url !== undefined && hint)
       hint += ` Use browzer --session ${values.session} goto with the same address, without starting a new session.`;
-    if (code === "permission_denied" && navigation?.action.kind === "goto") {
+    if (!hint && code === "permission_denied" && navigation?.action.kind === "goto") {
       const url = new URL(navigation.action.url);
       if (isLocal(url))
         hint = `For pages on this machine, start a private session with --local-origin ${url.origin}.`;
@@ -556,7 +640,11 @@ if (import.meta.main) {
         `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.${hint ? ` ${hint}` : ""}`,
       );
     else if (hint && code !== "invalid_request") console.error(`browzer: ${code}. ${hint}`);
-    else if (code === "permission_denied" && (command === "action_run" || page || navigation))
+    else if (
+      code === "permission_denied" &&
+      !exportRequest &&
+      (command === "action_run" || page || navigation)
+    )
       console.error(
         "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",
       );
