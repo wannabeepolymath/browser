@@ -10,7 +10,7 @@ export { redact } from "./isolated";
 export type ClickInfo = {
   site: string;
   name: string;
-  nameConsequence: Consequence | null;
+  nameConsequence: Consequence | "account" | null;
   destination: string;
   ambiguous: boolean;
   link: boolean;

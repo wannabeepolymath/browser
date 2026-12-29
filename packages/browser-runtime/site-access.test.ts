@@ -5,6 +5,7 @@ import { createHost } from "../../apps/service/tasks";
 import { openStore } from "../storage";
 import { type HostedDriver, Runtime } from ".";
 import type { ClickFacts, PageDriver, PageEvent } from "./driver";
+import { formatReview } from "./isolated";
 
 const agent = { id: crypto.randomUUID() };
 const ctx = { principal: { agent, human: false }, signal: new AbortController().signal };
@@ -59,7 +60,12 @@ async function setup(enabled = true, available = true, ms = 60000) {
   };
   store = openStore(":memory:");
   store.agents.create(agent);
-  const runtime = { onDisconnect() {}, async close() {} } as unknown as Runtime;
+  const scheduler = new Scheduler();
+  const runtime = {
+    onDisconnect() {},
+    async close() {},
+    session: Runtime.createSession.bind(Runtime, scheduler, driver),
+  } as unknown as Runtime;
   const launch = spyOn(Runtime, "start").mockResolvedValue(runtime);
   host = await createHost(
     store,
@@ -68,7 +74,7 @@ async function setup(enabled = true, available = true, ms = 60000) {
     (e) => events.push(e),
     () => 1,
     (p) => work.push(p),
-    new Scheduler(),
+    scheduler,
     { get: async () => null, set: async () => {} },
     driver,
     undefined,
@@ -247,6 +253,88 @@ test("shared submits require site then action approval even with a working priva
   const review = h.approvals_list()[0]?.review;
   expect(review).toMatchObject({ operation: "submit", grantableOrigin: null });
   expect(lookup).not.toHaveBeenCalled();
+});
+test("only shared sessions review account links and buttons as submits", async () => {
+  const { h, page, facts, approve, events } = await setup();
+  const profile = crypto.randomUUID();
+  store.identities.create({
+    id: profile,
+    name: "Work",
+    colour: "blue",
+    allowedSites: [origin],
+    allowedAgents: [agent.id],
+    lastUsed: null,
+    provisional: false,
+    profileDir: profile,
+  });
+  h.grant_create({
+    agentId: agent.id,
+    operation: "identity",
+    resources: [profile],
+    expiresAt: Date.now() + 60000,
+    reusable: true,
+  });
+  const privateTab = await page((await h.session_create({ mode: "private" }, ctx)).id);
+  const profileTab = await page((await h.session_create({ mode: "profile", profile }, ctx)).id);
+  const { ask, run, sessionId } = await page();
+  await approve(await ask());
+  await run();
+  const stage = spyOn(store.verifications, "stage");
+  const click = { kind: "click", ref: "menu" } as const;
+  const control = {
+    url: origin,
+    destination: origin,
+    testId: null,
+    area: false,
+    summary: "",
+    payload: "",
+    ambiguous: false,
+    submits: false,
+    implicitWrite: false,
+    method: "",
+    payment: false,
+    password: false,
+  };
+  for (const name of [
+    "Sign out",
+    "Sign off",
+    "Log out",
+    "Logout",
+    "Log off",
+    "Signout",
+    "Switch account",
+    "Switch accounts",
+    "Change account",
+    "Use another account",
+    "Add another account",
+    "Sign out of all accounts",
+  ]) {
+    for (const link of [false, true]) {
+      Object.assign(
+        facts,
+        formatReview({ ...control, link }, name, [], () => "digest"),
+      );
+      await privateTab.run(click);
+      await profileTab.run(click);
+      const id = await ask(click);
+      const cards = operations.approvals_list.output.parse(h.approvals_list());
+      expect(cards[0]?.review).toMatchObject({
+        operation: "submit",
+        actionLabel: name,
+        grantableOrigin: null,
+      });
+      await approve(id);
+      await run(click);
+      expect(stage).toHaveBeenLastCalledWith(expect.any(String), {
+        site: origin,
+        operation: "submit",
+        description: name,
+      });
+    }
+  }
+  expect(stage).toHaveBeenCalledTimes(24);
+  const rows = [store.approvals.list(), store.actions.list(), store.events.list(sessionId), events];
+  expect(JSON.stringify(rows)).not.toContain('"operation":"account"');
 });
 test("lost origin acknowledgement closes shared session", async () => {
   const { page, approve, close } = await setup();

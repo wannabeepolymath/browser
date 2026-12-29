@@ -198,6 +198,7 @@ test("a native destination refusal always follows input, changed facts always pr
   const inspect = { ...reply, dispatched: false, result: facts };
   expect(accepts(inspect)).toBe(true);
   expect(accepts({ ...inspect, result: { ...facts, nameConsequence: null } })).toBe(true);
+  expect(accepts({ ...inspect, result: { ...facts, nameConsequence: "account" } })).toBe(true);
   expect(accepts({ ...inspect, result: { ...facts, url: "about:blank" } })).toBe(true);
   for (const extra of [
     { url: "https://example.test/?private" },
