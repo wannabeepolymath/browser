@@ -81,6 +81,10 @@ const pages = {
   goto: ["<address>", "Open an HTTP or HTTPS address and show the page."],
   snapshot: ["", "Show the page with fresh refs. This replaces all earlier refs."],
   text: ["", "Read visible page text without replacing refs."],
+  wait: [
+    '<ms> | wait --text "<text>"',
+    "Wait 0–30000 ms or up to 5 seconds for a case-sensitive match in visible text. A text wait returns met: false on timeout. Waiting does not refresh refs.",
+  ],
   screenshot: [
     "<file.png> [<ref>]",
     "See entered values and visual state that snapshots omit. Saving a PNG replaces an existing file.",
@@ -115,8 +119,8 @@ export function pageHelp(kind: PageCommand) {
   return [
     `browzer --session SESSION [--tab TAB] ${kind} ${args}`.trimEnd(),
     `${description} Use --tab to switch the current tab.`,
-    !["text", "screenshot", "downloads", "export"].includes(kind) && changes,
-    !["text", "snapshot", "downloads"].includes(kind) && reviewHelp,
+    !["text", "wait", "screenshot", "downloads", "export"].includes(kind) && changes,
+    !["text", "wait", "snapshot", "downloads"].includes(kind) && reviewHelp,
     (kind === "click" || kind === "submit") && verifyHint,
   ]
     .filter(Boolean)
