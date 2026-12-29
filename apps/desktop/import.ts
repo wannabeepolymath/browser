@@ -1,4 +1,11 @@
-import { accessSync, constants, lstatSync, readdirSync, readFileSync } from "node:fs";
+import {
+  accessSync,
+  constants,
+  createReadStream,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldTurn } from "node:timers/promises";
@@ -43,6 +50,9 @@ export function listProfiles(root: string) {
     });
 }
 
+const folderPath = (folder: string, title: string) =>
+  [folder, title].filter(Boolean).join(" / ").slice(0, 80);
+
 export function readBookmarks(profileDir: string): ImportRows<Bookmark> {
   const { roots } = JSON.parse(readFileSync(join(profileDir, "Bookmarks"), "utf8"));
   const rows: Bookmark[] = [];
@@ -51,7 +61,7 @@ export function readBookmarks(profileDir: string): ImportRows<Bookmark> {
     if (node && typeof node === "object" && "type" in node) {
       const title = "name" in node && typeof node.name === "string" ? node.name : "";
       if (node.type === "folder" && "children" in node && Array.isArray(node.children)) {
-        const path = root ? "" : [folder, title].filter(Boolean).join(" / ").slice(0, 80);
+        const path = root ? "" : folderPath(folder, title);
         for (const child of node.children) walk(child, path);
         return;
       }
@@ -64,6 +74,66 @@ export function readBookmarks(profileDir: string): ImportRows<Bookmark> {
   }
   for (const root of Object.values(roots)) walk(root, "", true);
   return { rows, skipped };
+}
+
+const entities: Record<string, string> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
+function decode(text: string) {
+  return text.replace(/&(amp|lt|gt|quot|apos|nbsp|#\d+|#x[\da-f]+);/gi, (match, name: string) => {
+    if (name[0] !== "#") return entities[name.toLowerCase()] ?? match;
+    const n = Number(name.slice(1).replace(/^x/i, "0x"));
+    return n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : "�";
+  });
+}
+
+async function readBookmarkFile(path: string) {
+  const limit = 20 * 1024 * 1024;
+  const chunks: Buffer[] = [];
+  // Inclusive end reads one extra byte, even if the file grows after selection.
+  for await (const chunk of createReadStream(path, { end: limit })) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  if (bytes.length > limit) return "Choose a bookmarks file of 20 MB or less.";
+  const rows: Bookmark[] = [];
+  const folders: string[] = [];
+  let heading = "";
+  let skipped = 0;
+  // Read list structure and text only. Exports often omit closing DT and P tags.
+  const tags =
+    /<!--[\s\S]*?(?:-->|$)|<dd\b[\s\S]*?(?=<\/?d[ldt]\b|$)|<(\/?dl|h3|a)(?=\s|>)([^<>]*)>([^<]*)/gi;
+  for (const [, tag, attrs = "", text = ""] of bytes.toString("utf8").matchAll(tags)) {
+    const folder = folders.at(-1) ?? "";
+    switch (tag?.toLowerCase()) {
+      case "h3":
+        heading = decode(text.trim());
+        break;
+      case "dl":
+        folders.push(folderPath(folder, heading));
+        heading = "";
+        break;
+      case "/dl":
+        folders.pop();
+        heading = "";
+        break;
+      case "a":
+        if (!folders.length || /\sfeedurl\s*=/i.test(attrs)) break;
+        for (const [, key, double, single, bare] of attrs.matchAll(
+          /\s([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"']+))/g,
+        )) {
+          if (key?.toLowerCase() !== "href") continue;
+          const url = decode(double ?? single ?? bare ?? "");
+          if (web(url)) rows.push({ url, title: decode(text.trim()) || url, folder });
+          else skipped++;
+          break;
+        }
+    }
+  }
+  return rows.length || skipped ? { rows, skipped } : "No bookmarks found in this file.";
 }
 
 export async function readHistory(
@@ -102,7 +172,7 @@ export async function readHistory(
 const file = (dir: string, name: string) => stat(join(dir, name))?.isFile();
 const browser = z.enum(Object.keys(roots) as (keyof typeof roots)[]);
 const importRequest = z.union([
-  z.strictObject({ op: z.enum(["list", "cancel"]) }),
+  z.strictObject({ op: z.enum(["list", "cancel", "file"]) }),
   z.strictObject({ op: z.literal("undo"), id: z.uuid() }),
   z.strictObject({ op: z.literal("profiles"), browser }),
   z.strictObject({
@@ -115,6 +185,7 @@ const importRequest = z.union([
 ]);
 export type ImportRequest = z.infer<typeof importRequest>;
 export type ImportReply = {
+  file?: { added: number; duplicates: number; skipped: number };
   browsers?: (keyof typeof roots)[] | undefined;
   profiles?: ReturnType<typeof listProfiles> | undefined;
   counts?: { bookmarks: number; visits: number; newBookmarks: number; newVisits: number };
@@ -126,6 +197,7 @@ export async function browserImport(
   base: string,
   input: unknown,
   progress: (percent: number) => void,
+  pickFile?: () => Promise<string | undefined>,
 ): Promise<ImportReply> {
   const parsed = importRequest.safeParse(input);
   if (!parsed.success) return { error: "Choose a browser and profile." };
@@ -135,6 +207,22 @@ export async function browserImport(
       .filter((r) => r.imported)
       .map(({ id, label, imported, skipped }) => ({ id, label, imported, skipped }));
   try {
+    if (q.op === "file") {
+      const path = await pickFile?.();
+      if (!path) return {};
+      progress(0);
+      const bookmarks = await readBookmarkFile(path);
+      if (typeof bookmarks === "string") return { error: bookmarks };
+      const { imported: added } = await store.importData(
+        bookmarks,
+        { rows: [], skipped: 0 },
+        progress,
+        false,
+        "Bookmarks file",
+      );
+      const file = { added, duplicates: bookmarks.rows.length - added, skipped: bookmarks.skipped };
+      return { runs: runs(), file };
+    }
     if (q.op === "undo") {
       store.undo(q.id);
       return { runs: runs() };
@@ -175,6 +263,7 @@ export async function browserImport(
     return { counts: { bookmarks: bookmarks.rows.length, visits, newBookmarks, newVisits } };
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") return {};
+    if (q.op === "file") return { error: "Couldn’t open or import this bookmarks file." };
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EPERM" || code === "EACCES")
       return {
