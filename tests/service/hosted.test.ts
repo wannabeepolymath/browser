@@ -2789,6 +2789,7 @@ describe("owner step details", () => {
     page.humanInput = async () => {
       entered.resolve();
       await release.promise;
+      return undefined;
     };
     const move = browser.humanInput(tabId, { kind: "move", x: 1, y: 1 }, generation);
     await entered.promise;

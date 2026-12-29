@@ -167,9 +167,17 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
   const path = join(dir, "cli.sock");
   let result: unknown;
   const listings: unknown[] = [];
+  const handoffs: unknown[] = [];
   const server = createServer((socket) =>
     socket.on("data", (line) => {
       const { id, method, params } = JSON.parse(line.toString());
+      if (method === "handoff_request") {
+        handoffs.push(params);
+        if (handoffs.length === 1 && params.suggestedFile)
+          return socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id, error: { data: { code: "invalid_request" } } })}\n`,
+          );
+      }
       if (method === "tab_list") {
         listings.push(params);
         if (listings.length === 1 && params.details)
@@ -204,6 +212,12 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     result = [listed];
     expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
     expect(listings).toEqual([{ ...by, details: true }, by]);
+    result = null;
+    const manual = { tabId: "t", reason: "Attach the invoice to Billing" };
+    const suggestion = { ...manual, suggestedFile: "invoice.pdf" };
+    await runCall("handoff_request", suggestion, true);
+    await runCall("handoff_request", suggestion, true);
+    expect(handoffs).toEqual([suggestion, manual, suggestion]);
     result = [{ ...listed, url: "http://localhost:8000/cart", title: "Cart" }];
     expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
     expect(await runCall("tab_list", by)).toContain("http://localhost:8000/cart");

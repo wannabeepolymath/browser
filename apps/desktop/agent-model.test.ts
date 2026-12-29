@@ -792,6 +792,36 @@ test("folder choice cannot inject paths or finish after the owner returns contro
   }
 });
 
+test("a lost upload result retires the chooser without encouraging a retry", async () => {
+  const { control, client, period, owner } = await connected();
+  try {
+    const view = control.preview.current;
+    if (!view) throw Error("missing preview");
+    const data = { ...period, requestId: crypto.randomUUID() };
+    view.file = {
+      ...data,
+      multiple: false,
+      extensions: [],
+      suggestedFile: "report.pdf",
+      fileOrigin: "https://billing.example",
+    };
+    const send = spyOn(client, "files_answer").mockRejectedValueOnce(
+      new BrowzerError("outcome_unknown"),
+    );
+    const answer = () =>
+      control.remote(owner, ["files_suggested", data], async () => ({
+        paths: ["/notes/report.pdf"],
+        fileId: "version",
+      }));
+    expect(await answer()).toBe("outcome_unknown");
+    expect(view.file).toBeUndefined();
+    expect(await answer()).toBeFalse();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    await control.close();
+  }
+});
+
 test("only the active chooser can open a dialog or receive its result", async () => {
   const { control, client, period, owner } = await connected();
   const view = control.preview.current;
