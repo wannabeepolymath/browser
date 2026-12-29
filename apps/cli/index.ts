@@ -22,8 +22,12 @@ import {
   catalog,
   example,
   examples,
+  isPageCommand,
   operationHelp,
+  type PageCommand,
+  pageHelp,
   pauseHint,
+  quickStart,
   suggest,
   verifyHint,
 } from "./help";
@@ -39,7 +43,9 @@ if (process.argv[2] === "--version") {
 if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
 
-const usage = `browzer session start "<objective>"                    Private by default
+const usage = `${quickStart}
+
+browzer session start "<objective>"                    Private by default
 browzer session start --shared "<objective>"           Owner’s sign-in
 Shared requires the Browzer app and asks the owner for each HTTPS site per session.
 browzer session start --profile <name-or-id> "<objective>"
@@ -73,6 +79,9 @@ function args() {
         profile: { type: "string" },
         engine: { type: "string" },
         session: { type: "string" },
+        tab: { type: "string" },
+        url: { type: "string" },
+        since: { type: "string" },
       },
     });
   } catch {
@@ -82,38 +91,58 @@ function args() {
 }
 const { positionals, values, tokens } = args();
 const [group, command, id] = positionals;
+const page = isPageCommand(group) ? group : undefined;
 const options = {
   name: "browzer",
   controlToken: process.env.BROWZER_CONTROL_TOKEN,
   resumeToken: process.env.BROWZER_RESUME_TOKEN,
 };
 
-function printPage(value: Output<"action_run">): boolean {
+function printPage(value: Output<"action_run">, compact = false): boolean {
   if (typeof value === "string") {
     console.log(value);
     return true;
   }
   if (!value) return false;
-  if ("blockedOrigin" in value && printPage(value.actionResult)) {
+  if ("blockedOrigin" in value && printPage(value.actionResult, compact)) {
     console.log(`blockedOrigin: ${value.blockedOrigin}`);
     return true;
   }
-  if ("observation" in value && printPage(value.observation)) {
-    console.log("actionResult: null");
+  if ("observation" in value && printPage(value.observation, compact)) {
+    if (!compact) console.log("actionResult: null");
+    return true;
+  }
+  if (compact && "refLines" in value) {
+    const { prefix, suffix, lines, elements, refLines } = value;
+    console.log(`Changed lines (${prefix} before and ${suffix} after unchanged):`);
+    for (const [i, line] of refLines.entries()) {
+      const el = elements[i];
+      if (!el) continue;
+      const index = line - prefix;
+      if (lines[index] !== undefined) lines[index] += ` [ref=${el.ref}]`;
+      else console.log(`Line ${line + 1}: ${el.tag} ${el.label} [ref=${el.ref}]`);
+    }
+    for (const line of lines) console.log(line);
+    console.log(`id: ${value.id}\nurl: ${value.url}\ntitle: ${value.title}`);
     return true;
   }
   if (!("text" in value)) return false;
   const { text, elements, ...fields } = value;
   console.log(text);
   for (const [key, field] of Object.entries(fields)) console.log(`${key}: ${field}`);
-  for (const element of elements) console.log(`element: ${JSON.stringify(element)}`);
+  if (!compact) {
+    for (const element of elements) console.log(`element: ${JSON.stringify(element)}`);
+  } else if (value.truncated) {
+    console.error(`Use browzer --session ${values.session} text to read the page text.`);
+  }
   return true;
 }
 
 function print(value: unknown) {
   if (values.json) console.log(JSON.stringify(value));
   else if (value === null || value === undefined) console.log("OK");
-  else if (command === "action_run" && printPage(value as Output<"action_run">)) return;
+  else if ((page || command === "action_run") && printPage(value as Output<"action_run">, !!page))
+    return;
   else console.table(Array.isArray(value) ? value : [value]);
 }
 let hint: string | undefined;
@@ -221,10 +250,11 @@ function tokenPath(sessionId: string) {
 function readToken(path: string) {
   if (options.resumeToken !== undefined || !privateEntry(path).isFile())
     throw new BrowzerError("unauthorized");
-  return readFileSync(path, "utf8");
+  return readFileSync(path, "utf8").split("\n", 2);
 }
 
-function saveToken(path: string, token: string) {
+function saveToken(path: string, token: string, tabId?: string) {
+  if (tabId) token += `\n${tabId}`;
   const temp = `${path}.${crypto.randomUUID()}`;
   writeFileSync(temp, token, { flag: "wx", mode: 0o600 });
   try {
@@ -233,6 +263,24 @@ function saveToken(path: string, token: string) {
     unlinkSync(temp);
     throw error;
   }
+}
+
+function pageRequest(kind: PageCommand, tab: Output<"tab_create">, arg = command) {
+  let action: unknown;
+  if (kind === "goto") action = { kind, url: arg };
+  else if (kind === "snapshot") action = { kind, since: values.since };
+  else if (kind === "text") action = { kind };
+  else if (kind === "fill" || kind === "select") action = { kind, ref: arg, value: id };
+  else action = { kind, ref: arg };
+  const parsed = operations.action_run.input.safeParse({
+    tabId: tab.id,
+    generation: tab.ownership.generation,
+    action,
+    ...(kind !== "snapshot" && kind !== "text" && { observe: "snapshot", since: values.since }),
+  });
+  if (!parsed.success) invalid(inputMessage(parsed.error.issues));
+  if (kind === "goto") navigation = parsed.data;
+  return parsed.data;
 }
 
 async function begin(client: Client, mode?: LoginMode) {
@@ -251,20 +299,48 @@ async function begin(client: Client, mode?: LoginMode) {
     const choices = (await client.profile_list()).map((p) => `${JSON.stringify(p.name)} ${p.id}`);
     invalid(`${error.message} Available profiles: ${choices.join(", ") || "none"}.`);
   });
-  const sessionId = session.id;
+  const { id: sessionId, mode: login, engine: browser } = session;
+  const taskId = session.task.id;
+  const limits = browser === "hosted" ? hostedLimits : undefined;
+  const details = [login, browser].filter(Boolean).join(", ");
+  let path: string;
+  let tab: Output<"tab_create"> | undefined;
   try {
-    saveToken(tokenPath(sessionId), client.resumeToken);
+    path = tokenPath(sessionId);
+    if (values.url !== undefined) tab = await client.tab_create({ sessionId });
+    saveToken(path, client.resumeToken, tab?.id);
   } catch (error) {
     await client.session_close({ sessionId });
     throw error;
   }
+  if (tab) {
+    values.session = sessionId;
+    const info = { id: sessionId, mode: login, engine: browser, taskId, tabId: tab.id, limits };
+    const summary = `${sessionId} (${details})\ntaskId: ${taskId}\ntabId: ${tab.id}`;
+    let result: Output<"action_run">;
+    try {
+      result = await client.action_run(pageRequest("goto", tab, values.url));
+    } catch (error) {
+      if (error instanceof BrowzerError && error.code === "approval_required") {
+        if (values.json) print(info);
+        else console.log(summary);
+      } else {
+        await client.session_close({ sessionId });
+        unlinkSync(path);
+      }
+      throw error;
+    }
+    if (values.json)
+      return print({ ...info, ...(typeof result === "object" ? result : { result }) });
+    console.log(summary);
+    if (limits) console.log(limits.join("\n"));
+    if (!printPage(result, true)) print(result);
+    return;
+  }
   const next = `Within 30 seconds run ${example("tab_create", undefined, sessionId)}`;
-  const taskId = session.task.id;
-  const limits = session.engine === "hosted" ? hostedLimits : undefined;
   if (values.json)
     print({ id: sessionId, mode: session.mode, engine: session.engine, taskId, next, limits });
   else {
-    const details = [session.mode, session.engine].filter(Boolean).join(", ");
     console.log(
       `${sessionId} (${details})\n${next}\nUse taskId ${taskId} for task_complete, which also closes the session.`,
     );
@@ -302,6 +378,9 @@ function truncated(value: unknown): boolean {
 
 async function main() {
   let input: unknown;
+  const topic = group === "help" ? command : values.help ? page : undefined;
+  if (isPageCommand(topic))
+    return console.log(values.json ? JSON.stringify(pageHelp(topic)) : pageHelp(topic));
   if (group === "operations" || (group === "call" && values.help && !command))
     return console.log(
       values.json
@@ -342,22 +421,44 @@ async function main() {
       : [],
   );
   if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
+  if (page) {
+    const count =
+      page === "snapshot" || page === "text" ? 1 : page === "fill" || page === "select" ? 3 : 2;
+    if (!values.session || positionals.length !== count) invalid(pageHelp(page));
+  }
   if (
+    (!starting && values.url !== undefined) ||
+    (!page && values.tab !== undefined) ||
+    ((!page || page === "text") && values.since !== undefined) ||
     (!starting && (modes.length || values.engine !== undefined || values["local-origin"])) ||
-    (values.session !== undefined && group !== "call") ||
+    (values.session !== undefined && group !== "call" && !page) ||
     (group === "session" && ((!starting && !closing) || !id || positionals.length !== 3))
   )
     invalid(help);
   if (group === "service" && command === "start") return print(await start());
   const sessionId = closing ? id : values.session;
   const path = sessionId === undefined ? undefined : tokenPath(sessionId);
-  const client = await connect(
-    path ? { name: options.name, resumeToken: readToken(path) } : options,
-  );
+  const [resumeToken, current] = path ? readToken(path) : [];
+  const client = await connect(path ? { name: options.name, resumeToken } : options);
   try {
     if (starting) return await begin(client, modes[0]);
     if (path && sessionId) {
-      saveToken(path, client.resumeToken);
+      saveToken(path, client.resumeToken, current);
+      if (page) {
+        const tabId = values.tab ?? current;
+        if (!tabId) {
+          hint = `Create a tab with ${example("tab_create", undefined, sessionId)} or choose one with --tab.`;
+          throw new BrowzerError("tab_not_found");
+        }
+        const tab = (await client.tab_list({ sessionId })).find((t) => t.id === tabId);
+        if (!tab) throw new BrowzerError("tab_not_found");
+        if (tab.ownership.controller === "human") throw new BrowzerError("not_owner");
+        const request = pageRequest(page, tab);
+        await client.session_resume({ sessionId });
+        if (tabId !== current) saveToken(path, client.resumeToken, tabId);
+        const result = await client.action_run(request);
+        return print(result);
+      }
       if (closing) {
         await client.session_close({ sessionId });
         unlinkSync(path);
@@ -365,6 +466,10 @@ async function main() {
       }
     }
     const result = await execute(client, input);
+    if (path && command === "tab_create")
+      saveToken(path, client.resumeToken, (result as Output<"tab_create">).id);
+    if (path && command === "action_run" && current !== (input as ActionRequest).tabId)
+      saveToken(path, client.resumeToken, (input as ActionRequest).tabId);
     if (path && (command === "session_close" || command === "task_complete")) unlinkSync(path);
     if (
       group === "call" &&
@@ -420,6 +525,8 @@ if (import.meta.main) {
         "If task_complete or session close already ran, the session is finished. Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
     if (code === "approval_required" && approvalId)
       hint = `The action has not run. If this is a repeat, an earlier approval for the same action may have expired. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
+    if (code === "approval_required" && values.url !== undefined && hint)
+      hint += ` Use browzer --session ${values.session} goto with the same address, without starting a new session.`;
     if (code === "permission_denied" && navigation?.action.kind === "goto") {
       const url = new URL(navigation.action.url);
       if (isLocal(url))
@@ -432,7 +539,7 @@ if (import.meta.main) {
         `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.${hint ? ` ${hint}` : ""}`,
       );
     else if (hint && code !== "invalid_request") console.error(`browzer: ${code}. ${hint}`);
-    else if (code === "permission_denied" && command === "action_run")
+    else if (code === "permission_denied" && (command === "action_run" || page || navigation))
       console.error(
         "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",
       );
