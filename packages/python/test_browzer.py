@@ -166,6 +166,13 @@ class ClientTests(unittest.TestCase):
                     getattr(client, method)(**params)
                 self.assertEqual(raised.exception.code, code)
 
+    def test_disconnected_submit(self):
+        for options in ({}, {"observe": "snapshot"}):
+            with service([welcome(1), b""]) as (path, _), connect("reader", path) as client:
+                with self.assertRaises(BrowzerError) as raised:
+                    client.action_run(tabId="t", generation=0, action={"kind": "submit", "ref": "r1"}, **options)
+                self.assertEqual(raised.exception.code, "outcome_unknown")
+
     def test_reconnect_rotates_token_and_restarts_ids(self):
         with service([welcome(1)], [welcome(2)], [welcome(3)]) as (path, requests):
             first = connect("reader", path)

@@ -49,3 +49,61 @@ test("clients can request bounded browser actions, only the host supplies author
   ])
     expect(parse(action)).toBe(false);
 });
+
+test("only committing or moving actions can request an immediate outer snapshot", () => {
+  const { input } = operations.action_run;
+  const tab = { tabId: "cart", generation: 2 };
+  for (const action of [
+    { kind: "goto", url: "https://store.example/orders" },
+    ...["back", "forward", "reload"].map((kind) => ({ kind })),
+    ...["click", "submit", "hover"].map((kind) => ({ kind, ref: "r3" })),
+    ...["fill", "select"].map((kind) => ({ kind, ref: "r3", value: "ten" })),
+    { kind: "drag", from: "r2", to: "r3" },
+    { kind: "scroll", x: 0, y: 100 },
+  ]) {
+    const legacy = { ...tab, action };
+    expect<unknown>(input.parse(legacy)).toStrictEqual(legacy);
+    const combined = { ...legacy, observe: "snapshot" };
+    expect<unknown>(input.parse(combined)).toEqual(combined);
+    expect(input.safeParse({ ...legacy, observe: "text" }).success).toBeFalse();
+    expect(
+      input.safeParse({ ...tab, action: { ...action, observe: "snapshot" } }).success,
+    ).toBeFalse();
+  }
+  for (const action of [
+    ...["snapshot", "text", "table", "screenshot"].map((kind) => ({ kind })),
+    { kind: "wait", ms: 5 },
+    { kind: "wait", text: "Thanks" },
+    { kind: "paste", ref: "r3" },
+  ]) {
+    const legacy = { ...tab, action };
+    expect<unknown>(input.parse(legacy)).toStrictEqual(legacy);
+    const result = input.safeParse({ ...legacy, observe: "snapshot" });
+    if (result.success) throw Error("Unexpected observation");
+    expect(inputMessage(result.error.issues)).toContain("not reads or waits");
+  }
+});
+
+test("observed actions carry a snapshot or an error code, never both", () => {
+  const { output } = operations.action_run;
+  const observation = {
+    url: "https://store.example/orders",
+    title: "Orders",
+    text: "Review",
+    truncated: false,
+    elements: [{ ref: "r3", tag: "button", label: "Review", testId: null }],
+  };
+  const success = { actionResult: null, observation };
+  const failed = { actionResult: null, observation: null, observationError: "timeout" };
+  for (const value of [null, "Orders", observation, success, failed])
+    expect<unknown>(output.parse(value)).toStrictEqual(value);
+  for (const value of [
+    { actionResult: null, observation: null },
+    { ...success, observationError: "timeout" },
+    { ...success, observation: { elements: [] } },
+    { ...failed, observationError: "sensitive" },
+    { ...success, actionResult: "ok" },
+    { observation },
+  ])
+    expect(output.safeParse(value).success).toBeFalse();
+});

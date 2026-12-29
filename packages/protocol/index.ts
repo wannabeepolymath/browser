@@ -102,9 +102,13 @@ const hints = {
 const ref = z.string().min(1);
 export const drag = z.strictObject({ kind: z.literal("drag"), from: ref, to: ref });
 const size = z.int().min(1).max(4096);
-export const actionRequest = z.strictObject({
+const request = z.strictObject({
   tabId: ref,
   generation: z.int().nonnegative().describe(hints.generation),
+  observe: z
+    .literal("snapshot")
+    .optional()
+    .describe("Include a fresh snapshot immediately after the action succeeds."),
   action: z.union([
     z.strictObject({ kind: z.literal("goto"), url: z.url({ protocol: /^https?$/ }) }),
     z.strictObject({ kind: z.enum(["back", "forward", "reload"]) }),
@@ -148,6 +152,26 @@ export const actionRequest = z.strictObject({
     }),
   ]),
 });
+export const observationHint =
+  "observe is only available for navigation, click, submit, drag, fill, select, hover and scroll, not reads or waits";
+export const actionRequest = request.refine(
+  ({ action, observe }) =>
+    !observe ||
+    [
+      "goto",
+      "back",
+      "forward",
+      "reload",
+      "click",
+      "submit",
+      "drag",
+      "fill",
+      "select",
+      "hover",
+      "scroll",
+    ].includes(action.kind),
+  { path: ["observe"], message: observationHint },
+);
 export type ActionRequest = z.infer<typeof actionRequest>;
 export type Action = ActionRequest["action"];
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
