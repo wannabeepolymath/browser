@@ -441,7 +441,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   }
 }, 15000);
 
-test("register on the local form in eleven commands with one approved submit", async () => {
+test("register on the local form in ten commands with one approved submit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-"));
   const socketPath = join(dir, "service.sock");
   const controlToken = crypto.randomUUID();
@@ -488,12 +488,13 @@ test("register on the local form in eleven commands with one approved submit", a
     await owner.approval_decide({ approvalId, decision: "approve_once" });
     const status = await use(["call", "approval_status", JSON.stringify({ approvalId })]);
     expect(status.status).toBe("approved");
-    expect((await use(submit)).actionResult).toBeNull();
-    expect(await use(["text"])).toMatch(/Registration confirmed.*registration-1/s);
+    const done = await use(submit);
+    expect(done.actionResult).toBeNull();
+    expect(done.observation.text).toMatch(/Registration confirmed.*registration-1/s);
     const events = await owner.events_list({ taskId });
     expect(events.filter((e) => e.kind === "submit" && e.outcome === "completed")).toHaveLength(1);
     await use(["call", "task_complete", JSON.stringify({ taskId, result: "Registered" })]);
-    expect(count).toBe(11);
+    expect(count).toBe(10);
     expect(existsSync(`${socketPath}.${id}.resume`)).toBeFalse();
     const next = await command(start);
     const stale = await command(["--session", next.id, "click", "unknown"], 1);

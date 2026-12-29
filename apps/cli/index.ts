@@ -456,7 +456,23 @@ async function main() {
         const request = pageRequest(page, tab);
         await client.session_resume({ sessionId });
         if (tabId !== current) saveToken(path, client.resumeToken, tabId);
-        const result = await client.action_run(request);
+        let result = await client.action_run(request);
+        if (result && typeof result === "object" && "observationError" in result) {
+          // ponytail: one read-only re-read when the page moved under the action's own snapshot; the action is never repeated
+          const again = await client
+            .action_run({
+              tabId: tab.id,
+              generation: tab.ownership.generation,
+              action: { kind: "snapshot" },
+            })
+            .catch(() => undefined);
+          if (again && typeof again === "object" && "text" in again)
+            result = { actionResult: null, observation: again };
+          else
+            console.error(
+              `The action completed. Read the page with browzer --session ${sessionId} snapshot.`,
+            );
+        }
         return print(result);
       }
       if (closing) {
