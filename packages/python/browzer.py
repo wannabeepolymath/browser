@@ -1,11 +1,46 @@
 """Synchronous client for Browzer's local agent service.
 
-README
-    from browzer import connect
+Example for a local survey with a results table and a form. List each local
+origin (scheme, host and nondefault port, no path) when creating the session.
+The objective and final result each have a 120-character limit.
+
+    from browzer import BrowzerError, connect
+    origin = "http://127.0.0.1:8080"
     with connect("reader") as client:
-        session = client.session_create(mode="private", objective="Read the survey")
-        print(session["mode"])
-        client.session_close(sessionId=session["id"])
+        session = client.session_create(objective="Submit the survey", localOrigins=[origin])
+        try:
+            tab = client.tab_create(sessionId=session["id"])  # Blank tab
+            page = client.act(tab, "goto", url=origin + "/survey", observe="snapshot")
+            view = page["observation"] or client.act(tab, "snapshot")
+            print(view["title"], view["text"], client.act(tab, "text"))
+            for table in client.table(tab)["tables"]:
+                data = client.table(tab, table["ref"], all=True)
+                print(data["columns"], data["rows"])
+
+            client.act(tab, "snapshot")  # find uses the latest snapshot's refs
+            client.act(tab, "fill", ref=client.find(tab, name="Name"), value="Ada", observe="snapshot")
+            client.act(tab, "select", ref=client.find(tab, name="Region"), value="West", observe="snapshot")
+            send = client.find(tab, name="Send")
+            try:
+                client.act(tab, "click", ref=send, observe="snapshot")
+            except BrowzerError as error:
+                if error.code != "approval_required":
+                    raise
+                while True:
+                    review = client.approval_status(approvalId=error.approvalId, waitMs=30000)
+                    if review["status"] != "pending":
+                        break
+                if review["status"] != "approved":
+                    print(review["status"], review.get("reason"))
+                    raise
+                client.act(tab, "click", ref=send, observe="snapshot")  # Once, unchanged
+            if not client.act(tab, "wait", text="Survey received")["met"]:
+                raise RuntimeError("Submission unconfirmed")
+        except Exception:
+            client.session_close(sessionId=session["id"])  # Cancel unfinished work
+            raise
+        else:
+            client.task_complete(taskId=session["task"]["id"], result="Survey received")
 
 Sessions default to private. For a saved sign-in use
 client.session_create(mode="profile", profile="Travel") with a name or ID
@@ -13,31 +48,51 @@ from client.profile_list(). Modes never grant site access or action permissions.
 
 mode="shared" asks the owner for each HTTPS site per session. Without
 the Browzer app it raises BrowzerError with code "mode_unavailable".
-On shared navigation, approval_required can mean the owner must allow
-the site. On approval_required, call
-client.approval_status(approvalId=error.approvalId, waitMs=30000).
-On denied (including expiry) or permission_denied, do not retry.
-If a frame or redirect was blocked, the reply includes blockedOrigin
-alongside actionResult, or on BrowzerError. Use goto on that site to ask.
-The approvalId may refer to another tab. While pending, poll again and use only snapshot, text,
-table or wait with text on other tabs in the session. Other actions wait.
+Shared sessions exclude localOrigins. On shared navigation, approval_required
+can mean the owner must allow the site. For a blocked frame or redirect,
+use goto on blockedOrigin from the reply or error to request access.
+An approvalId may belong to another tab. While pending, leave the reviewed
+tab alone and only use snapshot, text, table or wait with text on other tabs.
 If approved, retry the reviewed action unchanged once before starting
 another consequential action. For an export, include approvalId.
+On denied (reason may be rejected, expired or cancelled), consumed or
+permission_denied, do not retry. Verify consumed actions before reporting success.
+A ? marks an optional keyword parameter in method and action docs.
 """
 
 import json
 import os
 import re
 import socket
+from ipaddress import IPv6Address
 from time import monotonic
+from urllib.parse import unquote, urlsplit
 
 
-_OPERATIONS = """
-    profile_list session_create session_status session_list session_pause session_resume session_close
-    tab_create tab_list tab_close diagnostics download_export action_run
-    approval_request approval_status handoff_request control_status
-    task_progress task_complete status stop_task stop_all
-""".split()
+_OPERATIONS = {
+    "profile_list": "() -> list of profile IDs and names",
+    "session_create": "(engine?, mode?, profile?, objective?, identityId?, identity?, localOrigins?, viewport?, dialogs?) -> session with id and task",
+    "session_status": "(sessionId) -> session with task state",
+    "session_list": "() -> list of live sessions",
+    "session_pause": "(sessionId) -> paused session",
+    "session_resume": "(sessionId) -> resumed session",
+    "session_close": "(sessionId) -> None, cancels unfinished work",
+    "tab_create": "(sessionId) -> blank tab with id and ownership",
+    "tab_list": "(sessionId) -> list of tabs",
+    "tab_close": "(tabId) -> None",
+    "diagnostics": "(tabId) -> console, errors, network and downloads",
+    "download_export": "(tabId, generation, downloadId, approvalId?) -> path, name and bytes",
+    "action_run": "(tabId, generation, action, since?, observe?) -> action result, see act",
+    "approval_request": "(sessionId) -> pending approvalId",
+    "approval_status": "(approvalId, waitMs?) -> id, status, expiresAt and optional reason",
+    "handoff_request": "(tabId, reason) -> None",
+    "control_status": "(tabId, afterGeneration?, waitMs?) -> ownership with controller and generation",
+    "task_progress": "(taskId, message) -> None",
+    "task_complete": "(taskId, result?) -> None, records verified success and closes the session",
+    "status": "() -> service health, limits and counts",
+    "stop_task": "(taskId) -> None",
+    "stop_all": "() -> None",
+}
 _MAX_REQUEST = 1024 * 1024
 _MAX_RESPONSE = 16 * _MAX_REQUEST
 _MAX_TABLE_PAGES = 100
@@ -55,6 +110,26 @@ class BrowzerError(Exception):
         self.message = message or code
         self.__dict__.update(details)
         super().__init__(self.message)
+
+
+def _local_origin(url):
+    """Mirror the CLI's local host check without exposing credentials or page paths."""
+    try:
+        parsed = urlsplit(url.replace("\\", "/"))
+        host = unquote(parsed.hostname or "").lower()
+        if ":" in host:
+            if str(IPv6Address(host)) != "::1":
+                return None
+            host = "[::1]"
+        elif host.removesuffix(".").rsplit(".", 1)[-1] != "localhost":
+            host = socket.inet_ntoa(socket.inet_aton(host.removesuffix(".")))
+            if not host.startswith("127."):
+                return None
+        port = parsed.port
+        suffix = "" if port in (None, {"http": 80, "https": 443}[parsed.scheme]) else f":{port}"
+        return f"{parsed.scheme}://{host}{suffix}"
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 def connect(name, socket_path=None):
@@ -133,7 +208,29 @@ class _Client:
         return _Client(self._name, self._path, self.resumeToken)
 
     def act(self, tab, kind, *, observe=None, since=None, delta=False, **fields):
-        """Use observe="snapshot" for an immediate read after a successful action.
+        """Pass the kind as a string and fields by keyword (? means optional).
+        goto(url) -> None
+        back() -> None
+        forward() -> None
+        reload() -> None
+        wait(ms) -> None
+        wait(text, absent?, timeoutMs?) -> {"met": bool}, False on timeout
+        snapshot(since?, ref?) -> id, url, title, text, elements and truncated
+        text(ref?, offset?) -> visible text as a string
+        table(ref?, offset?) -> tables or columns and rows, see table()
+        click(ref) -> None
+        hover(ref) -> None
+        paste(ref) -> sourceOrigin and targetOrigin
+        drag(from, to) -> None, pass **{"from": start, "to": end}
+        submit(ref) -> None
+        fill(ref, value) -> None
+        select(ref, value) -> None, use the option label or value
+        scroll(x, y, ref?) -> None
+        screenshot(ref?, fullPage?, width?, height?) -> base64 PNG in result["base64"]
+
+        Snapshots omit typed field values and mark browser-rejected fields invalid:…
+        Each snapshot replaces the refs. For actions returning None (except wait),
+        observe="snapshot" returns actionResult and an immediate observation.
         With snapshot or observe, delta=True requests changed lines and returns full text.
         Pass since=previous["id"] instead to receive the raw reply.
         If observation is None, the action completed. Retry only the read.
@@ -147,13 +244,23 @@ class _Client:
             since = previous.get("id")
         if since is not None and kind == "snapshot":
             fields["since"] = since
-        result = self.action_run(
+        request = dict(
             tabId=tab_id,
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
             **({"since": since} if since is not None and kind != "snapshot" else {}),
             **({"observe": observe} if observe is not None else {}),
         )
+        try:
+            result = self.action_run(**request)
+        except BrowzerError as error:
+            if kind == "goto" and error.code == "permission_denied":
+                origin = _local_origin(fields.get("url", ""))
+                if origin:
+                    error.message += (" Pages on this machine require an explicit origin. "
+                                      f'If missing, start a new session with localOrigins=[{json.dumps(origin)}].')
+                    error.args = (error.message,)
+            raise
         if reading and isinstance(result, dict):
             value = result["actionResult"] if "blockedOrigin" in result else result
             view = value if kind == "snapshot" else value["observation"]
@@ -290,6 +397,7 @@ def _operation(name):
         return result
 
     call.__name__ = name
+    call.__doc__ = name + _OPERATIONS[name]
     return call
 
 

@@ -401,6 +401,11 @@ const selectOption = z.object({
   disabled: z.boolean(),
 });
 const subscription = z.strictObject({ subscriptionId: id });
+export const previewPointer = subscription.extend({
+  tabId: id,
+  pointer: z.strictObject({ ...point, timestamp: z.number() }),
+});
+export type PreviewPointer = z.infer<typeof previewPointer>;
 export const previewFrame = subscription.extend({
   tabId: id,
   host: z.string().nullish(),
@@ -550,6 +555,7 @@ export const operations = {
       height: dimension.optional(),
       quality: z.int().min(1).max(100).optional(),
       priority: z.int().optional(),
+      pointer: z.boolean().optional(),
     }),
     subscription,
     "readOnly",

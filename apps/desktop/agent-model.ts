@@ -3,6 +3,7 @@ import {
   type Input,
   type Output,
   type PreviewFrame,
+  type PreviewPointer,
   type ServiceEvent,
   type TaskEvent,
   type TaskState,
@@ -108,6 +109,21 @@ export function forwardInput(send: (input: HumanInput) => Promise<void>) {
       moving = false;
       if (latest) forward(latest);
     });
+  };
+}
+
+export function pointerMark(
+  image: Pick<HTMLElement, "offsetLeft" | "offsetTop" | "offsetWidth" | "offsetHeight">,
+  viewport: { width: number; height: number },
+  { x, y, timestamp }: PreviewPointer["pointer"],
+  now = Date.now(),
+) {
+  const duration = 900 - Math.max(0, now - timestamp);
+  if (duration <= 0 || x < 0 || y < 0 || x >= viewport.width || y >= viewport.height) return;
+  return {
+    left: image.offsetLeft + (x / viewport.width) * image.offsetWidth,
+    top: image.offsetTop + (y / viewport.height) * image.offsetHeight,
+    duration,
   };
 }
 

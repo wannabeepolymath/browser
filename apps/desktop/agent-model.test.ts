@@ -123,6 +123,19 @@ test("takeover shortcut requires the focused window’s ready live agent preview
   expect(takeoverReady("Live", null, false, true)).toBeFalse();
 });
 
+test("pointer uses the image inside the margins and expires against the dispatch clock", () => {
+  for (const size of [200, 500, 1000]) {
+    const box = { offsetLeft: 10, offsetTop: 20, offsetWidth: size, offsetHeight: size / 2 };
+    const mark = (x: number, y: number, now = 5) =>
+      model.pointerMark(box, { width: 800, height: 400 }, { x, y, timestamp: 5 }, now);
+    expect(mark(400, 100)).toEqual({ left: 10 + size / 2, top: 20 + size / 8, duration: 900 });
+    expect(mark(0, 0, 904)?.duration).toBe(1);
+    expect(mark(0, 0, 905)).toBeUndefined();
+    for (const bad of [mark(-1, 0), mark(0, -1), mark(800, 0), mark(0, 400)])
+      expect(bad).toBeUndefined();
+  }
+});
+
 test("preview input carries its original control period and maps the displayed image", () => {
   const box = { left: 40, top: 20, width: 320, height: 200 };
   expect(point(box, 1280, 800, 120, 170)).toEqual({ x: 320, y: 600 });

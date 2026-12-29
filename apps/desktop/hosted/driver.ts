@@ -16,6 +16,8 @@ import { policyFacts } from "./actions.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { paste } from "./clipboard.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { pointerFor } from "./preview.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { hostedDiagnostics } from "./diagnostics.ts";
 import type { HostedOptions } from "./windows";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -259,12 +261,15 @@ async function adapt(
               if (!(await elements.call(elements.main(id), query, key, id, checkPending)))
                 throw new Refusal("denied", "Target unavailable");
             }
-            const delivered = await elements.call(elements.main(ref), query, "drag", ref, () => {
+            const notify = pointerFor(wc);
+            const dispatch = notify ? "function(){return browzer.query(this,'dragPoint')?.textContent ?? null}" : query;
+            const delivered = await elements.call(elements.main(ref), dispatch, "drag", ref, () => {
               check(generation);
               effect?.();
               beforeDispatch?.();
             });
             if (!delivered) throw new Refusal("outcome_unknown", "Drag result lost");
+            if (notify) notify(...(JSON.parse(delivered) as [number, number]));
             return null;
           }
           const input = page.driver.pointer(
@@ -276,13 +281,16 @@ async function adapt(
             target.implicit,
           );
           let pressed = false;
-          const dispatch = () =>
-            input.dispatch(() => {
+          const dispatch = async () => {
+            const notify = !expected?.submit && pointerFor(wc);
+            const point = await input.dispatch(() => {
               check(generation);
               effect?.();
               beforeDispatch?.();
               pressed = true;
             });
+            if (notify && point) notify(point.x, point.y);
+          };
           if (!expected) {
             if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
             await input.hover(checkPending);

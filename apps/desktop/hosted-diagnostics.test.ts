@@ -12,6 +12,7 @@ import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
 import { actions } from "./hosted/actions";
 import { driverEndpoint } from "./hosted/endpoint";
 import { observations } from "./hosted/observe";
+import { preview } from "./hosted/preview";
 import { takeover } from "./hosted/takeover";
 
 const original = { default: require("electron") };
@@ -266,13 +267,17 @@ test("only masked destinations cross the pipe, including changes after hover", a
     payment: false,
     destination: `${url}send/private-123`,
     maskedDestination: `${url}send/…`,
-    details: "digest1",
+    details: '["Send","digest1"]',
   };
   let stored: unknown;
   let current = facts;
   let presses = 0;
   Object.assign(window.elements, {
     main() {},
+    call: async (_: unknown, fn: string, key: string, _ref: string, check: () => void) => {
+      check();
+      return fn.includes("dragPoint") && key === "drag" ? "[51,61]" : true;
+    },
     retain(_ref: string, _url: string, next: unknown) {
       stored = next;
     },
@@ -287,10 +292,19 @@ test("only masked destinations cross the pipe, including changes after hover", a
         async dispatch(before: () => void) {
           before();
           presses++;
+          return { x: 22, y: 31 };
         },
       }),
     },
   });
+  const wc = window.webContents as unknown as WebContents;
+  Object.assign(window, {
+    preview: (options: Parameters<typeof preview>[1], handler: Parameters<typeof preview>[3]) =>
+      preview(wc, options, () => false, handler),
+  });
+  const points: number[][] = [];
+  const onPointer = (x: number, y: number) => points.push([x, y]);
+  const stop = await page.preview({ width: 640, height: 480, quality: 70, onPointer }, () => {});
   const inspected = await page.inspectClick(0, "send");
   const { details, destination, method } = inspected;
   const expected = { details, destination, method };
@@ -313,6 +327,14 @@ test("only masked destinations cross the pipe, including changes after hover", a
   await page.inspectClick(0, "send");
   await expect(page.activate(0, "send")).rejects.toMatchObject({ code: "stale_snapshot" });
   expect(presses).toBe(1);
+  const drag = { kind: "drag", from: "start", to: "send" } as const;
+  await page.inspectClick(0, drag);
+  await page.activate(0, drag);
+  expect(points).toHaveLength(2);
+  expect(points[0]).toEqual([22, 31]);
+  expect(points[1]).toEqual([51, 61]);
+  await stop();
+  expect(JSON.stringify(await page.diagnostics())).not.toContain("pointer");
   expect(wire).not.toContain("private-");
 });
 

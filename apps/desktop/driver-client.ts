@@ -2,7 +2,7 @@ import type { Writable } from "node:stream";
 import type { Options } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
-import type { FrameHandler } from "../../packages/browser-runtime/preview";
+import type { FrameHandler, PreviewOptions } from "../../packages/browser-runtime/preview";
 import { Fault } from "../service/tasks";
 import { type DriverRequest, type DriverResponse, fromService, pipeWriter } from "./driver-pipe";
 
@@ -37,7 +37,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
   const retired = new Map<string, "reply" | "page">();
   const sessions = new Map<string, (lost: boolean) => void>();
   const pages = new Map<string, (event: PageEvent, generation?: number) => void>();
-  const streams = new Map<string, { sessionId: string; pageId: string; frame: FrameHandler }>();
+  type Stream = { sessionId: string; pageId: string; frame: FrameHandler };
+  const streams = new Map<string, Stream & { onPointer: PreviewOptions["onPointer"] }>();
   let closed = false;
   let sequence = 0;
   function close(shutdown = false) {
@@ -74,6 +75,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     }
     const pageId = message.event === "frame" ? message.frame.tabId : message.pageId;
     if (retired.get(pageId) === "page") return;
+    if (message.event === "pointer") {
+      const stream = streams.get(message.subscriptionId);
+      if (stream?.pageId !== pageId) invalid();
+      return stream.onPointer?.(message.x, message.y);
+    }
     if (message.event === "frame") {
       const { tabId, subscriptionId, base64, ...data } = message.frame;
       const stream = streams.get(subscriptionId);
@@ -354,9 +360,10 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               r && typeof r === "object" && "console" in r ? r : empty(r),
             ),
           close: () => call({ ...page, op: "closePage" }, empty),
-          async preview(options, frame) {
+          async preview({ onPointer, ...size }, frame) {
+            const options = onPointer ? { ...size, pointer: true } : size;
             const subscriptionId = crypto.randomUUID();
-            streams.set(subscriptionId, { sessionId, pageId, frame });
+            streams.set(subscriptionId, { sessionId, pageId, frame, onPointer });
             try {
               await call({ ...page, op: "preview", subscriptionId, options }, empty);
             } catch (error) {

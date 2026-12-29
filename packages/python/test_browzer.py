@@ -175,6 +175,45 @@ class ClientTests(unittest.TestCase):
                     getattr(client, method)(**params)
                 self.assertEqual(raised.exception.code, code)
 
+    def test_local_navigation_guidance(self):
+        tab = {"id": "t", "ownership": {"generation": 0}}
+        denied = "permission_denied"
+        for url, code, origin in [
+            ("http://user:pass@127.2.3.4:8080/path?secret#fragment", denied, "http://127.2.3.4:8080"),
+            ("https://LOCALHOST:443/", denied, "https://localhost"),
+            ("http://%6cocalhost:80/", denied, "http://localhost"),
+            ("http://app.localhost.:3000/", denied, "http://app.localhost.:3000"),
+            ("http://[::1]:8000/", denied, "http://[::1]:8000"),
+            ("http://127.1/", denied, "http://127.0.0.1"),
+            ("http://127.0.0.1.:80/", denied, "http://127.0.0.1"),
+            ("https://127.example.org/", denied, None),
+            ("https://notlocalhost/", denied, None),
+            ("http://192.168.1.1/", denied, None),
+            ("http://[::2]/", denied, None),
+            ("http://[::ffff:127.0.0.1]/", denied, None),
+            ("http://localhost/", "timeout", None),
+        ]:
+            data = {"code": code, "approvalId": "a"}
+            if "secret" in url:
+                data["message"] = "Stopped."
+            with self.subTest(url=url), service([welcome(1), frame(2, error={"data": data})]) as (path, _):
+                with connect("reader", path) as client, self.assertRaises(BrowzerError) as raised:
+                    client.act(tab, "goto", url=url)
+                error = raised.exception
+                self.assertEqual((error.code, error.approvalId), (code, "a"))
+                hint = (' Pages on this machine require an explicit origin. If missing, start a new '
+                        f'session with localOrigins=["{origin}"].') if origin else ""
+                self.assertEqual(str(error), str(BrowzerError(**data)) + hint)
+                self.assertEqual(error.message, str(error))
+        origin = "http://127.0.0.1:8080"
+        replies = [welcome(1), frame(2, result={"id": "s"}), frame(3, result=tab), frame(4, result=None)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            session = client.session_create(localOrigins=[origin])
+            created = client.tab_create(sessionId=session["id"])
+            self.assertIsNone(client.act(created, "goto", url=origin + "/ok"))
+        self.assertEqual(requests[1]["params"], {"localOrigins": [origin]})
+        self.assertEqual(requests[-1]["params"]["action"], {"kind": "goto", "url": origin + "/ok"})
+
     def test_act_observation(self):
         tab = {"id": "cart", "ownership": {"generation": 3}}
         view = {"url": "http://127.0.0.1:8080", "title": "Cart", "text": "Saved",

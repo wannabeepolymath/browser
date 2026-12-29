@@ -124,6 +124,7 @@ const response = z.union([
     result: z.union([paste, operations.human_input.output]),
   }),
   z.strictObject({ v, sequence: generation, event: z.literal("sessionLost"), sessionId: id }),
+  event.extend({ event: z.literal("pointer"), subscriptionId: id, x: z.number(), y: z.number() }),
   event.extend({ event: z.enum(["closed", "lost"]) }),
   event.extend({ event: z.literal("siteBlocked"), origin }),
   event.extend({ event: z.literal("navigation"), origin: text }),
