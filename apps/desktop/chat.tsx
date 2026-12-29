@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatState } from "./chat/host";
+import { chatSelection } from "./contract";
 import { chatWidth, type Preferences } from "./model";
 import { Icon, send, useArming } from "./ui";
 
@@ -301,6 +302,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           />
         </div>
       )}
+      {chat.models.length > 0 && <ModelControls models={chat.models} prefs={prefs} ready={ready} />}
       <div className="chat-compose field m-3 flex items-end gap-2">
         <button
           type="button"
@@ -349,6 +351,59 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
         )}
       </div>
     </>
+  );
+}
+
+function ModelControls({
+  models,
+  prefs,
+  ready,
+}: {
+  models: ChatState["models"];
+  prefs: Preferences;
+  ready: boolean;
+}) {
+  const { model, effort, efforts } = chatSelection(models, prefs);
+  const hint = "Applies to the next message. Codex default keeps this conversation’s setting.";
+  return (
+    <fieldset disabled={!ready} className="mx-3 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs">
+      <label className="min-w-0">
+        <span className="subtle">Model</span>
+        <select
+          className="mt-1 block w-full truncate"
+          title={hint}
+          value={model ?? ""}
+          onChange={(e) => {
+            const chatModel = e.target.value;
+            const next = chatSelection(models, { chatModel, chatEffort: effort });
+            send("prefs", "chat", { chatModel, chatEffort: next.effort });
+          }}
+        >
+          <option value="">Codex default</option>
+          {models.map((m) => (
+            <option key={m.model} value={m.model}>
+              {m.displayName}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="min-w-0">
+        <span className="subtle">Effort</span>
+        <select
+          className="mt-1 block w-full truncate"
+          title={hint}
+          value={effort ?? ""}
+          onChange={(e) => send("prefs", "chat", { chatModel: model, chatEffort: e.target.value })}
+        >
+          <option value="">Codex default</option>
+          {efforts.map((value) => (
+            <option key={value} value={value}>
+              {value}
+            </option>
+          ))}
+        </select>
+      </label>
+    </fieldset>
   );
 }
 

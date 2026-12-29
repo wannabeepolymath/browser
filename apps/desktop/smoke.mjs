@@ -1844,6 +1844,17 @@ try {
       process.env.BROWZER_CHAT_FOLDER = path;
     }, project);
     const input = dock.getByRole("textbox", { name: "Message Codex" });
+    const model = dock.getByRole("combobox", { name: "Model", exact: true });
+    const effort = dock.getByRole("combobox", { name: "Effort", exact: true });
+    const options = (select) => select.locator("option").allTextContents();
+    const choose = async (select, value) => {
+      await select.selectOption(value);
+      await page.waitForFunction(
+        ([el, value]) => el.value === value,
+        [await select.elementHandle(), value],
+      );
+    };
+    assert.equal(await model.or(effort).count(), 0);
     assert.ok(await input.isDisabled());
     await button("Choose folder").click();
     await dock.getByText("Browser tools connected (2 tools)").waitFor();
@@ -1851,8 +1862,27 @@ try {
     await ready.waitFor();
     const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
     assert.ok(pid > 1);
+    await model.waitFor();
     await shot("ready");
     assert.ok(await input.evaluate((el) => el === document.activeElement));
+    assert.deepEqual(await options(model), ["Codex default", "Fast <preview>", "Deep reasoning"]);
+    assert.deepEqual(await options(effort), ["Codex default", "low"]);
+    assert.equal(await model.inputValue(), "");
+    assert.equal(await effort.inputValue(), "");
+    await model.press("Tab");
+    const focused = (el) =>
+      el === document.activeElement && getComputedStyle(el).outlineStyle === "solid";
+    assert.ok(await effort.evaluate(focused));
+    await effort.press("Shift+Tab");
+    assert.ok(await model.evaluate(focused));
+    await choose(model, "large");
+    assert.deepEqual(await options(effort), ["Codex default", "low", "high"]);
+    await choose(effort, "high");
+    await choose(model, "small");
+    assert.equal(await effort.inputValue(), "");
+    await choose(model, "large");
+    assert.equal(await effort.inputValue(), "");
+    await choose(effort, "high");
     const attach = button("Attach this page");
     const remove = button("Remove attached page");
     assert.ok(await attach.isDisabled());
@@ -1867,6 +1897,8 @@ try {
     const allow = button("Allow");
     await allow.waitFor();
     assert.ok(await allow.isDisabled());
+    assert.ok(await model.isDisabled());
+    assert.ok(await effort.isDisabled());
     await dock
       .getByText("I’ll check the working tree before comparing it with the open page.")
       .waitFor();
@@ -1882,6 +1914,8 @@ try {
     assert.equal(await prompts.count(), 0);
     await shot("completed");
     await button("Dismiss notice").click();
+    await choose(effort, "");
+    await choose(model, "");
     await input.fill("Check again.");
     await input.press("Enter");
     await dock.getByText("Checking the latest changes…").waitFor();
@@ -1958,8 +1992,18 @@ try {
     assert.equal(await prompts.count(), 0);
     await win.evaluate((w) => w.setSize(1250, 850));
     await page.waitForFunction(() => innerWidth === 1250);
+    await choose(model, "large");
+    await choose(effort, "high");
+    const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+    const prefs = JSON.parse(db.prepare("SELECT value FROM kv WHERE key='prefs'").get().value);
+    db.close();
+    assert.equal(prefs.chatModel, "large");
+    assert.equal(prefs.chatEffort, "high");
     await button("New conversation").click();
     await summary.waitFor();
+    await model.waitFor();
+    assert.equal(await model.inputValue(), "large");
+    assert.equal(await effort.inputValue(), "high");
     await gone([pid]);
     const nextPid = Number(readFileSync(join(bin, "pid"), "utf8"));
     assert.ok(nextPid > 1);
@@ -1971,8 +2015,20 @@ try {
     ]) {
       for (let i = 0; i < steps; i++) await separator.press("ArrowRight");
       assert.equal((await dock.boundingBox()).width, width);
+      const m = await model.boundingBox();
+      const e = await effort.boundingBox();
+      assert.ok(m.x + m.width < e.x && e.x + e.width <= (await dock.boundingBox()).x + width);
+      assert.ok(
+        Math.max(m.y + m.height, e.y + e.height) <
+          (await dock.locator(".chat-compose").boundingBox()).y,
+      );
       await shot(`suggestions-${width}`);
     }
+    // A native popup is outside the hidden page. Show the same options inline for this capture.
+    const picker = dock.locator("select").first();
+    await picker.evaluate((el) => el.setAttribute("size", String(el.options.length)));
+    await shot("model-options-inline");
+    await picker.evaluate((el) => el.removeAttribute("size"));
     await input.fill(" ");
     assert.equal(await prompts.count(), 0);
     await input.fill("");
@@ -2009,6 +2065,18 @@ try {
     await ready.waitFor();
     assert.equal(await reads(), 4);
     assert.equal(await prompts.count(), 0);
+    writeFileSync(join(bin, "state"), "unavailable");
+    await button("New conversation").click();
+    await summary.waitFor();
+    await gone([nextPid]);
+    const lastPid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    assert.ok(lastPid > 1);
+    await input.fill("Are you there?");
+    await input.press("Enter");
+    await dock.getByText("Still here.", { exact: true }).first().waitFor();
+    await ready.waitFor();
+    assert.equal(await model.or(effort).count(), 0);
+    await shot("unavailable");
     await cmd("private");
     const privateChrome = () =>
       app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
@@ -2027,7 +2095,7 @@ try {
     );
     assert.equal(await visible(), false);
     await (await app.browserWindow(page)).evaluate((w) => w.close());
-    await gone([nextPid]);
+    await gone([lastPid]);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
