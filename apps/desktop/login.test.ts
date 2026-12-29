@@ -327,3 +327,25 @@ test("generation draws uniformly over 64 characters, retries missing classes and
     for (const pattern of [/[A-Z]/, /[a-z]/, /[0-9]/, /[!@]/]) expect(value).toMatch(pattern);
   }
 });
+
+test("only one explicit usable code field on an eligible form, never a login credential", async () => {
+  const { loginFields } = await rules();
+  const otp = { ...password, autocomplete: "section-login ONE-TIME-CODE" };
+  const match = (...fields: typeof form.fields) =>
+    loginFields(pageUrl, { ...form, fields }, "code");
+  expect(match(text, otp)).toEqual({ password: 1 });
+  for (const field of [
+    password,
+    { ...text, type: "number" },
+    { ...otp, type: "email" },
+    { ...otp, visible: false },
+    { ...otp, editable: false },
+  ])
+    expect(match(field)).toBeUndefined();
+  expect(match(otp, otp)).toBeUndefined();
+  expect(
+    loginFields(pageUrl, { ...form, fields: [otp], action: "https://other.test" }, "code"),
+  ).toBeUndefined();
+  for (const mode of ["fill", "capture"] as const)
+    expect(loginFields(pageUrl, { ...form, fields: [email, otp] }, mode)).toBeUndefined();
+});

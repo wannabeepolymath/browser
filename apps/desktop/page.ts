@@ -1,7 +1,7 @@
 // @ts-expect-error Only the package root has declarations. Keep the parser out of the preload.
 import readerable from "@mozilla/readability/Readability-readerable";
 import { ipcRenderer } from "electron";
-import { loginFields } from "./login-fields";
+import { isCode, loginFields } from "./login-fields";
 import { limit, minimum } from "./strong-password";
 
 if (process.isMainFrame)
@@ -137,7 +137,7 @@ if (
     if (password) return { username, password, confirm, destination, form };
   }
 
-  function eligible(form: HTMLFormElement, mode: "generate" | "fill" = "fill") {
+  function eligible(form: HTMLFormElement, mode: "generate" | "fill" | "code" = "fill") {
     const pair = fieldsFor(form, mode);
     if (!pair) return;
     for (const button of form.elements) {
@@ -152,9 +152,15 @@ if (
   }
   type Pair = NonNullable<ReturnType<typeof eligible>>;
   let generated: (Pair & { value: string }) | undefined;
-  let selection: (Pair & { token: string; length?: number }) | undefined;
+  let selection: (Pair & { token: string; length?: number; otp?: boolean }) | undefined;
   function same(a: Pair, b: Pair) {
     return a.username === b.username && a.password === b.password && a.confirm === b.confirm;
+  }
+  function focusedCode() {
+    const el = document.activeElement;
+    if (!(el instanceof HTMLInputElement) || !isCode(el)) return;
+    const pair = el.form && eligible(el.form, "code");
+    return pair && pair.password === el ? { ...pair, otp: true } : null;
   }
   function focused() {
     const el = document.activeElement;
@@ -175,23 +181,34 @@ if (
   window.addEventListener("pagehide", forget);
   ipcRenderer.on("forget-generation", forget);
   ipcRenderer.on("fill-probe", (_, reply) => {
-    const target = focused();
+    const otp = focusedCode();
+    const target = otp ?? focused();
     selection = undefined;
     for (const form of document.forms) {
+      if (otp === null) break;
       const pair = target ?? eligible(form);
       if (!pair) continue;
       selection = { token: crypto.randomUUID(), ...pair };
       break;
     }
-    ipcRenderer.send(reply, { token: selection?.token, length: selection?.length });
+    ipcRenderer.send(reply, {
+      token: selection?.token,
+      length: selection?.length,
+      otp: selection?.otp,
+    });
   });
   ipcRenderer.on("fill-release", (_, reply, token, login) => {
     const chosen = selection;
     selection = undefined;
     if (!chosen || token !== chosen.token) return ipcRenderer.send(reply, "stale");
     const { form, username, password, confirm, length } = chosen;
-    const current: (Pair & { length?: number }) | undefined = length ? focused() : eligible(form);
+    const current: (Pair & { length?: number }) | undefined = chosen.otp
+      ? (focusedCode() ?? undefined)
+      : length
+        ? focused()
+        : eligible(form);
     if (
+      (chosen.otp && password.maxLength >= 0 && password.maxLength < login.password.length) ||
       !form.isConnected ||
       form.ownerDocument !== document ||
       !current ||

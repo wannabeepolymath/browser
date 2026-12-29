@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { SafeStorage } from "electron";
 import { vaultOrigin } from "./login-fields";
+import { type Setup, totp } from "./totp";
 
 export { vaultOrigin };
 
@@ -24,7 +25,10 @@ export type Vault = {
   list(page?: string, onUnreadable?: () => void): Promise<VaultEntry[]>;
   password(id: string): Promise<string | undefined>;
   update(id: string, password: string, expectedPassword?: string): Promise<void>;
-  remove(id: string): Promise<void>;
+  hasCode(id: string): boolean;
+  setCode(id: string, setup: Setup | null): Promise<void>;
+  code(id: string): Promise<ReturnType<typeof totp> | undefined>;
+  remove(id: string, approved?: boolean): Promise<void>;
   neverSave(origin: string): Promise<boolean>;
   neverSaved(): Promise<string[]>;
   setNeverSave(origin: string, enabled: boolean): Promise<void>;
@@ -64,11 +68,15 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
       id TEXT PRIMARY KEY, origin TEXT NOT NULL, username BLOB NOT NULL, password BLOB NOT NULL,
       createdAt INTEGER NOT NULL, modifiedAt INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS password_totp(id TEXT PRIMARY KEY, setup BLOB NOT NULL);
+    DELETE FROM password_totp WHERE id NOT IN (SELECT id FROM passwords);
     CREATE INDEX IF NOT EXISTS passwords_origin ON passwords(origin);
     CREATE TABLE IF NOT EXISTS never_save(origin TEXT PRIMARY KEY);
   `),
   );
 
+  const hasCode = (id: string) => !!db.prepare("SELECT 1 FROM password_totp WHERE id=?").get(id);
+  const clearCode = (id: string) => db.prepare("DELETE FROM password_totp WHERE id=?").run(id);
   const exists = db.prepare("SELECT 1 FROM passwords WHERE origin=? LIMIT 1");
   async function available() {
     if (!(await protect(() => provider.isAsyncEncryptionAvailable()))) throw failure("unavailable");
@@ -96,7 +104,7 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     return entries;
   }
 
-  async function change(id: string, action: "remove" | { password: string }, expected?: string) {
+  async function change(id: string, action: boolean | { password: string }, expected?: string) {
     await available();
     const row = db.prepare("SELECT username, password FROM passwords WHERE id=?").get(id);
     if (!row) {
@@ -110,8 +118,15 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
     // Only change the exact ciphertext that we verified was readable.
     const where = "WHERE id=? AND username=? AND password=?";
     const result =
-      action === "remove"
-        ? db.prepare(`DELETE FROM passwords ${where}`).run(id, username, password)
+      typeof action === "boolean"
+        ? transaction(() => {
+            if (!action && hasCode(id)) throw failure("conflict");
+            const deleted = db
+              .prepare(`DELETE FROM passwords ${where}`)
+              .run(id, username, password);
+            if (deleted.changes) clearCode(id);
+            return deleted;
+          })
         : db
             .prepare(`UPDATE passwords SET password=?, modifiedAt=? ${where}`)
             .run(await encrypt(action.password), now(), id, username, password);
@@ -159,7 +174,23 @@ export function openVault(db: DatabaseSync, provider: VaultCrypto, now: () => nu
       return row ? decrypt(row.password as Uint8Array) : undefined;
     },
     update: (id, password, expectedPassword) => change(id, { password }, expectedPassword),
-    remove: (id) => change(id, "remove"),
+    remove: (id, approved = false) => change(id, approved),
+    hasCode,
+    async setCode(id, setup) {
+      await available();
+      if (!setup) return void clearCode(id);
+      const bytes = await encrypt(JSON.stringify(setup));
+      const insert = "INSERT OR REPLACE INTO password_totp SELECT id, ? FROM passwords WHERE id=?";
+      if (!db.prepare(insert).run(bytes, id).changes) throw failure("conflict");
+    },
+    async code(id) {
+      await available();
+      const read = db.prepare("SELECT setup FROM password_totp WHERE id=?");
+      const row = read.get(id);
+      if (!row) return;
+      const setup = JSON.parse(await decrypt(row.setup as Uint8Array));
+      if (isDeepStrictEqual(row, read.get(id))) return totp(setup, now());
+    },
     async neverSave(page) {
       return !!db.prepare("SELECT 1 FROM never_save WHERE origin=?").get(vaultOrigin(page) ?? null);
     },

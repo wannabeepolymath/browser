@@ -123,19 +123,19 @@ export async function answerLogin(
   }
 }
 
-export type FillAccounts = Map<string, { id: string; username: string }>;
+export type FillAccounts = Map<string, { id: string; username: string; otp: boolean }>;
 type FillDeps = {
   vault: Vault;
   pending: ReturnType<typeof pendingLogins<FillAccounts>>;
 };
 
-export async function fillAccounts({ vault, pending }: FillDeps, binding: Binding) {
+export async function fillAccounts({ vault, pending }: FillDeps, binding: Binding, otp = false) {
   pending.discard(binding);
   const choices: FillAccounts = new Map();
   for (const { id, username } of await vault.list(binding.origin))
-    choices.set(crypto.randomUUID(), { id, username });
+    if (!otp || vault.hasCode(id)) choices.set(crypto.randomUUID(), { id, username, otp });
   if (choices.size) pending.put(binding, choices);
-  return Array.from(choices, ([id, { username }]) => ({ id, username }));
+  return Array.from(choices, ([id, { username }]) => ({ id, username, ...(otp && { otp }) }));
 }
 
 export async function fillLogin(
@@ -147,10 +147,12 @@ export async function fillLogin(
   const account = pending.take((choices) => choices.has(id), binding)?.get(id);
   if (!account) return { error: "not_found" } as const;
   try {
-    const password = await vault.password(account.id);
+    const password = account.otp
+      ? (await vault.code(account.id))?.code
+      : await vault.password(account.id);
     if (!stillCurrent()) return { error: "stale" } as const;
     if (password === undefined) return { error: "not_found" } as const;
-    return { username: account.username, password };
+    return account.otp ? { password } : { username: account.username, password };
   } catch {
     return { error: "unavailable" } as const;
   }
