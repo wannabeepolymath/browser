@@ -1113,7 +1113,14 @@ export async function createHost(
         if (ms > 0) await waitFor(s, ctx.signal, ms, () => review.status !== "pending");
       }
       if (s) expire(s);
-      return store.approvals.get(approvalId);
+      const result = store.approvals.get(approvalId);
+      if (result?.status !== "denied") return result;
+      // Only a pending review has a decision. Invalidation after approval is not a refusal.
+      const events = store.events.list(a.review.taskId, a.expiresAt - approvalMs) as TaskEvent[];
+      const reason = events.findLast(
+        (e) => e.approvalId === approvalId && e.operation === "approval_denied",
+      )?.reviewDecision;
+      return reason ? { ...result, reason } : result;
     },
     approvals_list() {
       for (const s of live.values()) expire(s);
