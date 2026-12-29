@@ -45,6 +45,7 @@ test("clients can request bounded browser actions, only the host supplies author
   for (const action of [
     { kind: "goto", url: "https://store.example/orders" },
     { kind: "click", ref: "r3" },
+    { kind: "click", ref: "canvas", offset: { x: 0, y: 60.5 } },
     { kind: "drag", from: "r2", to: "r3" },
     { kind: "screenshot", width: 640, height: 480 },
     { kind: "wait", ms: 200 },
@@ -52,6 +53,13 @@ test("clients can request bounded browser actions, only the host supplies author
     expect(parse(action)).toBe(true);
   for (const action of [
     { kind: "goto", url: "file:///etc/hosts" },
+    ...[-1, Number.NaN, Infinity].flatMap((n) => [
+      { kind: "click", ref: "canvas", offset: { x: n, y: 1 } },
+      { kind: "click", ref: "canvas", offset: { x: 1, y: n } },
+    ]),
+    { kind: "click", ref: "canvas", offset: { x: 80 } },
+    { kind: "click", ref: "canvas", offset: { x: 80, y: 60, z: 1 } },
+    { kind: "hover", ref: "canvas", offset: { x: 80, y: 60 } },
     { kind: "click", ref: "r3", approved: true },
     { kind: "drag", from: "r2", to: "r3", approved: true },
     { kind: "drag", from: "r2" },

@@ -1214,6 +1214,93 @@ describe("transaction approval", () => {
       }
     });
 
+  async function fixture(path: string) {
+    const server = await startFixtureServer();
+    const { id: sessionId } = await caller.session_create({
+      localOrigins: [server.url],
+      engine: hosted ? "hosted" : "headless",
+    });
+    const { id: tabId } = await caller.tab_create({ sessionId });
+    const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+    await run({ kind: "goto", url: server.url + path });
+    const view = (await run({ kind: "snapshot" })) as Observation;
+    const ref = (id: string) => {
+      const node = view.elements.find((e) => e.testId === id);
+      assert(node, id);
+      return node.ref;
+    };
+    return {
+      view,
+      ref,
+      run,
+      async [Symbol.asyncDispose]() {
+        await caller.session_close({ sessionId });
+        await server.close();
+      },
+    };
+  }
+
+  test("canvas points use the displayed padding box and preserve ordinary centre clicks", async () => {
+    await using c = await fixture("/canvas?points");
+    const ref = c.ref("canvas");
+    expect(c.view.text).toMatch(/Three circular targets.*248×128.*\[ref=/);
+    await c.run({ kind: "click", ref });
+    await c.run({ kind: "click", ref, offset: { x: 44, y: 34 } });
+    await c.run({ kind: "click", ref, offset: { x: 0, y: 0 } });
+    expect(await c.run({ kind: "text" })).toContain("canvas 124,64 canvas 44,34 canvas 0,0");
+  });
+
+  test("canvas points refuse other elements, right and bottom edges and a resize on hover", async () => {
+    await using c = await fixture("/canvas?points");
+    for (const [id, x, y] of [
+      ["button", 1, 1],
+      ["canvas", 248, 1],
+      ["canvas", 1, 128],
+      ["canvas", 200, 100],
+    ] as const)
+      await expect(
+        c.run({ kind: "click", ref: c.ref(id), offset: { x, y } }),
+      ).rejects.toMatchObject({
+        code: "invalid_request",
+        message: expect.stringMatching(/canvas.*inside|inside.*canvas/i),
+      });
+    expect(await c.run({ kind: "text" })).not.toMatch(/(button|canvas) \d+,/);
+  });
+
+  test("canvas points recheck a cover at the chosen point after hover", async () => {
+    await using c = await fixture("/canvas?points");
+    await expect(
+      c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 201, y: 41 } }),
+    ).rejects.toMatchObject({
+      code: hosted ? "permission_denied" : "stale_snapshot",
+    });
+    expect(await c.run({ kind: "text" })).not.toMatch(/(div|canvas) \d+,/);
+  });
+
+  test("media controls keep page and shadow buttons but omit native playback parts", async () => {
+    await using c = await fixture("/media?controls");
+    expect(c.ref("video")).toBeTruthy();
+    expect(c.ref("audio")).toBeTruthy();
+    expect(c.ref("custom")).toBeTruthy();
+    expect(
+      c.view.elements
+        .filter((e) => ["button", "input"].includes(e.tag))
+        .map((e) => e.testId)
+        .sort(),
+    ).toEqual(["clipboard", "custom", "read", "volume", "write"]);
+    expect(c.view.text).not.toMatch(/time slider|mute|more options|fullscreen|timeline/i);
+  });
+
+  test("media controls fill the page range with input and change, and still edit text", async () => {
+    await using c = await fixture("/media?controls");
+    expect(await c.run({ kind: "fill", ref: c.ref("volume"), value: " 74 " })).toBeNull();
+    expect(await c.run({ kind: "fill", ref: c.ref("volume"), value: "120" })).toBeNull();
+    expect(await c.run({ kind: "fill", ref: c.ref("clipboard"), value: "Ada" })).toBeNull();
+    expect(await c.run({ kind: "text" })).toContain(
+      "input=75 change=75 input=100 change=100 text length=3",
+    );
+  });
+
   test("drag delivers page-local data and stepped mouse input, with click approvals", async () => {
     const server = await startFixtureServer();
     try {

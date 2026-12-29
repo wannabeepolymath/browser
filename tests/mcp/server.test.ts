@@ -131,6 +131,7 @@ test("modern tools describe every public operation and its identifiers before co
       description: expect.stringMatching(/localhost.*127.0.0.1.*headless.*port.*no path/i),
     });
     const action = tool("action_run");
+    expect(action?.description).toMatch(/canvas.*offset.*CSS pixels.*top-left/i);
     expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
     expect(action?.description).toMatch(
       /other tabs.*snapshot, text, table or wait with text.*Other actions wait/,
