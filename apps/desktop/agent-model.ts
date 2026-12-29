@@ -293,10 +293,102 @@ export function watchSteps(events: ServiceEvent[]) {
   });
 }
 
+// Fold only the new events. The service may prune the beginning of a task's history.
+type Facts = {
+  submitted: number;
+  saved: number;
+  takeover: boolean;
+  unknown: string[];
+  decisions: string[];
+  readsOnly: boolean;
+  reads: number;
+  pending: string[];
+  finished: boolean;
+};
+
+const confirmed = [
+  "The owner confirmed it went through.",
+  "The owner confirmed it did not go through.",
+];
+const dismissed = "The owner dismissed verification.";
+
+export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
+  const facts = old
+    ? { ...old }
+    : {
+        submitted: 0,
+        saved: 0,
+        takeover: false,
+        unknown: [],
+        decisions: [],
+        readsOnly: events[0]?.state === "created",
+        reads: 0,
+        pending: [],
+        finished: false,
+      };
+  const pending = new Set(facts.pending);
+  const unknown = new Set(facts.unknown);
+  const decisions = new Set(facts.decisions);
+  for (const e of events) {
+    const { operation, outcome, kind, actionId } = e;
+    facts.finished = e.state === "completed";
+    if (e.human || e.state === "human_controlled") facts.readsOnly = false;
+    if (!operation || ["tab_create", "tab_close", "task_progress"].includes(operation)) continue;
+    if (
+      operation === "action_run" &&
+      actionId &&
+      ["goto", "wait", "snapshot", "text", "table", "screenshot"].includes(kind ?? "")
+    ) {
+      if (!outcome) pending.add(actionId);
+      else if (!pending.delete(actionId) || outcome !== "completed") facts.readsOnly = false;
+      else if (kind !== "wait") facts.reads++;
+      if (outcome !== "outcome_unknown") continue;
+    }
+    facts.readsOnly = false;
+    if (operation === "action_run") {
+      if (outcome === "completed" && kind === "submit") facts.submitted++;
+      if (outcome === "outcome_unknown") unknown.add(actionId ?? "");
+    }
+    if (operation === "takeover") facts.takeover = true;
+    if (operation === "download_export" && outcome === "completed") facts.saved++;
+    if (operation === "verification_resolve" && actionId) {
+      // Match the fixed service wording. Never reuse a progress or result message.
+      const decision = confirmed.find((label) => label === e.message);
+      if (decision) {
+        unknown.delete(actionId);
+        decisions.add(decision);
+      } else if (e.message === dismissed) {
+        unknown.add(actionId);
+        decisions.add(dismissed);
+      }
+    }
+  }
+  return { ...facts, pending: [...pending], unknown: [...unknown], decisions: [...decisions] };
+}
+
+export function taskEffects({ facts, state }: Pick<Card, "facts" | "state">) {
+  const unknown =
+    !!facts?.unknown.length || (state === "outcome_unknown" && !facts?.decisions.length);
+  const parts = [];
+  if (unknown) parts.push(labels.outcome_unknown);
+  if (facts) {
+    const { submitted, saved, takeover, readsOnly, reads, pending, finished, decisions } = facts;
+    if (submitted) parts.push(`Submitted ${submitted} ${submitted === 1 ? "form" : "forms"}`);
+    if (saved) parts.push(`Saved ${saved} ${saved === 1 ? "download" : "downloads"}`);
+    if (takeover) parts.push("You took control");
+    parts.push(...decisions);
+    if (finished && readsOnly && reads && !pending.length)
+      parts.push("Only page reads were recorded.");
+  }
+  return { unknown, text: parts.join(" · ") };
+}
+
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
   sharedSites?: string[] | undefined;
+  visitedHosts?: string[];
+  facts?: Facts;
   engine?: Output<"session_list">[number]["engine"];
   tabs: string[];
   reviewTab?: { id: string; generation: number };
@@ -397,6 +489,39 @@ export function taskStatus(card: Card, data: Centre) {
     default:
       return "Working";
   }
+}
+
+export function taskDestination(card: Card, data: Centre) {
+  const site = data.approvals.find(
+    (a) => a.review.taskId === card.id && a.review.operation !== "download_export",
+  )?.review.destination;
+  return site && URL.parse(site)?.host;
+}
+
+export function matchesTask(card: Card, data: Centre, filter: string, query: string) {
+  if (filter !== "All tasks" && taskStatus(card, data) !== filter) return false;
+  if (!query.trim()) return true;
+  const showSite =
+    card.live &&
+    card.tabs.length &&
+    card.state !== "human_controlled" &&
+    !card.tabs.some((tab) => data.held[tab] !== undefined);
+  const text = [
+    card.objective,
+    agentName(data, card.agent.id),
+    card.result,
+    showSite ? card.currentOrigin : null,
+    taskDestination(card, data),
+    ...(card.sharedSites ?? []),
+    ...(card.visitedHosts ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .every((word) => text.includes(word));
 }
 
 const activeStatuses = ["Needs you", "You’re driving", "Working", "Paused", "Recovering"] as const;

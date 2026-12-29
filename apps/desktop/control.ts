@@ -23,6 +23,7 @@ import {
   siteAccess,
   siteDuration,
   siteGranted,
+  taskFacts,
 } from "./agent-model";
 import {
   type AgentAction,
@@ -60,11 +61,14 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
   const events = await c.events_list({ taskId: task.id, from: old?.lastAt ?? 0 });
   const lastAt = events.at(-1)?.at ?? old?.lastAt ?? 0;
   const recent = [...(old?.recent ?? [])];
+  const hosts = new Set(old?.visitedHosts);
   let handoffs = live ? (old?.handoffs ?? []) : [];
   const tabs = new Set(old?.tabs);
   let tail = 0;
-  for (const e of events.slice(old?.tail ?? 0)) {
+  const added = events.slice(old?.tail ?? 0);
+  for (const e of added) {
     const row = recordActivity(recent, e);
+    if (row && e.kind === "goto" && e.outcome === "completed" && e.host) hosts.add(e.host);
     if (
       live &&
       e.tabId &&
@@ -87,6 +91,8 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
     start: old?.start || events[0]?.at || 0,
     lastAt,
     handoffs,
+    visitedHosts: [...hosts],
+    facts: taskFacts(added, old?.facts),
     recent,
     tail,
     revision: (old?.revision ?? 0) + events.length - (old?.tail ?? 0),
