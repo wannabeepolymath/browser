@@ -922,6 +922,102 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const output = process.env.BROWZER_CAPTURE_DIR;
+  if (output) {
+    const status = (text) =>
+      page.locator("header [role=status]").filter({ hasText: text }).waitFor();
+    await cmd("settings");
+    await page.getByRole("heading", { name: "Settings" }).waitFor();
+    await cmd("savePDF");
+    await status("Select a visible web page");
+    await send("navigate", `${url}reading`);
+    await page.getByTitle("Reading list").waitFor();
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await send("navigate", `${url}notes`);
+    await page.getByTitle("Field notes").waitFor();
+    await cmd("split");
+    await page.getByRole("separator", { name: "Resize split view" }).waitFor();
+    const site = app.windows().find((p) => p.url() === `${url}notes`);
+    await site.evaluate(() => {
+      const input = document.body.appendChild(document.createElement("input"));
+      input.value = "Pier at low tide";
+      input.focus();
+      input.setSelectionRange(2, 6);
+      const rows = document.querySelectorAll("p");
+      for (let i = 0; i < 14; i++) document.body.append(rows[i % 2].cloneNode(true));
+      scrollTo(0, 120);
+    });
+    await delay(250);
+    const before = await site.evaluate(() => {
+      // Chromium can notify at unchanged bounds. Check actual geometry at events and frames.
+      const input = document.querySelector("input");
+      const geometry = () => [innerWidth, innerHeight, scrollY, devicePixelRatio].join();
+      const initial = geometry();
+      window.events = [];
+      function check(e) {
+        if (
+          geometry() !== initial ||
+          document.activeElement !== input ||
+          input.selectionStart !== 2 ||
+          input.selectionEnd !== 6 ||
+          ["focus", "blur"].includes(e?.type)
+        )
+          window.events.push([e?.type, geometry()]);
+        if (!e?.type) requestAnimationFrame(check);
+      }
+      for (const e of ["focus", "blur", "resize", "scroll"]) addEventListener(e, check);
+      check();
+      return {
+        w: innerWidth,
+        h: innerHeight,
+        full: document.documentElement.scrollHeight,
+        y: scrollY,
+      };
+    });
+    assert.equal(before.y, 120);
+    await menu("Shift+E", "Screenshot Visible Page");
+    await status("Screenshot saved");
+    await cmd("palette");
+    await page.locator(".palette").getByText("Copy visible screenshot").click();
+    await status("Screenshot copied");
+    assert.ok(await app.evaluate(async ({ app }) => (await app.copied.getType("image/png")).size));
+    await menu("Alt+Shift+E", "Screenshot Full Page");
+    await status("Screenshot saved");
+    await menu("Alt+Shift+P", "Save Page as PDF…");
+    await status("PDF saved");
+    await delay(100);
+    assert.deepEqual(await site.evaluate(() => window.events), []);
+    assert.equal(readFileSync(join(output, "page.pdf")).subarray(0, 5).toString(), "%PDF-");
+    await site.evaluate(() => document.body.style.setProperty("height", "13000px"));
+    await cmd("fullScreenshot");
+    await status("12,000");
+    await cmd("agents");
+    await page.locator(".tab[data-active=true]").filter({ hasText: "Agents" }).waitFor();
+    await cmd("screenshot");
+    await status("Select a visible web page");
+    const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+    const rows = db.prepare("SELECT * FROM downloads ORDER BY rowid").all();
+    db.close();
+    assert.equal(rows.length, 2);
+    for (const [i, row] of rows.entries()) {
+      assert.equal(row.state, "completed");
+      assert.match(row.name, /^Field notes .*\.png$/);
+      assert.equal(row.path, join(folder, row.name));
+      const png = readFileSync(row.path);
+      const scale = png.readUInt32BE(16) / before.w;
+      assert.ok(
+        scale >= 1 && Math.abs(png.readUInt32BE(20) - (i ? before.full : before.h) * scale) < 3,
+      );
+      writeFileSync(join(output, i ? "full.png" : "visible.png"), png);
+    }
+    console.log("PASS split PNGs, copy, PDF, downloads and undisturbed page", before);
+    console.log("PASS Settings, Agents and oversized full page refused");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const splitShots = process.env.BROWZER_SPLIT_CAPTURES;
   if (splitShots) {
     const win = await app.browserWindow(page);

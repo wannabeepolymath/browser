@@ -25,6 +25,21 @@ import type { PasswordReply, PasswordRequest } from "./passwords";
 import type { UpdateState } from "./updater";
 
 export const chromeURL = "browzer://chrome/";
+export const captures = ["screenshot", "fullScreenshot", "copyScreenshot", "savePDF"] as const;
+export type Capture = (typeof captures)[number];
+export function captureName(title: string, privateMode: boolean, date = new Date()) {
+  const time = date.toISOString().slice(0, 19).replace("T", " ").replaceAll(":", "-");
+  const clean = privateMode ? "" : title.replace(/[\p{Cc}\p{Cf}/\\:*?"<>|]+/gu, " ").trim();
+  const short = [...clean].slice(0, 48).join("");
+  const name = short.replace(/^\.+|[. ]+$/g, "").trim();
+  return `${name || "Page"} ${time} UTC`;
+}
+export function captureFits(width: number, height: number) {
+  return width > 0 && height > 0 && height <= 12000 && width * height <= 24000000;
+}
+export function canCapture(url: string, committed: string, visible: boolean, loading: boolean) {
+  return visible && !loading && web(url) && url === committed;
+}
 export const commands = [
   "new",
   "close",
@@ -43,6 +58,7 @@ export const commands = [
   "zoomIn",
   "zoomOut",
   "zoomReset",
+  ...captures,
   "print",
   "source",
   "tools",
@@ -89,7 +105,7 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   split?: Split;
-  splitMessage?: string;
+  message?: string;
   paletteStill?: string;
   findResult?: FindResult;
   undoClear: { id: string; expires: number; count: number } | null;
