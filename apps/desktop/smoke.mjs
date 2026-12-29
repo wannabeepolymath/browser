@@ -330,7 +330,7 @@ const captures = process.env.BROWZER_LOGIN_CAPTURES;
 const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
-if (blockingSmoke)
+if (blockingSmoke || process.env.BROWZER_TRANSLATE_SMOKE)
   flags.push(
     "--host-resolver-rules=MAP analytics.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
   );
@@ -1156,6 +1156,52 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.BROWZER_TRANSLATE_SMOKE) {
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    for (const theme of ["dark", "light"]) {
+      const result = await app.evaluate(({ app, Menu, nativeTheme }, theme) => {
+        nativeTheme.themeSource = theme;
+        const shell = app.translateShell;
+        const view = Menu.getApplicationMenu().getMenuItemById("translate");
+        const opened = [];
+        shell.open = (address) => opened.push(address);
+        app.getLocale = () => "fr-CA";
+        const context = () => {
+          shell.page.emit("context-menu", {}, { linkURL: "" });
+          return app.linkItems.filter((i) => i.visible !== false).map((i) => i.label);
+        };
+        const local = { enabled: view.enabled, items: context() };
+        view.click();
+        // Only change the model. The real page stays on loopback.
+        const original = shell.front.url;
+        shell.front.url = "https://news.example/a?q=x#top";
+        shell.paint();
+        const page = { enabled: view.enabled, items: context() };
+        view.click();
+        const item = app.linkItems.find((i) => i.label === view.label);
+        item.click();
+        shell.front.url = "https://other.example/";
+        item.click();
+        shell.front.url = original;
+        shell.paint();
+        return { local, page, opened, label: view.label, loaded: shell.page.getURL() };
+      }, theme);
+      assert.equal(result.loaded, url);
+      assert.equal(result.label, "Open Page URL in Google Translate");
+      assert.ok(!result.local.enabled && !result.local.items.includes(result.label));
+      assert.ok(result.page.enabled && result.page.items.includes(result.label));
+      const target =
+        "https://translate.google.com/translate?sl=auto&tl=fr&u=https%3A%2F%2Fnews.example%2Fa%3Fq%3Dx%23top";
+      assert.deepEqual(result.opened, [target, target]);
+      assert.equal(await visible(), false);
+      console.log("PASS translation menus", theme, JSON.stringify(result));
+    }
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (process.env.BROWZER_PIP_SMOKE) {
     const toggle = () => menu("Shift+P", "Picture in Picture");
     const missing = page.getByText("No video to show in Picture in Picture.", { exact: true });

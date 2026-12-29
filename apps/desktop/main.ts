@@ -75,7 +75,7 @@ import {
   type PendingLogin,
   pendingLogins,
 } from "./login";
-import { menus, updateRecent } from "./menus";
+import { menus, translateLabel, updateRecent } from "./menus";
 import {
   canContinueHttp,
   canExempt,
@@ -112,6 +112,7 @@ import { Profile } from "./profile";
 import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
 import { strongPassword } from "./strong-password";
+import { canTranslate, translationURL } from "./translate";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -225,6 +226,11 @@ let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
 function syncRecent() {
   updateRecent(focused()?.recent ?? []);
+}
+function updateTranslate() {
+  const item = Menu.getApplicationMenu()?.getMenuItemById("translate");
+  const w = focused();
+  if (item) item.enabled = !!w && canTranslate(w.front.url, w.profile.privateMode);
 }
 function updateTakeover() {
   const w = focused();
@@ -703,6 +709,7 @@ class Shell {
     win.on("closed", () => {
       windows.delete(this);
       syncRecent();
+      updateTranslate();
       this.clearFill();
       this.clearLogin();
       this.cancel();
@@ -1008,6 +1015,7 @@ class Shell {
     if (article?.ready && !this.peek) data.reader = article.view ? "active" : "available";
     const menu = Menu.getApplicationMenu()?.getMenuItemById("reader");
     if (menu && this === focused()) menu.enabled = !!data.reader;
+    updateTranslate();
     if (this.findRequest && this.findRequest.wc === this.displayed && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
@@ -1420,6 +1428,11 @@ class Shell {
       this.paint();
     });
   }
+  translate() {
+    const { url } = this.front;
+    if (canTranslate(url, this.profile.privateMode))
+      this.open(translationURL(url, app.getLocale()));
+  }
   bindMenu(t: Tab, wc: WebContents) {
     wc.on("context-menu", (_, p) => {
       const items: Item[] = [];
@@ -1474,11 +1487,22 @@ class Shell {
             if (wc === this.page) this.run("pictureInPicture");
           },
         },
+      );
+      const { url } = t;
+      if (wc === this.displayed && canTranslate(url, this.profile.privateMode))
+        items.push({
+          label: translateLabel,
+          click: () => {
+            if (wc === this.displayed && url === this.front.url) this.translate();
+          },
+        });
+      items.push(
         { label: "View Page Source", click: () => this.run("source") },
         { label: "Inspect", visible: wc === this.page, click: () => wc.inspectElement(p.x, p.y) },
       );
       if (hidden) {
-        if (process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { linkItems: items });
+        if (process.env.BROWZER_PEEK_CAPTURES || process.env.BROWZER_TRANSLATE_SMOKE)
+          Object.assign(app, { linkItems: items });
         return;
       }
       Menu.buildFromTemplate(items).popup({ window: this.win });
@@ -2623,6 +2647,7 @@ void app.whenReady().then(() => {
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_PIP_SMOKE ||
+      process.env.BROWZER_TRANSLATE_SMOKE ||
       process.env.BROWZER_IMPORT_CAPTURES ||
       process.env.BROWZER_FILTER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||
@@ -2643,11 +2668,14 @@ void app.whenReady().then(() => {
     (i) => focused()?.select(i),
     () => updateTakeover()?.send("takeover"),
     (id) => focused()?.reopen(id),
+    () => focused()?.translate(),
   );
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
   const restored = states.map((state) => new Shell(false, state));
   if (!restored.length && !pendingLinks.length) new Shell();
+  if (hidden && process.env.BROWZER_TRANSLATE_SMOKE)
+    Object.assign(app, { translateShell: focused() });
   // Restored windows can finish loading out of order. Keep the incoming tab in front.
   const target = restored.pop();
   if (!hidden && target && pendingLinks.length)
