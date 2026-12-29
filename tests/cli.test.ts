@@ -304,6 +304,8 @@ test("page help and argument errors work offline", () => {
   for (const args of [[], ["many"], ["r", "1.5"], ["r", "1", "2"], [""], ["9007199254740992"]])
     expect(run("--session", "s", "scroll", ...args).error).toBe(`browzer: ${scroll}`);
   expect(run("--session", "s", "fill", "scroll", "-200").error).toBe(run("--help").out);
+  expect(run("--session", "s", "scroll", "-200", "10").error).toBe(run("--help").out);
+  expect(run("scroll", "30").error).toBe(`browzer: ${scroll}`);
   for (const kind of [
     "goto",
     "snapshot",
@@ -432,6 +434,8 @@ test("page commands remember only the current tab, preserve refs and never repla
       since: "view",
     });
     expect(current()).toBe("secret\ntwo");
+    expect(await use(["fill", "r", "--", "-200"])).toBe(compact);
+    expect(requests.at(-1)?.params).toMatchObject({ action: { kind: "fill", value: "-200" } });
     results.action_run = failedObservation;
     requests.length = 0;
     expect(await use(["--tab", "one", "scroll", "-50"])).toBe(compact);
@@ -735,6 +739,9 @@ test("page commands remember only the current tab, preserve refs and never repla
       1,
       `You control the tab again (generation 2). After handback, short commands use this generation automatically. Take a fresh snapshot and verify the result with browzer --session ${id} snapshot`,
     );
+    expect(await use(["call", "control_status", '{"tabId":"one","afterGeneration":1}'])).toContain(
+      `browzer --session ${id} call action_run '{"tabId":"one","generation":2,"action":{"kind":"snapshot"}}'`,
+    );
     results.action_run = snapshot;
     expect(await use(["snapshot"])).toBe(compact);
     expect(requests.at(-1)?.params).toEqual({
@@ -745,6 +752,10 @@ test("page commands remember only the current tab, preserve refs and never repla
     await check(
       undefined,
       `You control the tab (generation 2). To wait for a change, run ${wait(2)}`,
+    );
+    await check(
+      2,
+      `You control the tab (generation 2). The owner has not taken over yet. Wait again with ${wait(2)}`,
     );
     ownership.controller = { id: "c" };
     await check(1, `Another agent controls the tab (generation 2). Wait with ${wait(2)}`);
