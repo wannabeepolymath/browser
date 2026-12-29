@@ -134,7 +134,8 @@ export async function createHost(
   downloads?: string,
   idleNow = Date.now,
   watching = (_tabId: string) => false,
-  reconnecting = (_agent: Agent) => false,
+  registration: (id: string) => { connected: boolean; resumeUntil?: number } | undefined = () =>
+    undefined,
 ) {
   const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -495,7 +496,7 @@ export async function createHost(
         s.humanOnly ||
         s.pausedBy === "human" ||
         s.inFlight || // Includes download exports through publication.
-        reconnecting(s.task.agent)
+        registration(s.task.agent.id)?.connected === false
       )
         return false;
       const tabs = s.browser.tabs;
@@ -912,7 +913,8 @@ export async function createHost(
         tabs: [...live.values()].reduce((n, s) => n + s.browser.tabs.length, 0),
       },
     }),
-    agents_list: () => store.agents.list(),
+    agents_list: () =>
+      store.agents.list().map((a) => ({ ...a, ...(registration(a.id) ?? { connected: false }) })),
     agent_usage: ({ days }) => store.agents.usage(days),
     tasks_list: () =>
       store.tasks.list().map((task) => {

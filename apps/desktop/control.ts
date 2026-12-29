@@ -693,7 +693,8 @@ export class Control {
       this.seen ||= status.emergencyStopped || !!people.length || !!cards.length;
       this.status = "connected";
       clearTimeout(this.expiry);
-      const next = [...approvals, ...grants].reduce((at, a) => Math.min(at, a.expiresAt), Infinity);
+      const resume = people.reduce((at, a) => Math.min(at, a.resumeUntil ?? Infinity), Infinity);
+      const next = [...approvals, ...grants].reduce((at, a) => Math.min(at, a.expiresAt), resume);
       if (next < Infinity)
         this.expiry = setTimeout(
           () => this.refresh(),

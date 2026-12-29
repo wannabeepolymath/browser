@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { homedir } from "node:os";
 import { BrowzerError, type Client } from "@browzer/sdk";
+import * as React from "react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
@@ -2546,4 +2547,51 @@ test("archive all and individual archive require finished tasks free of owner de
   expect(bulk).toEqual({ pinned: "pinned", ...archived });
   expect(model.editTasks({ ...data, display: { live: "archived" } })).toEqual({});
   await control.close();
+});
+
+test("permission choices include taskless agents, expire without new events and preserve attribution", async () => {
+  const { control, client, refresh } = await connected();
+  const [old] = await client.agents_list();
+  if (!old) throw Error("Missing agent");
+  const active = { id: crypto.randomUUID(), name: "Reader", connected: true };
+  const until = Date.now() + 80;
+  const grace = { id: crypto.randomUUID(), name: "Writer", connected: false, resumeUntil: until };
+  let reads = 0;
+  client.agents_list = async () => {
+    reads++;
+    return [{ ...old, connected: false }, active, ...(Date.now() < until ? [grace] : [])];
+  };
+  await refresh();
+  const data = control.state(true).centre;
+  if (!data) throw Error("Missing snapshot");
+  expect(model.permissionAgents(data)).toEqual([active, grace]);
+  expect(model.agentName(data, old.id)).toBe(old.name);
+  expect(data.cards.some((c) => c.agent.id === active.id)).toBeFalse();
+  await Bun.sleep(130);
+  expect(reads).toBeGreaterThan(1);
+  expect(model.permissionAgents(data)).toEqual([active]);
+  expect(model.permissionAgents(control.state(true).centre ?? data)).toEqual([active]);
+  await control.close();
+});
+
+test("the rendered New permission picker excludes historical agents", async () => {
+  const { control } = await connected();
+  const data = control.state(true).centre;
+  if (!data) throw Error("Missing snapshot");
+  data.agents = [
+    { id: "active", name: "Reader", connected: true },
+    { id: "gone", name: "Reader", connected: false },
+  ];
+  // Open collapsed controls in the server render, including New permission.
+  const useState = React.useState;
+  const showForms = (value?: unknown) => useState(value === false ? true : value);
+  const state = spyOn(React, "useState").mockImplementation(showForms as typeof useState);
+  try {
+    const picker = (await centreHtml(control)).match(/<select[^>]*name="agent".*?<\/select>/s)?.[0];
+    expect(picker).toContain('value="active"');
+    expect(picker).not.toContain('value="gone"');
+  } finally {
+    state.mockRestore();
+    await control.close();
+  }
 });

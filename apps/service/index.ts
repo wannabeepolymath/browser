@@ -117,6 +117,10 @@ export async function startService({
   const viewers = new Set<ReturnType<typeof previews>>();
   const work = new Set<Promise<void>>();
   const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
+  const registrations = new Map<
+    string,
+    { connected: true } | { connected: false; resumeUntil: number }
+  >();
   const listeners = new Set<(e: ServiceEvent) => void>();
   function notify(event: ServiceEvent) {
     for (const send of listeners) send(event);
@@ -179,6 +183,7 @@ export async function startService({
       const id = crypto.randomUUID();
       peer = { agent, human, id, token: crypto.randomUUID() };
       db.connections.create({ id, agent });
+      registrations.set(agent.id, { connected: true });
       notify({
         type: "connection",
         agentId: agent.id,
@@ -263,6 +268,13 @@ export async function startService({
           write(failure(id, fault.code, -32602, fault));
           return;
         }
+        if (
+          method === "grant_create" &&
+          !registrations.has((parsed.data as Input<"grant_create">).agentId)
+        )
+          throw new Fault("invalid_request", {
+            message: "This agent disconnected and can no longer resume.",
+          });
         // stopAll already closed every agent session. Acknowledge late cleanup, but
         // still let the owner close a private sign-in opened during the stop.
         if (tasks.emergencyStopped && closing && !peer.human) return void reply(null);
@@ -359,8 +371,10 @@ export async function startService({
       tasks.pause(agent);
       const timer = setTimeout(() => {
         resumes.delete(token);
+        registrations.delete(agent.id);
         track(tasks.disconnect(agent));
       }, graceMs);
+      registrations.set(agent.id, { connected: false, resumeUntil: Date.now() + graceMs });
       resumes.set(token, { agent, timer });
     });
   }
@@ -427,7 +441,7 @@ export async function startService({
       downloads,
       idleNow,
       (id) => [...viewers].some((v) => v.has(id)),
-      (agent) => [...resumes.values()].some((r) => r.agent === agent),
+      (id) => registrations.get(id),
     );
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);

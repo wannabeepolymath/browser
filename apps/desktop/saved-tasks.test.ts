@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import type { Input } from "@browzer/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { type Approval, type Card, type Centre, editTasks, taskFacts } from "./agent-model";
 import type { ChatState } from "./chat/host";
 import { defaults } from "./model";
 import { type RunInput, type RunResult, runTask } from "./runner";
@@ -843,4 +844,92 @@ test("a manual run on a rewound clock keeps its real time without reopening a co
   restarted.tick();
   expect(restarted.runs).toHaveLength(0);
   expect(restarted.saved.list()[0]?.next).toBe(nine + 3600000);
+});
+
+test("scheduled cards archive once on either side of run cleanup, manual and owner work stay visible", async () => {
+  const { saved, add, act, tick, runs, session } = routines();
+  const id = add();
+  const card: Card = {
+    id: "session",
+    agent: { id: "scheduled" },
+    state: "completed",
+    humanSignIn: false,
+    currentOrigin: null,
+    live: false,
+    tabs: [],
+    handoffs: [],
+    start: nine,
+    lastAt: nine,
+    recent: [],
+    revision: 1,
+    tail: 0,
+  };
+  const data: Centre = {
+    cards: [card],
+    emergencyStopped: false,
+    identities: [],
+    signIn: null,
+    grants: [],
+    changes: [],
+    agents: [],
+    approvals: [],
+    held: {},
+    verifications: [],
+    display: {},
+    stale: false,
+  };
+  const archives: string[] = [];
+  function check() {
+    saved.archiveFinished(data, (taskId) => {
+      archives.push(taskId);
+      data.display = editTasks(data, ["display", "archive", taskId]) ?? {};
+    });
+  }
+  act("schedule", id, "hourly");
+  tick();
+  card.live = true;
+  check();
+  card.live = false;
+  data.stale = true;
+  check();
+  data.stale = false;
+  data.approvals = [{ review: { taskId: card.id } } as Approval];
+  check();
+  data.approvals = [];
+  expect(archives).toEqual([]);
+  check();
+  expect(data.display).toEqual({ session: "archived" });
+  runs[0]?.resolve(completed);
+  await runs[0]?.promise;
+  expect(saved.readResult([id], context)?.text).toBe(answer);
+  data.display = {};
+  check();
+  expect(archives).toEqual(["session"]);
+
+  for (const state of [
+    "cancelled",
+    "failed",
+    "waiting_approval",
+    "outcome_unknown",
+    "completed",
+  ] as const) {
+    session.id = card.id = state;
+    card.state = state;
+    card.facts = { ...taskFacts([]), decisions: ["Confirmed"] };
+    expect(saved.act(["run", id], context, state !== "completed")).toBe(true);
+    runs.at(-1)?.resolve({ outcome: "Failed" });
+    await runs.at(-1)?.promise;
+    check();
+  }
+  expect(archives).toEqual(["session", "cancelled", "failed"]);
+
+  // Reusing the oldest synthetic ID proves its archive marker left with the quiet history.
+  for (let i = 0; i <= 100; i++) {
+    session.id = card.id = i === 100 ? "session" : String(i);
+    expect(saved.act(["run", id], context, true)).toBe(true);
+    runs.at(-1)?.resolve(completed);
+    await runs.at(-1)?.promise;
+    check();
+  }
+  expect(archives.at(-1)).toBe("session");
 });
