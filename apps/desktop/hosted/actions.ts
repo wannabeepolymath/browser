@@ -123,7 +123,12 @@ export function actions(
   allows: DestinationPolicy,
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
-  let settling: ReturnType<typeof settleRequests> | undefined;
+  // Overlapping actions keep independent deadlines but share the debugger's Network domain.
+  const settling = new Map<ReturnType<typeof settleRequests>, boolean>();
+  const borrowingNetwork = () => [...settling.values()].includes(true);
+  function stopSettling() {
+    for (const wait of settling.keys()) wait.stop();
+  }
   async function mainContext() {
     const { frameTree } = await send("Page.getFrameTree");
     const { executionContextId } = await send("Page.createIsolatedWorld", {
@@ -136,10 +141,10 @@ export function actions(
     target: ReturnType<typeof elements.current> | "navigation" | "scroll",
     temporaryNetwork = false,
   ) {
-    settling?.stop();
+    if (target !== "scroll") stopSettling();
     const node = typeof target === "string" ? undefined : target;
     const client = wc.debugger;
-    if (temporaryNetwork) void send("Network.enable", {
+    if (temporaryNetwork && !borrowingNetwork()) void send("Network.enable", {
       maxPostDataSize: 0, maxTotalBufferSize: 0, maxResourceBufferSize: 0,
     }).catch(() => {});
     const requests = new Set<string>();
@@ -187,11 +192,12 @@ export function actions(
     wc.on("did-navigate", committed);
     wait.signal.addEventListener("abort", () => {
       client.off("message", network);
-      if (temporaryNetwork && !wc.isDestroyed()) void send("Network.disable", {}).catch(() => {});
+      settling.delete(wait);
+      if (temporaryNetwork && !borrowingNetwork() && !wc.isDestroyed())
+        void send("Network.disable", {}).catch(() => {});
       wc.off("did-navigate", committed);
-      if (settling === wait) settling = undefined;
     });
-    settling = wait;
+    settling.set(wait, temporaryNetwork);
     return wait;
   }
   async function check(url: string) {
@@ -213,7 +219,7 @@ export function actions(
   }
   async function act(action: HostedAction, before?: () => void, needsNetwork?: () => boolean) {
     if (!needsNetwork) return perform(action, before);
-    let watch: typeof settling;
+    let watch: ReturnType<typeof settleRequests> | undefined;
     try {
       await perform(action, () => {
         before?.();
@@ -440,7 +446,7 @@ export function actions(
         const stopped = () => {
           pending = false;
         };
-        let watch: typeof settling;
+        let watch: ReturnType<typeof settleRequests> | undefined;
         function dispatch() {
           beforeDispatch?.();
           watch = watchRequests(node, needsNetwork?.());
@@ -482,7 +488,7 @@ export function actions(
   }
   return {
     act, clickTarget, pointer, preparation,
-    settledRead: () => settling?.done,
-    stopSettling: () => settling?.stop(),
+    settledRead: () => settling.size ? Promise.all(Array.from(settling.keys(), wait => wait.done)) : undefined,
+    stopSettling,
   };
 }

@@ -109,14 +109,15 @@ export function playwrightPage(
   const log = collectDiagnostics ? diagnostics(page, () => !human()) : undefined;
   const keys = new Set<string>();
   const buttons = new Set<"left" | "middle" | "right">();
-  let settling: ReturnType<typeof settleRequests> | undefined;
+  const settling = new Set<ReturnType<typeof settleRequests>>();
+  function stopSettling(except?: ReturnType<typeof settleRequests>) {
+    for (const watch of settling) if (watch !== except) watch.stop();
+  }
   function begin(signal?: AbortSignal, kind?: "navigation" | "scroll") {
-    settling?.stop();
+    if (!kind) stopSettling();
     const watch = watchRequests(page, signal, kind);
-    settling = watch;
-    void watch.done.then(() => {
-      if (settling === watch) settling = undefined;
-    });
+    settling.add(watch);
+    watch.signal.addEventListener("abort", () => settling.delete(watch));
     return watch;
   }
   let closing = false;
@@ -157,7 +158,7 @@ export function playwrightPage(
     if (frame === page.mainFrame()) navigated();
   });
   page.once("close", () => {
-    settling?.stop();
+    stopSettling();
     receive({ type: "closed" });
   });
   page.once("crash", () => receive({ type: "lost" }));
@@ -173,7 +174,7 @@ export function playwrightPage(
       }
     },
     async setControl() {
-      settling?.stop();
+      stopSettling();
       elements.reset();
       clearMenu(page);
       pending = undefined;
@@ -218,7 +219,7 @@ export function playwrightPage(
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close() {
-      settling?.stop();
+      stopSettling();
       closing = true;
       return page.close();
     },
@@ -227,7 +228,9 @@ export function playwrightPage(
       async function dispatch(run: () => Promise<unknown>) {
         const watch = begin(signal, action.kind === "scroll" ? "scroll" : "navigation");
         try {
-          await run();
+          const response = await run();
+          // A scroll or empty history traversal still owes the previous page read.
+          if (action.kind !== "scroll" && response !== null) stopSettling(watch);
           watch.dispatched();
           return undefined;
         } catch (error) {
@@ -235,8 +238,11 @@ export function playwrightPage(
           throw error;
         }
       }
-      if (settling && (action.kind === "snapshot" || (action.kind === "text" && !action.poll))) {
-        await settling.done;
+      if (
+        settling.size &&
+        (action.kind === "snapshot" || (action.kind === "text" && !action.poll))
+      ) {
+        await Promise.all(Array.from(settling, (watch) => watch.done));
         signal?.throwIfAborted();
         check(expected);
         allowed?.();
