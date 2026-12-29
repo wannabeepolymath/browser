@@ -325,6 +325,7 @@ exec "$BROWZER_LOGIN_HEADLESS" "$@" "${flags[0]}"
             document.getElementById("status").textContent =
               !window.browzer && [...document.querySelectorAll("input")].every(input=>!input.value) ? "Empty fields" : "Populated";
           }
+          if (location.pathname === "/signup") document.querySelector("input[type=password]").autocomplete = "new-password";
           check(); if (${!!headless}) addEventListener("input",check);
         </script>`);
     });
@@ -345,6 +346,7 @@ function watchLogins() {
     window.canaryHits += text.split("fake-canary-owner-vault-4").length - 1;
     if (window.checkExclusion && (state.canFill || state.fill || state.login))
       window.offered = true;
+    if (state.fill?.generate) window.candidate = state.fill.generate;
     if (Array.isArray(state.fill))
       window.pick = state.fill.find((a) => a.username === "ada@example.test")?.id;
   });
@@ -371,6 +373,7 @@ async function exerciseLogins(page, cmd) {
     await bar.blur();
     await chrome
       .getByRole("button", { name: "Example sign in", exact: true })
+      .last()
       .waitFor({ timeout: 5000 });
     for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === address); i++)
       await delay(30);
@@ -538,7 +541,7 @@ async function exerciseLogins(page, cmd) {
         words.every((word) => {
           const range = document.createRange();
           range.selectNodeContents(word);
-          return range.getClientRects().length === 1;
+          return new Set([...range.getClientRects()].map((r) => r.top)).size === 1;
         }),
       ),
     );
@@ -650,6 +653,64 @@ async function exerciseLogins(page, cmd) {
     await closed();
     await site.reload();
     console.log("PASS", theme, "key, explicit selection, form events, replay and replaced field");
+    await cmd("new");
+    const temp = await visit(page, origins[1]);
+    const name = `signup-${theme}@example.test`;
+    for (const step of ["drop", "edit", "save"]) {
+      if (step === "save" && theme === "light") break;
+      const signup = step === "drop" ? temp : site;
+      await signup.locator("input[type=email]").fill(name);
+      await signup.evaluate(() => {
+        const field = document.querySelector("input[type=password]");
+        field.autocomplete = "new-password";
+        field.insertAdjacentHTML("afterend", '<input type="password" maxlength="16">');
+        window.edits = new Set();
+        document.oninput = (e) => window.edits.add(e.target);
+        field.focus();
+      });
+      await key(page).click();
+      await button("Reveal").waitFor();
+      if (step === "edit") await capture("generated");
+      await button("Reveal").click();
+      await button("Hide").waitFor();
+      if (step === "drop") {
+        if (theme === "light") await temp.reload();
+        else await cmd("close");
+        await changed.waitFor();
+        assert.ok(
+          await page.evaluate(async () => !(await window.browzer.revealStrong(window.candidate))),
+        );
+        await button("Dismiss").click();
+        if (theme === "light") await cmd("close");
+        continue;
+      }
+      const secret = await tray.locator(".font-mono").innerText();
+      assert.equal(secret.length, 16);
+      if (step === "edit") await capture("reveal");
+      await button("Use a strong password").click();
+      await closed();
+      const matches = (s) =>
+        window.edits.size === 2 && [...window.edits].every((e) => e.value === s);
+      assert.ok(await site.evaluate(matches, secret));
+      const fields = site.locator("input[type=password]");
+      if (step === "edit") await fields.nth(theme === "light" ? 0 : 1).fill("changed");
+      await site.locator("button").click();
+      await site.waitForURL(`**/?done=${++count}`);
+      if (step === "edit") {
+        await delay(180);
+        assert.equal(await tray.count(), 0);
+        continue;
+      }
+      await button("Save").click();
+      await tray.waitFor({ state: "detached" });
+      await key(page).click();
+      await button(name).click();
+      await closed();
+      assert.ok(await site.evaluate((s) => document.forms[0].elements[1].value === s, secret));
+      await site.locator("button").click();
+      await site.waitForURL(`**/?done=${++count}`);
+      console.log("PASS", theme, "generation, discard, edit, save and sign in");
+    }
   }
   const stale = await open();
   await site.reload();
@@ -730,7 +791,7 @@ async function agentLogins(page, origin, excluded) {
         reports.observations.push(result);
         return result;
       };
-      await run({ kind: "goto", url: origin });
+      await run({ kind: "goto", url: `${origin}/signup` });
       const card = page.locator(`[data-task="${sessionId}"]`);
       await card.getByRole("button", { name: "Watch tab 1", exact: true }).click();
       const preview = card.getByRole("region", { name: "Page preview" });
@@ -774,7 +835,7 @@ async function agentLogins(page, origin, excluded) {
           const wc = BrowserWindow.getAllWindows().find((w) =>
             w.webContents.getURL().startsWith(`${origin}/`),
           ).webContents;
-          return wc.executeJavaScript(`[...document.forms[0].elements].map(e=>{
+          return wc.executeJavaScript(`document.forms[0].elements[1].autocomplete="new-password"; [...document.forms[0].elements].map(e=>{
             const {x,y}=e.getBoundingClientRect();return {x:x+8,y:y+8,empty:!e.value}
           })`);
         }, origin);

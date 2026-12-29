@@ -139,8 +139,10 @@ test("capture requires a genuine password edit while fill can start with untouch
 test("only same-tab POST forms with same-origin actions and submitter overrides qualify", async () => {
   const { loginFields } = await rules();
   const valid = { ...form, target: "_self", formAction: "../session/confirm" };
-  for (const mode of ["capture", "fill"] as const) {
-    expect(loginFields(pageUrl, valid, mode)).toStrictEqual(pair);
+  for (const mode of ["capture", "fill", "generate"] as const) {
+    const fields =
+      mode === "generate" ? [email, { ...password, autocomplete: "new-password" }] : form.fields;
+    expect(loginFields(pageUrl, { ...valid, fields }, mode)).toEqual(pair);
     for (const change of [
       { method: "get" },
       { target: "_blank" },
@@ -148,7 +150,7 @@ test("only same-tab POST forms with same-origin actions and submitter overrides 
       { action: "https://id.shop.example/session" },
       { formAction: "//id.shop.example/session" },
     ]) {
-      expect(loginFields(pageUrl, { ...form, ...change }, mode)).toBeUndefined();
+      expect(loginFields(pageUrl, { ...form, fields, ...change }, mode)).toBeUndefined();
     }
   }
 });
@@ -281,4 +283,47 @@ test("identical tab and time still give fresh opaque ids for single-use fill tok
   expect(store.take(old, binding)).toBeUndefined();
   expect(store.take(id, binding)).toBe(token);
   expect(store.take(id, binding)).toBeUndefined();
+});
+
+test("generation targets only a new password or pair, skipping current passwords and codes", async () => {
+  const { loginFields } = await rules();
+  const next = { ...password, autocomplete: "section-signup NEW-password" };
+  const blank = { ...password, autocomplete: "" };
+  const code = { ...password, autocomplete: "one-time-code" };
+  const generate = (...fields: typeof form.fields) =>
+    loginFields(pageUrl, { ...form, fields }, "generate");
+  expect(generate(email, next)).toEqual({ username: 0, password: 1 });
+  expect(generate(email, blank, blank)).toEqual({ username: 0, password: 1, confirm: 2 });
+  const change = generate(text, email, password, next, next);
+  expect(change).toEqual({ username: 1, password: 3, confirm: 4 });
+  expect(generate(blank, next)?.password).toBe(1);
+  for (const fields of [
+    [email, password],
+    [email, blank],
+    [text, code],
+    [blank, code],
+    [{ ...text, type: "search" }],
+    [next, next, next],
+    [{ ...next, visible: false }],
+    [next, { ...blank, editable: false }],
+  ])
+    expect(generate(...fields)).toBeUndefined();
+});
+
+test("generation draws uniformly over 64 characters, retries missing classes and honors limits", async () => {
+  const { character, strongPassword, limit } = await import("./strong-password");
+  const all = Array.from({ length: 256 }, (_, i) => character(i));
+  expect(new Set(all).size).toBe(64);
+  for (const c of new Set(all)) expect(all.filter((x) => x === c)).toHaveLength(4);
+  const bound = (maxLength = -1, pattern = "", rules = "") =>
+    limit({ maxLength, pattern, getAttribute: () => rules });
+  expect([bound(), bound(16), bound(-1, "^.{8,14}$"), bound(18, "", "maxlength: 12;")]).toEqual([
+    20, 16, 14, 12,
+  ]);
+  for (const n of [3, 11, 21, 12.5]) expect(strongPassword(n)).toBeUndefined();
+  for (const n of [12, 16, 20]) {
+    const value = strongPassword(n);
+    expect(value).toHaveLength(n);
+    for (const pattern of [/[A-Z]/, /[a-z]/, /[0-9]/, /[!@]/]) expect(value).toMatch(pattern);
+  }
 });

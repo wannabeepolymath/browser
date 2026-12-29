@@ -1,5 +1,6 @@
 import { ipcRenderer } from "electron";
 import { loginFields } from "./login-fields";
+import { limit, minimum } from "./strong-password";
 
 // Capture before page handlers. The isolated preload exposes nothing to the page.
 function clicked(event: MouseEvent) {
@@ -31,8 +32,10 @@ if (
     "input",
     (event) => {
       const field = event.target;
-      if (event.isTrusted && field instanceof HTMLInputElement && field.type === "password")
+      if (event.isTrusted && field instanceof HTMLInputElement && field.type === "password") {
+        if (field === generated?.password || field === generated?.confirm) generated = undefined;
         edited.set(field, field.value);
+      }
     },
     true,
   );
@@ -70,9 +73,15 @@ if (
       const form = event.target;
       if (!event.isTrusted || !(form instanceof HTMLFormElement) || form !== intent) return;
       intent = null;
-      const pair = fieldsFor(form, "capture", event.submitter);
-      if (!pair) return;
+      const saved = generated?.form === form ? generated : undefined;
+      const pair = fieldsFor(form, saved ? "generate" : "capture", event.submitter);
+      if (!pair?.username) return;
       const { username, password, destination } = pair;
+      if (saved) {
+        if (!same(saved, pair) || password.value !== saved.value) return;
+        if (pair.confirm && pair.confirm.value !== saved.value) return;
+        generated = undefined;
+      }
       edited.delete(password);
       ipcRenderer.send("login", {
         username: username.value,
@@ -82,7 +91,8 @@ if (
     },
     true,
   );
-  function fieldsFor(form: HTMLFormElement, mode: "fill" | "capture", button?: HTMLElement | null) {
+  type Mode = Parameters<typeof loginFields>[2];
+  function fieldsFor(form: HTMLFormElement, mode: Mode, button?: HTMLElement | null) {
     const controls = Array.from(form.elements);
     const inputs = controls.filter((e) => e instanceof HTMLInputElement);
     const fields = inputs.map((field) => ({
@@ -114,61 +124,86 @@ if (
       mode,
     );
     if (!pair) return;
-    const username = inputs[pair.username];
+    const username = pair.username === undefined ? undefined : inputs[pair.username];
     const password = inputs[pair.password];
-    if (username && password) return { username, password, destination };
+    const confirm = pair.confirm === undefined ? undefined : inputs[pair.confirm];
+    if (password) return { username, password, confirm, destination, form };
   }
 
-  function eligible(form: HTMLFormElement) {
-    const pair = fieldsFor(form, "fill");
+  function eligible(form: HTMLFormElement, mode: "generate" | "fill" = "fill") {
+    const pair = fieldsFor(form, mode);
     if (!pair) return;
     for (const button of form.elements) {
       if (
         (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
         (button.type === "submit" || button.type === "image") &&
-        !fieldsFor(form, "fill", button)
+        !fieldsFor(form, mode, button)
       )
         return;
     }
     return pair;
   }
-  let selection:
-    | {
-        token: string;
-        form: HTMLFormElement;
-        username: HTMLInputElement;
-        password: HTMLInputElement;
-      }
-    | undefined;
+  type Pair = NonNullable<ReturnType<typeof eligible>>;
+  let generated: (Pair & { value: string }) | undefined;
+  let selection: (Pair & { token: string; length?: number }) | undefined;
+  function same(a: Pair, b: Pair) {
+    return a.username === b.username && a.password === b.password && a.confirm === b.confirm;
+  }
+  function focused() {
+    const el = document.activeElement;
+    if (!(el instanceof HTMLInputElement) || !el.form) return;
+    const pair = eligible(el.form, "generate");
+    if (!pair || ![pair.password, pair.confirm, pair.username].includes(el)) return;
+    const length = Math.min(limit(pair.password), pair.confirm ? limit(pair.confirm) : 20);
+    if (length >= minimum) return { ...pair, length };
+  }
+  function announce() {
+    ipcRenderer.send("can-generate", !!focused());
+  }
+  window.addEventListener("focusin", announce, true);
+  window.addEventListener("focusout", () => queueMicrotask(announce), true);
+  function forget() {
+    generated = selection = undefined;
+  }
+  window.addEventListener("pagehide", forget);
+  ipcRenderer.on("forget-generation", forget);
   ipcRenderer.on("fill-probe", (_, reply) => {
+    const target = focused();
     selection = undefined;
     for (const form of document.forms) {
-      const pair = eligible(form);
+      const pair = target ?? eligible(form);
       if (!pair) continue;
-      selection = { token: crypto.randomUUID(), form, ...pair };
+      selection = { token: crypto.randomUUID(), ...pair };
       break;
     }
-    ipcRenderer.send(reply, selection?.token ?? "none");
+    ipcRenderer.send(reply, { token: selection?.token, length: selection?.length });
   });
   ipcRenderer.on("fill-release", (_, reply, token, login) => {
     const chosen = selection;
     selection = undefined;
     if (!chosen || token !== chosen.token) return ipcRenderer.send(reply, "stale");
-    const { form, username, password } = chosen;
-    const current = eligible(form);
+    const { form, username, password, confirm, length } = chosen;
+    const current: (Pair & { length?: number }) | undefined = length ? focused() : eligible(form);
     if (
-      ![form, username, password].every((el) => el.isConnected && el.ownerDocument === document) ||
-      current?.username !== username ||
-      current.password !== password
+      !form.isConnected ||
+      form.ownerDocument !== document ||
+      !current ||
+      !same(chosen, current) ||
+      current.form !== form ||
+      current.length !== length
     )
       return ipcRenderer.send(reply, "stale");
     // Both values are in place before any page event handler runs.
     const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     if (!set) return ipcRenderer.send(reply, "stale");
     edited.delete(password);
-    set.call(username, login.username);
+    if (length) {
+      generated = { ...chosen, value: login.password };
+      if (confirm) set.call(confirm, login.password);
+    } else if (username) set.call(username, login.username);
     set.call(password, login.password);
-    for (const field of [username, password]) {
+    for (const field of length ? [password, confirm] : [username, password]) {
+      if (!field) continue;
       field.dispatchEvent(new Event("input", { bubbles: true }));
       field.dispatchEvent(new Event("change", { bubbles: true }));
     }
