@@ -69,6 +69,10 @@ function choose(input: MenuInput, generation: number, menuId: string) {
 export function observations(wc: WebContents) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   const sessions = new Map<string, string>();
+  // A frame commit replaces its document. Fragment navigation and ownership
+  // changes also clear refs, but neither permits repeating a read.
+  let revision = 0;
+  const replaced = stale();
   let refs = new Map<string, NodeRef>();
   let inspected:
     | { ref: string; node: NodeRef; url: string; facts?: ClickFacts | undefined }
@@ -77,6 +81,7 @@ export function observations(wc: WebContents) {
     inspected = undefined;
   }
   wc.debugger.on("message", (_, method, data) => {
+    if (method === "Page.frameNavigated") revision++;
     if (method === "Target.attachedToTarget" && data.targetInfo.type === "iframe")
       sessions.set(data.sessionId, data.targetInfo.targetId);
     if (method === "Target.detachedFromTarget") sessions.delete(data.sessionId);
@@ -267,6 +272,7 @@ export function observations(wc: WebContents) {
     return node;
   }
   async function snapshot(scope?: string) {
+    const start = revision;
     const root = scope ? main(scope) : undefined;
     const current = (refs = new Map<string, NodeRef>());
     const contexts = await worlds();
@@ -340,6 +346,7 @@ export function observations(wc: WebContents) {
       );
     });
     await Promise.all(info);
+    if (start !== revision) throw replaced;
     if (current !== refs) throw stale();
     return view;
   }
@@ -375,6 +382,13 @@ export function observations(wc: WebContents) {
     }
   }
   return {
+    retryOnReplacement() {
+      const start = revision;
+      return (error: unknown) =>
+        start !== revision &&
+        (error === replaced ||
+          (error instanceof Error && error.message === "Cannot find context with specified id"));
+    },
     snapshot,
     main,
     discard,
@@ -398,6 +412,7 @@ export function observations(wc: WebContents) {
     },
     secrets: async () => privateValues(await worlds()),
     async table(ref?: string, offset = 0) {
+      const start = revision;
       const snapshot = refs;
       const contexts = await worlds();
       const frame = contexts[0];
@@ -416,10 +431,12 @@ export function observations(wc: WebContents) {
           snapshot.set(ref, { ...frame, backendNodeId });
         }
       }
+      if (start !== revision) throw replaced;
       if (snapshot !== refs) throw stale();
       return result;
     },
     async text(ref?: string) {
+      const start = revision;
       let value: string;
       if (ref) value = await call(main(ref), "function(){return this.innerText}", null, ref);
       else {
@@ -432,7 +449,9 @@ export function observations(wc: WebContents) {
         if (typeof result.value !== "string") throw stale();
         value = result.value;
       }
-      return dom.redact(value, await privateValues(await worlds()));
+      const secrets = await privateValues(await worlds());
+      if (start !== revision) throw replaced;
+      return dom.redact(value, secrets);
     },
     menu,
     markInput,

@@ -118,17 +118,32 @@ async function adapt(
   return {
     pauseDiagnostics: (generation) => diagnostics?.pause(generation),
     discardClick: elements.discard,
-    async execute(generation, action) {
+    async execute(generation, action, allowed, _acquireCapture, signal) {
       elements.discard();
       check(generation);
-      if (action.kind === "snapshot") return page.snapshot(action.ref);
-      if (action.kind === "table") return control.agent(elements.table, "read")(action.ref, action.offset);
+      if (action.kind === "snapshot" || action.kind === "table" || action.kind === "text") {
+        const read = () => {
+          if (action.kind === "snapshot") return page.snapshot(action.ref);
+          if (action.kind === "table") return control.agent(elements.table, "read")(action.ref, action.offset);
+          return control.agent(elements.text)(action.ref);
+        };
+        const retry = elements.retryOnReplacement();
+        try {
+          return await read();
+        } catch (error) {
+          if (!retry(error)) throw error;
+          check(generation);
+          checkPending();
+          signal?.throwIfAborted();
+          allowed?.();
+          if (process.env.BROWZER_SMOKE_DIR) wc.emit("browzer-read-retry", action.kind);
+          return read();
+        }
+      }
       return control.agent(async () => {
         check(generation);
         if ("ref" in action && action.ref) elements.main(action.ref);
         switch (action.kind) {
-          case "text":
-            return elements.text(action.ref);
           case "screenshot": {
             const image = await screenshot(action);
             check(generation);
