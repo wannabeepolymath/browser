@@ -455,9 +455,20 @@ export class Control {
         cards.push(card);
       }
       const held: Centre["held"] = {};
+      const reviews = new Map(approvals.map(({ review }) => [review.taskId, review.request.tabId]));
       for (const card of cards) {
-        if (!card.live || (card.state !== "human_controlled" && card.state !== "paused")) continue;
-        for (const tab of await c.tab_list({ sessionId: card.id }))
+        delete card.reviewTab;
+        if (!card.live) continue;
+        const reviewed = reviews.get(card.id);
+        if (!reviewed && card.state !== "human_controlled" && card.state !== "paused") continue;
+        const tabs = await c.tab_list({ sessionId: card.id });
+        if (reviewed) {
+          // Use one live snapshot for both the tab numbering and ownership check.
+          card.tabs = tabs.map((tab) => tab.id);
+          const tab = tabs.find((tab) => tab.id === reviewed);
+          if (tab) card.reviewTab = { id: tab.id, generation: tab.ownership.generation };
+        }
+        for (const tab of tabs)
           if (tab.ownership.controller === "human") held[tab.id] = tab.ownership.generation;
       }
       const view = this.preview.current;
@@ -530,6 +541,8 @@ export class Control {
             const home = homedir();
             return {
               ...a,
+              tabId: review.request.tabId,
+              generation: review.request.generation,
               ...(folder && {
                 folder: folder.startsWith(home + sep) ? `~${folder.slice(home.length)}` : folder,
               }),

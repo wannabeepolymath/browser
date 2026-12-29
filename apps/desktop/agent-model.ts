@@ -48,6 +48,8 @@ export function group(state: TaskState) {
 
 type Request = Output<"approvals_list">[number];
 export type Approval = Omit<Request, "review"> & {
+  tabId: string;
+  generation: number;
   folder?: string;
   review: Omit<Request["review"], "request">;
 };
@@ -290,6 +292,7 @@ export type Card = ListedTask & {
   live: boolean;
   engine?: Output<"session_list">[number]["engine"];
   tabs: string[];
+  reviewTab?: { id: string; generation: number };
   start: number;
   lastAt: number;
   recent: Recent[];
@@ -350,9 +353,16 @@ export function agentMark(status?: string) {
   }
 }
 
-// The renderer receives the approval’s task ID, not its action request or tab ID.
-export function approvalTab(tabs: string[]) {
-  return tabs.length === 1 ? tabs[0] : undefined;
+export function approvalTab(
+  card: Pick<Card, "tabs" | "reviewTab"> | undefined,
+  { tabId, generation }: Pick<Approval, "tabId" | "generation">,
+) {
+  const index = card?.tabs.indexOf(tabId) ?? -1;
+  if (!card || index < 0) return { label: "This tab has closed since the request" };
+  if (card.reviewTab?.id !== tabId || card.reviewTab.generation !== generation)
+    return { label: "This tab has changed since the request" };
+  const count = card.tabs.length;
+  return { id: tabId, label: count > 1 ? `Tab ${index + 1} of ${count}` : "Tab 1" };
 }
 
 export function taskStatus(card: Card, data: Centre) {

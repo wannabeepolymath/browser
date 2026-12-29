@@ -543,6 +543,7 @@ test("always allow uses only the current review's eligible site, agent and opera
   const origin = "https://survey.test";
   const review = {
     agentId,
+    request: { tabId: "tab", generation: 0 },
     taskId: crypto.randomUUID(),
     operation: "submit",
     destination: `${origin}/send`,
@@ -1055,6 +1056,7 @@ test("a reopened review follows the matching task goal and live grants, includin
   const review = {
     agentId: task.agent.id,
     taskId: task.id,
+    request: { tabId: "tab", generation: 0 },
     operation: "submit",
     details: "Notes",
     destination: origin,
@@ -1263,6 +1265,7 @@ test("requests wait for the matching tab, survive other work and count once per 
     expiresAt: Date.now() + 5000,
     review: {
       taskId: task.id,
+      request: { tabId: "other", generation: 0 },
       destination: "https://survey.test",
       operation: "submit",
       details: "",
@@ -1340,7 +1343,7 @@ test.each(folders)("download export card uses %s", async (dir, expected) => {
     actionLabel: "invoice.pdf",
     details: "1234 bytes",
     grantableOrigin: null,
-    request: { downloadId: "secret" },
+    request: { tabId: "page", generation: 0, downloadId: "secret" },
     path: "/private/path",
   };
   Object.assign(client, {
@@ -1720,10 +1723,61 @@ test("approval evidence removes only repeated labels and the empty purchase expi
   }
   expect(read("Other action")).toEqual({ text: "Other action", digest });
 });
-test("an approval only opens a specific page if the task has exactly one tab", () => {
-  expect(model.approvalTab(["shop"])).toBe("shop");
-  expect(model.approvalTab(["shop", "cart"])).toBeUndefined();
-  expect(model.approvalTab([])).toBeUndefined();
+test("an approval follows the exact tab as siblings move or close", async () => {
+  const { client, control, refresh, period } = await connected();
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("Missing task");
+  task.state = "waiting_approval";
+  const review = {
+    taskId: task.id,
+    agentId: task.agent.id,
+    destination: "https://store.test/order",
+    operation: "purchase" as const,
+    actionLabel: "Checkout",
+    grantableOrigin: null,
+    details: "One book",
+  };
+  const request = { tabId: "cart", generation: 3 };
+  const action = { kind: "click", ref: "private-ref", value: "private-value" };
+  const approval = { id: "buy", status: "pending" as const, expiresAt: Date.now() + 60000 };
+  const cart = { id: "cart", ownership: { controller: task.agent, generation: 3 } };
+  const shop = { ...cart, id: period.tabId };
+  let tabs = [shop, cart];
+  Object.assign(client, {
+    tab_list: async () => tabs,
+    approvals_list: async () => [
+      { ...approval, review: { ...review, request: { ...request, action } } },
+    ],
+  });
+  async function check(label: string, available: boolean) {
+    await refresh();
+    const data = control.state(true).centre;
+    expect(data?.approvals).toStrictEqual([{ ...approval, review, ...request }]);
+    expect(model.approvalTab(data?.cards[0], request).id).toBe(available ? "cart" : undefined);
+    const html = await centreHtml(control);
+    expect(html).toContain(label);
+    expect(html.includes("View page")).toBe(available);
+  }
+  try {
+    await check("Tab 2 of 2", true);
+    tabs = [cart, shop];
+    await check("Tab 1 of 2", true);
+    tabs = [cart];
+    await check("Tab 1", true);
+    tabs = [shop, { ...cart, ownership: { ...cart.ownership, generation: 4 } }];
+    await check("This tab has changed since the request", false);
+    tabs = [shop];
+    await check("This tab has closed since the request", false);
+    tabs = [];
+    await check("This tab has closed since the request", false);
+  } finally {
+    await control.close();
+  }
+});
+
+test("a matching generation on a sibling never identifies the reviewed tab", () => {
+  const card = { tabs: ["shop", "cart"], reviewTab: { id: "shop", generation: 0 } };
+  expect(model.approvalTab(card, { tabId: "cart", generation: 0 }).id).toBeUndefined();
 });
 
 test("task summary distinguishes driving and paused tasks without blank counts", () => {
