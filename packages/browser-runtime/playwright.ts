@@ -2,7 +2,16 @@ import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@browzer/core";
 import type { Ownership } from "@browzer/protocol";
-import type { Browser, CDPSession, ElementHandle, FileChooser, Page } from "playwright-core";
+import {
+  type Browser,
+  type CDPSession,
+  type ElementHandle,
+  type FileChooser,
+  type Page,
+  type Request,
+  type Response,
+  selectors,
+} from "playwright-core";
 import { actionTimeout, contain, downloads } from "./containment";
 import { type DestinationPolicy, expectNavigation, type intercept } from "./destinations";
 import { diagnostics } from "./diagnostics";
@@ -18,8 +27,11 @@ import type { reserve } from "./identity";
 import { IdentityError } from "./identity-crypt";
 import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
-import { capture, Elements, redact } from "./page";
+import { isolated } from "./isolated";
+import { capture, Elements, redact, settleRequests } from "./page";
 import type { Previews } from "./preview";
+
+export const registered = selectors.register("browzernode", isolated, { contentScript: true });
 
 async function previewPoint(node: ElementHandle<Element>, key: string) {
   const marker = await node.$(`browzernode=${key}`);
@@ -32,6 +44,49 @@ async function previewPoint(node: ElementHandle<Element>, key: string) {
     point = await parent.textContent().finally(() => parent.dispose());
   }
   if (point) return JSON.parse(point) as [number, number];
+}
+
+function watchRequests(page: Page, signal: AbortSignal) {
+  const requests = new WeakSet<Request>();
+  const wait = settleRequests(
+    (grace) =>
+      grace
+        ? page.evaluate(
+            () =>
+              new Promise<void>((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))),
+          )
+        : page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve))),
+    (signal) => page.waitForLoadState("domcontentloaded", { signal }),
+  );
+  function start(request: Request) {
+    const type = request.resourceType();
+    if (type !== "fetch" && type !== "xhr" && type !== "document") return;
+    try {
+      if (type === "document" && request.frame() !== page.mainFrame()) return;
+    } catch {
+      return; // A new child frame can request its document before it exists.
+    }
+    if (wait.start(type === "document")) requests.add(request);
+  }
+  function response(event: Response) {
+    if (requests.has(event.request())) wait.response();
+  }
+  function finish(request: Request) {
+    if (requests.delete(request)) wait.finish();
+  }
+  page.on("request", start);
+  page.on("response", response);
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+  signal.addEventListener("abort", wait.stop);
+  wait.signal.addEventListener("abort", () => {
+    signal.removeEventListener("abort", wait.stop);
+    page.off?.("request", start);
+    page.off?.("response", response);
+    page.off?.("requestfinished", finish);
+    page.off?.("requestfailed", finish);
+  });
+  return wait;
 }
 
 export function playwrightPage(
@@ -48,6 +103,7 @@ export function playwrightPage(
   const log = collectDiagnostics ? diagnostics(page, () => !human()) : undefined;
   const keys = new Set<string>();
   const buttons = new Set<"left" | "middle" | "right">();
+  let settling: ReturnType<typeof settleRequests> | undefined;
   let closing = false;
   let pending: { id: string; chooser: FileChooser } | undefined;
   function check(expected: number) {
@@ -81,7 +137,10 @@ export function playwrightPage(
     pending = undefined;
     if (frame === page.mainFrame()) navigated();
   });
-  page.once("close", () => receive({ type: "closed" }));
+  page.once("close", () => {
+    settling?.stop();
+    receive({ type: "closed" });
+  });
   page.once("crash", () => receive({ type: "lost" }));
   const driver: PageDriver = {
     async releaseInputs() {
@@ -95,6 +154,7 @@ export function playwrightPage(
       }
     },
     async setControl() {
+      settling?.stop();
       elements.reset();
       clearMenu(page);
       pending = undefined;
@@ -139,11 +199,18 @@ export function playwrightPage(
     diagnostics: async () => log?.read(),
     preview: (options, onFrame) => previews.start(page, options, human, onFrame),
     close() {
+      settling?.stop();
       closing = true;
       return page.close();
     },
     async execute(expected, action, allowed, acquireCapture, signal, reader) {
       check(expected);
+      if (settling && (action.kind === "snapshot" || action.kind === "text")) {
+        await settling.done;
+        signal?.throwIfAborted();
+        check(expected);
+        allowed?.();
+      }
       switch (action.kind) {
         case "goto":
           await page.goto(action.url);
@@ -337,6 +404,12 @@ export function playwrightPage(
         // A cover arriving after the hit check can still steal the press. Proving
         // delivery across that gap would require an in-page event witness.
         const dispatch = async () => {
+          settling?.stop();
+          const watch = watchRequests(page, scope.signal);
+          settling = watch;
+          void watch.done.then(() => {
+            if (settling === watch) settling = undefined;
+          });
           try {
             if (facts.implicit) {
               // requestSubmit queues a navigation outside Playwright's pointer wait.
@@ -347,12 +420,14 @@ export function playwrightPage(
               await navigation;
             } else if (facts.area) await node.dispatchEvent("click");
             else await node.click({ position, force: true, scroll: "none" });
+            watch.dispatched();
             report?.();
             // A close can end Playwright's navigation wait before the close event.
             if (!closing && !page.isClosed()) return;
           } catch {
             // Even a browse click may have already reached the site.
           }
+          watch.stop();
           throw new Refusal("outcome_unknown", "Click result lost");
         };
         if (expected) {

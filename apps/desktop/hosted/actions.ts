@@ -7,6 +7,8 @@ import type { WebContents } from "electron";
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
 import type { ClickFacts } from "../../../packages/browser-runtime/driver";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { settleRequests } from "../../../packages/browser-runtime/page.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 import type { observations } from "./observe";
@@ -121,6 +123,60 @@ export function actions(
   allows: DestinationPolicy,
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
+  let settling: ReturnType<typeof settleRequests> | undefined;
+  function watchRequests(node: ReturnType<typeof elements.current>) {
+    settling?.stop();
+    const client = wc.debugger;
+    const requests = new Set<string>();
+    let documentId: string | undefined;
+    const wait = settleRequests(
+      (grace) => send("Runtime.evaluate", {
+        contextId: node.executionContextId,
+        expression: grace
+          ? "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))"
+          : "new Promise(r=>requestAnimationFrame(r))",
+        awaitPromise: true,
+      }, node.session),
+      async (signal) => {
+        if (wc.isLoading()) await once(wc, "did-stop-loading", { signal });
+      },
+    );
+    function network(
+      _: unknown,
+      method: string,
+      data: { requestId: string; frameId: string; type: string; redirectResponse?: unknown },
+      session?: string,
+    ) {
+      if (!data.requestId) return;
+      const id = `${session ?? ""}:${data.requestId}`;
+      if (method === "Network.requestWillBeSent") {
+        if (data.redirectResponse || requests.has(id)) return;
+        const document = data.type === "Document" && data.frameId === node.frameId;
+        if ((document || data.type === "Fetch" || data.type === "XHR") && wait.start(document)) {
+          if (document) documentId = id;
+          requests.add(id);
+        }
+      } else if (method === "Network.responseReceived" && requests.has(id)) {
+        wait.response();
+      } else if (method === "Network.loadingFinished" || method === "Network.loadingFailed") {
+        if (requests.delete(id)) wait.finish();
+      }
+    }
+    // A document replacement can discard the old renderer's outstanding fetches
+    // without delivering their loadingFinished events.
+    function committed() {
+      for (const id of requests) if (id !== documentId && requests.delete(id)) wait.finish();
+    }
+    client.on("message", network);
+    wc.on("did-navigate", committed);
+    wait.signal.addEventListener("abort", () => {
+      client.off("message", network);
+      wc.off("did-navigate", committed);
+      if (settling === wait) settling = undefined;
+    });
+    settling = wait;
+    return wait;
+  }
   async function check(url: string) {
     if (!(await allows(new URL(url), true))) throw new Refusal("denied", "Destination blocked");
   }
@@ -351,6 +407,11 @@ export function actions(
         const stopped = () => {
           pending = false;
         };
+        let watch: typeof settling;
+        function dispatch() {
+          beforeDispatch?.();
+          watch = watchRequests(node);
+        }
         wc.debugger.on("message", navigation);
         wc.on("did-stop-loading", stopped);
         try {
@@ -360,11 +421,11 @@ export function actions(
               : "function(){this.click();return true}";
             await bounded(
               elements.call(node, activate, null, ref, () => {
-                commit(beforeDispatch);
+                commit(dispatch);
               }),
             );
           } else {
-            beforeDispatch?.();
+            dispatch();
             for (const type of ["mousePressed", "mouseReleased"])
               await send(
                 "Input.dispatchMouseEvent",
@@ -374,7 +435,11 @@ export function actions(
           }
           await settled(node);
           if (pending) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+          watch?.dispatched();
           return point;
+        } catch (error) {
+          watch?.stop();
+          throw error;
         } finally {
           wc.debugger.off("message", navigation);
           wc.off("did-stop-loading", stopped);
@@ -382,5 +447,9 @@ export function actions(
       },
     };
   }
-  return { act, clickTarget, pointer, preparation };
+  return {
+    act, clickTarget, pointer, preparation,
+    settledRead: () => settling?.done,
+    stopSettling: () => settling?.stop(),
+  };
 }

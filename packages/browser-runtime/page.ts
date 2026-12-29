@@ -1,11 +1,12 @@
 import { Refusal } from "@browzer/core";
 import type { Action, Consequence, SnapshotDelta } from "@browzer/protocol";
-import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
+import type { ElementHandle, Locator, Page } from "playwright-core";
 
 import type { Aria, Marker, ReviewTarget } from "./isolated";
-import { cleanTable, describe, formatReview, isolated, markInvalid, redact } from "./isolated";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { cleanTable, describe, formatReview, markInvalid, redact } from "./isolated.ts";
 
-export { redact } from "./isolated";
+export { redact };
 
 export type ClickInfo = {
   site: string;
@@ -21,7 +22,80 @@ export type ClickInfo = {
   payment: boolean;
 };
 
-export const registered = selectors.register("browzernode", isolated, { contentScript: true });
+// One click owns one window. Only the next read waits, never dispatch or its completion.
+export function settleRequests(
+  frame: (grace: boolean) => Promise<unknown>,
+  loaded: (signal: AbortSignal) => Promise<unknown>,
+) {
+  const end = new AbortController();
+  const done = Promise.withResolvers<void>();
+  const timer = setTimeout(stop, 3000);
+  let accepting = true,
+    seen = false,
+    navigation = false,
+    followed = false,
+    responseUntil = 0,
+    pending = 0;
+  let drained: (() => void) | undefined;
+  function stop() {
+    clearTimeout(timer);
+    end.abort();
+    drained?.();
+    done.resolve();
+  }
+  // A fetch handler can dispatch its next request at headers, before loadingFinished.
+  function response() {
+    if (!followed) responseUntil = performance.now() + 50;
+  }
+  function start(document: boolean) {
+    if (end.signal.aborted) return false;
+    if (!accepting) {
+      if (followed || performance.now() >= responseUntil) return false;
+      followed = true;
+    }
+    seen = true;
+    navigation ||= document;
+    pending++;
+    return true;
+  }
+  function finish() {
+    if (--pending === 0) drained?.();
+  }
+  function drain() {
+    accepting = false;
+    if (pending && !end.signal.aborted)
+      return new Promise<void>((resolve) => {
+        drained = resolve;
+      });
+  }
+  async function settle() {
+    if (end.signal.aborted) return;
+    await frame(false).catch(() => {}); // Navigation can destroy the dispatch context.
+    if (!seen || end.signal.aborted) return;
+    // Reopen just once for requests issued by the response handler.
+    await drain();
+    if (end.signal.aborted) return;
+    accepting = !followed;
+    followed = true;
+    await Promise.race([
+      frame(true).catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 50)),
+    ]);
+    await drain();
+    if (navigation && !end.signal.aborted) await loaded(end.signal);
+  }
+  return {
+    start,
+    response,
+    finish,
+    stop,
+    signal: end.signal,
+    done: done.promise,
+    dispatched: () => {
+      void settle().then(stop, stop);
+    },
+  };
+}
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
