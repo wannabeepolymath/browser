@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<title>Owner input probe</title>
+<output></output>
+<script>
+  let last, frameMs = [], longTaskMs = [];
+  const collect = entries => entries.forEach(entry => longTaskMs.push(entry.duration));
+  const observer = new PerformanceObserver(list => collect(list.getEntries()));
+  observer.observe({type: "longtask"});
+  requestAnimationFrame(function tick() {
+    const now = performance.now();
+    if (last !== undefined) frameMs.push(now - last);
+    last = now;
+    requestAnimationFrame(tick);
+  });
+  window.take = () => {
+    collect(observer.takeRecords());
+    last = undefined;
+    return {frameMs: frameMs.splice(0), longTaskMs: longTaskMs.splice(0)};
+  };
+  onkeydown = event => {
+    const n = String(event.key.codePointAt(0) - 0xe000);
+    document.querySelector("output").textContent = n;
+    window.browzerAck(n);
+  };
+</script>
