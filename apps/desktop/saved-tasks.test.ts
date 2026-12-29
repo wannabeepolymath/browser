@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import type { Input } from "@browzer/protocol";
-import { type RunResult, runTask } from "./runner";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ChatState } from "./chat/host";
+import { defaults } from "./model";
+import { type RunInput, type RunResult, runTask } from "./runner";
 import { SavedTasks, savedAction } from "./saved-tasks";
 
 const draft = {
@@ -13,10 +17,13 @@ const draft = {
 const context = { privateMode: false, agents: true, available: true };
 function setup() {
   const db = new Map<string, unknown>();
+  const inputs: RunInput[] = [];
+  const observations: unknown[] = [];
   const runs: ReturnType<typeof Promise.withResolvers<RunResult>>[] = [];
   const saved = new SavedTasks(
     db,
-    () => {
+    (input) => {
+      inputs.push(input);
       const done = Promise.withResolvers<RunResult>();
       runs.push(done);
       return {
@@ -24,7 +31,7 @@ function setup() {
         cancel: () => done.resolve({ outcome: "Stopped" }),
         progress: "Working",
         sessionId: "session",
-        observe: () => {},
+        observe: (task) => observations.push(task),
       };
     },
     () => {},
@@ -34,7 +41,7 @@ function setup() {
     expect(act("save", draft)).toBe(true);
     return saved.list()[0]?.id as string;
   }
-  return { db, saved, runs, act, add };
+  return { db, saved, runs, act, add, inputs, observations };
 }
 
 test("only explicit, bounded regular-profile saves can be run and edited in Agents", () => {
@@ -112,6 +119,14 @@ test("reserve slots synchronously across windows and release them after cleanup"
   runs[2]?.resolve({ outcome: "Timed out" });
   await runs[2]?.promise;
   expect(saved.list().map((t) => t.last?.outcome)).toEqual(["Timed out", "Stopped", "Done"]);
+  const reopened = new SavedTasks(
+    db,
+    () => {
+      throw Error();
+    },
+    () => {},
+  );
+  expect(reopened.list().map((t) => t.last?.outcome)).toEqual(["Timed out", "Stopped", "Done"]);
   expect(JSON.stringify(db.get("savedTasks"))).not.toContain("9 to 5");
 });
 
@@ -175,3 +190,87 @@ for (const source of ["app quit", "emergency stop", "service loss"]) {
     expect(saved.list()[0]?.last?.outcome).toBe("Stopped");
   });
 }
+
+test("Run passes the saved fields intact and forwards matching service progress", async () => {
+  for (const mode of ["shared", "private"] as const) {
+    const { act, saved, inputs, observations } = setup();
+    expect(act("save", { ...draft, mode })).toBe(true);
+    expect(act("run", saved.list()[0]?.id)).toBe(true);
+    const { name: label, instructions, address } = draft;
+    expect(inputs).toEqual([{ label, instructions, address, mode }]);
+    const card = {
+      id: "session",
+      agent: { id: "a" },
+      state: "running" as const,
+      humanSignIn: false,
+      currentOrigin: null,
+      live: true,
+      tabs: [],
+      start: 1,
+      lastAt: 3,
+      revision: 1,
+      tail: 1,
+      handoffs: [],
+      recent: [
+        { at: 3, text: "Navigated", agent: false },
+        { at: 2, text: "Checking Saturday", agent: true },
+      ],
+    };
+    saved.observe("connected", false, [{ ...card, id: "other" }, card]);
+    expect(observations).toEqual([{ ...card, progress: "Checking Saturday" }]);
+    await saved.stopAll();
+  }
+});
+
+test("Save as task is available between turns and never competes with Stop or a permission request", async () => {
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { Conversation } = await import("./chat");
+    const state: ChatState = {
+      status: "ready",
+      reading: false,
+      sent: 1,
+      minimum: "1",
+      folder: "/work",
+      nextFolder: "",
+      agents: [{ agent: "codex", status: "supported", auth: "unknown" }],
+      models: [],
+      items: [{ type: "user", at: 1, text: draft.instructions }],
+      permissions: [],
+      message: "",
+      tools: null,
+    };
+    const render = (change: Partial<ChatState>) =>
+      renderToStaticMarkup(
+        createElement(Conversation, {
+          chat: { ...state, ...change },
+          prefs: defaults,
+          close() {},
+          review() {},
+          waiting: 0,
+        }),
+      );
+    expect(render({})).toContain("Save as task");
+    for (const status of ["running", "stopping"] as const) {
+      const live = render({ status });
+      expect(live).toContain("Stop response");
+      expect(live).not.toContain("Save as task");
+    }
+    expect(render({ reading: true })).not.toContain("Save as task");
+    const request = render({
+      permissions: [
+        {
+          type: "permission",
+          requestId: "one",
+          kind: "mcp",
+          summary: "List tabs",
+          readyAt: 0,
+        },
+      ],
+    });
+    expect(request).toContain("Codex requests tool access");
+    expect(request).not.toContain("Save as task");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});

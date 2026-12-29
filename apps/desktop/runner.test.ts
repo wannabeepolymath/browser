@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Input, Task } from "@browzer/protocol";
 import { BrowzerError } from "@browzer/sdk";
 import type { ChatEvent } from "./chat/codex";
@@ -25,6 +34,7 @@ function fixture() {
   let folder = "";
   let decision: "approved" | "denied" = "approved";
   let fire = () => {};
+  let duration = 0;
   const client = {
     resumeToken: "one-use",
     async session_create(input: Input<"session_create"> = {}) {
@@ -81,7 +91,7 @@ function fixture() {
       return browser;
     },
     deadline(callback, ms) {
-      expect(ms).toBe(15 * 60 * 1000);
+      duration = ms;
       fire = callback;
       return () => calls.push("clear");
     },
@@ -98,6 +108,7 @@ function fixture() {
       decision = "denied";
     },
     folder: () => folder,
+    duration: () => duration,
     timeout: () => fire(),
     emit: (event: ChatEvent) => emit(event),
   };
@@ -136,6 +147,8 @@ test("an independent private run leaves the sidebar conversation and owner tab u
   const before = JSON.stringify({ owner, state });
   const run = runTask(task, f.deps);
   expect(await f.sent).toContain(task.instructions);
+  expect(await f.sent).toContain("existing session and task s.");
+  expect(f.duration()).toBe(900_000);
   expect(f.requests).toEqual([{ objective: task.label, mode: "private", engine: "headless" }]);
   expect(f.calls).toEqual(["tab", "disconnect", file, "one-use"]);
   expect(existsSync(f.folder())).toBeTrue();
@@ -150,6 +163,7 @@ test("an independent private run leaves the sidebar conversation and owner tab u
   f.emit({ type: "turnCompleted", turnId: "turn", status: "completed" });
   expect(await run.result).toEqual({ outcome: "Done", result: "Open 9–5" });
   expect(existsSync(f.folder())).toBeFalse();
+  expect(f.calls).toContain("close");
   expect(JSON.stringify({ owner, state })).toBe(before);
   await sidebar.close();
 });
@@ -331,4 +345,137 @@ test("a hung Codex startup still closes on timeout", async () => {
   expect(f.calls).toContain("stop s");
   expect(f.calls).toContain("close");
   expect(existsSync(f.folder())).toBeFalse();
+});
+
+test("Done waits for Codex to close before releasing the run and its folder", async () => {
+  const f = fixture();
+  const closed = Promise.withResolvers<void>();
+  const spawn = f.deps.spawn;
+  f.deps.spawn = (...args) => ({
+    ...spawn(...args),
+    async close() {
+      f.calls.push("closing");
+      await closed.promise;
+    },
+  });
+  const run = runTask(task, f.deps);
+  await f.sent;
+  let settled = false;
+  void run.result.then(() => {
+    settled = true;
+  });
+  run.observe({ ...f.browser, state: "completed", result: "Open" });
+  await Bun.sleep(0);
+  try {
+    expect(f.calls).toContain("closing");
+    expect(settled).toBeFalse();
+    expect(existsSync(f.folder())).toBeTrue();
+  } finally {
+    closed.resolve();
+  }
+  expect(await run.result).toEqual({ outcome: "Done", result: "Open" });
+  expect(existsSync(f.folder())).toBeFalse();
+});
+
+for (const state of ["failed", "outcome_unknown"] as const) {
+  test(`service reports ${state} before Stop`, async () => {
+    const f = fixture();
+    const run = runTask(task, f.deps);
+    await f.sent;
+    run.observe({ ...f.browser, state });
+    run.cancel();
+    expect(await run.result).toEqual({ outcome: "Failed" });
+    expect(f.calls).toContain("stop s");
+    expect(f.calls).toContain("close");
+  });
+}
+
+test("only a confirmed browser stop can be reported as Stopped", async () => {
+  const { stopSession } = await import("./runner");
+  for (const confirmation of [true, false, "rejected"]) {
+    const f = fixture();
+    f.deps.stop = async (id) =>
+      stopSession(
+        {
+          act: async (action) => {
+            f.calls.push(action.join(" "));
+            if (confirmation === "rejected") throw Error("private details");
+            return confirmation === true;
+          },
+        },
+        id,
+      );
+    const run = runTask(task, f.deps);
+    await f.sent;
+    run.cancel();
+    expect(await run.result).toEqual(
+      confirmation === true
+        ? { outcome: "Stopped" }
+        : {
+            outcome: "Failed",
+            message: "This task’s tabs may still be open. Use “Stop all agents” to close them.",
+          },
+    );
+    expect(f.calls).toContain("stop s");
+    expect(f.calls).toContain("close");
+  }
+});
+
+test("a retryable error can recover with task_complete, a final error fails", async () => {
+  for (const willRetry of [true, false]) {
+    const f = fixture();
+    const run = runTask(task, f.deps);
+    await f.sent;
+    f.emit({ type: "error", message: "connection interrupted", willRetry });
+    await Bun.sleep(0);
+    run.observe({ ...f.browser, state: "completed", result: "Open" });
+    expect((await run.result).outcome).toBe(willRetry ? "Done" : "Failed");
+    expect(f.calls.includes("stop s")).toBe(!willRetry);
+  }
+});
+
+test("Stop and timeout do not wait for the final status read", async () => {
+  for (const timeout of [false, true]) {
+    const f = fixture();
+    const reading = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Task>();
+    f.deps.read = async () => {
+      reading.resolve();
+      return pending.promise;
+    };
+    const run = runTask(task, f.deps);
+    await f.sent;
+    f.emit({ type: "turnCompleted", turnId: "t", status: "completed" });
+    await reading.promise;
+    if (timeout) f.timeout();
+    else run.cancel();
+    try {
+      expect(await Promise.race([run.result, Bun.sleep(50)])).toEqual({
+        outcome: timeout ? "Timed out" : "Stopped",
+      });
+      expect(f.calls).toContain("close");
+      expect(f.calls).toContain("stop s");
+    } finally {
+      pending.resolve({ ...f.browser, state: "completed" });
+      await run.result;
+    }
+  }
+});
+
+test("startup removes only direct task folders and leaves files and links alone", async () => {
+  const { clearTaskFolders } = await import("./runner");
+  const root = mkdtempSync(join(tmpdir(), "profile-"));
+  try {
+    for (const dir of ["task-a", "task-b", "profile/task-c"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+      writeFileSync(join(root, dir, "notes"), "saved");
+    }
+    symlinkSync("profile", join(root, "task-link"));
+    writeFileSync(join(root, "task-file"), "keep");
+    clearTaskFolders(root);
+    expect(readdirSync(root).sort()).toEqual(["profile", "task-file", "task-link"]);
+    expect(existsSync(join(root, "profile/task-c/notes"))).toBeTrue();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

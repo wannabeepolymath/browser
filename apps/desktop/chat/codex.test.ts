@@ -178,7 +178,7 @@ test("handshake, restrictive fresh thread, scoped streaming, tool metadata and c
     detail: "demo",
   } as const;
   expect(events).toEqual([
-    { type: "error", message: "transient" },
+    { type: "error", message: "transient", willRetry: true },
     { type: "textDelta", turnId: "u", itemId: "m", text: "Hi" },
     { ...activity, status: "running" },
     { ...activity, status: "done" },
@@ -535,7 +535,8 @@ for (const [name, failure] of [
   ["another page of servers", "pagination"],
   ["unrestricted launcher", "unrestricted"],
   ["enabled shell", "shell"],
-  ["missing shell setting", "unknown"],
+  ["missing shell setting", "shell_tool"],
+  ["missing unified execution setting", "unified_exec"],
 ] as const) {
   test(`saved task checks effective policy and tools before sending: ${name}`, async () => {
     const token = crypto.randomUUID();
@@ -566,7 +567,11 @@ for (const [name, failure] of [
         }
         if(method==="experimentalFeature/list") {
           assert.equal(params.threadId,"t");
-          reply({data:failure==="unknown"?[]:[{name:"shell_tool",enabled:failure==="shell"},{name:"unified_exec",enabled:failure==="exec"}],nextCursor:null});
+          const data = ["shell_tool","unified_exec"]
+            .filter(name=>name!==failure && params.names.includes(name))
+            .map(name=>({name,stage:"stable",displayName:null,description:null,announcement:null,
+              defaultEnabled:true,enabled:failure===(name==="shell_tool"?"shell":"exec")}));
+          reply({data,nextCursor:null});
         }
         if(method==="mcpServerStatus/list"){
           assert.equal(params.serverName,undefined);
