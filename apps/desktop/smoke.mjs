@@ -3350,12 +3350,54 @@ try {
   await tabCount(1);
   await cmd("reopen");
   await tabCount(2);
-  await send("create", "Study", "Blue");
-  await page.waitForFunction(() =>
-    document.querySelector(".workspaces").textContent.startsWith("Study"),
-  );
-  await page.getByLabel("Workspace", { exact: true }).selectOption({ label: "Personal" });
+  const switcher = page.getByLabel("Workspace", { exact: true });
+  const manage = () => switcher.selectOption("manage");
+  const workspaceButton = (name) => page.getByRole("button", { name, exact: true });
+  const workspaceName = page.getByLabel("Workspace name");
+  const workspaceColour = page.getByLabel("Workspace colour");
+  const backAtSwitcher = () =>
+    page.waitForFunction(() => document.activeElement.matches(".workspaces select"));
+  await manage();
+  assert.ok(await workspaceButton("Delete Personal").isDisabled());
+  assert.ok(await workspaceButton("Delete Personal").getAttribute("aria-description"));
+  await page.keyboard.press("Escape");
+  await backAtSwitcher();
+  await send("create", "Reading", "Blue");
+  await page.locator('.workspaces[title="Reading"]').waitFor();
+  await manage();
+  await workspaceButton("Rename Reading").press("Enter");
+  await workspaceName.fill("   ");
+  assert.ok(await workspaceButton("Save").isDisabled());
+  await workspaceName.fill("Discard");
+  await workspaceName.press("Escape");
+  await backAtSwitcher();
+  await manage();
+  await workspaceButton("Rename Reading").click();
+  await workspaceName.fill(" Study ");
+  await workspaceName.press("Enter");
+  await page.locator('.workspaces[title="Study"]').waitFor();
+  await manage();
+  await workspaceButton("Change colour Study").click();
+  await workspaceColour.selectOption("Iris");
+  await workspaceButton("Save").click();
+  await page.locator('.shell[data-colour="Iris"]').waitFor();
+  await switcher.selectOption({ label: "Personal" });
   await tabCount(2);
+  await send("create", "Scratch", "Gold");
+  await page.locator('.workspaces[title="Scratch"]').waitFor();
+  const scratch = await page.locator(".tab").getAttribute("data-tab");
+  for (const answer of ["Cancel", "Escape", "Delete"]) {
+    await manage();
+    await workspaceButton("Delete Scratch").click();
+    await page.getByText("All tabs will move to “Personal”.").waitFor();
+    if (answer === "Escape") await page.keyboard.press("Escape");
+    else await workspaceButton(answer).click();
+    await backAtSwitcher();
+  }
+  await page.locator('.workspaces[title="Personal"]').waitFor();
+  await tabCount(3);
+  await page.locator(`.tab:last-child[data-tab="${scratch}"][data-active=true]`).waitFor();
+  console.log("PASS workspace rename, colour, cancel, Escape and moving tabs on delete");
   console.log("PASS bookmark, duplicate, close, reopen, switch workspaces");
   await menu("Y", "History");
   await page.locator("article .link").first().waitFor();
@@ -3486,6 +3528,7 @@ try {
   console.log("PASS clean quit restores regular tabs, order, pin, mute and active page");
   await restored.getByLabel("Workspace", { exact: true }).selectOption({ label: "Study" });
   await restored.locator(`[data-tab="${saved[0].spaces[1].active}"]`).waitFor();
+  await restored.locator('.shell[data-colour="Iris"]').waitFor();
   await menu("T", "New Tab");
   await restored.locator(".tab:nth-child(2)[data-active=true]").waitFor();
   assert.equal(await restored.locator(".hints").count(), 0);

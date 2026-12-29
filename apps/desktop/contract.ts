@@ -21,6 +21,7 @@ import {
   type Tab,
   type WindowState,
   web,
+  workspaceName,
 } from "./model";
 import type { Mode } from "./notify";
 import type { PasswordReply, PasswordRequest } from "./passwords";
@@ -221,7 +222,9 @@ export const action = z.union([
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
-  z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
+  z.tuple([z.literal("create"), workspaceName, z.enum(colours)]),
+  z.tuple([z.literal("editSpace"), id, workspaceName, z.enum(colours)]),
+  z.tuple([z.literal("deleteSpace"), id]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
   z.tuple([z.literal("verification_open"), id]),
   z.tuple([z.literal("continueHttp"), id, z.string()]),
