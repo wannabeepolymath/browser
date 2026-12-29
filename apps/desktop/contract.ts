@@ -128,9 +128,11 @@ export type State = WindowState & {
   prompt: Prompt | null;
   login?: LoginOffer;
   canFill?: boolean;
-  fill?: { id: string; username: string }[] | "stale" | "none" | "unavailable";
+  fill?: { id: string; username: string }[] | { generate: string } | FillError;
 };
 export const id = z.string().uuid();
+type FillError = "stale" | "none" | "unavailable";
+export const fillProbe = z.strictObject({ token: id, length: z.number().optional() });
 export const loginMessage = z.strictObject({
   username: z.string(),
   password: z.string(),
@@ -275,6 +277,7 @@ export interface Bridge {
   chooseChatFolder: () => Promise<string | null>;
   chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;
+  revealStrong: (token: string) => Promise<string | undefined>;
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (

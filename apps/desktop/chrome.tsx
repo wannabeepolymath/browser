@@ -403,6 +403,23 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
     </div>
   );
 }
+function StrongPassword({ token }: { token: string }) {
+  const [value, show] = useState<string>();
+  return (
+    <>
+      <span className="flex-1 font-mono">{value ?? "••••••••••••"}</span>
+      <button
+        type="button"
+        onClick={async () => show(value ? undefined : await window.browzer.revealStrong(token))}
+      >
+        {value ? "Hide" : "Reveal"}
+      </button>
+      <button type="button" className="primary" onClick={() => send("fill", token)}>
+        Use a strong password
+      </button>
+    </>
+  );
+}
 function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
   useEffect(() => {
     function outside(event: PointerEvent) {
@@ -430,6 +447,8 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
             ))}
           </div>
         </>
+      ) : typeof row === "object" ? (
+        <StrongPassword key={row.generate} token={row.generate} />
       ) : (
         <span className="flex-1" role="status">
           {row === "none"

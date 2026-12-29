@@ -29,6 +29,7 @@ const bridge: Bridge = {
       ipcRenderer.send("preview", key, null);
     };
   },
+  revealStrong: (token) => ipcRenderer.invoke("reveal-strong", token),
   answerLogin: (id, choice) => ipcRenderer.invoke("login-answer", id, choice),
   passwords: (request) => ipcRenderer.invoke("passwords", request),
   async browserImport(request, progress) {

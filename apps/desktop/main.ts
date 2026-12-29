@@ -39,6 +39,7 @@ import {
   captureName,
   chromeURL,
   decision,
+  fillProbe,
   id,
   loginAnswer,
   loginMessage,
@@ -103,6 +104,7 @@ import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } 
 import { Profile } from "./profile";
 import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
+import { strongPassword } from "./strong-password";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -290,11 +292,12 @@ function fillOrigin(w: Shell) {
   });
 }
 
+const canGenerate = new WeakSet<WebContents>();
 function hasLogin(w: Shell) {
   const origin = fillOrigin(w);
   if (!origin) return false;
   try {
-    return passwordAccess(w, () => false).vault.has(origin);
+    return (w.page && canGenerate.has(w.page)) || passwordAccess(w, () => false).vault.has(origin);
   } catch {
     return false;
   }
@@ -422,6 +425,7 @@ class Shell {
     frame: Electron.WebFrameMain;
     pending: ReturnType<typeof pendingLogins<FillAccounts>>;
     token?: string;
+    strong?: string;
     timer: NodeJS.Timeout;
   };
   clearFill(reason?: "stale" | "none" | "unavailable") {
@@ -480,10 +484,18 @@ class Shell {
     try {
       const { vault } = passwordAccess(this, current);
       if (choice === "open") {
-        const token = await requestFrame(wc, frame, "fill-probe");
+        const probe = fillProbe.safeParse(await requestFrame(wc, frame, "fill-probe"));
         if (!current()) return finish("stale");
-        if (!id.safeParse(token).success || typeof token !== "string") return finish("none");
+        if (!probe.success) return finish("none");
+        const { token, length } = probe.data;
         picker.token = token;
+        if (length !== undefined) {
+          const password = strongPassword(length);
+          if (!password) return finish("none");
+          picker.strong = password;
+          this.fillRow = { generate: token };
+          return this.paint();
+        }
         const accounts = await fillAccounts({ vault, pending }, binding);
         if (!current()) return finish("stale");
         if (!accounts.length) return finish("unavailable");
@@ -492,13 +504,16 @@ class Shell {
       }
       if (
         !picker.token ||
-        !Array.isArray(this.fillRow) ||
-        !this.fillRow.some((a) => a.id === choice)
+        !(picker.strong
+          ? this.fillRow && choice === picker.token
+          : Array.isArray(this.fillRow) && this.fillRow.some((a) => a.id === choice))
       )
         return;
       if (!current()) return finish("stale");
       this.fillRow = undefined;
-      const login = await fillLogin({ vault, pending }, choice, binding, current);
+      const login = picker.strong
+        ? { password: picker.strong }
+        : await fillLogin({ vault, pending }, choice, binding, current);
       if (!current()) return finish("stale");
       if ("error" in login) return finish(login.error === "unavailable" ? "unavailable" : "stale");
       const result = await requestFrame(wc, frame, "fill-release", picker.token, login);
@@ -893,6 +908,13 @@ class Shell {
         this.paint();
       }
     });
+    wc.ipc.on("can-generate", (event, enabled) => {
+      if (event.senderFrame !== wc.mainFrame || this.profile.privateMode) return;
+      if (canGenerate.has(wc) === enabled) return;
+      if (enabled === true) canGenerate.add(wc);
+      else canGenerate.delete(wc);
+      if (wc === this.page) this.paint();
+    });
     if (!this.profile.privateMode)
       wc.ipc.on("login", async (event, ...args) => {
         if (this.page !== wc || event.senderFrame !== wc.mainFrame || args.length !== 1) return;
@@ -1027,6 +1049,7 @@ class Shell {
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      canGenerate.delete(wc);
       clearUpgrade();
       usage.blocked = 0;
       usage.typed = usage.media = false;
@@ -1044,6 +1067,7 @@ class Shell {
     wc.on("did-navigate-in-page", (_, url, main) => {
       if (main && !t.error && web(url)) {
         leave(url);
+        wc.mainFrame.send("forget-generation");
         t.url = url;
         this.changed();
       }
@@ -1127,6 +1151,19 @@ class Shell {
             { label: "Save Image", click: () => wc.downloadURL(p.srcURL) },
           );
       }
+      if (
+        p.formControlType === "input-password" &&
+        p.frame === wc.mainFrame &&
+        wc === this.page &&
+        canGenerate.has(wc) &&
+        fillOrigin(this)
+      )
+        items.push({
+          label: "Use a strong password",
+          click: () => {
+            if (wc === this.page) void this.fill("open");
+          },
+        });
       if (p.isEditable)
         items.push({ role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" });
       else if (p.selectionText) items.push({ role: "copy" });
@@ -1792,6 +1829,10 @@ function passwordAccess(w: Shell, active: () => boolean) {
   return { vault: passwords, canAuth, auth, smoke };
 }
 
+ipcMain.handle("reveal-strong", (e, token) => {
+  const picker = sender(e)?.picker;
+  if (picker?.token === token) return picker?.strong;
+});
 ipcMain.handle("login-answer", async (e, ...args) => {
   const w = sender(e);
   const current = w?.login;
