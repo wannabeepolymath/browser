@@ -225,7 +225,7 @@ describe("agent clicks", () => {
   if (hosted) {
     test("no popup capacity pauses the session until a slot is available", async () => {
       const { s, id, click } = await visit(
-        `<button data-testid="go" onclick="open('/child')">Go</button>`,
+        `<button data-testid="go" onclick="window.open('/child')">Go</button>`,
         "browse",
       );
       scheduler.pages.resize(1);
@@ -243,7 +243,7 @@ describe("agent clicks", () => {
 
     test("only the first request from a reviewed click can open a child", async () => {
       const { s, click, id } = await visit(
-        `<button data-testid="go" onclick="open('/child');open('/other')">Send</button>`,
+        `<button data-testid="go" onclick="window.open('/child');window.open('/other')">Send</button>`,
         "approved",
       );
       await click();
@@ -265,13 +265,13 @@ describe("agent clicks", () => {
       ],
       [
         "timer",
-        `<button data-testid="go" onclick="setTimeout(()=>{open('/child');this.textContent='Done'},0)">Go</button>`,
+        `<button data-testid="go" onclick="setTimeout(()=>{window.open('/child');this.textContent='Done'},0)">Go</button>`,
       ],
-      ["load", `<script>open('/child')</script><button data-testid="go">Go</button>`],
-      ["hover", `<button data-testid="go" onmouseenter="open('/child')">Go</button>`],
+      ["load", `<script>window.open('/child')</script><button data-testid="go">Go</button>`],
+      ["hover", `<button data-testid="go" onmouseenter="window.open('/child')">Go</button>`],
       [
         "script click",
-        `<button data-testid="go" onmousedown="this.click()" onclick="if(!event.isTrusted)open('/child')">Go</button>`,
+        `<button data-testid="go" onmousedown="this.click()" onclick="if(!event.isTrusted)window.open('/child')">Go</button>`,
       ],
       ...[
         "",
@@ -286,7 +286,7 @@ describe("agent clicks", () => {
         (url) =>
           [
             url || "empty",
-            `<button data-testid="go" onclick="open('${url}')">Go</button>`,
+            `<button data-testid="go" onclick="window.open('${url}')">Go</button>`,
           ] as const,
       ),
     ] as const) {
@@ -304,7 +304,7 @@ describe("agent clicks", () => {
 
     test("a pending review blocks another click and tab creation", async () => {
       const { s, id, click } = await visit(
-        `<button data-testid="go" onclick="open('/child')">Send</button>`,
+        `<button data-testid="go" onclick="window.open('/child')">Send</button>`,
         "approved",
         true,
       );
@@ -705,11 +705,11 @@ describe("transaction approval", () => {
           <script>localStorage.token = "sibling"</script>
           <a data-testid="link" target="_blank" href="/link">Link</a>
           <a data-testid="noopener" target="_blank" rel="noopener" href="/noopener">Other</a>
-          <button data-testid="plain" onclick="this.textContent=String(open('/plain'))">Plain</button>
-          <button data-testid="sized" onclick="this.textContent=String(open('/sized','_blank','width=320,height=240'))">Sized</button>
+          <button data-testid="plain" onclick="this.textContent=String(window.open('/plain'))">Plain</button>
+          <button data-testid="sized" onclick="this.textContent=String(window.open('/sized','_blank','width=320,height=240'))">Sized</button>
           <iframe src="${req.url.replace("127.0.0.1", "localhost")}frame"></iframe>`
               : path === "/frame"
-                ? `<button data-testid="frame" onclick="open('/child')">Frame</button>`
+                ? `<button data-testid="frame" onclick="window.open('/child')">Frame</button>`
                 : `<button data-testid="send">Send</button><script>
             document.body.append([localStorage.token, opener===null, confirm("Continue?"), Notification.permission].join(" "));
             </script>`;
