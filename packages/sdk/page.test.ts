@@ -20,9 +20,9 @@ const snapshot: Observation = {
 function fake(overrides: Partial<Client> = {}) {
   const calls: unknown[] = [];
   const client = {
-    session_create: async (args: unknown) => {
+    session_create: async (args: { mode?: string }) => {
       calls.push(args);
-      return { id: "session", task: { id: "task" } };
+      return { id: "session", task: { id: "task" }, mode: args.mode ?? "private" };
     },
     tab_create: async (args: unknown) => {
       calls.push(args);
@@ -160,7 +160,7 @@ for (const code of [
 }
 
 for (const decision of ["approved", "denied", "consumed", "expired", "changed"] as const) {
-  test(`approval: ${decision}`, async () => {
+  test.each(["submit", "goto", "private"])(`%s approval: ${decision}`, async (kind) => {
     const requests: ActionRequest[] = [];
     let polls = 0;
     const { client } = fake({
@@ -185,17 +185,28 @@ for (const decision of ["approved", "denied", "consumed", "expired", "changed"] 
         };
       },
     });
-    const page = await (await openSession(client, { waitForApproval: true })).newPage();
-    const result = page.submit("b");
+    const site = kind !== "submit";
+    const mode = kind === "private" ? "private" : "shared";
+    const target = "https://example.com:8443/private?query";
+    const session = await openSession(client, { mode, waitForApproval: true });
+    const page = await session.newPage();
+    const result = site ? page.goto(target) : page.submit("b");
     if (decision === "approved") expect(await result).toBeNull();
     else if (decision === "changed")
       await expect(result).rejects.toMatchObject({ approvalId: "new" });
-    else await expect(result).rejects.toMatchObject({ code: "permission_denied" });
+    else
+      await expect(result).rejects.toMatchObject({
+        code: "permission_denied",
+        message:
+          kind === "goto"
+            ? "Access to https://example.com:8443 was not granted for this session. Do not retry."
+            : "permission_denied",
+      });
     expect(polls).toBe(2);
     const request: ActionRequest = {
       tabId: "tab",
       generation: 7,
-      action: { kind: "submit", ref: "b" },
+      action: site ? { kind: "goto", url: target } : { kind: "submit", ref: "b" },
     };
     expect(requests).toEqual(
       decision === "approved" || decision === "changed" ? [request, request] : [request],
@@ -335,4 +346,20 @@ test("a delta cannot silently replace an absent baseline", async () => {
   });
   const page = await (await openSession(client, {})).newPage();
   await expect(page.snapshot({ delta: true })).rejects.toMatchObject({ code: "invalid_request" });
+});
+
+test("blocked sites preserve observed results and text", async () => {
+  const blockedOrigin = "https://example.com";
+  const observed = { actionResult: null, observation: snapshot };
+  const { client } = fake({
+    async action_run({ action, observe }) {
+      const actionResult = action.kind === "text" ? "hello" : observe ? observed : null;
+      return { actionResult, blockedOrigin };
+    },
+  });
+  const page = await (await openSession(client, { mode: "shared" })).newPage();
+  expect(await page.goto(url)).toMatchObject({ blockedOrigin });
+  expect(await page.goto(url, { observe: "snapshot" })).toEqual({ ...observed, blockedOrigin });
+  expect(await page.text()).toBe("hello");
+  expect(page.blockedOrigin).toBe(blockedOrigin);
 });

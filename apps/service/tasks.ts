@@ -385,12 +385,18 @@ export async function createHost(
     if (s.review && ["download_export", "site_access"].includes(s.review.review.operation))
       reject(s, s.review, false);
   }
-  function pause(s: Live, human = false) {
-    cancelExport(s);
+  function pause(s: Live, human = false, disconnected = false) {
+    // A CLI call disconnects between requesting a site and checking the decision.
+    const keep =
+      disconnected && s.review?.review.operation === "site_access"
+        ? s.review.review.request.tabId
+        : undefined;
+    if (!keep) cancelExport(s);
     // Neither an agent pause nor a disconnect can replace a human pause.
     s.pausedBy = human ? "human" : (s.pausedBy ?? "agent");
     if (s.inFlight) {
-      for (const t of s.browser.tabs) if (t.ownership.controller !== "human") transfer(s, t.id);
+      for (const t of s.browser.tabs)
+        if (t.id !== keep && t.ownership.controller !== "human") transfer(s, t.id);
     }
     state(s);
   }
@@ -462,7 +468,7 @@ export async function createHost(
       });
     return { site, operation };
   }
-  async function run(input: ActionRequest, ctx: Context) {
+  async function run(input: ActionRequest, ctx: Context, onBlocked: (origin: string) => void) {
     const { observe, since: _, ...reviewed } = input;
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
@@ -551,6 +557,7 @@ export async function createHost(
             store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
         },
         observe && { complete: () => complete(current()), check: checkObservation, codeOf },
+        onBlocked,
       );
       if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
       if (observe) {
@@ -904,7 +911,18 @@ export async function createHost(
       state(s);
       await closeIfExpired(s);
     },
-    action_run: run,
+    async action_run(input, ctx) {
+      let blockedOrigin: string | undefined;
+      try {
+        const actionResult = await run(input, ctx, (origin) => {
+          blockedOrigin = origin;
+        });
+        return blockedOrigin ? { actionResult, blockedOrigin } : actionResult;
+      } catch (error) {
+        if (blockedOrigin && error instanceof Fault) error.details.blockedOrigin = blockedOrigin;
+        throw error;
+      }
+    },
     async download_export({ approvalId, ...request }, ctx) {
       const { tabId, generation, downloadId } = request;
       const { s, t } = tab(tabId, ctx);
@@ -1107,7 +1125,7 @@ export async function createHost(
     releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,
     pause(agent: Agent) {
-      for (const s of owned(agent)) pause(s);
+      for (const s of owned(agent)) pause(s, false, true);
     },
     async disconnect(agent: Agent) {
       await Promise.all(

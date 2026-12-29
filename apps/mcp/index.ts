@@ -17,7 +17,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { version } from "../../package.json";
-import { actionOutput, approvalAdvice, failure, reply, snapshotActions } from "./result";
+import { actionOutput, approvalAdvice, failure, reply, siteHint, snapshotActions } from "./result";
 
 async function open(info?: Implementation, resumeToken?: string) {
   const label = {
@@ -54,7 +54,7 @@ type Unary = Exclude<Operation, "events_subscribe">;
 function description(name: Unary) {
   switch (name) {
     case "session_create":
-      return "Start headless by default. Private starts signed out and is discarded on close. For profile mode, pass a saved profile name or ID from profile_list. Shared login with the owner is unavailable. Modes never grant access or permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Hosted requires hostedAvailable, dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
+      return "Headless by default. Private starts signed out, discarded on close. Profile takes a name or ID from profile_list. Shared sign-in (unavailable) asks the owner per HTTPS site for this session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Hosted requires hostedAvailable, dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
     case "profile_list":
       return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":
@@ -94,6 +94,8 @@ function description(name: Unary) {
         "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content. If truncated, repeat with offset set to nextOffset.",
         "table lists tables with fresh refs, captions and row counts, or reads columns and rows for one ref. Continue with the same ref and offset set to nextOffset.",
         approvalAdvice,
+        siteHint,
+        "On permission_denied, do not retry during this session.",
       ].join(" ");
     case "download_export":
       return "Save a completed headless download in the owner’s Browzer folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, check approval_status. You can still read other tabs while waiting. Retry the approved action first. If it was this export, repeat it once with the same arguments plus approvalId.";
@@ -147,6 +149,8 @@ function build(getService: typeof open) {
       return reply({ result, ...extra });
     } catch (error) {
       if (!(error instanceof BrowzerError)) return failure("busy", extra);
+      if (error.blockedOrigin)
+        return failure(error.code, { blockedOrigin: error.blockedOrigin, message: siteHint });
       if (name === "download_export" && error.code === "approval_required")
         return failure(error.code, { approvalId: error.approvalId, message: description(name) });
       if (error.message !== error.code) return failure(error.code, { message: error.message });
@@ -154,7 +158,7 @@ function build(getService: typeof open) {
         const step = "action" in args ? args.action.kind : name;
         const next =
           step === "goto"
-            ? "Check session access to the destination, including the exact localOrigins entry for a loopback site."
+            ? "Do not retry. In shared mode, site access was not granted. For loopback, check localOrigins."
             : "Stop and tell the owner which step was blocked.";
         return failure(error.code, { ...extra, message: `Browzer refused ${step}. ${next}` });
       }
