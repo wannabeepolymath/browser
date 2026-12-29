@@ -109,7 +109,9 @@ export class ChatHost {
     // Clearing a live conversation must also prevent a late reply saving it again.
     if (removed === "all" || removed === this.historyId) this.historyId = undefined;
     if (this.state.history) this.state.history = history.view(this.state.history.selected?.id);
-    if (removed || this.state.history || history.error || this.state.historyError) this.publish();
+    const changed = !this.session && this.state.savingHistory !== history.enabled;
+    if (changed || removed || this.state.history || history.error || this.state.historyError)
+      this.publish();
   }
 
   syncMemory(deleted: boolean) {

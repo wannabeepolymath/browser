@@ -113,6 +113,7 @@ export function Conversation({
   }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const returnTo = useRef<number | null>(null);
   const follow = useRef(true);
   const focus = useRef(true);
   useLayoutEffect(() => {
@@ -123,6 +124,8 @@ export function Conversation({
     }
     const node = log.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
+    else if (node && returnTo.current !== null && !chat.history) node.scrollTop = returnTo.current;
+    if (node && !chat.history) returnTo.current = null;
   });
   const name = (path: string) => path.split("/").at(-1) || "/";
   async function start() {
@@ -205,7 +208,10 @@ export function Conversation({
           label="Chat history"
           icon={History}
           disabled={!canSave}
-          click={() => send("chat", "history")}
+          click={() => {
+            returnTo.current = log.current?.scrollTop ?? null;
+            send("chat", "history");
+          }}
         />
         <Icon
           label="New conversation"
@@ -220,8 +226,10 @@ export function Conversation({
           {chat.historyError}
         </p>
       )}
-      {chat.savingHistory === false && (
-        <p className="subtle mx-4 text-xs">This chat won’t be saved.</p>
+      {chat.savingHistory !== undefined && (
+        <p className="subtle mx-4 text-xs">
+          {chat.savingHistory ? "Chat history is saved on this Mac." : "This chat won’t be saved."}
+        </p>
       )}
       {folder && (
         <button
@@ -346,7 +354,6 @@ export function Conversation({
           <p>
             Browzer reviews browser actions. Codex manages access to your files and terminal. Web
             pages may contain misleading instructions.
-            {chat.savingHistory && " Chat history is saved on this Mac."}
           </p>
           <Icon label="Dismiss notice" icon={X} click={dismiss} />
         </div>
