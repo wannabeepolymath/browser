@@ -11,6 +11,7 @@ import {
   MonitorOff,
   MousePointer2,
   Plus,
+  Search,
   ShieldCheck,
   TriangleAlert,
   X,
@@ -39,6 +40,7 @@ import {
   forwardInput,
   gridTabs,
   group,
+  matchesTask,
   orderedTasks,
   pageEvidence,
   pending,
@@ -50,6 +52,7 @@ import {
   siteDuration,
   siteGranted,
   statuses,
+  taskDestination,
   taskName,
   taskStatus,
   watchLabel,
@@ -1045,9 +1048,7 @@ function Task({
         />
       </section>
     );
-  const site = data.approvals.find(
-    (a) => a.review.taskId === id && a.review.operation !== "download_export",
-  )?.review.destination;
+  const site = taskDestination(card, data);
   const stopped = ["Failed", "Finished"].includes(group(state));
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const status = taskStatus(card, data);
@@ -1075,7 +1076,7 @@ function Task({
         ) : null}
         {site && (
           <>
-            Destination · <bdi>{URL.parse(site)?.host}</bdi> ·{" "}
+            Destination · <bdi>{site}</bdi> ·{" "}
           </>
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
@@ -1858,6 +1859,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       : "",
   );
   const [adding, add] = useState(false);
+  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All tasks");
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
@@ -1867,6 +1869,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     (id: string | null) => {
       select("");
       if (id) setGrid(false);
+      setQuery("");
       setFilter("All tasks");
       requestAnimationFrame(() => {
         const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
@@ -1951,8 +1954,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     orderedTasks(data).filter((t) =>
       grid
         ? t.tabs.includes(selected)
-        : filter === "All tasks" ||
-          taskStatus(t, data) === filter ||
+        : matchesTask(t, data, filter, query) ||
           t.tabs.includes(selected) ||
           t.tabs.some((tab) => data.held[tab] !== undefined),
     );
@@ -2084,6 +2086,24 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
             <section className="task-list">
               <div className="agent-row task-heading">
                 <h2 className="mr-auto">Tasks</h2>
+                {!grid && !privateMode && (
+                  <label className="page-search">
+                    <Search size={15} />
+                    <input
+                      type="search"
+                      aria-label="Search tasks"
+                      placeholder="Search tasks"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setQuery("");
+                        }
+                      }}
+                    />
+                  </label>
+                )}
                 <select
                   hidden={grid}
                   aria-label="Filter tasks"
@@ -2098,7 +2118,11 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
               {grid && <Grid data={data} open={viewPage} />}
               {!grid && !cards?.length && (
                 <p className="subtle">
-                  {data.cards.length ? "No tasks match this filter." : "No tasks yet."}
+                  {query.trim()
+                    ? "No tasks match."
+                    : data.cards.length
+                      ? "No tasks match this filter."
+                      : "No tasks yet."}
                 </p>
               )}
               {cards?.map((card) => (

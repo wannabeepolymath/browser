@@ -2063,3 +2063,56 @@ test("grid rotates across windows, waits for teardown and yields to live watch",
     ]),
   ).toEqual([]);
 });
+
+test("task search matches visible words across fields and status, including older sites", async () => {
+  const { control, emit } = await activityStream();
+  const visit = { operation: "action_run", kind: "goto", host: "archive.test" };
+  await emit({ ...visit, outcome: "completed" });
+  await emit({ ...visit, host: "failed.test", outcome: "denied" });
+  for (let i = 0; i < 8; i++) await emit({ message: "ignore-progress" });
+  const data = control.state(true).centre;
+  const first = data?.cards[0];
+  await control.close();
+  if (!data || !first) throw Error("missing task");
+  data.held = {};
+  const card = {
+    ...first,
+    live: false,
+    state: "completed" as const,
+    objective: "Find books",
+    result: "Three available",
+  };
+  const match = (q: string, filter = "All tasks") => model.matchesTask(card, data, filter, q);
+  expect(match("  AVAILABLE   survey books Archive.test ", "Done")).toBeTrue();
+  expect(match("books absent")).toBeFalse();
+  expect(match("books", "Working")).toBeFalse();
+  expect(match("  ")).toBeTrue();
+  for (const word of ["failed.test", "ignore-progress", "survey.test"])
+    expect(match(word)).toBeFalse();
+  const live = { ...first, sharedSites: ["https://shared.test"] };
+  const site = (q: string) => model.matchesTask(live, data, "All tasks", q);
+  expect(site("shared.test survey.test")).toBeTrue();
+  for (const hidden of [
+    { ...live, tabs: [] },
+    { ...live, state: "human_controlled" as const },
+  ])
+    expect(model.matchesTask(hidden, data, "All tasks", "survey.test")).toBeFalse();
+  data.held[live.tabs[0] ?? ""] = 0;
+  expect(site("survey.test")).toBeFalse();
+});
+
+test("task search uses only displayed destination hosts", async () => {
+  const { control, review, refresh } = await sharedReview();
+  review.operation = "purchase";
+  review.destination = "https://orders.test/receipt?token=secret";
+  await refresh();
+  const data = control.state(true).centre;
+  const card = data?.cards[0];
+  await control.close();
+  if (!data || !card) throw Error("missing task");
+  expect(model.matchesTask(card, data, "Needs you", "orders.test")).toBeTrue();
+  expect(model.matchesTask(card, data, "All tasks", "secret")).toBeFalse();
+  expect(model.matchesTask({ ...card, id: "other" }, data, "All tasks", "orders.test")).toBeFalse();
+  Object.assign(data.approvals[0]?.review ?? {}, { operation: "download_export" });
+  expect(model.matchesTask(card, data, "All tasks", "orders.test")).toBeFalse();
+});

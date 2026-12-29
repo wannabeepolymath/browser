@@ -297,6 +297,7 @@ export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
   sharedSites?: string[] | undefined;
+  visitedHosts?: string[];
   engine?: Output<"session_list">[number]["engine"];
   tabs: string[];
   reviewTab?: { id: string; generation: number };
@@ -397,6 +398,39 @@ export function taskStatus(card: Card, data: Centre) {
     default:
       return "Working";
   }
+}
+
+export function taskDestination(card: Card, data: Centre) {
+  const site = data.approvals.find(
+    (a) => a.review.taskId === card.id && a.review.operation !== "download_export",
+  )?.review.destination;
+  return site && URL.parse(site)?.host;
+}
+
+export function matchesTask(card: Card, data: Centre, filter: string, query: string) {
+  if (filter !== "All tasks" && taskStatus(card, data) !== filter) return false;
+  if (!query.trim()) return true;
+  const showSite =
+    card.live &&
+    card.tabs.length &&
+    card.state !== "human_controlled" &&
+    !card.tabs.some((tab) => data.held[tab] !== undefined);
+  const text = [
+    card.objective,
+    agentName(data, card.agent.id),
+    card.result,
+    showSite ? card.currentOrigin : null,
+    taskDestination(card, data),
+    ...(card.sharedSites ?? []),
+    ...(card.visitedHosts ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return query
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .every((word) => text.includes(word));
 }
 
 const activeStatuses = ["Needs you", "You’re driving", "Working", "Paused", "Recovering"] as const;
