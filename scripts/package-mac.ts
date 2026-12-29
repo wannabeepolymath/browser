@@ -111,6 +111,10 @@ async function packageMac(stage: string) {
     tmpdir: stage,
     extendInfo: plist,
   });
+  // Keep the native app outside ASAR. signApp signs nested executables and bundles inside out.
+  await cp(join(desktop, "dist/Translate.app"), join(app, "Contents/Helpers/Translate.app"), {
+    recursive: true,
+  });
 }
 
 if (import.meta.main) {

@@ -120,7 +120,13 @@ import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
 import { servicePaths } from "./service-paths";
 import { strongPassword } from "./strong-password";
-import { canTranslate, translationURL } from "./translate";
+import {
+  canTranslate,
+  runTranslation,
+  translatePage,
+  translationCode,
+  translationPath,
+} from "./translate";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -253,7 +259,10 @@ function syncRecent() {
 function updateTranslate() {
   const item = Menu.getApplicationMenu()?.getMenuItemById("translate");
   const w = focused();
-  if (item) item.enabled = !!w && canTranslate(w.front.url, w.profile.privateMode);
+  if (item) {
+    item.label = w?.translationLabel ?? translateLabel;
+    item.enabled = !!w && canTranslate(w.front.url, w.profile.privateMode);
+  }
 }
 function updateTakeover() {
   const w = focused();
@@ -483,7 +492,13 @@ function readerSession() {
   return ses;
 }
 let reading: Electron.Session;
-type Reader = { ready?: boolean; view?: WebContentsView; style?: string; key?: string };
+type Reader = {
+  ready?: boolean;
+  translated?: boolean;
+  view?: WebContentsView;
+  style?: string;
+  key?: string;
+};
 
 class Shell {
   chat: ChatHost;
@@ -778,10 +793,10 @@ class Shell {
   }
   async toggleReader(t: Tab, wc: WebContents) {
     const state = this.readers.get(t);
-    if (!state?.ready || this.peek || this.pending) return;
+    if ((!state?.translated && (!state?.ready || this.peek)) || this.pending) return;
     if (wc.getURL() !== t.url || wc.isLoadingMainFrame()) return;
     if (state.view) {
-      this.readers.set(t, { ready: true });
+      this.readers.set(t, { ready: !!state.ready });
       state.view.webContents.close();
       return this.paint();
     }
@@ -793,6 +808,9 @@ class Shell {
       state.ready = false;
       return this.paint(undefined, undefined, "Couldn’t extract this article.");
     }
+    this.showReader(t, wc, state, html);
+  }
+  showReader(t: Tab, wc: WebContents, state: Reader, html: string) {
     const view = new WebContentsView({
       webPreferences: { ...secure, javascript: false, session: reading },
     });
@@ -815,6 +833,7 @@ class Shell {
     const fail = () => {
       if (this.readers.get(t) !== state || state.view !== view) return;
       delete state.view;
+      delete state.translated;
       reader.close();
       this.paint(undefined, undefined, "Couldn’t open Reader.");
     };
@@ -983,6 +1002,7 @@ class Shell {
     }
   }
   paint(signal?: Signal, paletteStill?: string, message?: string, backdrop?: string) {
+    if (this.translation && !this.translation.current()) this.translation.job.abort();
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -1045,7 +1065,8 @@ class Shell {
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (canImport(this) && connections) data.connections = connections;
     const article = this.readers.get(this.front);
-    if (article?.ready && !this.peek) data.reader = article.view ? "active" : "available";
+    if ((article?.ready || article?.translated) && !this.peek)
+      data.reader = article.view ? "active" : "available";
     const menu = Menu.getApplicationMenu()?.getMenuItemById("reader");
     if (menu && this === focused()) menu.enabled = !!data.reader;
     updateTranslate();
@@ -1200,6 +1221,7 @@ class Shell {
     const { store } = this.profile;
     const usage = this.track(t, wc);
     const discard = () => {
+      if (this.translation?.wc === wc) this.translation.job.abort();
       if (this.views.has(t.id) && this.views.get(t.id)?.webContents !== wc) return;
       const state = this.readers.get(t);
       this.readers.delete(t);
@@ -1463,10 +1485,58 @@ class Shell {
       this.paint();
     });
   }
-  translate() {
-    const { url } = this.front;
-    if (canTranslate(url, this.profile.privateMode))
-      this.open(translationURL(url, app.getLocale()));
+  translation?: { wc: WebContents; current: () => boolean; job: AbortController };
+  get translationLabel() {
+    return this.readers.get(this.front)?.translated ? "Show Original Page" : translateLabel;
+  }
+  runTranslation(input: string, signal: AbortSignal) {
+    const file = translationPath(
+      app.getAppPath(),
+      app.isPackaged ? process.resourcesPath : undefined,
+    );
+    return runTranslation(file, input, signal);
+  }
+  async translate() {
+    const t = this.front;
+    const { url } = t;
+    const wc = this.page;
+    const displayed = this.displayed;
+    if (!wc || !displayed || !canTranslate(url, this.profile.privateMode)) return;
+    if (this.readers.get(t)?.translated) return this.toggleReader(t, wc);
+    if (process.platform !== "darwin" || Number.parseInt(process.getSystemVersion(), 10) < 15)
+      return this.paint(undefined, undefined, "Apple Translation requires macOS 15 or later.");
+    const current = () =>
+      !this.win.isDestroyed() &&
+      this.front === t &&
+      this.page === wc &&
+      this.displayed === displayed &&
+      !wc.isDestroyed() &&
+      !displayed.isDestroyed() &&
+      !wc.isLoadingMainFrame() &&
+      !this.pending &&
+      !t.crashed &&
+      !t.error &&
+      t.url === url &&
+      wc.getURL() === url;
+    if (!current()) return this.paint(undefined, undefined, "Wait for the page to finish loading.");
+    this.translation?.job.abort();
+    const job = new AbortController();
+    this.translation = { wc, current, job };
+    const result = await translatePage(
+      app.getLocale(),
+      job.signal,
+      () => displayed.executeJavaScriptInIsolatedWorld(1001, [{ code: translationCode }]),
+      (input, signal) => this.runTranslation(input, signal),
+    );
+    if (this.translation?.job !== job) return;
+    delete this.translation;
+    if (!result || job.signal.aborted || !current()) return;
+    if (!result.html) return this.paint(undefined, undefined, result.message);
+    const previous = this.readers.get(t);
+    const state = { ready: !!previous?.ready, translated: true };
+    this.readers.set(t, state);
+    previous?.view?.webContents.close();
+    this.showReader(t, wc, state, result.html);
   }
   bindMenu(t: Tab, wc: WebContents) {
     wc.on("context-menu", (_, p) => {
@@ -1526,7 +1596,7 @@ class Shell {
       const { url } = t;
       if (wc === this.displayed && canTranslate(url, this.profile.privateMode))
         items.push({
-          label: translateLabel,
+          label: this.translationLabel,
           click: () => {
             if (wc === this.displayed && url === this.front.url) this.translate();
           },
