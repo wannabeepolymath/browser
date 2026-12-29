@@ -361,7 +361,13 @@ export async function createHost(
   }
   function info(s: Live) {
     state(s);
-    return { id: s.task.id, task: s.task, identityId: s.identityId, mode: s.mode };
+    return {
+      id: s.task.id,
+      task: s.task,
+      identityId: s.identityId,
+      mode: s.mode,
+      engine: s.engine,
+    };
   }
   function reviewStatus(
     s: Live,
@@ -741,8 +747,12 @@ export async function createHost(
     const shared = mode === "shared";
     const engine = input.engine ?? (shared ? "hosted" : "headless");
     if (shared) {
-      if (engine !== "hosted" || localOrigins?.length || dialogs === "accept")
-        throw new Fault("invalid_request");
+      if (localOrigins?.length)
+        throw new Fault("invalid_request", {
+          message:
+            "Shared sessions do not support localOrigins. Use a private session for pages on this machine.",
+        });
+      if (engine !== "hosted" || dialogs === "accept") throw new Fault("invalid_request");
       if (!hosted?.available)
         throw new Fault("mode_unavailable", {
           message: "Open Browzer to use your sign-ins, then try again.",
@@ -958,7 +968,6 @@ export async function createHost(
         : owned(ctx.principal.agent).filter((s) => !s.humanOnly)
       ).map((s) => ({
         ...info(s),
-        engine: s.engine,
         ...(ctx.principal.human && { allowedOrigins: s.browser.allowedOrigins }),
       })),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),

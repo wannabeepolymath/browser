@@ -240,6 +240,7 @@ test("login modes report a fixed choice on creation, status, list, pause and res
     const saved = "profile" in input || "identity" in input || "identityId" in input;
     const expected = {
       id: session.id,
+      engine: "engine" in input ? input.engine : "headless",
       mode: saved ? "profile" : "private",
       identityId: saved ? profile : null,
     };
@@ -292,9 +293,11 @@ test("login modes refuse conflicting choices and never downgrade shared", async 
   await expect(c.session_create({ ...hosted, mode: "profile", profile })).rejects.toMatchObject(
     invalid(/hosted.*profile/),
   );
-  await expect(c.session_create({ engine: "headless", mode: "shared" })).rejects.toMatchObject({
-    code: "invalid_request",
-  });
+  for (const options of [{ engine: "headless" }, { dialogs: "accept" }] as const)
+    await expect(c.session_create({ ...options, mode: "shared" })).rejects.toMatchObject({
+      code: "invalid_request",
+      message: "invalid_request",
+    });
   expect(await human.tasks_list()).toEqual([]);
   expect(await human.grants_list()).toEqual([]);
 });
@@ -302,9 +305,9 @@ test("login modes refuse conflicting choices and never downgrade shared", async 
 test("shared availability follows the hosted connection without changing the default", async () => {
   await start();
   const shared = { mode: "shared" } as const;
-  for (const input of [shared, { ...shared, ...hosted }]) {
+  for (const input of [shared, { ...shared, ...hosted }, { ...shared, localOrigins: [] }]) {
     const session = await c.session_create(input);
-    expect(session.mode).toBe("shared");
+    expect(session).toMatchObject({ mode: "shared", engine: "hosted" });
     expect(await c.session_list()).toMatchObject([{ mode: "shared", engine: "hosted" }]);
     await c.session_close({ sessionId: session.id });
   }
@@ -316,6 +319,10 @@ test("shared availability follows the hosted connection without changing the def
   });
   await expect(c.session_create(shared)).rejects.toMatchObject(unavailable);
   await expect(c.session_create({ ...shared, ...hosted })).rejects.toMatchObject(unavailable);
+  await expect(c.session_create({ ...shared, dialogs: "accept" })).rejects.toMatchObject({
+    code: "invalid_request",
+    message: "invalid_request",
+  });
   expect(await c.session_create({})).toMatchObject({ mode: "private" });
 });
 
@@ -491,6 +498,12 @@ test("login clients SDK and parallel tasks carry profile, private and shared wit
   expect(await human.session_list()).toEqual([]);
 });
 
+const sharedLocal = {
+  code: "invalid_request",
+  message:
+    "Shared sessions do not support localOrigins. Use a private session for pages on this machine.",
+};
+
 test("login clients MCP publishes both fields and reports unavailable shared login", async () => {
   await start(false);
   const client = new Mcp(
@@ -511,6 +524,11 @@ test("login clients MCP publishes both fields and reports unavailable shared log
       profile: { type: "string", description: expect.stringMatching(/name or ID/i) },
     });
     expect(tool?.description).toMatch(/private.*profile.*shared.*hosted.*never grant/i);
+    const local = await client.callTool({
+      name: "session_create",
+      arguments: { mode: "shared", localOrigins: [url] },
+    });
+    expect(local.structuredContent).toEqual(sharedLocal);
     const create = (mode: string) =>
       client.callTool({ name: "session_create", arguments: { mode } });
     const denied = await create("shared");
@@ -544,7 +562,14 @@ import json
 from browzer import connect, BrowzerError
 with connect("reader") as client:
     assert not hasattr(client, "events_list") and not hasattr(client, "events_subscribe")
-    assert client.session_create(mode="private")["mode"] == "private"
+    session = client.session_create(mode="private", localOrigins=["${url}"])
+    assert session["mode"] == "private" and session["engine"] == "headless"
+    try:
+        client.session_create(mode="shared", localOrigins=["${url}"])
+    except BrowzerError as exc:
+        assert dict(code=exc.code, message=exc.message) == ${JSON.stringify(sharedLocal)}
+    else:
+        raise AssertionError("Expected shared session refusal")
     expected = input()
     assert client.session_create(mode="profile", profile="Travel")["identityId"] == expected
     try:
@@ -586,6 +611,31 @@ async function command(args: string[], token?: string) {
   ]);
   return { code, out, error };
 }
+
+test("login CLI explains shared local origins and missing resume credentials", async () => {
+  await start();
+  const args = { mode: "shared" as const, localOrigins: [url] };
+  await expect(c.session_create(args)).rejects.toMatchObject(sharedLocal);
+  for (const words of [
+    ["session", "start", "--shared", "--local-origin", url, "Read"],
+    ["call", "session_create", JSON.stringify(args)],
+  ]) {
+    const rejected = await command(["--json", ...words]);
+    expect(rejected.code).toBe(1);
+    expect(JSON.parse(rejected.error)).toEqual({ error: sharedLocal });
+  }
+  const raw = await command(["--json", "call", "session_create"]);
+  const { id } = JSON.parse(raw.out);
+  const denied = await command([
+    "--session",
+    id,
+    "call",
+    "session_status",
+    JSON.stringify({ sessionId: id }),
+  ]);
+  expect(denied.code).toBe(1);
+  expect(denied.error).toMatch(/unauthorized.*30 seconds.*call session_create.*session start/);
+});
 
 test("login CLI syntax, helpful profile IDs and no shared fallback", async () => {
   await start(false);
@@ -664,7 +714,7 @@ test("login CLI opens only an already granted profile by UUID", async () => {
   await c.close();
   const opened = await command(args, c.resumeToken);
   expect(opened.code).toBe(0);
-  expect(opened.out).toMatch(/\(profile\)\nWithin 30 seconds/);
+  expect(opened.out).toMatch(/\(profile, headless\)\nWithin 30 seconds/);
   expect(opened.out).toContain(`taskId ${opened.out.split(" ")[0]} for task_complete`);
   expect(await human.session_list()).toMatchObject([{ identityId: profile, mode: "profile" }]);
   expect((await command(["session", "close", opened.out.split(" ")[0] ?? ""])).code).toBe(0);
@@ -682,9 +732,10 @@ test("login CLI rotates a private token between processes, respects owner pause 
     "Look",
   ]);
   expect(opened.code).toBe(0);
-  const { id, mode, next, taskId } = JSON.parse(opened.out);
+  const { id, mode, engine, next, taskId } = JSON.parse(opened.out);
   expect(taskId).toBe(id);
   expect(mode).toBe("private");
+  expect(engine).toBe("hosted");
   expect(next).toContain(`--session ${id} call tab_create`);
   expect(await human.session_list()).toMatchObject([{ id, engine: "hosted" }]);
   const file = `${service.socketPath}.${id}.resume`;
@@ -756,8 +807,8 @@ test("CLI guides local navigation and keeps hints off plain stdout", async () =>
       JSON.stringify({ tabId: tab.id, generation: 0, action: { kind: "goto", url } }),
       ...flags,
     );
-  expect((await go("http://localhost:9001/article")).error).toContain(
-    "--local-origin http://localhost:9001",
+  expect((await go("http://localhost:9001/article")).error).toMatch(
+    /private session.*--local-origin http:\/\/localhost:9001/,
   );
   const denied = await go("http://localhost:9001/private", "--json");
   expect(JSON.parse(denied.error).hint).toEndWith("--local-origin http://localhost:9001.");
@@ -1672,6 +1723,7 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
   );
   expect(await proc.exited).toBe(0);
   const session = await new Response(proc.stdout).json();
+  expect(session.engine).toBe("hosted");
   expect(await human.session_list()).toMatchObject([{ id: session.id, engine: "hosted" }]);
   const client = new Mcp(
     { name: "test", version: "1" },
@@ -1694,9 +1746,9 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
     expect(description).not.toMatch(/omit[^.]*viewport/);
     expect(description).not.toContain("In-app diagnostics are unavailable");
     for (const engine of ["hosted", "headless"]) {
-      const {
-        result: { id: sessionId },
-      } = await call("session_create", { engine });
+      const { result } = await call("session_create", { engine });
+      expect(result).toMatchObject({ engine });
+      const sessionId = result.id;
       const {
         result: { id: tabId },
       } = await call("tab_create", { sessionId });
@@ -1707,12 +1759,12 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       expect(await run({ kind: "wait", text: "Loading", absent: true })).toMatchObject({
         result: { met: true },
       });
-      const denied = await run({ kind: "goto", url: `${url}/secret?key=private` });
+      const denied = await run({ kind: "goto", url: `${url}/secret?key=hidden-value` });
       expect(denied).toMatchObject({
         code: "permission_denied",
-        message: expect.stringMatching(/refused goto.*localOrigins/),
+        message: expect.stringMatching(/refused goto.*private session.*localOrigins/),
       });
-      expect(JSON.stringify(denied)).not.toMatch(/127.0.0.1|secret|private/);
+      expect(JSON.stringify(denied)).not.toMatch(/127.0.0.1|secret|hidden-value/);
       const response = await call("diagnostics", { tabId });
       expect(response).toMatchObject({ result: log(engine) });
     }

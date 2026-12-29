@@ -47,7 +47,7 @@ export function example(
   sessionId = "SESSION",
   { tabId = "TAB", generation = 0, approvalId = "approvalId", tableRef = "" } = {},
 ) {
-  const values = { sessionId, tabId, generation, approvalId, x: 0, y: 600 };
+  const values = { sessionId: sessionId || "SESSION", tabId, generation, approvalId, x: 0, y: 600 };
   const input = sample(schema(name), kind ? { ...values, kind } : values);
   if (tableRef) Object.assign(input.action as Action, { ref: tableRef });
   if (name === "approval_status")
@@ -136,7 +136,9 @@ export function operationHelp(name: Operation, json: boolean, kind?: string) {
     `${name}  ${description(name).split(/(?<=\.) /)[0]}`,
     ...fields(input),
     ...guidance(name, kind),
-    example(name, kind),
+    name === "session_create"
+      ? 'Use browzer session start "<objective>" to save the resume token for later --session commands.'
+      : example(name, kind),
     ...(kind === "table" ? [example(name, kind, "SESSION", { tableRef: "REF" })] : []),
   ].join("\n");
 }

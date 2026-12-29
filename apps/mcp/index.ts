@@ -99,7 +99,7 @@ function build(getService: typeof open) {
         const step = "action" in args ? args.action.kind : name;
         const next =
           step === "goto"
-            ? "Do not retry. In shared mode, site access was not granted. For loopback, check localOrigins."
+            ? "Do not retry. Shared sessions need site access, and pages on this machine need a private session with localOrigins."
             : "Stop and tell the owner which step was blocked.";
         return failure(error.code, { ...extra, message: `Browzer refused ${step}. ${next}` });
       }
