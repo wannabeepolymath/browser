@@ -1580,6 +1580,48 @@ main:has(.agent-panel) {
 .page-split .watch-dock {
   right: calc(12px + var(--chat-width));
 }
+.panes {
+  display: flex;
+  height: 100%;
+  background: var(--field);
+}
+.pane {
+  overflow: auto;
+  border-top: 3px solid transparent;
+  background: var(--paper);
+}
+.pane[data-active="true"] {
+  border-color: var(--space);
+}
+.divider {
+  position: relative;
+  flex: none;
+}
+.divider hr {
+  height: 100%;
+  border: 0;
+  cursor: col-resize;
+  touch-action: none;
+  display: grid;
+  place-items: center;
+}
+.divider hr::after {
+  content: "";
+  width: 3px;
+  height: 36px;
+  border-radius: 2px;
+  background: var(--edge);
+}
+.divider hr:is(:hover, :active, :focus-visible)::after {
+  background: var(--accent);
+}
+.divider .icon {
+  position: absolute;
+  inset: 4px 0 auto;
+  width: 100%;
+  height: 24px;
+  color: var(--muted);
+}
 .chat-dock {
   width: var(--chat-width);
   position: relative;

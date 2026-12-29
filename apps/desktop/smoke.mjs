@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import { connect } from "@browzer/sdk";
 import executablePath from "electron";
 import { _electron } from "playwright-core";
@@ -187,6 +188,28 @@ let homepageUserAgent;
 const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
 let trackerHits = 0;
 const server = createServer((req, res) => {
+  if (req.url === "/notes" || req.url === "/reading") {
+    const notes = req.url === "/notes";
+    const title = notes ? "Field notes" : "Reading list";
+    res.setHeader("Content-Type", "text/html");
+    return res.end(`<!doctype html><title>${title}</title>
+      <style>body{margin:10%;font:16px/1.6 system-ui;color:#254744;background:${notes ? "#fbf7ee" : "#f2f7f5"}}
+      h1{font:36px Georgia}p{padding:18px 0;border-top:1px solid #25474433}</style>
+      <small>COASTAL SURVEY</small><h1>${title}</h1>
+      ${(notes
+        ? [
+            "Low tide at 7 am. The sandbar is visible from the pier.",
+            "Check the nesting sites before noon.",
+          ]
+        : [
+            "A guide to the intertidal zone",
+            "Salt marshes and the changing tide",
+            "Birds of the estuary",
+          ]
+      )
+        .map((s) => `<p>${s}</p>`)
+        .join("")}`);
+  }
   if (blockingSmoke && req.url === "/blocking") {
     res.setHeader("Content-Type", "text/html");
     // EasyPrivacy's ://analytics.*/collect rule. Same path, different loopback hosts.
@@ -899,6 +922,162 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const splitShots = process.env.BROWZER_SPLIT_CAPTURES;
+  if (splitShots) {
+    const win = await app.browserWindow(page);
+    const size = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
+    const views = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0]
+          .contentView.children.filter(
+            (v) => v.webContents?.getURL().startsWith("http:") && v.getVisible(),
+          )
+          .map((v) => ({ url: v.webContents.getURL(), ...v.getBounds() }))
+          .sort((a, b) => a.x - b.x),
+      );
+    const aligned = async (p, urls, offset = 0) => {
+      for (let i = 0; i < 100; i++) {
+        const box = await p.locator("main").boundingBox();
+        const actual = await views();
+        const left = Math.round((box.width - 20) / 2) + offset;
+        const expected = urls.map((url, i) =>
+          urls.length === 1
+            ? { url, ...box }
+            : {
+                url,
+                x: box.x + (i ? left + 20 : 0),
+                y: box.y + 3,
+                width: i ? box.width - 20 - left : left,
+                height: box.height - 3,
+              },
+        );
+        if (isDeepStrictEqual(actual, expected)) return;
+        if (i === 99) assert.deepEqual(actual, expected);
+        await delay(30);
+      }
+    };
+    // Native child surfaces aren't in a chrome screenshot. Composite their actual captures at their bounds.
+    const shot = async (name, colorScheme = "light") => {
+      await page.emulateMedia({ colorScheme });
+      await delay(200);
+      assert.equal(await visible(), false);
+      const layers = await win.evaluate(async (w) =>
+        Promise.all(
+          w.contentView.children
+            .filter((v) => v.webContents?.getURL().startsWith("http:") && v.getVisible())
+            .map(async (v) => ({
+              ...v.getBounds(),
+              src: (await v.webContents.capturePage()).toDataURL(),
+            })),
+        ),
+      );
+      const chrome = await page.screenshot();
+      layers.unshift({
+        x: 0,
+        y: 0,
+        ...(await page.evaluate(() => ({ width: innerWidth, height: innerHeight }))),
+        src: `data:image/png;base64,${chrome.toString("base64")}`,
+      });
+      const png = await page.evaluate(async (layers) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = innerWidth;
+        canvas.height = innerHeight;
+        const ctx = canvas.getContext("2d");
+        for (const { src, x, y, width, height } of layers) {
+          const img = new Image();
+          img.src = src;
+          await img.decode();
+          ctx.drawImage(img, x, y, width, height);
+        }
+        return canvas.toDataURL().split(",")[1];
+      }, layers);
+      writeFileSync(join(splitShots, `${name}.png`), Buffer.from(png, "base64"));
+    };
+    const notes = `${url}notes`,
+      reading = `${url}reading`;
+    const grip = page.getByRole("separator", { name: "Resize split view" });
+    const active = (address) =>
+      page.waitForFunction((u) => document.querySelector(".address input")?.value === u, address);
+    await size(1250);
+    await send("navigate", notes);
+    await page.getByTitle("Field notes").waitFor();
+    await aligned(page, [notes]);
+    await cmd("zoomIn");
+    await page.getByText("110%", { exact: true }).waitFor();
+    await cmd("zoomReset");
+    await cmd("find");
+    await page.getByLabel("Find in page").fill("sandbar");
+    await page.getByText("1 of 1").waitFor();
+    await page.getByLabel("Close find").click();
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await page.getByLabel("Address or search").fill(reading);
+    await page.keyboard.press("Enter");
+    await page.getByTitle("Reading list").waitFor();
+    await page.getByTitle("Field notes").click();
+    await active(notes);
+    await menu("K", "Command Palette…");
+    await page.getByText("Open in split view · Reading list").click();
+    await grip.waitFor();
+    await aligned(page, [notes, reading]);
+    assert.equal(await page.locator('.tab [aria-label="Split view"]').count(), 2);
+    await shot("light");
+    await shot("dark", "dark");
+    await app.evaluate(({ app, webContents }) => {
+      for (const wc of webContents.getAllWebContents()) wc.isBeingCaptured = () => false;
+      app.sleepTabs(Date.now() + 3 * 3600000);
+    });
+    await aligned(page, [notes, reading]);
+    await app
+      .windows()
+      .find((p) => p.url() === reading)
+      .locator("h1")
+      .click();
+    await active(reading);
+    await menu("Alt+P", "Focus Other Pane");
+    await active(notes);
+    console.log("PASS two awake owner views, click and shortcut retarget the toolbar");
+    const box = await grip.boundingBox();
+    await page.mouse.move(box.x + 10, box.y + 128);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 90, box.y + 128, { steps: 4 });
+    await aligned(page, [notes, reading], 80);
+    await shot("drag");
+    await page.mouse.up();
+    await grip.dblclick();
+    await aligned(page, [notes, reading]);
+    await size(800);
+    await grip.waitFor({ state: "detached" });
+    await aligned(page, [notes]);
+    await size(1250);
+    await grip.waitFor();
+    await page.getByLabel("Close split view").click();
+    await size(800);
+    await menu("Alt+S", "Toggle Split View");
+    await page.getByText(/Make the window wider/).waitFor();
+    await shot("narrow");
+    await size(1250);
+    await menu("Alt+S", "Toggle Split View");
+    await grip.waitFor();
+    await cmd("close");
+    await aligned(page, [reading]);
+    console.log("PASS drag, reset, collapse, return, narrow refusal and close to full width");
+    await cmd("reopen");
+    await page.getByTitle("Field notes").waitFor();
+    await cmd("split");
+    await aligned(page, [notes, reading]);
+    await exit();
+    const restored = await launch();
+    await restored.getByTitle("Reading list").waitFor();
+    await restored.getByTitle("Field notes").waitFor();
+    await aligned(restored, [notes]);
+    assert.equal(await restored.locator(".divider").count(), 0);
+    console.log("PASS restart restores both pages as ordinary tabs");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const chatShots = process.env.BROWZER_CHAT_CAPTURES;
   if (chatShots) {
     const bin = join(dir, "bin");
