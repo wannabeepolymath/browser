@@ -101,7 +101,12 @@ _OPERATIONS = {
     "tab_create": "(sessionId) -> blank tab with id and ownership",
     "tab_list": "(sessionId) -> list of tabs",
     "tab_close": "(tabId) -> None",
-    "diagnostics": "(tabId) -> console, errors, network and downloads",
+    "diagnostics": (
+        "(tabId) -> console, errors, network and downloads. In headless and private hosted sessions, "
+        "downloads entries include name, bytes, state (in_progress, completed or cancelled) and downloadId when completed. "
+        "Trust the download state even if network shows the request as aborted (net::ERR_ABORTED). "
+        "Poll diagnostics while in_progress. Use downloadId for download_export only when completed."
+    ),
     "download_export": "(tabId, generation, downloadId, approvalId?) -> path, name and bytes",
     "action_run": "(tabId, generation, action, since?, observe?) -> action result, see act",
     "approval_request": "(sessionId) -> pending approvalId",
