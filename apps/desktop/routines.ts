@@ -23,7 +23,8 @@ export const schedule = z.union([
 ]);
 
 export function nextRun(slot: z.infer<typeof schedule>, timeNow: number, last = timeNow) {
-  const now = Math.max(timeNow, last);
+  // No slot is more than a week away. A later start means the clock was wrong then.
+  const now = last - timeNow > 7 * 864e5 ? timeNow : Math.max(timeNow, last);
   const date = new Date(now);
   // Hourly includes both fall-back hours. Calendar times use the first occurrence.
   if (slot === "hourly") return now - (now % 60_000) + (60 - date.getMinutes()) * 60_000;

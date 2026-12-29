@@ -72,3 +72,13 @@ test("admission closes as soon as release drops the client, before cleanup resol
     await pending;
   }
 });
+
+test("a start recorded under a far-future clock does not hold later slots back", () => {
+  const now = +new Date(2026, 5, 1, 8, 59);
+  const slot = +new Date(2026, 5, 1, 9);
+  const week = 7 * 864e5;
+  expect(nextRun("hourly", now, slot)).toBe(slot + 3_600_000);
+  expect(nextRun({ time: "09:00", day: 1 }, now, slot)).toBe(slot + week);
+  expect(nextRun({ time: "09:00" }, now, now + week)).toBe(+new Date(2026, 5, 8, 9));
+  expect(nextRun({ time: "09:00" }, now, now + week + 1)).toBe(slot);
+});
