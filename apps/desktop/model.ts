@@ -16,6 +16,10 @@ export function web(url: string) {
   const u = URL.parse(url);
   return !!u && (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
 }
+export function incomingLink(url: string) {
+  // ponytail: keep local HTML out until file navigation is supported in owner tabs.
+  return web(url) ? new URL(url).href : null;
+}
 export function httpsUpgrade(
   { url, method, resourceType }: { url: string; method: string; resourceType: string },
   enabled: boolean,
@@ -189,9 +193,13 @@ function tab(url: string): Tab {
     title: internal(url) ? pages[url] : url,
   };
 }
-function space(name: string, colour: Space["colour"]): Space {
-  const first = tab(home);
+function space(name: string, colour: Space["colour"], url = home): Space {
+  const first = tab(url);
   return { id: newId(), name, colour, active: first.id, tabs: [first] };
+}
+export function newWindow(url = home): WindowState {
+  const first = space("Personal", "Sage", url);
+  return { current: first.id, spaces: [first], collapsed: false };
 }
 export function snapshot(state: WindowState) {
   return savedWindow.parse(state);
@@ -275,8 +283,7 @@ export class Tabs {
   state: WindowState;
   closed: Closed[] = [];
   constructor(state?: WindowState) {
-    const first = space("Personal", "Sage");
-    this.state = state ?? { current: first.id, spaces: [first], collapsed: false };
+    this.state = state ?? newWindow();
     if (state) this.active.lastSelected = Date.now();
   }
   get current() {

@@ -564,6 +564,25 @@ function Settings({ state: s }: { state: State }) {
     <>
       <Updates state={s} />
       <h2>Browsing</h2>
+      {!s.private && (
+        <section className="row" aria-label="Default browser">
+          <div className="flex-1">
+            {s.defaultBrowser ? "Browzer is your default browser" : "Default browser"}
+            {s.defaultBrowser === undefined && (
+              <div className="subtle">Unavailable in a development run</div>
+            )}
+          </div>
+          {!s.defaultBrowser && (
+            <button
+              type="button"
+              disabled={s.defaultBrowser === undefined}
+              onClick={() => send("makeDefault")}
+            >
+              Make default
+            </button>
+          )}
+        </section>
+      )}
       {(
         [
           ["engine", "Search engine", Object.keys(engines)],
