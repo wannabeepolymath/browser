@@ -111,7 +111,11 @@ export function playwrightPage(
   }
   page.on("filechooser", async (chooser) => {
     if (!human()) {
-      void chooser.setFiles([]).catch(() => {});
+      // Interception already suppresses the picker. setFiles([]) clears the owner's selection.
+      void chooser
+        .element()
+        .dispose()
+        .catch(() => {});
       return;
     }
     const id = crypto.randomUUID();
