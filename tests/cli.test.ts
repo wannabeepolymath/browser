@@ -347,10 +347,15 @@ test("page help and argument errors work offline", () => {
   expect(run("--session", "s", "fill", "scroll", "-200").error).toBe(run("--help").out);
   expect(run("--session", "s", "scroll", "-200", "10").error).toBe(run("--help").out);
   expect(run("scroll", "30").error).toBe(`browzer: ${scroll}`);
+  const wait = run("help", "wait").out;
+  expect(wait).toMatch(/wait <ms>.*--text.*case-sensitive.*met: false/s);
+  for (const args of [[], ["1.5"], [""], ["--text", ""], ["5", "--text", "Ready"], ["1", "2"]])
+    expect(run("--session", "s", "wait", ...args).error).toBe(`browzer: ${wait}`);
   for (const kind of [
     "goto",
     "snapshot",
     "text",
+    "wait",
     "click",
     "fill",
     "select",
@@ -362,7 +367,7 @@ test("page help and argument errors work offline", () => {
     const help = run("help", kind).out;
     expect(help).toContain(`[--tab TAB] ${kind}`);
     expect(run(kind, "--help").out).toBe(help);
-    expect(help.includes("--since")).toBe(!["text", "downloads", "export"].includes(kind));
+    expect(help.includes("--since")).toBe(!["text", "wait", "downloads", "export"].includes(kind));
     expect(help.includes("page may still be updating")).toBe(["click", "submit"].includes(kind));
   }
   for (const args of [
@@ -378,6 +383,8 @@ test("page help and argument errors work offline", () => {
     ["--url", "x", "sessions"],
     ["--since", "a", "--session", "s", "text"],
     ["--since", "a", "--session", "s", "downloads"],
+    ["--since", "a", "--session", "s", "wait", "100"],
+    ["--text", "Ready", "--session", "s", "snapshot"],
   ])
     expect(run(...args).error).toStartWith("browzer: browzer session start --url");
 });
@@ -561,6 +568,17 @@ test("page commands remember only the current tab, preserve refs and never repla
         ...(!read && { observe: "snapshot" }),
       });
     }
+    results.action_run = null;
+    expect(await use(["wait", "250"])).toBe("OK\n");
+    expect(requests.at(-1)?.params).toEqual({ ...target, action: { kind: "wait", ms: 250 } });
+    results.action_run = { met: true };
+    const phrase = "Survey received";
+    expect(JSON.parse(await use(["wait", "--text", phrase, "--json"]))).toEqual({ met: true });
+    expect(requests.at(-1)?.params).toEqual({ ...target, action: { kind: "wait", text: phrase } });
+    requests.length = 0;
+    for (const args of [["30001"], ["--text", "private".repeat(150)]])
+      expect(await use(["wait", ...args], 1)).not.toContain("private");
+    expect(requests.some((r) => r.method === "action_run")).toBeFalse();
     const select = { ...element, tag: "select", label: "Workshop" };
     for (const count of [12, 13]) {
       const names = Array.from({ length: count }, (_, i) =>
@@ -923,6 +941,16 @@ test("register on the local form in nine commands with one approved submit", asy
     await until(async () => (await scroll(["text"])).includes("Observation 25"));
     expect(await scroll(["scroll", "10000"])).toMatch(/Observation 25.*\nid: .*\nurl: .*\/scroll/s);
     await until(async () => (await scroll(["text"])).includes("Observation 50"));
+    await scroll(["goto", `${url}/quiet`]);
+    const wait = ["wait", "--text", "Station"];
+    expect(await scroll(wait)).toBe("met: true\n");
+    // The autofocus field now contains the same private value as the visible label.
+    const { generation } = await owner.takeover({ tabId: next.tabId });
+    const period = { tabId: next.tabId, generation };
+    await owner.human_input({ ...period, input: { kind: "text", text: "Station" } });
+    await owner.handback(period);
+    expect(await scroll(["snapshot"])).not.toContain("Station");
+    expect(await scroll(wait)).toBe("met: false\n");
     await command(["session", "close", next.id]);
   } finally {
     await owner.close();

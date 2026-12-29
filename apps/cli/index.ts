@@ -92,6 +92,7 @@ function args() {
         engine: { type: "string" },
         session: { type: "string" },
         tab: { type: "string" },
+        text: { type: "string" },
         url: { type: "string" },
         since: { type: "string" },
       },
@@ -169,6 +170,10 @@ function printPage(value: Output<"action_run">, compact = false): boolean {
     return true;
   }
   if (!value) return false;
+  if (compact && "met" in value) {
+    console.log(`met: ${value.met}`);
+    return true;
+  }
   if ("base64" in value) {
     const bytes = Buffer.byteLength(value.base64, "base64");
     console.log(
@@ -354,6 +359,8 @@ function pageRequest(
   if (kind === "goto") action = { kind, url: arg };
   else if (kind === "snapshot") action = { kind, since: values.since };
   else if (kind === "text") action = { kind };
+  else if (kind === "wait")
+    action = values.text === undefined ? { kind, ms: Number(arg) } : { kind, text: values.text };
   else if (kind === "screenshot") action = { kind, ref: id };
   else if (kind === "click" && id !== undefined)
     action = { kind, ref: arg, offset: { x: Number(id), y: Number(positionals[3]) } };
@@ -365,7 +372,7 @@ function pageRequest(
     tabId: tab.id,
     generation: tab.ownership.generation,
     action,
-    ...(!["snapshot", "text", "screenshot"].includes(kind) && {
+    ...(!["snapshot", "text", "wait", "screenshot"].includes(kind) && {
       observe: "snapshot",
       since: values.since,
     }),
@@ -592,7 +599,15 @@ async function main() {
       : [],
   );
   if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
-  if (page === "scroll") {
+  if (page === "wait") {
+    if (
+      !values.session ||
+      (values.text === undefined
+        ? positionals.length !== 2 || !/^\d+$/.test(command ?? "")
+        : !values.text || positionals.length !== 1)
+    )
+      invalid(pageHelp(page));
+  } else if (page === "scroll") {
     const pixels = id ?? command ?? "";
     if (
       !values.session ||
@@ -625,8 +640,10 @@ async function main() {
   }
   if (
     (!starting && values.url !== undefined) ||
+    (page !== "wait" && values.text !== undefined) ||
     (!page && values.tab !== undefined) ||
-    ((!page || ["text", "downloads", "export"].includes(page)) && values.since !== undefined) ||
+    ((!page || ["text", "wait", "downloads", "export"].includes(page)) &&
+      values.since !== undefined) ||
     (!starting && (modes.length || values.engine !== undefined || values["local-origin"])) ||
     (values.session !== undefined && group !== "call" && !page) ||
     (group === "session" && ((!starting && !closing) || !id || positionals.length !== 3))
@@ -676,7 +693,9 @@ async function main() {
         lastAction = request;
         const run = () => client.action_run(request);
         let result =
-          page === "snapshot" || page === "text" ? await run() : await withReview(client, run);
+          page === "snapshot" || page === "text" || page === "wait"
+            ? await run()
+            : await withReview(client, run);
         if (page === "screenshot" && command) return saveScreenshot(command, result);
         if (result && typeof result === "object" && "observationError" in result) {
           // ponytail: one read-only re-read when the page moved under the action's own snapshot; the action is never repeated
