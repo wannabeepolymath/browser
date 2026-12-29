@@ -691,14 +691,24 @@ describe("transaction approval", () => {
   });
 
   if (hosted)
-    for (const kind of ["attachment", "download"]) {
+    for (const kind of ["attachment", "download", "blob", "data"]) {
       test(`private hosted ${kind} click exports only after review`, async () => {
         const finish = Promise.withResolvers<void>();
         const name = `report.${kind}.txt`;
+        const generated = kind === "blob" || kind === "data";
+        const bytes = generated ? 4 : 65536;
         const server = Bun.serve({
           hostname: "127.0.0.1",
           port: 0,
           fetch(req) {
+            if (new URL(req.url).pathname === "/favicon.ico")
+              return new Response(null, { status: 404 });
+            if (generated)
+              return new Response(
+                `<button onclick="const a=document.createElement('a');
+              a.download='${name}'; a.href=${kind === "blob" ? "URL.createObjectURL(new Blob(['blob']))" : "'data:text/plain,data'"}; a.click()">Report</button>`,
+                { headers: { "Content-Type": "text/html" } },
+              );
             if (new URL(req.url).pathname === "/")
               return new Response(
                 `<a href="/file" ${kind === "download" ? `download="${name}"` : ""}>Report</a>`,
@@ -732,13 +742,15 @@ describe("transaction approval", () => {
           assert(ref);
           await run({ kind: "click", ref });
           const read = async () => (await caller.diagnostics({ tabId })).downloads?.[0];
-          await until(async () => (await read())?.state === "in_progress");
-          expect(await read()).toEqual({ name, bytes: expect.any(Number), state: "in_progress" });
+          if (!generated) {
+            await until(async () => (await read())?.state === "in_progress");
+            expect(await read()).toEqual({ name, bytes: expect.any(Number), state: "in_progress" });
+          }
           finish.resolve();
           await until(async () => !!(await read())?.downloadId);
           const downloadId = (await read())?.downloadId;
           assert(downloadId);
-          expect(await read()).toEqual({ name, bytes: 65536, state: "completed", downloadId });
+          expect(await read()).toEqual({ name, bytes, state: "completed", downloadId });
           const request = { tabId, generation: 0, downloadId };
           await expect(caller.download_export(request)).rejects.toMatchObject({
             code: "approval_required",
@@ -755,9 +767,10 @@ describe("transaction approval", () => {
           expect(await caller.download_export({ ...request, approvalId })).toEqual({
             name: saved,
             path,
-            bytes: 65536,
+            bytes,
           });
-          expect(await Bun.file(path).bytes()).toEqual(new Uint8Array(65536));
+          if (generated) expect(await Bun.file(path).text()).toBe(kind);
+          else expect(await Bun.file(path).bytes()).toEqual(new Uint8Array(bytes));
         } finally {
           finish.resolve();
           await caller.session_close({ sessionId });

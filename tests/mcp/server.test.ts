@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // session_create explains hosted limits (one popup tab per click) and approval_status distinguishes unanswered reviews.
+    // session_create, diagnostics and download_export now describe private hosted exports.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "d8bc9e3cf46f09c59bb406b4032f62b315626e887f5fb3348751652a57679beb",
+      "032f6ba960fd199ac8a8b24939b0defa1ee91fa32d53d8a5aeb5052cfc99bc61",
     );
     const annotations = {
       session_create: "add",

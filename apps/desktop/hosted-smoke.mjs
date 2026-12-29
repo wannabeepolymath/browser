@@ -225,7 +225,7 @@ try {
       ...(process.argv.includes("--policy") ? ["--policy"] : []),
       ...(process.argv.includes("--driver") ? ["--driver"] : []),
       ...(pipe ? ["--pipe"] : []),
-      ...(clicks ? ["--click-contract"] : []),
+      ...(clicks ? ["--click-contract", "--use-mock-keychain", "--password-store=basic"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
       ...(routing ? [routing, "--use-mock-keychain", "--password-store=basic"] : []),
       "--use-fake-device-for-media-stream",

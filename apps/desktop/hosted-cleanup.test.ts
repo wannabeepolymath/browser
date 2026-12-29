@@ -210,7 +210,7 @@ test("dedicated hosts keep partition-wide denials and the private download path"
   const device = spyOn(partition, "setDevicePermissionHandler");
   const display = spyOn(partition, "setDisplayMediaRequestHandler");
   const path = spyOn(partition, "setDownloadPath");
-  const { host } = setup();
+  const host = createHostedSession(join(tmpdir(), crypto.randomUUID()));
   const { webContents } = await host.openPage();
   expect(webContents).toMatchObject({ session: partition });
   expect(Reflect.get(webContents, "disableBlinkFeatures")).not.toContain("WebUSB");
@@ -349,8 +349,9 @@ for (const first of ["hosted", "owner"]) {
       events.emit("will-download", {}, item, wc);
       return item;
     };
-    const real = start(owner),
-      left = start(agent),
+    const real = start(owner);
+    expect([a.downloads, b.downloads]).toEqual([[], []]);
+    const left = start(agent),
       right = start(other);
     expect(download).toHaveBeenCalledTimes(1);
     expect(download).toHaveBeenCalledWith({}, real, owner);
@@ -360,6 +361,7 @@ for (const first of ["hosted", "owner"]) {
     await a.destroy();
     expect(clips[0]?.value).toBeUndefined();
     expect(clips[1]?.value?.text).toBe("private");
+    expect(a.downloads).toHaveLength(0);
     expect(left.cancel).toHaveBeenCalledTimes(1);
     expect(right.cancel).not.toHaveBeenCalled();
     await b.destroy();
@@ -607,8 +609,11 @@ describe("private hosted downloads", () => {
 
   test("without approval nothing is published", async () => {
     const { downloadId } = await complete();
+    await expect(send(crypto.randomUUID())).rejects.toMatchObject(denied);
     await expect(send(downloadId)).rejects.toMatchObject({ code: "approval_required" });
-    await expect(send(downloadId, crypto.randomUUID())).rejects.toMatchObject(denied);
+    await expect(send(downloadId, crypto.randomUUID())).rejects.toMatchObject({
+      code: "approval_required",
+    });
     expect(fs.existsSync(folder)).toBeFalse();
   });
 
@@ -633,16 +638,28 @@ describe("private hosted downloads", () => {
     const { downloadId } = await complete();
     const { generation } = await owner.takeover({ tabId });
     const item = report();
+    const preventDefault = mock(noop);
     receive(
-      { preventDefault: noop } as Electron.Event,
+      { preventDefault } as unknown as Electron.Event,
       item as unknown as Electron.DownloadItem,
       wc,
     );
     item.emit("done", {}, "completed");
+    expect(preventDefault).toHaveBeenCalled();
     const back = await owner.handback({ tabId, generation });
     await expect(send(downloadId, undefined, back.generation)).rejects.toMatchObject(denied);
     expect(await read()).toBeUndefined();
     await complete();
+  });
+
+  test("a human edit on a sibling retires cached downloads", async () => {
+    const { downloadId } = await complete();
+    const { id } = await agent.tab_create({ sessionId });
+    const { generation } = await owner.takeover({ tabId: id });
+    await owner.human_input({ tabId: id, generation, input: { kind: "keyUp", key: "ArrowDown" } });
+    await owner.handback({ tabId: id, generation });
+    await expect(send(downloadId)).rejects.toMatchObject(denied);
+    await expect(read()).rejects.toMatchObject(denied);
   });
 
   test("a closed tab loses its ID and its files", async () => {
@@ -667,13 +684,20 @@ describe("private hosted downloads", () => {
     });
 
   for (const kind of ["symlink", "moved", "directory link", "replacement", "hardlink"])
-    test(`refuses a ${kind} after review`, async () => {
+    test(`refuses changed source after review (${kind})`, async () => {
       const { path, downloadId } = await complete();
       const approvalId = await review(downloadId, "approve_once");
       const outside = join(dir, "outside");
       if (kind === "directory link") {
         fs.renameSync(dirname(path), outside);
         fs.symlinkSync(outside, dirname(path));
+        const preventDefault = mock(noop);
+        receive(
+          { preventDefault } as unknown as Electron.Event,
+          report() as unknown as Electron.DownloadItem,
+          wc,
+        );
+        expect(preventDefault).toHaveBeenCalled();
       } else if (kind === "hardlink") fs.linkSync(path, outside);
       else {
         fs.renameSync(path, outside);
@@ -684,6 +708,13 @@ describe("private hosted downloads", () => {
       expect(fs.existsSync(folder)).toBeFalse();
     });
 
+  test("a missing file at completion never gets an ID", async () => {
+    const { item, path } = begin();
+    fs.unlinkSync(path);
+    item.emit("done", {}, "completed");
+    expect((await read())?.[0]?.downloadId).toBeUndefined();
+  });
+
   test("refuses more than 100 MiB", async () => {
     await expect(send((await complete(100 * 1024 ** 2 + 1)).downloadId)).rejects.toMatchObject(
       denied,
@@ -692,9 +723,12 @@ describe("private hosted downloads", () => {
 
   test("evicts old evidence and files even before the next diagnostics read", async () => {
     const { downloadId, path } = await complete();
+    const slow = begin().item;
+    const cancel = spyOn(slow, "cancel");
     for (let i = 0; i < maxDownloads; i++) begin().item.emit("done", {}, "completed");
     await expect(send(downloadId)).rejects.toMatchObject(denied);
     expect(fs.existsSync(path)).toBeFalse();
+    expect(cancel).toHaveBeenCalledTimes(1);
     expect(await read()).toHaveLength(maxDownloads);
   });
 

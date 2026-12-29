@@ -912,6 +912,7 @@ async function check() {
     const { checkClicks } = await import("./hosted/pipe-cases.ts");
     hooks.deregister();
     await checkClicks(root);
+    assert.deepEqual(readdirSync(fallback), []);
     assert.deepEqual(readdirSync(root), []);
     assert.equal(BrowserWindow.getAllWindows().length, 0);
     return;

@@ -1906,9 +1906,12 @@ test("download export requires desktop destination, owned tab and generation, an
   for (const mode of ["private", "shared"] as const) {
     const other = await c.session_create({ ...hosted, mode });
     const { id: tabId } = await c.tab_create({ sessionId: other.id });
+    const lookup = spyOn(desktop.files, "get");
     await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
       code: "permission_denied",
     });
+    expect(lookup).toHaveBeenCalledTimes(mode === "private" ? 1 : 0);
+    lookup.mockRestore();
   }
   await expect(c.download_export({ ...request, generation: 1 })).rejects.toMatchObject({
     code: "stale_snapshot",
