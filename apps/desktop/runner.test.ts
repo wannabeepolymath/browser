@@ -499,7 +499,7 @@ const delta = (text: string, itemId = "final"): ChatEvent => ({
   turnId: "u",
   text,
 });
-const done = { outcome: "Done", result: "Open" };
+const done = { outcome: "Done", result: "Open" } as const;
 const verified = { state: "completed", result: "Open" } as const;
 
 test("plain tasks keep their original prompt and Done outcome with or without a kind", async () => {
