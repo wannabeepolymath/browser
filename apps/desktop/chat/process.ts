@@ -15,6 +15,7 @@ type Options = {
   file: string;
   args: string[];
   cwd: string;
+  taskToken?: string;
   onNotification(method: string, params: unknown): void;
   // Return true to take ownership of a deferred reply.
   onRequest?(method: string, params: unknown, reply: Reply, id: string | number): boolean;
@@ -40,7 +41,10 @@ export class ChatProcess {
       throw new Error("Expected absolute agent path and cwd");
     const child = spawn(file, args, {
       cwd,
-      env: agentEnvironment(),
+      env: {
+        ...agentEnvironment(),
+        ...(options.taskToken && { BROWZER_TASK_TOKEN: options.taskToken }),
+      },
       detached: true,
       stdio: ["pipe", "pipe", "ignore"],
     });
