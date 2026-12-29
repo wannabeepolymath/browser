@@ -72,7 +72,7 @@ class ClientTests(unittest.TestCase):
     def test_agent_surface(self):
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
-            self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Download export.*private.*Shared.*iframe.*viewport")
+            self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Shared saves only same-origin HTTPS or blob downloads.*iframe.*viewport")
             self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
             self.assertRegex(client.diagnostics.__doc__, r"name, bytes, state .*in_progress.*completed.*cancelled.*downloadId")
             self.assertRegex(client.diagnostics.__doc__, r"Trust the download state.*network.*ERR_ABORTED")

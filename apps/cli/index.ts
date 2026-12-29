@@ -301,7 +301,15 @@ async function begin(client: Client, mode?: LoginMode) {
   });
   const { id: sessionId, mode: login, engine: browser } = session;
   const taskId = session.task.id;
-  const limits = browser === "hosted" ? hostedLimits : undefined;
+  const limits =
+    login === "shared"
+      ? [
+          ...hostedLimits,
+          "Diagnostics show downloads only, --local-origin is unavailable, and the owner reviews each consequential action every time.",
+        ]
+      : browser === "hosted"
+        ? hostedLimits
+        : undefined;
   const details = [login, browser].filter(Boolean).join(", ");
   let path: string;
   let tab: Output<"tab_create"> | undefined;
@@ -323,7 +331,10 @@ async function begin(client: Client, mode?: LoginMode) {
     } catch (error) {
       if (error instanceof BrowzerError && error.code === "approval_required") {
         if (values.json) print(info);
-        else console.log(summary);
+        else {
+          console.log(summary);
+          if (limits) console.log(limits.join("\n"));
+        }
       } else {
         await client.session_close({ sessionId });
         unlinkSync(path);

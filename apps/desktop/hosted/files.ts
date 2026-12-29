@@ -123,7 +123,7 @@ export function cleanup(run: () => Promise<void>) {
       }));
 }
 
-export function downloads(directory: string) {
+export function downloads(directory: string, allowed?: ReadonlySet<string>) {
   // Only take ownership of a fresh directory. Never remove a caller's existing files.
   if (!isAbsolute(directory)) throw Error("Expected an absolute download directory");
   mkdirSync(directory, { mode: 0o700 });
@@ -131,6 +131,7 @@ export function downloads(directory: string) {
   const tabs = new Map<WebContents, ReturnType<typeof watch>>();
   function watch(wc: WebContents, control: ReturnType<typeof takeover>) {
     const folder = join(directory, crypto.randomUUID());
+    let since = Date.now();
     let directoryId: string | undefined;
     const stat = (path: string) => lstatSync(path, { bigint: true, throwIfNoEntry: false });
     function ownsFolder() {
@@ -153,7 +154,33 @@ export function downloads(directory: string) {
       if (control.human()) return event.preventDefault();
       const guid = crypto.randomUUID();
       const path = join(folder, guid);
+      let origin: string, fileOrigin: string;
       try {
+        const page = URL.parse(wc.getURL());
+        origin = page?.origin ?? "null";
+        const address = item.getURL();
+        fileOrigin = new URL(address).origin;
+        if (allowed) {
+          const chain = item.getURLChain();
+          const started = item.getStartTime() * 1000;
+          if (
+            wc.isDestroyed() ||
+            page?.protocol !== "https:" ||
+            !allowed.has(origin) ||
+            item.getInitiatorOrigin() !== origin ||
+            !Number.isFinite(started) ||
+            started < since ||
+            chain.at(-1) !== address ||
+            !chain.every((hop) => {
+              const url = URL.parse(hop);
+              return (
+                url?.origin === origin &&
+                (url.protocol === "https:" || (chain.length === 1 && url.protocol === "blob:"))
+              );
+            })
+          )
+            return event.preventDefault();
+        }
         if (!directoryId) {
           mkdirSync(folder, { mode: 0o700 });
           directoryId = stat(folder)?.ino.toString();
@@ -164,7 +191,6 @@ export function downloads(directory: string) {
         return event.preventDefault();
       }
       const name = item.getFilename();
-      const origin = URL.parse(wc.getURL())?.origin ?? "null";
       const label =
         message(name)
           .split(/[\\/]/)
@@ -175,7 +201,7 @@ export function downloads(directory: string) {
         item,
         path,
         name,
-        origin: new URL(item.getURL()).origin,
+        origin: fileOrigin,
         size: 0,
         state: item.getState(),
         generation: control.owner().generation,
@@ -207,7 +233,7 @@ export function downloads(directory: string) {
           guid,
           directory: folder,
           directoryId,
-          origin,
+          origin: allowed ? record.origin : origin,
           name,
           bytes: record.size,
           fileId: `${file.ino}:${file.ctimeNs}`,
@@ -220,11 +246,17 @@ export function downloads(directory: string) {
     }
     function current() {
       const { generation } = control.owner();
-      return records.filter((r) => r.generation === generation);
+      return records.filter(
+        (r) => r.generation === generation && (!allowed || allowed.has(r.origin)),
+      );
     }
     const tab = {
       start,
       records,
+      // A will-download event can arrive after a handback. Exclude the transition millisecond.
+      controlChanged(human: boolean) {
+        since = human ? Infinity : Date.now() + 1;
+      },
       read: () => current().map((r) => r.evidence),
       download: (id: string) => current().find((r) => r.source?.downloadId === id)?.source,
       clear() {

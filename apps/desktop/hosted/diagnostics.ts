@@ -31,7 +31,7 @@ function argumentText(arg: Argument, thrown = false) {
   if (thrown) return (arg.className || arg.subtype || arg.type)?.slice(0, maxLabel);
 }
 
-export function hostedDiagnostics() {
+export function hostedDiagnostics(downloadsOnly = false) {
   let pages: Set<() => void> | undefined = new Set();
   function stop() {
     for (const clear of pages ?? []) clear();
@@ -62,11 +62,32 @@ export function hostedDiagnostics() {
         pending.clear();
         if (!wc.isDestroyed()) {
           transfers?.clear();
-          void wc.debugger.sendCommand("Network.disable").catch(() => {});
+          if (!downloadsOnly) void wc.debugger.sendCommand("Network.disable").catch(() => {});
         }
       }
       pages.add(clear);
       wc.once("destroyed", clear);
+      const diagnostics = {
+        download(id: string) {
+          if (log && !paused && !human()) return transfers?.download(id);
+        },
+        read() {
+          if (!log || paused || human()) return;
+          const downloads = transfers?.read() ?? [];
+          return structuredClone(downloadsOnly || downloads.length ? { ...log, downloads } : log);
+        },
+        pause(generation: number) {
+          paused = Math.max(paused, generation);
+          pending.clear();
+        },
+        resume(generation: number) {
+          if (generation <= paused) return;
+          // Drop the entire handback millisecond. Wall-clock jumps can skew CDP timestamps.
+          resumeAt = Date.now() + 1;
+          paused = 0;
+        },
+      };
+      if (downloadsOnly) return diagnostics;
       // OOPIFs need per-target request tracking.
       wc.debugger.on("message", (_, method, data, session) => {
         if (!log || session || paused) return;
@@ -156,26 +177,7 @@ export function hostedDiagnostics() {
           maxResourceBufferSize: 0,
         })
         .catch(clear);
-      return {
-        download(id: string) {
-          if (log && !paused && !human()) return transfers?.download(id);
-        },
-        read() {
-          if (!log || paused || human()) return;
-          const downloads = transfers?.read();
-          return structuredClone(downloads?.length ? { ...log, downloads } : log);
-        },
-        pause(generation: number) {
-          paused = Math.max(paused, generation);
-          pending.clear();
-        },
-        resume(generation: number) {
-          if (generation <= paused) return;
-          // Drop the entire handback millisecond. Wall-clock jumps can skew CDP timestamps.
-          resumeAt = Date.now() + 1;
-          paused = 0;
-        },
-      };
+      return diagnostics;
     },
   };
 }
