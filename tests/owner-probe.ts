@@ -5,7 +5,7 @@ import { homedir, loadavg, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { _electron, type ElectronApplication } from "playwright-core";
-import { type Client, connect } from "../packages/sdk";
+import { type Client, connect, openSession } from "../packages/sdk";
 import { type LoadEvent, runAgent } from "./agent-load";
 import { until } from "./client";
 import { startFixtureServer } from "./fixtures/server";
@@ -19,6 +19,7 @@ async function measure(
   profile: boolean,
   diagnose: boolean,
   workload: () => Promise<unknown>,
+  grid?: { n: number; origin: string; dial: (name: string) => Promise<Client> },
 ) {
   await app.firstWindow({ timeout: 10000 });
   const chrome = () => app.windows().find((p) => p.url() === "browzer://chrome/");
@@ -240,6 +241,105 @@ async function measure(
       stats: summarizePhase(samples),
     };
   }
+  if (grid) {
+    // Electron can report the new shell's embedded home page before its chrome.
+    const second = () => app.windows().find((p) => p !== shell && p.url() === shell.url());
+    await shell.evaluate('window.browzer.send("command", "window")');
+    await until(() => !!second());
+    const panel = second();
+    assert(panel);
+    await panel.waitForLoadState();
+    const cmd = (name: string) => panel.evaluate(`window.browzer.send("command", "${name}")`);
+    const clients = await Promise.all(Array.from({ length: 5 }, (_, i) => grid.dial(`grid-${i}`)));
+    const sessions = await Promise.all(
+      clients.map((client) => openSession(client, { localOrigins: [grid.origin] })),
+    );
+    const tabs = await Promise.all(
+      Array.from({ length: grid.n }, async (_, i) => {
+        const s = sessions[i % sessions.length];
+        assert(s);
+        const tab = await s.newPage();
+        await tab.goto(`${grid.origin}/dashboard?seed=${i}`);
+        return tab;
+      }),
+    );
+    const counts = await app.evaluateHandle(({ app, BrowserWindow }, origin) => {
+      const samples: { event: string; ms: number }[] = [];
+      const smoke = app as Electron.App & { trackFixtureGrid(cb: (event: string) => void): void };
+      smoke.trackFixtureGrid((event) =>
+        samples.push({ event, ms: performance.timeOrigin - origin + performance.now() }),
+      );
+      return () => {
+        if (BrowserWindow.getAllWindows().some((w) => w.isVisible() || w.isFocused()))
+          throw Error("Expected hidden, unfocused windows");
+        return samples.splice(0);
+      };
+    }, performance.timeOrigin);
+    let running = true;
+    let reads = 0;
+    const workers = Promise.all(
+      tabs.map(async (tab, i) => {
+        await Bun.sleep((1000 * i) / tabs.length);
+        while (running) {
+          const next = performance.now() + 1000;
+          assert.match(await tab.text(), /Stations by activity/);
+          reads++;
+          await Bun.sleep(Math.max(0, next - performance.now()));
+        }
+      }),
+    );
+    // Surface an early worker failure during the current sample, then clean up the app.
+    void workers.catch(() => {});
+    const phases: Record<string, Awaited<ReturnType<typeof phase>>> = {};
+    const runs = [];
+    const agents = panel.locator("article.agents");
+    let previous = "A";
+    try {
+      // Each arm occupies each position once. C leaves the grid tab open but inactive.
+      for (const arm of "ABCBCACAB") {
+        memoryCheck();
+        if (arm === "B" || (arm === "C" && previous === "A") || (arm === "A" && previous === "C")) {
+          await cmd("agents");
+          await agents.waitFor();
+          const button = panel.getByRole("button", { name: "Grid", exact: true });
+          await button.evaluate((el) => (el as HTMLElement).click());
+          await until(async () => (await panel.locator("[data-tile]").count()) === grid.n);
+          assert.equal(await panel.evaluate(() => document.hidden), false);
+        }
+        if (arm !== "B" && previous !== arm) {
+          await cmd(arm === "A" ? "close" : "previous");
+          await agents.waitFor({ state: "detached" });
+        }
+        previous = arm;
+        await Bun.sleep(1600);
+        await take();
+        const before = loadavg();
+        const initial = reads;
+        const sample = await phase(() => Promise.race([Bun.sleep(6000), workers]));
+        const after = loadavg();
+        const captures = (await counts.evaluate((get) => get())).filter(
+          ({ ms }) => ms >= sample.start && ms < sample.start + sample.wallMs,
+        );
+        const starts = captures.filter((e) => e.event === "start").length;
+        const frames = captures.length - starts;
+        const id: string = `${arm}${1 + Math.floor(runs.length / 3)}`;
+        const image = await panel.evaluate(() => {
+          const img = document.querySelector<HTMLImageElement>("[data-tile] img");
+          return img && [img.naturalWidth, img.naturalHeight];
+        });
+        phases[id] = sample;
+        runs.push({ id, before, after, starts, frames, image, reads: reads - initial });
+        console.log(id, "starts", starts, "frames", frames, "reads", reads - initial);
+        assert(reads > initial && (arm !== "B" || (frames > 0 && image?.[0])));
+      }
+    } finally {
+      running = false;
+      await workers;
+      await Promise.all(sessions.map((s) => s.complete()));
+      await Promise.all(clients.map((c) => c.close()));
+    }
+    return { sync, main: await main.evaluate((m) => m.finish()), phases, runs, sent, acks };
+  }
   const warmup = await phase(() => Bun.sleep(2000));
   const baseline = await phase(() => Bun.sleep(5000));
   const loaded = await phase(workload);
@@ -271,6 +371,7 @@ async function run(
   out: string,
   profile: boolean,
   diagnose: boolean,
+  grid: boolean,
 ) {
   memoryCheck();
   const before = loadavg();
@@ -370,7 +471,7 @@ async function run(
       };
     };
     const record = (e: LoadEvent) => events.push(e);
-    result = await measure(desktop, fixture.url.href, profile, diagnose, () => {
+    const workload = () => {
       // Match the original hosted-10 workload duration for the idle control.
       if (!n) return Bun.sleep(2737);
       const deadline = performance.now() + 100000;
@@ -380,7 +481,15 @@ async function run(
           return runAgent(name, () => dial(name), site.url, owner, record, deadline);
         }),
       );
-    });
+    };
+    result = await measure(
+      desktop,
+      fixture.url.href,
+      profile,
+      diagnose,
+      workload,
+      grid ? { n, origin: site.url, dial } : undefined,
+    );
     await desktop.close();
     app = undefined;
     assert.equal(swift.exitCode, null);
@@ -405,7 +514,7 @@ async function run(
       .map((line) => JSON.parse(line)),
     owned,
   );
-  const load = overlap(events);
+  const load = grid ? { sessions: 5, tabs: n } : overlap(events);
   const after = loadavg();
   mkdirSync(out, { recursive: true });
   const file = join(out, `${engine}-${n}-${Date.now()}.json`);
@@ -422,7 +531,7 @@ async function run(
 
 if (import.meta.main) {
   const {
-    values: { agents, engine, out, profile, diagnose },
+    values: { agents, engine, out, profile, diagnose, grid },
   } = parseArgs({
     options: {
       agents: { type: "string" },
@@ -430,10 +539,12 @@ if (import.meta.main) {
       out: { type: "string" },
       profile: { type: "boolean", default: false },
       diagnose: { type: "boolean", default: false },
+      grid: { type: "boolean", default: false },
     },
   });
   const n = Number(agents);
   assert(Number.isInteger(n) && n >= 0 && n <= 100 && out);
   assert(engine === "headless" || engine === "hosted");
-  await run(n, engine, out, profile, diagnose);
+  if (grid) assert([5, 10, 20].includes(n));
+  await run(n, engine, out, profile, diagnose, grid);
 }

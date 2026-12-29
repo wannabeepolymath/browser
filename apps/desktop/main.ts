@@ -15,6 +15,7 @@ import {
   Notification,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -77,6 +78,7 @@ import {
   canContinueHttp,
   canExempt,
   canPair,
+  canPeek,
   canSleep,
   destination,
   divider,
@@ -89,11 +91,14 @@ import {
   newId,
   newWindow,
   pages,
+  peekBar,
+  peekInset,
   resolve,
   restore,
   snapshot,
   type Tab,
   Tabs,
+  tab,
   tabList,
   type WindowState,
   web,
@@ -251,7 +256,7 @@ const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
-    if (!w) return done(false);
+    if (!w || w.displayed !== wc) return done(false);
     w.ask(needs, (allowed) => {
       const usage = activity.get(wc);
       // ponytail: protect the whole document after a grant. Use track lifetimes when Electron exposes them.
@@ -277,14 +282,8 @@ function nextGeneration(wc: WebContents) {
 
 function fillOrigin(w: Shell) {
   const wc = w.page;
-  if (
-    w.profile.privateMode ||
-    !wc ||
-    wc.isDestroyed() ||
-    w.tabs.active.crashed ||
-    w.tabs.active.error
-  )
-    return;
+  if (w.displayed !== wc) return;
+  if (w.profile.privateMode || !wc || wc.isDestroyed() || w.front.crashed || w.front.error) return;
   const frame = wc.mainFrame;
   if (frame.isDestroyed() || frame.detached) return;
   return loginOrigin({
@@ -393,6 +392,42 @@ function readChatPage() {
   };
 }
 
+declare const READER_CODE: string;
+const articles = new Map<string, string>();
+function readerSession() {
+  const ses = session.fromPartition("reader", { cache: false });
+  ses.protocol.handle("article", ({ url }) => {
+    const html = articles.get(url);
+    articles.delete(url);
+    if (!html) return new Response(null, { status: 404 });
+    return new Response(html, {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "sandbox; default-src 'none'; script-src 'none'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+  ses.webRequest.onBeforeRequest(({ url, resourceType }, done) =>
+    done({
+      cancel: !(articles.has(url) || (resourceType === "image" && web(url))),
+    }),
+  );
+  ses.webRequest.onHeadersReceived(({ responseHeaders }, done) => {
+    const headers = responseHeaders ?? {};
+    for (const key in headers) if (key.toLowerCase() === "set-cookie") delete headers[key];
+    done({ responseHeaders: headers });
+  });
+  ses.setPermissionCheckHandler(() => false);
+  ses.setPermissionRequestHandler((_, __, done) => done(false));
+  ses.on("will-download", (e) => e.preventDefault());
+  return ses;
+}
+let reading: Electron.Session;
+type Reader = { ready?: boolean; view?: WebContentsView; style?: string; key?: string };
+
 class Shell {
   chat: ChatHost;
   win: BrowserWindow;
@@ -453,7 +488,7 @@ class Shell {
       this.clearFill();
       const binding = {
         windowId: this.win.id,
-        tabId: this.tabs.active.id,
+        tabId: this.front.id,
         origin,
         generation: nextGeneration(wc),
       };
@@ -475,7 +510,7 @@ class Shell {
       this.picker === picker &&
       windows.has(this) &&
       !this.pending &&
-      this.tabs.active.id === binding.tabId &&
+      this.front.id === binding.tabId &&
       this.page === wc &&
       generations.get(wc) === binding.generation &&
       fillOrigin(this) === binding.origin &&
@@ -562,25 +597,28 @@ class Shell {
       windows.delete(this);
       windows.add(this);
       syncRecent();
-      if (canImport(this)) this.paint();
+      this.paint();
     });
     const chrome = win.webContents;
     const resources = app.isPackaged ? process.resourcesPath : undefined;
     const localBin = join(app.getPath("home"), ".local/bin");
+    // Chat attachments always read the selected owner tab, even with a peek above it.
+    const readPage = async () => {
+      const wc = this.ownerPage;
+      const { url } = this.tabs.active;
+      if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
+      const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
+        { code: `(${readChatPage.toString()})()` },
+      ]);
+      if (page.url !== url || this.ownerPage !== wc) throw Error("Page changed");
+      return page;
+    };
+    if (hidden && process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { readPage });
     this.chat = new ChatHost({
       privateMode,
       now: Date.now,
       active: () => this.tabs.active,
-      readPage: async () => {
-        const wc = this.page;
-        const { url } = this.tabs.active;
-        if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
-        const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
-          { code: `(${readChatPage.toString()})()` },
-        ]);
-        if (page.url !== url || this.page !== wc) throw Error("Page changed");
-        return page;
-      },
+      readPage,
       discover: () =>
         discoverAgents(
           hidden
@@ -644,8 +682,121 @@ class Shell {
     for (const t of this.tabs.all) this.attach(t);
     void chrome.loadURL(chromeURL);
   }
-  get page() {
+  // Only the live view is registered. History works through attach(), but sleeping, restore,
+  // recently closed and agent chat all operate on the real workspace.
+  peek: { owner: Tab; tab: Tab; chromeFocused: boolean } | undefined;
+  readers = new WeakMap<Tab, Reader>();
+  get displayed() {
+    return this.readers.get(this.front)?.view?.webContents ?? this.page;
+  }
+  async probe(t: Tab) {
+    const wc = this.views.get(t.id)?.webContents;
+    if (!wc || this.peek?.tab === t || !web(t.url) || wc.getURL() !== t.url || t.error || t.crashed)
+      return;
+    if (this.readers.get(t)?.view) return;
+    const state: Reader = {};
+    this.readers.set(t, state);
+    state.ready = (await requestFrame(wc, wc.mainFrame, "readerable")) === true;
+    if (state.ready && t === this.front) this.paint();
+  }
+  async toggleReader(t: Tab, wc: WebContents) {
+    const state = this.readers.get(t);
+    if (!state?.ready || this.peek || this.pending) return;
+    if (wc.getURL() !== t.url || wc.isLoadingMainFrame()) return;
+    if (state.view) {
+      this.readers.set(t, { ready: true });
+      state.view.webContents.close();
+      return this.paint();
+    }
+    const html = await wc
+      .executeJavaScriptInIsolatedWorld(1002, [{ code: READER_CODE }])
+      .catch(() => null);
+    if (this.readers.get(t) !== state || this.page !== wc || state.view || this.pending) return;
+    if (!html) {
+      state.ready = false;
+      return this.paint(undefined, undefined, "Couldn’t extract this article.");
+    }
+    const view = new WebContentsView({
+      webPreferences: { ...secure, javascript: false, session: reading },
+    });
+    const reader = view.webContents;
+    const url = `article://${newId()}/`;
+    articles.set(url, html);
+    state.view = view;
+    this.bindPage(t, view);
+    reader.setWindowOpenHandler(() => ({ action: "deny" }));
+    reader.on("will-frame-navigate", (e) => {
+      e.preventDefault();
+      if (e.isMainFrame && this.displayed === reader && web(e.url)) this.navigate(t, e.url);
+    });
+    reader.once("destroyed", () => articles.delete(url));
+    reader.once("dom-ready", () => {
+      if (this.readers.get(t) !== state) return;
+      reader.setZoomFactor(wc.getZoomFactor());
+      this.paint();
+    });
+    const fail = () => {
+      if (this.readers.get(t) !== state || state.view !== view) return;
+      delete state.view;
+      reader.close();
+      this.paint(undefined, undefined, "Couldn’t open Reader.");
+    };
+    reader.on("render-process-gone", fail);
+    this.clearFill();
+    this.clearLogin();
+    void reader.loadURL(url).catch(fail);
+  }
+  get ownerPage() {
     return this.views.get(this.tabs.active.id)?.webContents;
+  }
+  get front() {
+    return this.peek?.tab ?? this.tabs.active;
+  }
+  get page() {
+    return this.views.get(this.front.id)?.webContents;
+  }
+  peekLink(source: Tab, url: string) {
+    if (!canPeek(source, this.front, url) || this.closing) return;
+    const owner = this.tabs.active;
+    const chromeFocused = this.peek?.chromeFocused ?? this.win.webContents.isFocused();
+    const page = tab(url);
+    if (this.peek) this.dropPeek();
+    else {
+      void this.displayed
+        ?.capturePage()
+        .then((image) => {
+          if (this.peek?.owner === owner && !image.isEmpty() && !this.win.isDestroyed())
+            this.paint(undefined, undefined, undefined, image.toDataURL());
+        })
+        .catch(() => {});
+    }
+    this.peek = { owner, tab: page, chromeFocused };
+    this.attach(page);
+    this.changed();
+  }
+  dropPeek() {
+    const current = this.peek;
+    if (!current) return;
+    const wc = this.page;
+    this.peek = undefined;
+    if (this.pending?.wc === wc) this.cancel();
+    if (this.findRequest?.wc === wc) this.findRequest = undefined;
+    this.views.delete(current.tab.id);
+    wc?.close();
+    if (current.chromeFocused && !hidden && this.win.isFocused()) {
+      this.visible = this.readers.get(this.front)?.view ?? this.views.get(this.tabs.active.id);
+      this.win.webContents.focus();
+    }
+  }
+  finishPeek(how: "close" | "tab" | "split") {
+    if (!this.peek) return;
+    if (how === "close") this.dropPeek();
+    else if (this.tabs.promote(this.peek.tab, this.pageWidth, how === "split")) {
+      this.peek = undefined;
+      if (!this.front.loading) void this.probe(this.front);
+      this.visible = undefined;
+    }
+    this.changed();
   }
   sleepTabs(now: number) {
     let changed = false;
@@ -656,6 +807,7 @@ class Shell {
       if (!wc || wc.isDestroyed()) continue;
       const usage = activity.get(wc);
       if (
+        this.readers.get(t)?.view ||
         !usage ||
         !canSleep(
           t,
@@ -686,19 +838,48 @@ class Shell {
   get pageWidth() {
     return this.win.getContentBounds().width - this.bounds.x - this.bounds.inset;
   }
+  styleReader(state: Reader, wc: WebContents) {
+    const { size, serif } = regular.prefs.reader;
+    const { prefs, privateMode } = this.profile;
+    const hue = { Sage: 172, Blue: 251, Clay: 38, Iris: 298, Gold: 83 }[this.tabs.current.colour];
+    const theme = privateMode ? "dark" : prefs.theme === "system" ? "light dark" : prefs.theme;
+    const css = `
+      :root {color-scheme:${theme}; --hue:${privateMode ? 287 : hue};background:light-dark(white,oklch(21% 0.009 var(--hue)));color:light-dark(oklch(26% 0.038 var(--hue)),oklch(96% 0.012 var(--hue)))}
+      body {font:${{ Small: 17, Medium: 20, Large: 24 }[size]}px/1.65 ${serif ? "Georgia,serif" : "-apple-system,system-ui,sans-serif"};max-width:min(68ch,33em);margin:auto;padding:clamp(24px,6vw,80px) 6vw;overflow-wrap:anywhere}
+      header,figcaption {font:500 .8em/1.5 system-ui;opacity:.75}
+      h1,h2,h3 {line-height:1.16;letter-spacing:-.025em;margin:.5em 0 .8em}
+      a {color:light-dark(oklch(41% 0.107 var(--hue)),oklch(84% 0.108 var(--hue)));text-underline-offset:.16em}
+      img {max-width:100%;height:auto} figure {margin:1.5em 0}
+      blockquote {margin-inline:0;padding-left:1em;border-left:3px solid}
+      pre,table {display:block;overflow:auto;font-size:.9em}
+      pre,td,th {padding:.5em;background:color-mix(in srgb,currentColor 6%,transparent)}`;
+    if (state.style === css) return;
+    state.style = css;
+    if (state.key) void wc.removeInsertedCSS(state.key).catch(() => {});
+    void wc
+      .insertCSS(css, { cssOrigin: "user" })
+      .then((key) => {
+        state.key = key;
+      })
+      .catch(() => {});
+  }
   layout() {
-    const { x, y } = this.bounds;
-    const width = this.pageWidth;
-    const { panes, left } = this.tabs.layout(width);
-    const top = y + (left ? 3 : 0);
-    const height = this.win.getContentBounds().height - pageInset - top;
+    const inset = this.peek ? peekInset(this.pageWidth) : 0;
+    const { y } = this.bounds;
+    const x = this.bounds.x + inset;
+    const width = this.pageWidth - 2 * inset;
+    const { panes, left } = this.peek ? { panes: [this.front], left: 0 } : this.tabs.layout(width);
+    const top = y + (this.peek ? inset + peekBar : left ? 3 : 0);
+    const height = this.win.getContentBounds().height - pageInset - top - inset;
     const next: WebContentsView[] = [];
     let active: WebContentsView | undefined;
     for (const [index, t] of panes.entries()) {
       if (t.asleep) this.attach(t);
-      const view = this.views.get(t.id);
+      const article = this.readers.get(t);
+      const view = article?.view ?? this.views.get(t.id);
+      if (article?.view) this.styleReader(article, article.view.webContents);
       if (!view || internal(t.url) || t.crashed || t.error) continue;
-      if (t === this.tabs.active) active = view;
+      if (t === this.front) active = view;
       next.push(view);
       const offset = index ? left + divider : 0;
       const size = index ? width - offset : left || width;
@@ -724,7 +905,7 @@ class Shell {
       }
     }
   }
-  paint(signal?: Signal, paletteStill?: string, message?: string) {
+  paint(signal?: Signal, paletteStill?: string, message?: string, backdrop?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -752,7 +933,7 @@ class Shell {
       this.approvalList = list;
       this.approveAfter = list ? performance.now() + promptDelay : Infinity;
     }
-    const { url } = this.tabs.active;
+    const { url } = this.front;
     const data: State = {
       blocking: {
         available: !!blocker && blocker !== "unavailable",
@@ -766,7 +947,7 @@ class Shell {
       undoClear: this.tabs.undo,
       recent: this.recent,
       private: privateMode,
-      prefs,
+      prefs: { ...prefs, reader: regular.prefs.reader },
       folder,
       grants: store.grants,
       historyRevision: store.historyRevision,
@@ -774,17 +955,23 @@ class Shell {
       downloads: store.downloads,
       back: wc.navigationHistory.canGoBack(),
       forward: wc.navigationHistory.canGoForward(),
-      zoom: wc.getZoomFactor(),
+      zoom: this.displayed?.getZoomFactor() ?? 1,
       prompt: this.pending?.prompt ?? null,
     };
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (canImport(this) && connections) data.connections = connections;
-    if (this.findRequest?.wc === wc && this.findRequest.result)
+    const article = this.readers.get(this.front);
+    if (article?.ready && !this.peek) data.reader = article.view ? "active" : "available";
+    const menu = Menu.getApplicationMenu()?.getMenuItemById("reader");
+    if (menu && this === focused()) menu.enabled = !!data.reader;
+    if (this.findRequest && this.findRequest.wc === this.displayed && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
     if (this.fillRow) data.fill = this.fillRow;
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
+    if (this.peek) data.peek = this.peek.tab;
+    if (backdrop) data.backdrop = backdrop;
     if (this.tabs.split) data.split = this.tabs.split;
     if (message) data.message = message;
     if (signal && !hidden) this.win.webContents.focus();
@@ -792,9 +979,10 @@ class Shell {
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.peek && this.peek.owner !== this.tabs.active) this.dropPeek();
     if (this.tabs.active.asleep) this.attach(this.tabs.active);
-    if (this.picker && this.picker.binding.tabId !== this.tabs.active.id) this.clearFill("stale");
-    if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
+    if (this.picker && this.picker.binding.tabId !== this.front.id) this.clearFill("stale");
+    if (this.login && this.login.binding.tabId !== this.front.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
     this.paint();
     if (!this.profile.privateMode && !quitting) save();
@@ -833,6 +1021,7 @@ class Shell {
   navigate(t: Tab, url: string) {
     const wc = this.views.get(t.id)?.webContents;
     if (!wc || !destination(url)) return;
+    if (this.peek?.tab === t && !web(url)) return this.finishPeek("close");
     delete t.error;
     t.crashed = false;
     void wc.loadURL(url).catch((e) => {
@@ -851,8 +1040,14 @@ class Shell {
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
-    view.setBorderRadius(12);
     this.views.set(t.id, view);
+    const wc = view.webContents;
+    const activate = this.bindPage(t, view);
+    this.observe(t, wc, activate);
+    this.load(t, wc);
+  }
+  bindPage(t: Tab, view: WebContentsView) {
+    view.setBorderRadius(12);
     const wc = view.webContents;
     const activate = () => {
       if (this.tabs.partner !== t || !this.attached.includes(view) || !view.getVisible()) return;
@@ -863,6 +1058,11 @@ class Shell {
     wc.on("before-mouse-event", (_, mouse) => {
       if (mouse.type === "mouseDown") activate();
     });
+    this.bindFind(wc);
+    this.bindMenu(t, wc);
+    return activate;
+  }
+  track(t: Tab, wc: WebContents) {
     handleUnload(wc, () => leaveSite(this.win));
     let pendingPaint = false;
     const usage = {
@@ -882,17 +1082,23 @@ class Shell {
       },
     };
     activity.set(wc, usage);
-    wc.on("before-input-event", () => {
+    wc.on("before-input-event", (event, input) => {
+      if (this.peek?.tab === t && input.type === "keyDown" && input.key === "Escape") {
+        event.preventDefault();
+        return this.finishPeek("close");
+      }
       usage.typed = true;
     });
-    const { store } = this.profile;
     wc.audioMuted = t.muted;
+    return usage;
+  }
+  bindFind(wc: WebContents) {
     wc.on("found-in-page", (_, result) => {
       const request = this.findRequest;
       if (
         !result.finalUpdate ||
         request?.wc !== wc ||
-        this.page !== wc ||
+        this.displayed !== wc ||
         request.id !== result.requestId
       )
         return;
@@ -903,6 +1109,17 @@ class Shell {
       };
       this.paint();
     });
+  }
+  observe(t: Tab, wc: WebContents, activate: () => void) {
+    const { store } = this.profile;
+    const usage = this.track(t, wc);
+    const discard = () => {
+      if (this.views.has(t.id) && this.views.get(t.id)?.webContents !== wc) return;
+      const state = this.readers.get(t);
+      this.readers.delete(t);
+      state?.view?.webContents.close();
+    };
+    wc.once("destroyed", discard);
     // Electron gives us neither a gesture flag nor the opening frame. Consume
     // one trusted main-frame click, matching the exact link if its referrer is absent.
     let clicked: string | undefined;
@@ -979,12 +1196,20 @@ class Shell {
       if (this.page === wc && !postBody) {
         const known = sameOrigin(wc.getURL(), referrer.url);
         const background = disposition === "background-tab";
-        if (web(url)) {
-          if (link !== undefined && (known || (!referrer.url && link === url)))
+        const open = () => {
+          if (this.peek?.tab !== t) return this.open(url, background);
+          // Finish Electron's window-open callback before destroying its sender.
+          setImmediate(() => {
+            if (this.peek?.tab !== t) return;
+            this.dropPeek();
             this.open(url, background);
+          });
+        };
+        if (web(url)) {
+          if (link !== undefined && (known || (!referrer.url && link === url))) open();
           else if (known)
             this.ask(["popups"], (ok) => {
-              if (ok) this.open(url, background);
+              if (ok) open();
             });
         } else if (known) this.outside(url);
       }
@@ -1032,8 +1257,10 @@ class Shell {
       }
     });
     wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame) discard();
       if (e.isMainFrame && !e.isSameDocument) clearUpgrade();
-      if (e.isMainFrame && wc === this.page) {
+      if (e.isMainFrame && this.peek?.owner === t) this.finishPeek("close");
+      if (e.isMainFrame && wc === this.ownerPage) {
         this.chat.syncPage();
         this.paletteCapture = undefined;
       }
@@ -1076,11 +1303,13 @@ class Shell {
         leave(url);
         wc.mainFrame.send("forget-generation");
         t.url = url;
+        void this.probe(t);
         this.changed();
       }
     });
     wc.on("did-finish-load", () => {
       if (web(t.url) && !t.error) {
+        void this.probe(t);
         t.title = wc.getTitle() || t.url;
         if (!this.profile.privateMode) {
           store.visit(t);
@@ -1138,19 +1367,23 @@ class Shell {
     });
     wc.on("render-process-gone", () => {
       leave();
+      discard();
       t.crashed = true;
       t.loading = false;
       this.paint();
     });
+  }
+  bindMenu(t: Tab, wc: WebContents) {
     wc.on("context-menu", (_, p) => {
-      if (hidden) return;
       const items: Item[] = [];
       if (web(p.linkURL))
         items.push(
           { label: "Open Link in New Tab", click: () => this.open(p.linkURL, true) },
           { label: "Copy Link", click: () => clipboard.writeText(p.linkURL) },
         );
-      if (p.mediaType === "image") {
+      if (canPeek(t, this.front, p.linkURL))
+        items.push({ label: "Peek Link", click: () => this.peekLink(t, p.linkURL) });
+      if (p.mediaType === "image" && wc === this.page) {
         items.push({ label: "Copy Image", click: () => wc.copyImageAt(p.x, p.y) });
         if (web(p.srcURL))
           items.push(
@@ -1184,10 +1417,16 @@ class Shell {
         },
         { label: "Reload", click: () => this.run("reload") },
         { label: "View Page Source", click: () => this.run("source") },
-        { label: "Inspect", click: () => wc.inspectElement(p.x, p.y) },
+        { label: "Inspect", visible: wc === this.page, click: () => wc.inspectElement(p.x, p.y) },
       );
+      if (hidden) {
+        if (process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { linkItems: items });
+        return;
+      }
       Menu.buildFromTemplate(items).popup({ window: this.win });
     });
+  }
+  load(t: Tab, wc: WebContents) {
     delete t.asleep;
     const history = this.histories.get(t);
     this.histories.delete(t);
@@ -1206,6 +1445,7 @@ class Shell {
   async closePages(targets = this.tabs.all) {
     if (this.closing) return false;
     this.closing = true;
+    if (this.peek && targets.includes(this.peek.owner)) this.finishPeek("close");
     try {
       const closed = await closeInOrder(this, targets);
       if (!closed) {
@@ -1279,7 +1519,7 @@ class Shell {
     }
   }
   search(direction: string) {
-    const wc = this.page;
+    const wc = this.displayed;
     if (!wc) return;
     const previous = this.findRequest?.wc;
     if (previous && previous !== wc && !previous.isDestroyed())
@@ -1302,8 +1542,9 @@ class Shell {
   capturing = false;
   async capture(command: Capture, wc: WebContents) {
     const { profile, win } = this;
-    const { url, title } = this.tabs.active;
-    const tell = (text: string) => this.page === wc && this.paint(undefined, undefined, text);
+    const { url, title } = this.front;
+    const source = this.page;
+    const tell = (text: string) => this.displayed === wc && this.paint(undefined, undefined, text);
     const unavailable = Error("Select a visible web page that has finished loading.");
     if (this.capturing) return tell("A capture is already in progress.");
     this.capturing = true;
@@ -1313,11 +1554,14 @@ class Shell {
         const visible =
           !win.isDestroyed() &&
           (!!hidden || win.isFocused()) &&
-          this.page === wc &&
+          this.page === source &&
+          this.displayed === wc &&
           this.visible?.webContents === wc &&
           this.visible.getVisible();
         if (
-          !canCapture(url, wc.getURL(), visible, wc.isLoadingMainFrame()) ||
+          !source ||
+          wc.isLoadingMainFrame() ||
+          !canCapture(url, source.getURL(), visible, source.isLoadingMainFrame()) ||
           wc.mainFrame !== frame
         )
           throw unavailable;
@@ -1349,9 +1593,10 @@ class Shell {
           const { cssContentSize: box } = await cdp.sendCommand("Page.getLayoutMetrics");
           if (!captureFits(box.width, box.height))
             return tell("Full screenshots are limited to 12,000 px tall and 24 megapixels.");
-          const ratio = await wc.executeJavaScriptInIsolatedWorld(1001, [
-            { code: "devicePixelRatio" },
-          ]);
+          const ratio =
+            source !== wc
+              ? screen.getDisplayMatching(win.getBounds()).scaleFactor * wc.getZoomFactor()
+              : await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: "devicePixelRatio" }]);
           check();
           // CDP clips in device-independent pixels. Preserve the CSS bounds at page zoom.
           const zoom = wc.getZoomFactor();
@@ -1409,10 +1654,12 @@ class Shell {
   run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
-    const t = tabs.active;
+    const t = this.front;
     const wc = this.page;
     if (!wc) return;
     switch (command) {
+      case "reader":
+        return void this.toggleReader(t, wc);
       case "split":
         if (!tabs.partner) return this.pair();
         tabs.split = undefined;
@@ -1432,11 +1679,11 @@ class Shell {
       case "new":
         return this.open();
       case "close":
-        return this.close(t.id);
+        return this.close(tabs.active.id);
       case "reopen":
         return this.reopen();
       case "pin":
-        t.pinned = !t.pinned;
+        tabs.active.pinned = !tabs.active.pinned;
         tabs.sort();
         break;
       case "mute":
@@ -1448,7 +1695,9 @@ class Shell {
       case "next": {
         const list = tabList(tabs.current).ordered;
         const next =
-          list[(list.indexOf(t) + (command === "next" ? 1 : -1) + list.length) % list.length];
+          list[
+            (list.indexOf(tabs.active) + (command === "next" ? 1 : -1) + list.length) % list.length
+          ];
         if (next) tabs.select(next.id);
         break;
       }
@@ -1487,6 +1736,8 @@ class Shell {
         else wc.reload();
         return;
       case "palette": {
+        const wc = this.displayed;
+        if (!wc) return;
         // Native owner views sit above the shell. Start the capture before hiding
         // that view, and deliver it once, only to the window that requested it.
         const capture = Symbol();
@@ -1524,19 +1775,22 @@ class Shell {
       case "zoomOut":
       case "zoomReset": {
         if (!web(t.url)) return;
+        const wc = this.displayed;
+        if (!wc) return;
         const factor =
           command === "zoomReset" ? 1 : wc.getZoomFactor() * (command === "zoomIn" ? 1.1 : 1 / 1.1);
         wc.setZoomFactor(Math.max(0.3, Math.min(5, factor)));
-        store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
+        if (wc === this.page) store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
         break;
       }
       case "screenshot":
       case "fullScreenshot":
       case "copyScreenshot":
       case "savePDF":
-        return void this.capture(command, wc);
+        if (this.displayed) void this.capture(command, this.displayed);
+        return;
       case "print":
-        if (!hidden && web(t.url)) wc.print();
+        if (!hidden && web(t.url)) this.displayed?.print();
         return;
       case "tools":
         if (!hidden) wc.toggleDevTools();
@@ -1618,6 +1872,9 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "peek":
+        if (this.peek?.tab.id === a[1]) this.finishPeek(a[2]);
+        return;
       case "pair":
         return this.pair(a[1]);
       case "divider":
@@ -1629,7 +1886,7 @@ class Shell {
       case "exemptSite": {
         const { exemptHosts, privateMode } = this.profile;
         const [, id, host, exempt] = a;
-        if (!canExempt(this.tabs.active, id, host) || exemptHosts.has(host) === exempt) return;
+        if (!canExempt(this.front, id, host) || exemptHosts.has(host) === exempt) return;
         if (exempt) exemptHosts.add(host);
         else exemptHosts.delete(host);
         if (!privateMode) store.set("exemptHosts", [...exemptHosts]);
@@ -1660,7 +1917,7 @@ class Shell {
         return;
       }
       case "continueHttp": {
-        const t = this.tabs.active;
+        const t = this.front;
         if (!canContinueHttp(t, a[1], a[2])) return;
         this.profile.allowedHttp.add(new URL(t.url).hostname);
         return this.navigate(t, t.url);
@@ -1771,7 +2028,13 @@ class Shell {
           }
           refresh();
         });
+      case "reading":
+        if (!this.readers.get(this.front)?.view) return;
+        regular.prefs.reader = a[1];
+        regular.store.set("prefs", regular.prefs);
+        return refresh();
       case "prefs":
+        a[1].reader = this.profile.prefs.reader;
         // Only an acknowledged change from regular Settings can update capacity.
         a[1].agentPreset = this.profile.prefs.agentPreset;
         // A stale settings window cannot bring back a retired suggestion.
@@ -1882,7 +2145,7 @@ ipcMain.handle("login-answer", async (e, ...args) => {
   const { binding, pending, offer } = current;
   const active = () =>
     w.login === current &&
-    w.tabs.active.id === binding.tabId &&
+    w.front.id === binding.tabId &&
     w.page?.mainFrame.origin === binding.origin;
   if (id !== offer.id || !active()) return missing;
   try {
@@ -2154,6 +2417,7 @@ void app.whenReady().then(() => {
         });
     return new Response(null, { status: 404 });
   });
+  reading = readerSession();
   regular = profile(false);
   const owner = ownerHandlers(regular.session);
   const download = owner.download;
@@ -2175,6 +2439,17 @@ void app.whenReady().then(() => {
     const origin = process.env.BROWZER_LOAD_ORIGIN;
     if (origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
       Object.assign(app, {
+        trackFixtureGrid(count: (event: "start" | "frame") => void) {
+          // biome-ignore lint/complexity/useLiteralKeys: local counters only in the isolated smoke app.
+          const client = control["client"];
+          if (!client) throw Error("Service unavailable");
+          const subscribe = client.preview_subscribe;
+          client.preview_subscribe = (...args) => {
+            count("start");
+            return subscribe(...args);
+          };
+          client.onPreview(() => count("frame"));
+        },
         grantFixtureSubmit: (agentId: string) =>
           // biome-ignore lint/complexity/useLiteralKeys: the control client stays private outside smoke tests.
           control["client"]?.grant_create({
@@ -2218,6 +2493,8 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_READER_CAPTURES ||
+      process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||
       process.env.BROWZER_CAPTURE_DIR ||
       process.env.BROWZER_RECENT_CAPTURES

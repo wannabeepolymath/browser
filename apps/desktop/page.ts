@@ -1,6 +1,13 @@
+// @ts-expect-error Only the package root has declarations. Keep the parser out of the preload.
+import readerable from "@mozilla/readability/Readability-readerable";
 import { ipcRenderer } from "electron";
 import { loginFields } from "./login-fields";
 import { limit, minimum } from "./strong-password";
+
+if (process.isMainFrame)
+  ipcRenderer.on("readerable", (_, reply) => {
+    requestIdleCallback(() => ipcRenderer.send(reply, readerable(document)), { timeout: 700 });
+  });
 
 // Capture before page handlers. The isolated preload exposes nothing to the page.
 function clicked(event: MouseEvent) {

@@ -17,6 +17,7 @@ import {
   type Preferences,
   preferences,
   type Split,
+  type Tab,
   type WindowState,
   web,
 } from "./model";
@@ -49,6 +50,7 @@ export const commands = [
   "back",
   "forward",
   "reload",
+  "reader",
   "stop",
   "address",
   "palette",
@@ -111,7 +113,10 @@ export type Transfer = {
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
+  reader?: "available" | "active";
   split?: Split;
+  peek?: Tab;
+  backdrop?: string;
   message?: string;
   paletteStill?: string;
   findResult?: FindResult;
@@ -189,6 +194,7 @@ export const action = z.union([
     z.enum(["Connect", "Repair", "Remove"]),
   ]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair", "reopen"]), id]),
+  z.tuple([z.literal("peek"), id, z.enum(["close", "tab", "split"])]),
   z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
@@ -203,6 +209,7 @@ export const action = z.union([
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
+  z.tuple([z.literal("reading"), preferences.shape.reader.removeDefault()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
   z.tuple([z.literal("deleteVisit"), storedVisit]),

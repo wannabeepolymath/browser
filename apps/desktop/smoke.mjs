@@ -186,14 +186,37 @@ startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder))
 startup.close();
 let homepageUserAgent;
 const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
+const peekShots = process.env.BROWZER_PEEK_CAPTURES;
+const readerShots = process.env.BROWZER_READER_CAPTURES;
+const photos = [];
 let trackerHits = 0;
 const server = createServer((req, res) => {
+  if (req.url === "/photo") {
+    photos.push([req.headers.cookie, req.headers.referer]);
+    res.writeHead(200, {
+      "Content-Type": "image/svg+xml",
+      "Set-Cookie": "image=yes; SameSite=None; Secure",
+    });
+    return res.end(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="840" height="180"><path fill="#b8d6db" d="M0 0H840V180H0z"/><path fill="#598688" d="M0 95Q420 190 840 65V180H0z"/><circle fill="#fff3d6" cx="650" cy="60" r="30"/></svg>',
+    );
+  }
+  if (req.url === "/article") {
+    res.writeHead(200, { "Content-Type": "text/html", "Set-Cookie": "owner=yes" });
+    return res.end(`<!doctype html><meta charset="utf-8"><title>A morning on the estuary</title><meta name="author" content="Mira Wells">
+      <article><h1>A morning on the estuary</h1>
+      <figure><img src="/photo" onload="document.body.id='ran'"><figcaption>The tide turns at seven.</figcaption></figure>
+      <script>document.body.dataset.script='ran'</script><form><input></form><iframe></iframe>
+      <img src="data:,bad"><img src="/tiny" width="1"><img hidden src="/hidden">
+      <a href="javascript:alert(1)">From the</a> <a href="data:,bad">coastal survey</a> · <a href="/notes">Notes</a>
+      <h2>At low tide</h2>${"<p>Before sunrise the mudflats stretch all the way to the far bank. A curlew moves along the edge of the water, stopping every few steps to probe the sand. At this hour the only other sound is the knock of boats against the pier.</p>".repeat(9)}</article>`);
+  }
   if (req.url === "/notes" || req.url === "/reading") {
     const notes = req.url === "/notes";
     const title = notes ? "Field notes" : "Reading list";
     res.setHeader("Content-Type", "text/html");
     return res.end(`<!doctype html><title>${title}</title>
-      <style>body{margin:10%;font:16px/1.6 system-ui;color:#254744;background:${notes ? "#fbf7ee" : "#f2f7f5"}}
+      <style>body{margin:${peekShots && notes ? "3%" : "10%"};font:16px/1.6 system-ui;color:#254744;background:${notes ? "#fbf7ee" : "#f2f7f5"}}
       h1{font:36px Georgia}p{padding:18px 0;border-top:1px solid #25474433}</style>
       <small>COASTAL SURVEY</small><h1>${title}</h1>
       ${(notes
@@ -208,7 +231,8 @@ const server = createServer((req, res) => {
           ]
       )
         .map((s) => `<p>${s}</p>`)
-        .join("")}`);
+        .join("")}
+      ${peekShots ? '<a href="/reading">Read more</a> &middot; <a href="/next">Next</a>' : ""}`);
   }
   if (blockingSmoke && req.url === "/blocking") {
     res.setHeader("Content-Type", "text/html");
@@ -479,6 +503,7 @@ async function exerciseLogins(page, cmd) {
     async function excluded(chrome) {
       await chrome.evaluate(() => window.browzer.send("fill", "open"));
       await delay(200);
+      assert.equal(await chrome.getByLabel("Reader", { exact: true }).count(), 0);
       assert.equal(await key(chrome).count(), 0);
       assert.equal(await chrome.locator(".login-row").count(), 0);
       assert.ok(!(await chrome.evaluate(() => window.offered)));
@@ -983,6 +1008,96 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (readerShots) {
+    const enter = page.getByLabel("Reader", { exact: true });
+    const leave = page.getByLabel("Exit Reader");
+    const article = `${url}article`;
+    const open = async () => {
+      await enter.waitFor();
+      const next = app.waitForEvent("window", {
+        timeout: 5000,
+        predicate: (p) => p.url().startsWith("article:"),
+      });
+      await menu("Shift+R", "Toggle Reader");
+      await leave.waitFor();
+      return next;
+    };
+    assert.equal(await enter.count(), 0);
+    await page.keyboard.press("Escape");
+    await send("navigate", article);
+    await enter.waitFor();
+    const source = app.windows().find((p) => p.url() === article);
+    await source.evaluate(() => scrollTo(0, 140));
+    const read = await open();
+    await read.waitForLoadState();
+    const unsafe = read.locator("script,form,input,iframe,[onload],[style],svg,math");
+    assert.equal(await unsafe.count(), 0);
+    assert.equal(await read.locator("a[href]").getAttribute("href"), `${url}notes`);
+    assert.equal(await read.locator("img").getAttribute("src"), `${url}photo`);
+    assert.deepEqual(photos.at(-1), [undefined, undefined]);
+    assert.equal(
+      await read.evaluate(() => window.browzer || document.body.id || document.body.dataset.script),
+      undefined,
+    );
+    const win = await app.browserWindow(page);
+    for (const width of [1250, 760]) {
+      await win.evaluate((w, width) => w.setContentSize(width, 850), width);
+      for (const colorScheme of ["light", "dark"]) {
+        await read.emulateMedia({ colorScheme });
+        await delay(160);
+        await read.screenshot({ path: join(readerShots, `${width}-${colorScheme}.png`) });
+      }
+      if (width === 1250) await page.getByLabel("Serif type").click();
+    }
+    await page.getByLabel("Text size").selectOption("Large");
+    await cmd("new");
+    await cmd("close");
+    await leave.click();
+    await enter.waitFor();
+    assert.equal(await source.evaluate(() => scrollY), 140);
+    const linked = await open();
+    await linked.waitForLoadState();
+    assert.deepEqual(photos.at(-1), [undefined, undefined]);
+    await linked.getByText("Notes", { exact: true }).click({ timeout: 5000 });
+    await source.waitForURL(`${url}notes`, { timeout: 5000 });
+    await delay(200);
+    assert.equal((await enter.count()) + (await leave.count()), 0);
+    await send("navigate", article);
+    await enter.waitFor();
+    // Bypass extraction, then hold a second reply across a navigation.
+    await app.evaluate(({ app, webContents }, url) => {
+      const wc = webContents.getAllWebContents().find((w) => w.getURL() === url);
+      wc.executeJavaScriptInIsolatedWorld = async () => {
+        wc.executeJavaScriptInIsolatedWorld = () =>
+          new Promise((resolve) => {
+            app.release = resolve;
+          });
+        return "<title>Safe</title><script>document.title='Ran'</script>";
+      };
+    }, article);
+    const raw = await open();
+    assert.equal(await raw.title(), "Safe");
+    assert.equal(await raw.locator("script").count(), 1);
+    await source.reload();
+    await enter.waitFor();
+    assert.ok(raw.isClosed());
+    await cmd("reader");
+    await send("navigate", url);
+    await source.waitForURL(url, { timeout: 5000 });
+    await app.evaluate(({ app }) => app.release("<title>Stale</title>"));
+    await delay(200);
+    assert.ok(!app.windows().some((p) => p.url().startsWith("article:")));
+    assert.equal(await visible(), false);
+    await exit();
+    const db = new DatabaseSync(join(dir, "browser.sqlite"));
+    const prefs = db.prepare("SELECT value FROM kv WHERE key='prefs'").get();
+    assert.deepEqual(JSON.parse(prefs.value).reader, { size: "Large", serif: false });
+    db.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS Reader isolation, navigation, stale reply, scroll and preferences");
+    process.exit(0);
+  }
   const recentShots = process.env.BROWZER_RECENT_CAPTURES;
   if (recentShots) {
     const shot = async (name) => {
@@ -1151,7 +1266,7 @@ try {
     rmSync(dir, { recursive: true, force: true });
     process.exit(0);
   }
-  const splitShots = process.env.BROWZER_SPLIT_CAPTURES;
+  const splitShots = process.env.BROWZER_SPLIT_CAPTURES || peekShots;
   if (splitShots) {
     const win = await app.browserWindow(page);
     const size = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
@@ -1231,6 +1346,144 @@ try {
     await send("navigate", notes);
     await page.getByTitle("Field notes").waitFor();
     await aligned(page, [notes]);
+    if (peekShots) {
+      await page.keyboard.press("Escape");
+      const owner = app.windows().find((p) => p.url() === notes);
+      const preview = page.getByRole("dialog", { name: "Link preview" });
+      const peek = async (site = owner, chrome = page) => {
+        await app.evaluate(({ app }) => {
+          app.linkItems = null;
+        });
+        await site.getByText("Read more", { exact: true }).click({ button: "right" });
+        const next = app.waitForEvent("window", {
+          timeout: 5000,
+          predicate: (p) => p.url() === reading,
+        });
+        const labels = await app.evaluate(async ({ app }) => {
+          for (let i = 0; !app.linkItems && i < 50; i++)
+            await new Promise((r) => setTimeout(r, 20));
+          app.linkItems.find((i) => i.label === "Peek Link").click();
+          return app.linkItems.map((i) => i.label);
+        });
+        assert.ok(labels.includes("Open Link in New Tab") && labels.includes("Copy Link"));
+        const p = await next;
+        p.setDefaultTimeout(5000);
+        await p.waitForURL(reading);
+        await chrome.getByRole("dialog", { name: "Link preview" }).waitFor();
+        assert.equal(await chrome.getByLabel("Reader", { exact: true }).count(), 0);
+        return p;
+      };
+      const destroyed = async (p) => {
+        for (let i = 0; !p.isClosed() && i < 100; i++) await delay(25);
+        assert.ok(p.isClosed(), "Peek WebContents survived");
+      };
+      const follow = async (p) => {
+        await p.getByText("Next", { exact: true }).click();
+        await p.waitForURL(`${url}next`);
+      };
+      const first = await peek();
+      assert.equal(await page.locator(".tab").count(), 1);
+      assert.equal((await app.evaluate(({ app }) => app.readPage())).url, notes);
+      for (const width of [1250, 760]) {
+        await size(width);
+        for (const scheme of ["light", "dark"]) await shot(`peek-${width}-${scheme}`, scheme);
+      }
+      await size(1250);
+      await cmd("find");
+      await page.getByLabel("Find in page").fill("estuary");
+      await page.getByText("1 of 1").waitFor();
+      await page.getByLabel("Close find").click();
+      await cmd("zoomIn");
+      await page.getByText("110%", { exact: true }).waitFor();
+      await cmd("zoomReset");
+      await follow(first);
+      await win.evaluate((w) => {
+        const wc = w.contentView.children.at(-1).webContents;
+        wc.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+      });
+      await destroyed(first);
+      await aligned(page, [notes]);
+      const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+      assert.equal(db.prepare("SELECT count(*) AS n FROM history WHERE url=?").get(reading).n, 1);
+      assert.ok(
+        !db.prepare("SELECT value FROM kv WHERE key='session'").get().value.includes("reading"),
+      );
+      db.close();
+      const recent = await app.evaluate(
+        ({ Menu }) => Menu.getApplicationMenu().getMenuItemById("recent").enabled,
+      );
+      assert.equal(recent, false);
+      console.log(
+        "PASS Peek Link, owner-only chat attachment, in-peek navigation, Escape, history without restore or recent",
+      );
+      await owner.getByText("Next", { exact: true }).click({ modifiers: ["ControlOrMeta"] });
+      await page.getByTitle("Local library", { exact: true }).waitFor();
+      await active(notes);
+      await send("close", await page.locator(".tab").last().getAttribute("data-tab"));
+      const second = await peek();
+      const third = await peek(second);
+      await destroyed(second);
+      await preview.getByLabel("Close preview").click();
+      await destroyed(third);
+      const fourth = await peek();
+      await preview.getByLabel("Dismiss preview").click({ position: { x: 6, y: 6 } });
+      await destroyed(fourth);
+      const fifth = await peek();
+      await owner.evaluate(() => {
+        location.hash = "anchor";
+      });
+      await destroyed(fifth);
+      const live = await peek();
+      await follow(live);
+      await live.evaluate(() => document.body.insertAdjacentHTML("beforeend", "<input>"));
+      await live.locator("input").fill("field journal");
+      await preview.getByText("Open in New Tab").click();
+      await active(`${url}next`);
+      assert.equal(await live.locator("input").inputValue(), "field journal");
+      await cmd("back");
+      await live.waitForURL(reading);
+      console.log(
+        "PASS replacement, close, backdrop, parent navigation, live promotion preserves form and history",
+      );
+      const switching = await peek(live);
+      await cmd("previous");
+      await destroyed(switching);
+      await active(`${notes}#anchor`);
+      const closing = await peek();
+      await cmd("close");
+      await destroyed(closing);
+      await active(reading);
+      const popup = await peek(live);
+      await follow(popup);
+      await popup.getByText("Another page").click();
+      await destroyed(popup);
+      await active(`${url}two`);
+      await page.getByTitle("Local library", { exact: true }).waitFor();
+      await cmd("previous");
+      await active(reading);
+      const paired = await peek(live);
+      await preview.getByText("Open in Split View").click();
+      await grip.waitFor();
+      assert.ok(!paired.isClosed());
+      const opened = app.waitForEvent("window", {
+        timeout: 5000,
+        predicate: (p) => p.url() === page.url(),
+      });
+      await cmd("private");
+      const priv = await opened;
+      priv.setDefaultTimeout(5000);
+      await priv.getByText("Private window", { exact: true }).waitFor();
+      await priv.evaluate((url) => window.browzer.send("navigate", url), notes);
+      await priv.getByTitle("Field notes").waitFor();
+      const source = app.windows().find((p) => p.url() === notes);
+      await follow(await peek(source, priv));
+      assert.deepEqual(await priv.evaluate(() => window.browzer.history("")), []);
+      console.log("PASS tab switch, tab close, split promotion and no private visits");
+      await exit();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+      process.exit(0);
+    }
     await cmd("zoomIn");
     await page.getByText("110%", { exact: true }).waitFor();
     await cmd("zoomReset");

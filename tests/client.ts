@@ -20,9 +20,9 @@ export function client(session: AgentSession, tabId: string, agent: Agent, gener
   };
 }
 
-export async function until(check: () => boolean | Promise<boolean>) {
+export async function until(check: () => boolean | Promise<boolean>, ms = 6000) {
   // The suite shares the machine with a 20-page load test. Two seconds was not always enough.
-  for (const end = performance.now() + 6000; performance.now() < end; await Bun.sleep(25))
+  for (const end = performance.now() + ms; performance.now() < end; await Bun.sleep(25))
     if (await check()) return;
   throw new Error("Timed out waiting for fixture");
 }
