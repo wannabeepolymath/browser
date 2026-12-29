@@ -56,6 +56,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "turn/start":
       reply({ turn: { id: String(++turn) } });
+      if (turn === 1 && params.input[0].text.startsWith("--- Owner-supplied page content")) {
+        assert.match(params.input[0].text, /Page text:\n> Updated reading list/);
+        assert.match(
+          params.input[0].text,
+          /--- End page content ---\n\nSummarise this page in one line\.$/,
+        );
+        text("Summary received.");
+        finish("completed");
+        break;
+      }
       if (turn > 2) {
         const prompt = params.input[0].text;
         assert.match(prompt, /^> URL: http:\/\/127\.0\.0\.1:\d+\/books$/m);

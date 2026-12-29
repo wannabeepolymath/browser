@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkout } from "../../cli/setup";
 import { type ChatEvent, CodexChat, desktopLauncher } from "./codex";
@@ -15,6 +15,7 @@ function session(
   accountRead = 'reply({account:{type:"chatgpt",planType:"plus"}})',
   statusRead = "reply({data:[server],nextCursor:null})",
   launcher = { command: "/fake/bun", args: ["--no-install", "/fake/mcp.js"] },
+  stallAt = "",
 ) {
   const { file, cwd } = fakeAgent(`
     import assert from "node:assert/strict";
@@ -40,6 +41,7 @@ function session(
       if(method!=="mcpServerStatus/list") appendFileSync("requests", (method ?? id)+"\\n");
       assert(!("jsonrpc" in msg));
       if (expected.length) assert.equal(method,expected.shift());
+      if (method === ${JSON.stringify(stallAt)}) return appendFileSync("waiting", "");
       switch(method) {
         case "initialize":
           assert.equal(params.clientInfo.name,"browzer");
@@ -86,12 +88,54 @@ function session(
   chats.push(chat);
   return {
     chat,
+    cwd,
     events,
     tools,
     done: done.promise,
     asked: asked.promise,
     requests: () => readFileSync(`${cwd}/requests`, "utf8").trim().split("\n"),
   };
+}
+
+for (const stage of [
+  "initialize",
+  "account/read",
+  "thread/start",
+  "mcpServerStatus/list",
+  "ready",
+]) {
+  test(`one startup deadline through ${stage}`, async () => {
+    const timers = spyOn(globalThis, "setTimeout");
+    const cleared = spyOn(globalThis, "clearTimeout");
+    try {
+      const { chat, events, cwd } = session("", undefined, undefined, undefined, stage);
+      const index = timers.mock.calls.findIndex(([, ms]) => ms === 30_000);
+      const deadline = timers.mock.calls[index];
+      if (!deadline) throw Error("Missing startup deadline");
+      const handle = timers.mock.results[index]?.value;
+      const cancelled = () => cleared.mock.calls.some(([timer]) => timer === handle);
+      if (stage === "ready") {
+        expect(await chat.ready).toBeTrue();
+        expect(cancelled()).toBeTrue();
+        expect(events).toEqual([]);
+      } else {
+        const marker = join(cwd, "waiting");
+        for (let i = 0; i < 200 && !existsSync(marker); i++) await Bun.sleep(10);
+        expect(existsSync(marker)).toBeTrue();
+        expect(cancelled()).toBeFalse();
+        deadline[0]();
+        expect(await chat.ready).toBeFalse();
+        expect(events).toEqual([
+          { type: "error", message: "Could not start Codex chat." },
+          { type: "closed" },
+        ]);
+      }
+      expect(timers.mock.calls.filter(([, ms]) => ms === 30_000)).toHaveLength(1);
+    } finally {
+      timers.mockRestore();
+      cleared.mockRestore();
+    }
+  });
 }
 
 test("handshake, restrictive fresh thread, scoped streaming, tool metadata and completion", async () => {

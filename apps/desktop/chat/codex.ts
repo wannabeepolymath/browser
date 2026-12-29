@@ -118,6 +118,12 @@ export class CodexChat {
   }
 
   private async start(cwd: string, { command, args }: Launcher) {
+    const failure = "Could not start Codex chat.";
+    // Allow 30 seconds for a cold start including tool discovery, then free the sidebar for retry.
+    const deadline = setTimeout(() => {
+      this.checkingAccount = false;
+      void this.rpc.close(new Error(failure));
+    }, 30_000);
     try {
       await this.rpc.request("initialize", {
         clientInfo: { name: "browzer", title: "Browzer", version: "0.1.0" },
@@ -155,10 +161,12 @@ export class CodexChat {
     } catch {
       if (!this.closed) {
         if (this.checkingAccount) this.signedOut();
-        else this.emit({ type: "error", message: "Could not start Codex chat." });
+        else this.emit({ type: "error", message: failure });
       }
       await this.close();
       return false;
+    } finally {
+      clearTimeout(deadline);
     }
   }
 
