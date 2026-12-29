@@ -459,7 +459,7 @@ class ClientTests(unittest.TestCase):
     def test_resume_from_saved_token(self):
         session = {"task": {"state": "running"}}
         with service([welcome(2), frame(2, result=session), frame(3, result=[])]) as (path, requests):
-            with _Client("reader", path, resume_token="r1") as client:
+            with connect("reader", path, resume_token="r1") as client:
                 self.assertEqual(client.session_resume(sessionId="s"), session)
                 self.assertEqual(client.tab_list(sessionId="s"), [])
         self.assertEqual(requests[0]["params"], {"name": "reader", "resumeToken": "r1"})

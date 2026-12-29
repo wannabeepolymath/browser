@@ -61,12 +61,11 @@ If reason is absent, do not guess. On consumed or permission_denied, do not
 retry. Verify consumed actions before reporting success.
 
 To continue in a second process, securely pass client.resumeToken, session["id"]
-and the socket path before disconnecting. Reconnect within 30 seconds using
-the internal constructor (connect does not accept a token). For a session
-paused by disconnect, resume it and refresh tab ownership before acting.
+and the socket path before disconnecting. Reconnect within 30 seconds with
+connect(..., resume_token=...). For a session paused by disconnect, resume it
+and refresh tab ownership before acting.
 
-    from browzer import _Client
-    with _Client("reader", socket_path, resume_token=saved_token) as client:
+    with connect("reader", socket_path, resume_token=saved_token) as client:
         session = client.session_resume(sessionId=session_id)
         if session["task"]["state"] != "running":
             raise RuntimeError(session["task"]["state"])
@@ -154,11 +153,11 @@ def _local_origin(url):
         return None
 
 
-def connect(name, socket_path=None):
+def connect(name, socket_path=None, resume_token=None):
     """Open one agent connection. Use one client per concurrent worker."""
     if socket_path is None:
         socket_path = os.getenv("BROWZER_SOCKET", os.path.expanduser("~/.browzer/service.sock"))
-    return _Client(name, os.fspath(socket_path))
+    return _Client(name, os.fspath(socket_path), resume_token)
 
 
 def _restore(view, previous):
