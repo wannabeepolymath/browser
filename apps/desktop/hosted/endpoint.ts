@@ -22,6 +22,7 @@ type Page = {
   sessionId: string;
   generation: number;
   applied: number;
+  initialPopup: boolean;
   tail: Promise<void>;
   check?: (dispatch?: boolean) => void;
 };
@@ -95,6 +96,9 @@ export function driverEndpoint(
     if (call.op === "stopDiagnostics") return session.stopDiagnostics();
     if (!("pageId" in call)) throw Error("Invalid request");
     const { pageId, generation } = call;
+    const popup = pageId.startsWith("popup:") ? pageId : undefined;
+    if (popup && !page && call.op === "closePage" && generation === 0)
+      return session.discardPopup?.(popup);
     if (call.op === "openPage") {
       if (page || generation !== 0) throw new Refusal("invalid_request", "Invalid page");
       const controller = new AbortController();
@@ -128,13 +132,16 @@ export function driverEndpoint(
           active(dispatch);
         },
         controller.signal,
+        popup,
       );
       if (ended) throw new Refusal("closed", "Page closed");
       if (!sessions.has(sessionId)) {
         await driver.close();
         throw new Refusal("closed", "Session closed");
       }
-      pages.set(pageId, { driver, sessionId, generation, applied: 0, tail: Promise.resolve() });
+      pages.set(pageId, {
+        driver, sessionId, generation, applied: 0, initialPopup: !!popup, tail: Promise.resolve(),
+      });
       return;
     }
     if (!page || page.sessionId !== sessionId) throw new Refusal("closed", "Missing page");
@@ -159,12 +166,40 @@ export function driverEndpoint(
       case "inspectClick":
         return facts(await d.inspectClick(generation, call.ref, undefined, call.submit));
       case "activate": {
-        const scope: { popup?: string } = {};
-        const result = await d.activate(generation, call.ref, call.expected, undefined, scope);
-        if (scope.popup) return scope;
-        return result && { changed: facts(result.changed) };
+        const id = `popup:${call.id}`;
+        const scope: NonNullable<Parameters<typeof d.activate>[4]> = {
+          native: { id, check: () => check(false) },
+        };
+        try {
+          const result = await d.activate(generation, call.ref, call.expected, undefined, scope);
+          if (scope.popup) return { popup: scope.popup };
+          return result && { changed: facts(result.changed) };
+        } catch (error) {
+          if (scope.popup) await session.discardPopup?.(id);
+          throw error;
+        }
       }
       case "execute": {
+        if (page.initialPopup && call.action.kind === "goto") {
+          // The service still holds the slot provisionally. A normal closePage
+          // waits on this page's tail, so abort the window directly on cancel.
+          const controller = new AbortController();
+          opening.set(call.id, { pageId, controller });
+          const stopped = Promise.withResolvers<never>();
+          controller.signal.addEventListener("abort", () => {
+            void d.close().then(
+              () => stopped.reject(new Refusal("closed", "Popup cancelled")),
+              stopped.reject,
+            );
+          }, { once: true });
+          try {
+            await Promise.race([d.execute(generation, call.action), stopped.promise]);
+            page.initialPopup = false;
+            return;
+          } finally {
+            opening.delete(call.id);
+          }
+        }
         const value = await d.execute(generation, call.action as DriverAction);
         return Buffer.isBuffer(value) ? { base64: value.toString("base64") } : value;
       }

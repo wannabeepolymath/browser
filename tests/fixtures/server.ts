@@ -45,7 +45,9 @@ function tone() {
   return new Response(bytes, { headers: { "Content-Type": "audio/wav" } });
 }
 
-export async function startFixtureServer(opts: { port?: number; scrollDelayMs?: number } = {}) {
+export async function startFixtureServer(
+  opts: { port?: number; scrollDelayMs?: number; popupResponse?: Promise<void> } = {},
+) {
   const orders: { id: string; items: unknown[] }[] = [];
   const holds = new Map<string, { id: string; expiresAt: number }>();
   const bookings: { id: string; slot: string }[] = [];
@@ -55,6 +57,8 @@ export async function startFixtureServer(opts: { port?: number; scrollDelayMs?: 
   let confirmations = 0;
   let nextHold = 0;
   let bookingAttempts = 0;
+  let popupVisits = 0;
+  const popupRequests: string[] = [];
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -147,6 +151,92 @@ export async function startFixtureServer(opts: { port?: number; scrollDelayMs?: 
           <div role="table"><div role="row"><span role="cell">One</span></div></div>
           <table><caption>Log</caption><thead><tr><td>ID<td>Notes</thead>
           <tbody>${Array.from({ length: 150 }, (_, i) => `<tr><td>${i + 1}<td>${"note ".repeat(36)}`).join("")}</tbody></table>`);
+      if (read && path.startsWith("/popup/probe/")) {
+        popupRequests.push(path);
+        const script = path.endsWith("/shared.js") ? 'onconnect=e=>e.ports[0].postMessage("started")'
+          : path.endsWith("/worker.js") ? 'postMessage("started")' : "";
+        return new Response(script, { headers: { "Content-Type": "application/javascript" } });
+      }
+      if (read && path === "/popup" && query.has("flow")) {
+        const peer = `http://127.0.0.1:${number("port", server.port ?? 0)}`;
+        return page("Sign in", `
+          <button data-testid="open">Continue</button>
+          <button data-testid="finish">Finish</button>
+          <output id="status"></output>
+          <script>
+            const statusLine = document.getElementById("status");
+            const peer = "${peer}";
+            let child;
+            get("open").onclick = () => {
+              child = open(peer + "/popup/identity?port=" + location.port, "_blank", "width=320,height=240");
+              statusLine.textContent = child ? "Live handle" : "Refused";
+              if (child) {
+                if (location.search.includes("flow=probe")) {
+                  const outcome = request => request.then(() => "allowed", () => "blocked");
+                  const blocked = peer + "/popup/probe/forbidden";
+                  Promise.all([
+                    outcome(child.fetch(location.origin + "/popup/probe/allowed")),
+                    outcome(child.fetch(blocked, {mode:"no-cors"})),
+                    outcome(fetch(blocked, {mode:"no-cors"}))
+                  ]).then(results => statusLine.textContent += " " + results.join(" "));
+                  const base = location.origin + "/popup/probe/";
+                  const attempt = async (kind, start) => {
+                    statusLine.textContent += " trying-" + kind;
+                    let outcome;
+                    try { outcome = await start(); } catch (error) { outcome = error.name; }
+                    statusLine.textContent += " " + kind + "=" + outcome;
+                    return [kind, outcome];
+                  };
+                  const watch = worker => new Promise(resolve => {
+                    const channel = worker.port || worker;
+                    const timer = setTimeout(() => {
+                      if (worker.port) worker.port.close();
+                      else worker.terminate();
+                      resolve("stopped-without-start");
+                    }, 750);
+                    worker.onerror = () => { clearTimeout(timer); resolve("error"); };
+                    channel.onmessage = e => { clearTimeout(timer); resolve(e.data); };
+                  });
+                  window.workerResults = Promise.all([
+                    attempt("dedicated", () => watch(new child.Worker(base + "worker.js"))),
+                    attempt("shared", () => watch(new child.SharedWorker(base + "shared.js"))),
+                    attempt("service", async () => {
+                      await child.navigator.serviceWorker.register(base + "sw.js");
+                      return "registered";
+                    })
+                  ]);
+                  child.open(location.origin + "/popup/probe/nested");
+                }
+                const timer = setInterval(() => {
+                  if (child.closed) {
+                    clearInterval(timer);
+                    statusLine.textContent += " closed";
+                  }
+                }, 10);
+              }
+            };
+            onmessage = e => {
+              if (e.source === child && e.origin === peer) statusLine.textContent += " " + e.data;
+            };
+            get("finish").onclick = () => child.postMessage("done", peer);
+          </script>`);
+      }
+      if (read && path === "/popup/identity") {
+        popupVisits++;
+        await opts.popupResponse;
+        return page("Identity", `
+          <script>
+            const parentOrigin = "http://127.0.0.1:${number("port", 0)}";
+            const safe = typeof print === "undefined" &&
+              typeof HTMLVideoElement.prototype.requestPictureInPicture === "undefined" &&
+              typeof showOpenFilePicker === "undefined" && Notification.permission === "denied";
+            document.body.append(safe ? "Protected" : "Unprotected");
+            onmessage = e => {
+              if (e.source === opener && e.origin === parentOrigin && e.data === "done") close();
+            };
+            opener?.postMessage(safe ? "Signed in" : "Unprotected", parentOrigin);
+          </script>`);
+      }
       const site = routes.find((route) => route.path === path);
       if (read && site) {
         return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());
@@ -332,6 +422,10 @@ export async function startFixtureServer(opts: { port?: number; scrollDelayMs?: 
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
+    get popupVisits() {
+      return popupVisits;
+    },
+    popupRequests,
     get bookingAttempts() {
       return bookingAttempts;
     },

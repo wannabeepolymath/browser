@@ -7,13 +7,43 @@ export async function attachDebugger(
   human: () => boolean,
   fail: (error: Error) => void,
   sharedLogin: boolean,
+  gated?: () => boolean,
 ) {
   const client = wc.debugger;
   client.attach();
-  client.once("detach", (_, reason) => fail(Error(`Debugger detached: ${reason}`)));
+  client.once("detach", (_, reason) => {
+    const lost = () => fail(Error(`Debugger detached: ${reason}`));
+    // A native popup's window.close() detaches just before "destroyed".
+    // Let that event settle, then fail any target that is still live.
+    if (gated && reason === "target closed") setImmediate(lost);
+    else lost();
+  });
   wc.once("render-process-gone", (_, { reason }) => fail(Error(`Renderer gone: ${reason}`)));
   const send = client.sendCommand.bind(client);
-  await wc.loadURL("about:blank");
+  const pauseTargets = (session?: string) =>
+    send(
+      "Target.setAutoAttach",
+      {
+        autoAttach: true,
+        waitForDebuggerOnStart: true,
+        flatten: true,
+        filter: [{ type: "iframe" }, { type: "worker" }],
+      },
+      session,
+    );
+  client.on("message", (_, method, data) => {
+    const { sessionId } = data;
+    // Keep workers of a provisional document paused until that document is
+    // destroyed by the trusted navigation (or the popup is discarded).
+    if (method === "Target.attachedToTarget" && !gated?.())
+      void (data.targetInfo.type === "iframe" ? intercept(sessionId) : Promise.resolve())
+        .then(() => send("Runtime.runIfWaitingForDebugger", {}, sessionId))
+        .catch(fail);
+  });
+  // The native initial document already exists and carries the live opener.
+  // Ask Chromium to pause workers synchronously, before returning createWindow.
+  if (gated) await pauseTargets();
+  else await wc.loadURL("about:blank");
   const installClipboard = await watchClipboard(wc, human);
   async function intercept(session?: string) {
     // Page-less worker requests use the owner's rules. Keep document and resource
@@ -41,23 +71,7 @@ export async function attachDebugger(
     );
     await installClipboard(session);
     await send("Page.setInterceptFileChooserDialog", { enabled: true, cancel: true }, session);
-    await send(
-      "Target.setAutoAttach",
-      {
-        autoAttach: true,
-        waitForDebuggerOnStart: true,
-        flatten: true,
-        filter: [{ type: "iframe" }, { type: "worker" }],
-      },
-      session,
-    );
+    if (!gated || session) await pauseTargets(session);
   }
-  client.on("message", (_, method, data) => {
-    const { sessionId } = data;
-    if (method === "Target.attachedToTarget")
-      void (data.targetInfo.type === "iframe" ? intercept(sessionId) : Promise.resolve())
-        .then(() => send("Runtime.runIfWaitingForDebugger", {}, sessionId))
-        .catch(fail);
-  });
   await intercept();
 }

@@ -30,12 +30,14 @@ export function restrictNetwork(
   { localOrigins, allowedSites, sharedSites }: NetworkOptions,
 ) {
   const policy = destinations(localOrigins, allowedSites);
+  const gated = new WeakSet<WebContents>();
   // ponytail: interception cannot pin DNS against rebinding. Stronger isolation needs an egress proxy.
   const register = registerHosted(partition, async (request, respond) => {
     let allow = false;
     try {
       const url = new URL(request.url);
       const wc = request.webContents;
+      if (wc && gated.has(wc)) return respond({ cancel: true });
       if (!wc && request.resourceType === "mainFrame") return respond({ cancel: true });
       const document = request.resourceType === "mainFrame" || request.resourceType === "subFrame";
       const guard = wc && expectations.get(wc);
@@ -73,5 +75,5 @@ export function restrictNetwork(
     }
     respond({ cancel: !allow });
   });
-  return { allows: policy, register };
+  return { allows: policy, register, gated };
 }
