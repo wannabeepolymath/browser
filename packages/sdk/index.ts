@@ -12,7 +12,9 @@ import {
   type Output,
   operations,
   type PreviewFrame,
+  type PreviewPointer,
   previewFrame,
+  previewPointer,
   rpcError,
   type ServiceEvent,
   welcome,
@@ -41,6 +43,7 @@ export class BrowzerError extends Error {
   }
 }
 
+type PointerHandler = (update: PreviewPointer) => void | Promise<void>;
 type PreviewHandler = (frame: PreviewFrame) => void | Promise<void>;
 type Options = {
   /** UTF-8 bytes of each JSON-RPC response, including its terminating LF. */
@@ -67,7 +70,7 @@ export type Client = { [K in Unary]: Call<K> } & {
     params?: Input<"events_subscribe">,
     signal?: AbortSignal,
   ): AsyncIterableIterator<ServiceEvent>;
-  onPreview(handler: PreviewHandler): () => void;
+  onPreview(handler: PreviewHandler, pointer?: PointerHandler): () => void;
   close(): Promise<void>;
   reconnect(): Promise<Client>;
 };
@@ -80,6 +83,7 @@ export async function connect(options: Options): Promise<Client> {
     ...identity
   } = options;
   const previews = new Set<PreviewHandler>();
+  const pointers = new Map<PreviewHandler, PointerHandler>();
   const socket = createConnection(socketPath);
   let sequence = 0;
   const pending = new Map<
@@ -108,6 +112,11 @@ export async function connect(options: Options): Promise<Client> {
           const msg = JSON.parse(line);
           if (msg.jsonrpc !== "2.0") throw new Error();
           if (msg.method === "preview") {
+            if (msg.params.pointer) {
+              const update = previewPointer.parse(msg.params);
+              void Promise.allSettled([...pointers.values()].map(async (notify) => notify(update)));
+              return;
+            }
             const frame = previewFrame.parse(msg.params);
             void Promise.allSettled([...previews].map(async (handler) => handler(frame))).then(
               () => {
@@ -234,9 +243,13 @@ export async function connect(options: Options): Promise<Client> {
       ...methods,
       closed,
       events_subscribe: subscribe,
-      onPreview(handler: PreviewHandler) {
+      onPreview(handler: PreviewHandler, pointer?: PointerHandler) {
         previews.add(handler);
-        return () => previews.delete(handler);
+        if (pointer) pointers.set(handler, pointer);
+        return () => {
+          pointers.delete(handler);
+          previews.delete(handler);
+        };
       },
       close,
       async reconnect() {

@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,7 @@ import { startService } from ".";
 let dir: string, service: Awaited<ReturnType<typeof startService>>;
 let agent: Client, owner: Client, sessionId: string, tabId: string;
 let frames: PreviewFrame[];
+let notify: ((x: number, y: number) => void) | undefined;
 let navigate: (origin: string) => void, emit: () => Promise<void>;
 
 beforeEach(async () => {
@@ -47,7 +48,8 @@ beforeEach(async () => {
             humanInput: async () => undefined,
             answerFiles: async () => {},
             diagnostics: async () => undefined,
-            preview: async (_, onFrame) => {
+            preview: async ({ onPointer }, onFrame) => {
+              notify = onPointer;
               emit = async () =>
                 onFrame({
                   data: Buffer.from("pixels"),
@@ -87,6 +89,25 @@ afterEach(async () => {
   await owner?.close();
   await service?.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("only an opted-in owner sees live points, even with a frame outstanding", async () => {
+  expect(notify).toBeUndefined();
+  const seen = mock(() => {});
+  const leaked = mock(() => {});
+  const options = { tabId, pointer: true };
+  await expect(agent.preview_subscribe(options)).rejects.toMatchObject({ code: "unauthorized" });
+  agent.onPreview(() => {}, leaked);
+  owner.onPreview(() => new Promise(() => {}), seen);
+  const sub = await owner.preview_subscribe(options);
+  void emit();
+  notify?.(312, 127);
+  await owner.preview_unsubscribe(sub);
+  notify?.(111, 222);
+  const events = await owner.events_list({ taskId: sessionId });
+  expect(seen.mock.calls).toMatchObject([[{ ...sub, tabId, pointer: { x: 312, y: 127 } }]]);
+  expect(leaked).not.toHaveBeenCalled();
+  expect(JSON.stringify(events)).not.toContain("pointer");
 });
 
 test("only the owner can read usage, including a live hosted task", async () => {

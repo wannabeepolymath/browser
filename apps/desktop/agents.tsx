@@ -51,6 +51,7 @@ import {
   pending,
   permissionReady,
   point,
+  pointerMark,
   type Recent,
   sharedLabel,
   siteAccess,
@@ -560,6 +561,7 @@ function LiveView({
 }) {
   const watch = useContext(WatchContext);
   const image = useRef<HTMLImageElement>(null);
+  const mark = useRef<HTMLSpanElement>(null);
   const pendingHost = useRef<string | null>(null);
   const [host, setHost] = useState<string | null>(null);
   const setFrame = task && watch?.setFrame;
@@ -601,6 +603,16 @@ function LiveView({
         control(null);
         image.current.removeAttribute("src");
         setStatus(frame === "paused" ? "Preview paused" : "Preview unavailable");
+      } else if ("pointer" in frame) {
+        const dot = mark.current;
+        if (!dot) return;
+        const at = pointerMark(image.current, viewport.current, frame.pointer);
+        if (!at) return;
+        dot.style.left = `${at.left}px`;
+        dot.style.top = `${at.top}px`;
+        for (const animation of dot.getAnimations()) animation.cancel();
+        const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+        dot.animate({ opacity: reduced ? [1, 1] : [1, 1, 0] }, at.duration);
       } else if ("requestId" in frame) {
         request(frame);
       } else {
@@ -927,7 +939,7 @@ function LiveView({
         data-driving={!!task && driving && status === "Live"}
         aria-disabled={generation === null}
         tabIndex={generation === null ? -1 : 0}
-        className="preview-page flex w-full items-center justify-center overflow-hidden bg-[var(--field)]"
+        className="preview-page relative flex w-full items-center justify-center overflow-hidden bg-[var(--field)]"
       >
         {!watching && (
           <span className="subtle grid justify-items-center gap-2">
@@ -948,6 +960,14 @@ function LiveView({
           }}
           onError={() => watching && setStatus("Preview unavailable")}
         />
+        {generation === null && status === "Live" && (
+          <span
+            key={tabId}
+            ref={mark}
+            aria-hidden="true"
+            className="pointer-events-none absolute size-[16px] -translate-1/2 rounded-full bg-(--accent) opacity-0 shadow-md ring-2 ring-white"
+          />
+        )}
       </button>
     </section>
   );

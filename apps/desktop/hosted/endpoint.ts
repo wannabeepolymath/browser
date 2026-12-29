@@ -166,7 +166,13 @@ export function driverEndpoint(
         return d.humanInput(generation, call.input as HumanInput);
       case "preview": {
         const { subscriptionId } = call;
-        const unsubscribe = await d.preview(call.options as PreviewOptions, ({ data, ...size }) => {
+        const options = call.options as PreviewOptions;
+        if (call.options.pointer)
+          options.onPointer = (x, y) => {
+            if (streams.has(subscriptionId))
+              emit({ v: 1, event: "pointer", sequence: ++sequence, pageId, subscriptionId, x, y });
+          };
+        const unsubscribe = await d.preview(options, ({ data, ...size }) => {
           emit({
             v: 1,
             event: "frame",

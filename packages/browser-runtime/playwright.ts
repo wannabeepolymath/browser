@@ -21,7 +21,7 @@ import { clearMenu, sendInput } from "./input";
 import { capture, Elements, redact } from "./page";
 import type { Previews } from "./preview";
 
-function playwrightPage(
+export function playwrightPage(
   page: Page,
   clipboard: Awaited<ReturnType<typeof contain>>,
   ownership: (driver: PageDriver) => Ownership | undefined,
@@ -242,9 +242,14 @@ function playwrightPage(
           check(owner);
           before?.();
           try {
-            const result = await node.$("browzernode=drag");
+            const notify = previews.pointer(page);
+            const result = await node.$(notify ? "browzernode=dragPoint" : "browzernode=drag");
             if (!result) throw stale();
             scope.defer(() => result.dispose());
+            if (notify) {
+              const point = await result.textContent().catch(() => null);
+              if (point) notify(...(JSON.parse(point) as [number, number]));
+            }
           } catch {
             throw new Refusal("outcome_unknown", "Drag result lost");
           }
@@ -279,6 +284,7 @@ function playwrightPage(
           }
           current();
         };
+        let report: (() => void) | undefined;
         let position: { x: number; y: number };
         const recheck = async () => {
           const latest = await read(true);
@@ -296,6 +302,11 @@ function playwrightPage(
             scope.defer(() => parent.dispose());
             point = await parent.textContent();
           }
+          const notify = !submit && previews.pointer(page);
+          if (notify && point) {
+            const [x, y] = JSON.parse(point);
+            report = () => notify(x, y);
+          }
           return latest;
         };
         // A cover arriving after the hit check can still steal the press. Proving
@@ -311,6 +322,7 @@ function playwrightPage(
               await navigation;
             } else if (facts.area) await node.dispatchEvent("click");
             else await node.click({ position, force: true, scroll: "none" });
+            report?.();
             // A close can end Playwright's navigation wait before the close event.
             if (!closing && !page.isClosed()) return;
           } catch {

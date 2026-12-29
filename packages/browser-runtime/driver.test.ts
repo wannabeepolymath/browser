@@ -1,7 +1,60 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { operations } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import { activateReviewed, type ClickFacts, clickResult, type DriverAction } from "./driver";
+import { Elements } from "./page";
+import { playwrightPage } from "./playwright";
+import { Previews } from "./preview";
+
+afterEach(() => mock.restore());
+test("headless markers follow dispatch, never preparation or unwatched drag reads", async () => {
+  const points: number[][] = [];
+  const previews = new Previews();
+  const noop = () => {};
+  const url = () => "https://shop.test/";
+  const page = { on: noop, once: noop, url, isClosed: () => false } as never;
+  let reads = 0;
+  const node = {
+    ownerFrame: () => Promise.resolve({ url, parentFrame: () => null, isDetached: () => false }),
+    waitForElementState: noop,
+    hover: noop,
+    click: noop,
+    fill: noop,
+    evaluate: noop,
+    dispose: async () => {},
+    $: async (key: string) => ({
+      textContent: async () => {
+        if (key === "browzernode=hit") return '[32,64,{"x":2,"y":3}]';
+        reads++;
+        return key === "browzernode=dragPoint" ? "[40,50]" : "true";
+      },
+    }),
+  };
+  spyOn(Elements.prototype, "get").mockResolvedValue(node as never);
+  spyOn(Elements.prototype, "inspector").mockReturnValue(
+    async () => ({ url: url(), details: "[]" }) as never,
+  );
+  const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
+  const { driver } = playwrightPage(page, noop as never, owner, previews, false, noop, noop);
+  const drag = { kind: "drag", from: "a", to: "b" } as const;
+  async function act(target: string | typeof drag, before = noop) {
+    const scope = { signal: new AbortController().signal, check: noop, defer: noop };
+    await driver.inspectClick(0, target, scope);
+    await driver.activate(0, target, undefined, before, scope);
+  }
+  await act(drag);
+  expect(reads).toBe(0);
+  previews.pointer = () => (x, y) => points.push([x, y]);
+  await driver.execute(0, { kind: "hover", ref: "a" });
+  await driver.execute(0, { kind: "fill", ref: "a", value: "hello" });
+  await driver.execute(0, { kind: "scroll", ref: "a", x: 0, y: 30 });
+  await expect(act("a", () => expect.unreachable())).rejects.toThrow();
+  await act("a");
+  await act(drag);
+  expect(points).toHaveLength(2);
+  expect(points[0]).toEqual([32, 64]);
+  expect(points[1]).toEqual([40, 50]);
+});
 
 // @ts-expect-error No driver can execute a click without a separate inspection and expectation.
 const unqualified: DriverAction = { kind: "click", ref: "r1" };

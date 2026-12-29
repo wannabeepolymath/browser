@@ -3,12 +3,14 @@ import type { FrameHandler, PreviewOptions } from "../../../packages/browser-run
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 
-type Stream = { rank: () => number; stop: () => Promise<void> };
+type Stream = { onPointer: PreviewOptions["onPointer"]; rank: () => number; stop: () => Promise<void> };
 const streams = new Map<WebContents, Stream>();
+
+export const pointerFor = (wc: WebContents) => streams.get(wc)?.onPointer;
 
 export async function preview(
   wc: WebContents,
-  { width, height, quality, priority = 0 }: PreviewOptions,
+  { width, height, quality, priority = 0, onPointer }: PreviewOptions,
   human: () => boolean,
   onFrame: FrameHandler,
 ) {
@@ -63,7 +65,7 @@ export async function preview(
         streams.delete(wc);
       }));
   }
-  streams.set(wc, { rank, stop });
+  streams.set(wc, { rank, stop, onPointer });
   wc.once("destroyed", stop);
   client.on("message", frame);
   const started = client.sendCommand("Page.startScreencast", {

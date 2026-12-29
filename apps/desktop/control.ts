@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import type { PreviewFrame } from "@browzer/protocol";
+import type { PreviewFrame, PreviewPointer } from "@browzer/protocol";
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import {
   type Card,
@@ -173,9 +173,9 @@ class Watch {
       if (this.current !== view) return;
       const start = c.preview_subscribe({
         tabId,
-        ...(still && { width: 480, height: 300, quality: 60, priority: -1 }),
+        ...(still ? { width: 480, height: 300, quality: 60, priority: -1 } : { pointer: true }),
       });
-      const off = c.onPreview(async (frame) => {
+      const receive = async (frame: PreviewFrame | PreviewPointer) => {
         // A static page may produce its only frame before the RPC returns.
         if (
           frame.tabId === tabId &&
@@ -183,7 +183,8 @@ class Watch {
           this.current === view
         )
           send(frame);
-      });
+      };
+      const off = c.onPreview(receive, still ? undefined : receive);
       try {
         const subscription = await start;
         await done.promise;

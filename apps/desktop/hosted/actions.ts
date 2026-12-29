@@ -359,6 +359,7 @@ export function actions(
           }
           await settled(node);
           if (pending) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+          return point;
         } finally {
           wc.debugger.off("message", navigation);
           wc.off("did-stop-loading", stopped);

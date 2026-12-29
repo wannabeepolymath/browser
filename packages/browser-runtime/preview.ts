@@ -1,7 +1,13 @@
 import { Refusal, Slots } from "@browzer/core";
 import type { Page } from "playwright-core";
 
-export type PreviewOptions = { width: number; height: number; quality: number; priority?: number };
+export type PreviewOptions = {
+  width: number;
+  height: number;
+  quality: number;
+  priority?: number;
+  onPointer?: (x: number, y: number) => void;
+};
 export type PreviewFrame = {
   data: Buffer;
   timestamp: number;
@@ -10,15 +16,22 @@ export type PreviewFrame = {
 };
 export type FrameHandler = (frame: PreviewFrame) => void | Promise<void>;
 
-type Stream = { priority: () => number; stop: () => Promise<void> };
+type Stream = {
+  onPointer: PreviewOptions["onPointer"];
+  priority: () => number;
+  stop: () => Promise<void>;
+};
 
 export class Previews {
   // Long-running streams have their own scheduler slots so screenshots cannot starve.
   #slots = new Slots(2);
   #active = new Map<Page, Stream>();
+  pointer(page: Page) {
+    return this.#active.get(page)?.onPointer;
+  }
   async start(
     page: Page,
-    { width, height, quality, priority = 0 }: PreviewOptions,
+    { width, height, quality, priority = 0, onPointer }: PreviewOptions,
     human: () => boolean,
     onFrame: FrameHandler,
   ) {
@@ -44,7 +57,7 @@ export class Previews {
           this.#active.delete(page);
           release();
         }));
-    this.#active.set(page, { priority: rank, stop });
+    this.#active.set(page, { priority: rank, stop, onPointer });
     page.once("close", stop);
     const started = page.screencast.start({
       size: { width, height },
