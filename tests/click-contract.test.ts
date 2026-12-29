@@ -170,7 +170,7 @@ describe("agent clicks", () => {
     const next = result.observation.elements.find((el) => el.testId === "go");
     assert(next);
     expect(next.ref).not.toBe(ref);
-    await expect(c.click(ref)).rejects.toMatchObject({ code: "stale" });
+    await expect(c.click(ref)).rejects.toMatchObject({ code: hosted ? "stale_snapshot" : "stale" });
     await c.click(next.ref);
   });
 
@@ -897,6 +897,52 @@ describe("transaction approval", () => {
       });
     }
   }
+
+  test("observe loads, fills and submits a form in three calls with fresh refs", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `<form action="/search" onsubmit="event.preventDefault();document.body.textContent='Results for '+this.q.value">
+         <input type="search" data-testid="field" name="q"><button>Search</button></form>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    try {
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [server.url.origin],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const { id: tabId } = await caller.tab_create({ sessionId });
+      async function run(action: Action) {
+        const result = await caller.action_run({
+          tabId,
+          generation: 0,
+          action,
+          observe: "snapshot",
+        });
+        assert(
+          result && typeof result === "object" && "observation" in result && result.observation,
+          JSON.stringify(result),
+        );
+        expect(result.actionResult).toBeNull();
+        return result.observation;
+      }
+      function field(view: Observation) {
+        const ref = view.elements.find((e) => e.testId === "field")?.ref;
+        assert(ref);
+        return ref;
+      }
+      const ref = field(await run({ kind: "goto", url: server.url.href }));
+      const next = field(await run({ kind: "fill", ref, value: "boots" }));
+      expect(next).not.toBe(ref);
+      expect((await run({ kind: "submit", ref: next })).text).toContain("Results for boots");
+    } finally {
+      await human.stop_all();
+      await server.stop(true);
+    }
+  });
 
   describe("submit contract", () => {
     let server: ReturnType<typeof Bun.serve>;

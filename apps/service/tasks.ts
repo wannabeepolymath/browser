@@ -452,6 +452,7 @@ export async function createHost(
     return { site, operation };
   }
   async function run(input: ActionRequest, ctx: Context) {
+    const { observe, ...reviewed } = input;
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
     if (t.ownership.controller === "human") throw new Fault("not_owner");
@@ -464,19 +465,19 @@ export async function createHost(
     const approved =
       consequential &&
       s.review?.status === "approved" &&
-      isDeepStrictEqual(s.review.review.request, input)
+      isDeepStrictEqual(s.review.review.request, reviewed)
         ? s.review
         : undefined;
     const id = uuid();
     // Keep awaited text, typed values and navigation query strings out of action history.
     const request =
       "value" in action
-        ? { ...input, action: { ...action, value: "" } }
+        ? { ...reviewed, action: { ...action, value: "" } }
         : action.kind === "goto"
-          ? { ...input, action: { ...action, url: new URL(action.url).origin } }
+          ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
           : action.kind === "wait" && "text" in action
-            ? { ...input, action: { ...action, text: "…" } }
-            : input;
+            ? { ...reviewed, action: { ...action, text: "…" } }
+            : reviewed;
     store.actions.create({
       id,
       taskId: s.task.id,
@@ -488,18 +489,21 @@ export async function createHost(
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };
     event(s.task, fields);
     s.inFlight++;
-    try {
-      const result = await s.browser.run(s.task.agent, input, ctx.signal, (info) => {
-        // Another session may have lost its result while this driver prepared the click.
-        const effect = checkVerification(info);
-        if (effect)
-          store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
-      });
-      if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
-      const current =
-        live.has(s.task.id) &&
-        s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation);
-      if (result !== undefined && !current) throw new Fault("not_owner");
+    let effect: ReturnType<typeof checkVerification>;
+    const current = () =>
+      live.has(s.task.id) &&
+      s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation);
+    const checkObservation = () => {
+      if (emergencyStopped) throw new Fault("emergency_stopped");
+      ctx.signal.throwIfAborted();
+      if (!live.has(s.task.id)) throw new Fault("cancelled");
+      if (s.pausedBy) throw new Fault("session_paused");
+      if (!current()) throw new Fault("not_owner");
+      running(s);
+      if (effect && store.verifications.blocks(effect.site, effect.operation))
+        throw new Fault("pending_verification");
+    };
+    const complete = (current: boolean) => {
       const detail: Pick<TaskEvent, "host" | "controlLabel"> = {};
       if (current && action.kind === "goto") {
         const origin = s.browser.origin(tabId);
@@ -523,6 +527,33 @@ export async function createHost(
       // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
       event(s.task, { ...fields, ...detail, outcome: "completed" });
+    };
+    try {
+      const result = await s.browser.run(
+        s.task.agent,
+        input,
+        ctx.signal,
+        (info) => {
+          // Another session may have lost its result while this driver prepared the click.
+          effect = checkVerification(info);
+          if (effect)
+            store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
+        },
+        observe && { complete: () => complete(current()), check: checkObservation, codeOf },
+      );
+      if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
+      if (observe) {
+        // The action is already durable. Ownership can also change during driver cleanup.
+        try {
+          checkObservation();
+          return result;
+        } catch (error) {
+          return { actionResult: null, observation: null, observationError: codeOf(error) };
+        }
+      }
+      const owned = current();
+      if (result !== undefined && !owned) throw new Fault("not_owner");
+      complete(owned);
       return Buffer.isBuffer(result) ? { base64: result.toString("base64") } : (result ?? null);
     } catch (error) {
       const code =

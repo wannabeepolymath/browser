@@ -23,7 +23,7 @@ import { type AgentSession, type Options, Runtime } from "../../packages/browser
 import type { PageDriver, PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import { formatReview } from "../../packages/browser-runtime/isolated";
 import { Refusal } from "../../packages/core";
-import type { Action, TaskEvent } from "../../packages/protocol";
+import type { Action, ErrorCode, TaskEvent } from "../../packages/protocol";
 import { type Client, connect, openSession, runParallel } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
 import { until } from "../client";
@@ -2566,4 +2566,220 @@ describe("emergency stop", () => {
     await human.close();
     await Promise.all(pending);
   });
+});
+
+describe("observed actions", () => {
+  const view = {
+    url,
+    title: "Private confirmation",
+    text: "Booked",
+    truncated: false,
+    elements: [{ ref: "new", tag: "button", label: "Details", testId: null }],
+  };
+  async function prepare() {
+    const { id: sessionId } = await c.session_create({ localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    if (!headless.lastPage) throw Error("No page");
+    const { page, receive } = headless.lastPage;
+    const inspect = page.inspectClick;
+    page.inspectClick = async (...args) => ({ ...(await inspect(...args)), nameMasked: false });
+    const reads = mock(async () => view);
+    page.execute = async (_, action) => {
+      if (action.kind === "snapshot") return reads();
+      if (action.kind === "goto") receive({ type: "navigation", origin: url });
+      if (action.kind === "text") return "done";
+    };
+    const tab = { tabId, generation: 0 };
+    const run = (action: Action, signal?: AbortSignal) =>
+      c.action_run({ ...tab, action, observe: "snapshot" }, signal);
+    const action = { kind: "click", ref: "book" } as const;
+    async function approve() {
+      await expect(c.action_run({ ...tab, action })).rejects.toMatchObject({
+        code: "approval_required",
+      });
+      const approval = await c.approval_request({ sessionId });
+      await human.approval_decide({ ...approval, decision: "approve_once" });
+      return approval;
+    }
+    return { tab, sessionId, run, action, page, reads, approve };
+  }
+  const withheld = (observationError: ErrorCode) => ({
+    actionResult: null,
+    observation: null,
+    observationError,
+  });
+
+  test("navigation, fill and approved click keep one sanitized action each", async () => {
+    await start();
+    const { tab, sessionId, run, action, reads, approve } = await prepare();
+    await expect(run({ kind: "text" })).rejects.toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("not reads"),
+    });
+    const success = { actionResult: null, observation: view };
+    expect(await run({ kind: "goto", url: `${url}/private?q=secret` })).toEqual(success);
+    expect(await run({ kind: "fill", ref: "new", value: "secret" })).toEqual(success);
+    const approval = await approve();
+    expect(await run(action)).toEqual(success);
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect((await c.approval_status(approval)).status).toBe("consumed");
+    const events = await human.events_list({ taskId: sessionId });
+    expect(events.filter((e) => e.outcome === "completed").map((e) => e.kind)).toEqual([
+      "goto",
+      "fill",
+      "click",
+    ]);
+    expect(events.find((e) => e.kind === "click" && e.outcome === "completed")?.controlLabel).toBe(
+      "Book visit",
+    );
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    const rows = db
+      .query<{ request: string }, []>("SELECT request FROM actions ORDER BY rowid")
+      .all();
+    expect(rows.map((r) => JSON.parse(r.request))).toEqual([
+      { ...tab, action: { kind: "goto", url } },
+      { ...tab, action: { kind: "fill", ref: "new", value: "" } },
+      { ...tab, action },
+      { ...tab, action },
+    ]);
+    for (const table of ["actions", "events", "approvals"])
+      expect(JSON.stringify(db.query(`SELECT * FROM ${table}`).all())).not.toMatch(
+        /observe|Private confirmation|secret/,
+      );
+  });
+
+  test("a busy connection can see durable completion while the same tab queues behind the read", async () => {
+    await start();
+    const { tab, sessionId, run, action, reads, approve } = await prepare();
+    await approve();
+    const blocked = Promise.withResolvers<typeof view>();
+    reads.mockReturnValueOnce(blocked.promise);
+    const clicked = run(action);
+    await until(() => reads.mock.calls.length === 1);
+    const queued = c.action_run({ ...tab, action: { kind: "text" } });
+    try {
+      const events = await human.events_list({ taskId: sessionId });
+      expect(events.filter((e) => e.outcome === "completed")).toHaveLength(1);
+      using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+      expect(
+        db
+          .query(
+            "SELECT outcome,verification FROM actions WHERE consequential=1 ORDER BY rowid DESC LIMIT 1",
+          )
+          .get(),
+      ).toEqual({ outcome: '"completed"', verification: null });
+      expect((await c.session_status({ sessionId })).task.state).toBe("running");
+      blocked.reject(new Refusal("stale", "private driver detail"));
+      expect(await clicked).toEqual(withheld("stale_snapshot"));
+      expect(await queued).toBe("done");
+      expect(headless.clicks).toBe(1);
+      expect((await human.status()).verifications).toEqual([]);
+    } finally {
+      blocked.resolve(view);
+    }
+  });
+
+  for (const [reason, code] of [
+    ["takeover", "not_owner"],
+    ["generation", "not_owner"],
+    ["sibling", "session_paused"],
+    ["pause", "session_paused"],
+    ["emergency", "emergency_stopped"],
+    ["stop", "cancelled"],
+    ["abort", "cancelled"],
+    ["timeout", "timeout"],
+    ["engine", "cancelled"],
+  ] as const) {
+    test(`withholds the snapshot on ${reason}, retaining the completed action`, async () => {
+      await start();
+      const { tab, sessionId, run, action, reads, approve } = await prepare();
+      await approve();
+      const stalled = Promise.withResolvers<typeof view>();
+      reads.mockReturnValueOnce(stalled.promise);
+      const controller = new AbortController();
+      const timers = spyOn(globalThis, "setTimeout");
+      try {
+        const clicked = run(action, controller.signal);
+        await until(() => reads.mock.calls.length === 1);
+        const expiry = timers.mock.calls.find(([, ms]) => ms === 10000)?.[0];
+        expect(timers).toHaveBeenCalledWith(expect.any(Function), 45000);
+        if (reason === "timeout") {
+          if (typeof expiry !== "function") throw Error("Missing original service deadline");
+          expiry();
+        }
+        if (reason === "abort") controller.abort();
+        if (reason === "takeover") await human.takeover({ tabId: tab.tabId });
+        if (reason === "generation") browser.transfer(tab.tabId, { id: c.agentId });
+        if (reason === "sibling")
+          await human.takeover({ tabId: (await c.tab_create({ sessionId })).id });
+        if (reason === "pause") await c.session_pause({ sessionId });
+        if (reason === "emergency") await human.emergency_stop();
+        if (reason === "stop") await c.stop_task({ taskId: sessionId });
+        if (reason === "engine") headless.disconnect();
+        await c.status();
+        stalled.resolve(view);
+        expect(await clicked).toEqual(withheld(code));
+        expect(headless.clicks).toBe(1);
+        const events = await human.events_list({ taskId: sessionId });
+        expect(events.filter((e) => e.outcome === "completed")).toHaveLength(1);
+        expect((await human.status()).verifications).toEqual([]);
+      } finally {
+        timers.mockRestore();
+        stalled.resolve(view);
+      }
+    });
+  }
+
+  for (const reason of ["takeover", "cancel"]) {
+    test(`${reason} during cleanup withholds a completed observation`, async () => {
+      await start();
+      const { tab, run, action, page, reads, approve } = await prepare();
+      await approve();
+      const controller = new AbortController();
+      const inspect = page.inspectClick;
+      page.inspectClick = async (...args) => {
+        args[2]?.defer(async () => {
+          if (reason === "takeover") browser.transfer(tab.tabId, "human");
+          else {
+            controller.abort();
+            await c.status();
+          }
+        });
+        return inspect(...args);
+      };
+      expect(await run(action, controller.signal)).toEqual(
+        withheld(reason === "takeover" ? "not_owner" : "cancelled"),
+      );
+      expect(reads).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  for (const timing of ["before", "during"] as const) {
+    test(`a purchase becomes pending verification ${timing} observation`, async () => {
+      const other = await booking();
+      const { run, action, page, reads, approve } = await prepare();
+      await approve();
+      const lose = async () => {
+        desktop.loseOnClick = true;
+        await expect(other.click()).rejects.toMatchObject({ code: "outcome_unknown" });
+      };
+      if (timing === "before") {
+        const activate = page.activate;
+        page.activate = async (...args) => {
+          const result = await activate(...args);
+          await lose();
+          return result;
+        };
+      } else
+        reads.mockImplementationOnce(async () => {
+          await lose();
+          return view;
+        });
+      expect(await run(action)).toEqual(withheld("pending_verification"));
+      expect(reads).toHaveBeenCalledTimes(timing === "before" ? 0 : 1);
+      expect(headless.clicks).toBe(1);
+      await expect(run(action)).rejects.toMatchObject({ code: "pending_verification" });
+      expect(headless.clicks).toBe(1);
+    });
+  }
 });
