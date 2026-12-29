@@ -547,7 +547,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   }
 }, 15000);
 
-test("register on the local form in eight commands with one approved submit", async () => {
+test("register on the local form in nine commands with one approved submit", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cli-"));
   const socketPath = join(dir, "service.sock");
   const controlToken = crypto.randomUUID();
@@ -592,11 +592,11 @@ test("register on the local form in eight commands with one approved submit", as
     await owner.approval_decide({ approvalId: approval.id, decision: "approve_once" });
     const done = await pending;
     expect(done.actionResult).toBeNull();
-    expect(done.observation.text).toMatch(/Registration confirmed.*registration-1/s);
     const events = await owner.events_list({ taskId });
     expect(events.filter((e) => e.kind === "submit" && e.outcome === "completed")).toHaveLength(1);
+    expect(await use(["text"])).toMatch(/Registration confirmed.*registration-1/s);
     await use(["call", "task_complete", JSON.stringify({ taskId, result: "Registered" })]);
-    expect(count).toBe(8);
+    expect(count).toBe(9);
     expect(existsSync(`${socketPath}.${id}.resume`)).toBeFalse();
     const next = await command(start);
     const stale = await command(["--session", next.id, "click", "unknown"], 1);
