@@ -2,6 +2,7 @@ import { agentText } from "@browzer/protocol";
 import { z } from "zod";
 import type { Card, Status } from "./agent-model";
 import { newId, web } from "./model";
+import { clock, nextRun, schedule } from "./routines";
 import type { RunHandle, RunInput, RunResult } from "./runner";
 import type { Store } from "./store";
 
@@ -32,10 +33,12 @@ export type Draft = z.infer<typeof draft>;
 const saved = fields
   .extend({
     id: z.uuid(),
+    schedule: schedule.optional().catch(undefined),
     result: z.strictObject({ at: z.int().nonnegative(), text: z.string().max(20_000) }).optional(),
     last: z
       .strictObject({
         at: z.int().nonnegative(),
+        latestAt: z.int().nonnegative().optional(),
         outcome: z.enum(["Done", "Stopped", "Failed", "Timed out"]),
         message: z.string().max(160).optional(),
       })
@@ -44,9 +47,17 @@ const saved = fields
   .refine(validSite);
 const records = z.array(saved).max(50);
 type Saved = z.infer<typeof saved>;
-export type SavedRow = Omit<Saved, "result"> & { progress?: string; resultAt?: number };
+const latestStart = ({ last }: Saved) => Math.max(last?.at ?? 0, last?.latestAt ?? 0);
+const eligible = (task: Saved) =>
+  task.mode === "shared" ? { ...task, schedule: undefined } : task;
+export type SavedRow = Omit<Saved, "result"> & {
+  progress?: string;
+  resultAt?: number;
+  next?: number;
+};
 export const savedAction = z.union([
   z.tuple([z.literal("save"), draft]),
+  z.tuple([z.literal("schedule"), z.uuid(), schedule.nullable()]),
   z.tuple([z.literal("edit"), z.uuid(), draft]),
   z.tuple([z.enum(["run", "stop", "delete", "deleteResult"]), z.uuid()]),
 ]);
@@ -66,13 +77,67 @@ function writtenResult(text?: string) {
 export class SavedTasks {
   private items: Saved[];
   private active = new Map<string, RunHandle>();
+  private routine: RunHandle | undefined;
+  private quiet: string[] = [];
+  private cancel: (() => void) | undefined;
+  private sleeping = false;
 
   constructor(
     private store: Pick<Store, "get" | "set">,
     private run: (input: RunInput) => RunHandle,
     private changed: () => void,
+    private options = { ...clock, available: () => false },
   ) {
-    this.items = records.safeParse(store.get("savedTasks")).data ?? [];
+    this.items = records.safeParse(store.get("savedTasks")).data?.map(eligible) ?? [];
+    this.arm();
+  }
+
+  isScheduled(sessionId: string) {
+    return this.routine?.sessionId === sessionId || this.quiet.includes(sessionId);
+  }
+
+  suspend() {
+    this.sleeping = true;
+    this.cancel?.();
+  }
+
+  resume() {
+    this.sleeping = false;
+    this.arm();
+    this.changed();
+  }
+
+  private arm() {
+    this.cancel?.();
+    if (this.sleeping) return;
+    const now = this.options.now();
+    let due = Infinity;
+    let id = "";
+    for (const task of this.items) {
+      if (!task.schedule) continue;
+      const at = nextRun(task.schedule, now, latestStart(task));
+      if (at < due) {
+        due = at;
+        id = task.id;
+      }
+    }
+    if (!id) return;
+    // Recheck local time each minute. Only a timer aimed at this slot can fire it.
+    const wake = now + ((due - now) % 60_000 || 60_000);
+    const offset = new Date(wake).getTimezoneOffset();
+    this.cancel = this.options.after(() => {
+      try {
+        const late = this.options.now() - wake;
+        const jump = Math.abs(late) >= 5000 || new Date(wake).getTimezoneOffset() !== offset;
+        if (wake === due && late >= 0 && !jump && !this.active.size && this.options.available())
+          this.act(["run", id], { privateMode: false, agents: true, available: true }, true);
+        if (wake === due || jump) this.changed();
+      } catch {
+        // A failed check skips this slot. Never retry it in the background.
+      } finally {
+        this.arm();
+      }
+    }, wake - now);
   }
 
   get visible() {
@@ -83,6 +148,9 @@ export class SavedTasks {
       const run = this.active.get(task.id);
       return {
         ...task,
+        ...(task.schedule && {
+          next: nextRun(task.schedule, this.options.now(), latestStart(task)),
+        }),
         ...(result && { resultAt: result.at }),
         ...(run && { progress: run.progress }),
       };
@@ -94,7 +162,8 @@ export class SavedTasks {
   }
 
   clearResults() {
-    this.write(this.items.map(({ result, ...task }) => task));
+    this.write(this.items.map(({ result, schedule, ...task }) => task));
+    this.arm();
   }
   private write(next: Saved[]) {
     this.store.set("savedTasks", next);
@@ -117,12 +186,18 @@ export class SavedTasks {
   }
 
   private finish(id: string, at: number, { outcome, message, answer }: RunResult) {
+    if (this.routine) {
+      // The service can report completion after the local handle has closed.
+      if (this.routine.sessionId) this.quiet.push(this.routine.sessionId);
+      if (this.quiet.length > 100) this.quiet.shift();
+      this.routine = undefined;
+    }
     this.active.delete(id);
     const next = this.items.map((t) => {
       if (t.id !== id) return t;
       const result = outcome === "Done" ? writtenResult(answer) : t.result;
       if (outcome === "Done" && !result) message = "No result was written.";
-      return { ...t, last: { at, outcome, message }, result };
+      return { ...t, last: { ...t.last, at, outcome, message }, result };
     });
     try {
       this.write(next);
@@ -132,7 +207,7 @@ export class SavedTasks {
     this.changed();
   }
 
-  act(input: unknown, context: Context): true | string {
+  act(input: unknown, context: Context, automatic = false): true | string {
     if (context.privateMode) return unavailable;
     const action = savedAction.safeParse(input).data;
     if (!action || (action[0] !== "save" && !context.agents)) return unavailable;
@@ -145,6 +220,7 @@ export class SavedTasks {
         const [operation, id] = action;
         const task = this.items.find((t) => t.id === id);
         if (!task) return "This task is no longer saved.";
+        if (task.mode === "shared" && (automatic || operation === "schedule")) return unavailable;
         const active = this.active.get(id);
         if (operation === "stop") {
           active?.cancel();
@@ -154,26 +230,40 @@ export class SavedTasks {
         if (operation === "delete") this.write(this.items.filter((t) => t.id !== id));
         else if (operation === "deleteResult")
           this.write(this.items.map((t) => (t.id === id ? { ...t, result: undefined } : t)));
-        else if (action[0] === "edit")
-          this.write(this.items.map((t) => (t.id === id ? { ...t, ...action[2] } : t)));
+        else if (action[0] === "schedule") {
+          this.write(
+            this.items.map((t) => (t.id === id ? { ...t, schedule: action[2] ?? undefined } : t)),
+          );
+        } else if (action[0] === "edit")
+          this.write(this.items.map((t) => (t.id === id ? eligible({ ...t, ...action[2] }) : t)));
         else {
           if (!context.available)
             return "The agent service isn’t ready. Try again when it’s running.";
           if (this.active.size >= 2) return "You can run two saved tasks at a time.";
-          const at = Date.now();
+          if (this.routine) return "A scheduled task is running.";
+          const at = this.options.now();
+          // A manual run after a clock rewind must not reopen an earlier slot.
+          const latestAt = latestStart(task);
+          const last = { at, outcome: "Stopped" as const, ...(latestAt > at && { latestAt }) };
           // Only a live handle can claim a task is running, including after a restart.
-          this.write(
-            this.items.map((t) => (t.id === id ? { ...t, last: { at, outcome: "Stopped" } } : t)),
-          );
+          this.write(this.items.map((t) => (t.id === id ? { ...t, last } : t)));
           const { name: label, instructions, mode, address, kind } = task;
           const handle = this.run({ label, instructions, mode, address, kind });
           this.active.set(id, handle);
+          if (automatic) this.routine = handle;
           void handle.result.then(
             (result) => this.finish(id, at, result),
             () => this.finish(id, at, { outcome: "Failed" }),
           );
         }
       }
+      if (
+        action[0] === "schedule" ||
+        action[0] === "edit" ||
+        action[0] === "delete" ||
+        (action[0] === "run" && !automatic)
+      )
+        this.arm();
       this.changed();
       return true;
     } catch {
