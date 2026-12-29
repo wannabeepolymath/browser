@@ -392,6 +392,9 @@ export class AgentSession {
   get state() {
     return this.#state;
   }
+  get allowedOrigins() {
+    return [...this.#allowed];
+  }
   get pending() {
     return this.#approvals.pending;
   }

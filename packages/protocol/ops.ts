@@ -223,6 +223,7 @@ const review = z.object({
     .describe("Page-controlled accessible name. Render as plain text."),
   operation: z.enum(["send", "submit", "purchase", "delete"]),
 });
+const sharedOrigin = z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url);
 const approval = z.object({
   id,
   review: z.union([
@@ -231,7 +232,7 @@ const approval = z.object({
       .extend({
         operation: z.literal("site_access"),
         request: controlledTab,
-        destination: z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url),
+        destination: sharedOrigin,
         details: z.literal(""),
         actionLabel: z.literal("").default(""),
         grantableOrigin: z.null(),
@@ -440,7 +441,13 @@ export const operations = {
   session_list: op(
     "agent",
     empty,
-    session.extend({ engine: sessionEngine.default("headless") }).array(),
+    session
+      .extend({
+        engine: sessionEngine.default("headless"),
+        allowedOrigins: sharedOrigin.array().optional(),
+      })
+      .strict()
+      .array(),
     "readOnly",
   ),
   session_pause: op("agent", bySession, session),

@@ -13,7 +13,6 @@ import {
   type Card,
   type Centre,
   cardGroup,
-  type DesktopRequest,
   engineUnavailable,
   type ListedTask,
   type LiveEvent,
@@ -435,11 +434,7 @@ export class Control {
       const signIn = this.signIn;
       const [status, approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
         c.status(),
-        c
-          .approvals_list()
-          .then((rows) =>
-            rows.filter((a): a is DesktopRequest => a.review.operation !== "site_access"),
-          ),
+        c.approvals_list(),
         c.grants_list(),
         c.agents_list(),
         c.session_list(),
@@ -458,6 +453,7 @@ export class Control {
             ? { ...old, currentOrigin: task.currentOrigin }
             : await summary(c, task, live, old);
         if (session) card.engine = session.engine;
+        card.sharedSites = session?.mode === "shared" ? (session.allowedOrigins ?? []) : undefined;
         cards.push(card);
       }
       const held: Centre["held"] = {};
