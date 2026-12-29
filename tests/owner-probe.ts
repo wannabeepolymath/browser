@@ -13,7 +13,12 @@ import { overlap } from "./overlap";
 import { compare, delivered, type Samples, summarizePhase, verdict } from "./owner-metrics";
 import { memoryCheck } from "./probe";
 
-async function measure(app: ElectronApplication, url: string, workload: () => Promise<unknown>) {
+async function measure(
+  app: ElectronApplication,
+  url: string,
+  profile: boolean,
+  workload: () => Promise<unknown>,
+) {
   await app.firstWindow({ timeout: 10000 });
   const chrome = () => app.windows().find((p) => p.url() === "browzer://chrome/");
   for (let i = 0; i < 200 && !chrome(); i++) await Bun.sleep(50);
@@ -27,21 +32,69 @@ async function measure(app: ElectronApplication, url: string, workload: () => Pr
   const page = find();
   assert(page);
   await page.waitForLoadState();
-  const main = await app.evaluateHandle(({ webContents, BrowserWindow }, url) => {
-    const owner = webContents.getAllWebContents().find((w) => w.getURL() === url);
-    if (!owner || BrowserWindow.getAllWindows().some((w) => w.isVisible()))
-      throw Error("Not hidden");
-    // Keep rAF running without ever showing the window.
-    owner.setBackgroundThrottling(false);
-    const delays: number[] = [];
-    let last = performance.now();
-    setInterval(() => {
-      const now = performance.now();
-      delays.push(Math.max(0, now - last - 10));
-      last = now;
-    }, 10);
-    return () => delays.splice(0);
-  }, url);
+  const setup = { url, profile, origin: performance.timeOrigin };
+  const main = await app.evaluateHandle(
+    async ({ app, webContents, BrowserWindow }, { url, profile, origin }) => {
+      const owner = webContents.getAllWebContents().find((w) => w.getURL() === url);
+      if (!owner || BrowserWindow.getAllWindows().some((w) => w.isVisible()))
+        throw Error("Not hidden");
+      // Keep rAF running without ever showing the window.
+      owner.setBackgroundThrottling(false);
+      // Use the runner's clock for ticks, lifecycle events, SDK calls and keys.
+      const offset = performance.timeOrigin - origin;
+      const now = () => performance.now() + offset;
+      const pages: { open: number; close?: number }[] = [];
+      const exits: { ms: number; type: string; reason: string }[] = [];
+      app.on("browser-window-created", (_, win) => {
+        const page: (typeof pages)[number] = { open: now() };
+        pages.push(page);
+        win.webContents.once("destroyed", () => {
+          page.close = now();
+        });
+      });
+      app.on("child-process-gone", (_, { type, reason }) =>
+        exits.push({ ms: now(), type, reason }),
+      );
+      const session = profile
+        ? new (process.getBuiltinModule("inspector/promises").Session)()
+        : null;
+      session?.connect();
+      await session?.post("Profiler.enable");
+      const start = now();
+      await session?.post("Profiler.start");
+      const started = now();
+      const ticks: { ms: number; delay: number; cpuMs: number }[] = [];
+      let last = now();
+      let cpu = process.threadCpuUsage();
+      const timer = setInterval(() => {
+        const ms = now();
+        const next = process.threadCpuUsage();
+        const cpuMs = (next.user + next.system - cpu.user - cpu.system) / 1000;
+        ticks.push({ ms, delay: Math.max(0, ms - last - 10), cpuMs });
+        last = ms;
+        cpu = next;
+      }, 10);
+      return {
+        now,
+        read: () => ticks.splice(0),
+        async finish() {
+          clearInterval(timer);
+          const stop = now();
+          const result = await session?.post("Profiler.stop");
+          const stopped = now();
+          session?.disconnect();
+          return { pages, exits, start, started, stop, stopped, profile: result?.profile };
+        },
+      };
+    },
+    setup,
+  );
+  const sync = [];
+  for (let i = 0; i < 5; i++) {
+    const before = performance.now();
+    const stamp = await main.evaluate((m) => m.now());
+    sync.push({ before, stamp, after: performance.now() });
+  }
   const cdp = await context.newCDPSession(page);
   await cdp.send("Runtime.enable");
   await cdp.send("Runtime.addBinding", { name: "browzerAck" });
@@ -51,11 +104,11 @@ async function measure(app: ElectronApplication, url: string, workload: () => Pr
     if (name === "browzerAck") acks.push({ id: Number(payload), ms: performance.now() });
   });
   const take = async () => {
-    const [mainDelayMs, renderer] = await Promise.all([
-      main.evaluate((read) => read()),
+    const [ticks, renderer] = await Promise.all([
+      main.evaluate((m) => m.read()),
       page.evaluate<Pick<Samples, "frameMs" | "longTaskMs">>("window.take()"),
     ]);
-    return { mainDelayMs, ...renderer };
+    return { ticks, mainDelayMs: ticks.map((t) => t.delay), ...renderer };
   };
   // Allow the newly attached owner view to settle before sending the first key.
   await Bun.sleep(1000);
@@ -74,7 +127,7 @@ async function measure(app: ElectronApplication, url: string, workload: () => Pr
     await work().finally(() => clearInterval(timer));
     const wallMs = performance.now() - start;
     await Promise.all(pending);
-    const metrics = await take();
+    const { ticks, ...metrics } = await take();
     const received = acks.slice(offset);
     const count = sent.length - first;
     const inOrder = delivered(first, count, received);
@@ -84,7 +137,9 @@ async function measure(app: ElectronApplication, url: string, workload: () => Pr
     });
     const samples = { ...metrics, keyMs };
     return {
+      start,
       wallMs,
+      ticks,
       sent: count,
       received: received.length,
       inOrder,
@@ -97,6 +152,8 @@ async function measure(app: ElectronApplication, url: string, workload: () => Pr
   const loaded = await phase(workload);
   const recovery = await phase(() => Bun.sleep(5000));
   return {
+    sync,
+    main: await main.evaluate((m) => m.finish()),
     phases: { warmup, baseline, loaded, recovery },
     comparison: compare(baseline.samples, loaded.samples),
     sent,
@@ -115,7 +172,7 @@ async function track(owned: Set<number>) {
   return rows.filter(([pid]) => owned.has(pid)).length;
 }
 
-async function run(n: number, engine: "headless" | "hosted", out: string) {
+async function run(n: number, engine: "headless" | "hosted", out: string, profile: boolean) {
   memoryCheck();
   const before = loadavg();
   const dir = mkdtempSync(join(tmpdir(), "bz-owner-"));
@@ -136,6 +193,7 @@ async function run(n: number, engine: "headless" | "hosted", out: string) {
   let data = "";
   const owned = new Set<number>();
   const events: LoadEvent[] = [];
+  const errors: { name: string; ms: number; kind: string; error: string }[] = [];
   let app: ElectronApplication | undefined;
   let monitor: ReturnType<typeof setInterval> | undefined;
   let result: Awaited<ReturnType<typeof measure>>;
@@ -190,10 +248,23 @@ async function run(n: number, engine: "headless" | "hosted", out: string) {
     };
     const dial = async (name: string): Promise<Client> => {
       const c = await connect({ name, socketPath });
-      return { ...c, session_create: (p, signal) => c.session_create({ ...p, engine }, signal) };
+      return {
+        ...c,
+        session_create: (p, signal) => c.session_create({ ...p, engine }, signal),
+        async action_run(p, signal) {
+          try {
+            return await c.action_run(p, signal);
+          } catch (error) {
+            errors.push({ name, ms: performance.now(), kind: p.action.kind, error: String(error) });
+            throw error;
+          }
+        },
+      };
     };
     const record = (e: LoadEvent) => events.push(e);
-    result = await measure(desktop, fixture.url.href, () => {
+    result = await measure(desktop, fixture.url.href, profile, () => {
+      // Match the original hosted-10 workload duration for the idle control.
+      if (!n) return Bun.sleep(2737);
       const deadline = performance.now() + 100000;
       return Promise.all(
         Array.from({ length: n }, (_, i) => {
@@ -231,7 +302,7 @@ async function run(n: number, engine: "headless" | "hosted", out: string) {
   mkdirSync(out, { recursive: true });
   const file = join(out, `${engine}-${n}-${Date.now()}.json`);
   const run = { engine, n, preset: "balanced", before, after, desktop, pids: [...owned] };
-  writeFileSync(file, JSON.stringify({ ...run, load, events, ...result }), { flag: "wx" });
+  writeFileSync(file, JSON.stringify({ ...run, load, events, errors, ...result }), { flag: "wx" });
   console.log({ file, after, desktop, load });
   console.log("phase metric count p50 p95 p99 max (ms)");
   for (const [name, phase] of Object.entries(result.phases)) {
@@ -243,16 +314,17 @@ async function run(n: number, engine: "headless" | "hosted", out: string) {
 
 if (import.meta.main) {
   const {
-    values: { agents, engine, out },
+    values: { agents, engine, out, profile },
   } = parseArgs({
     options: {
       agents: { type: "string" },
       engine: { type: "string", default: "headless" },
       out: { type: "string" },
+      profile: { type: "boolean", default: false },
     },
   });
   const n = Number(agents);
-  assert(Number.isInteger(n) && n > 0 && n <= 100 && out);
+  assert(Number.isInteger(n) && n >= 0 && n <= 100 && out);
   assert(engine === "headless" || engine === "hosted");
-  await run(n, engine, out);
+  await run(n, engine, out, profile);
 }
