@@ -189,6 +189,7 @@ const control = new Control(
   app.isPackaged ? process.resourcesPath : undefined,
   () => regular.session,
   () => regular.prefs.agentPreset,
+  () => regular.store,
 );
 let mode: Mode = "needed";
 const records: Notice[] = [];

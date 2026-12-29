@@ -153,6 +153,8 @@ export const loginMessage = z.strictObject({
 });
 export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
+  z.tuple([z.literal("display"), z.enum(["pin", "unpin", "archive", "restore"]), id]),
+  z.tuple([z.literal("display"), z.literal("archive_all")]),
   z.tuple([z.literal("usage"), operations.agent_usage.input]),
   z.tuple([z.literal("verification_resolve"), operations.verification_resolve.input]),
   z.tuple([z.enum(["restart", "replace", "refresh", "emergency_stop", "emergency_resume"])]),

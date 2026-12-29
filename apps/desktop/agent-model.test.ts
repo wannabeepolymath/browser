@@ -2297,3 +2297,82 @@ test("recorded activity requires a complete read history before saying only page
   ])
     expect(result(rows).text).toBe("");
 });
+
+test("task display preserves summaries, pin order, filters and archived search", async () => {
+  const { control } = await connected();
+  const data = control.state(true).centre;
+  const base = data?.cards[0];
+  if (!data || !base) throw Error("Missing task");
+  const done = { ...base, state: "completed" as const, live: false, tabs: [] };
+  const old = { ...done, id: "old", result: "Train times" };
+  const newer = { ...done, id: "newer", lastAt: 42, result: "Train tickets" };
+  const live = { ...base, state: "running" as const };
+  data.cards = [newer, old, live];
+  data.held = {};
+  const list = (filter = "All tasks", query = "") => model.taskList(data, filter, query);
+  const summary = model.sidebarTasks(control.state(true), 100);
+  const original = model.orderedTasks(data);
+  expect(list()).toEqual({ cards: original, pinned: 0, archivedMatches: 0 });
+  for (const filter of model.statuses)
+    expect(list(filter, "train").cards).toEqual(
+      original.filter((c) => model.matchesTask(c, data, filter, "train")),
+    );
+  const apply = (edit: NonNullable<Parameters<typeof model.editTasks>[1]>) => {
+    const next = model.editTasks(data, edit);
+    if (!next) throw Error("Unexpected refusal");
+    data.display = next;
+  };
+  apply(["display", "pin", old.id]);
+  apply(["display", "pin", live.id]);
+  expect(list()).toMatchObject({ cards: [old, live, newer], pinned: 2 });
+  expect(list("Done").cards).toEqual([old, newer]);
+  expect(model.editTasks(data, ["display", "archive", old.id])).toBeUndefined();
+  expect(model.editTasks(data, ["display", "restore", old.id])).toBeUndefined();
+  apply(["display", "unpin", old.id]);
+  expect(list().cards).toEqual(original);
+  apply(["display", "archive", old.id]);
+  expect(list("Done", "times")).toEqual({ cards: [], pinned: 0, archivedMatches: 1 });
+  expect(list("Archived", "tickets").cards).toEqual([]);
+  expect(model.editTasks(data, ["display", "pin", old.id])).toBeUndefined();
+  expect(model.editTasks(data, ["display", "unpin", old.id])).toBeUndefined();
+  apply(["display", "archive_all"]);
+  expect(list("All tasks", "train").archivedMatches).toBe(2);
+  expect(list("Archived", "train").cards).toEqual([newer, old]);
+  expect(model.sidebarTasks(control.state(true), 100)).toEqual(summary);
+  apply(["display", "restore", old.id]);
+  expect(list().cards).toEqual([live, old]);
+  expect(model.editTasks({ ...data, cards: [old] })).toEqual({});
+  expect(model.editTasks(data)).toEqual(data.display);
+  await control.close();
+});
+
+test("archive all and individual archive require finished tasks free of owner decisions", async () => {
+  const { control } = await connected();
+  const data = control.state(true).centre;
+  const base = data?.cards[0];
+  if (!data || !base) throw Error("Missing task");
+  const done = { ...base, state: "completed" as const, live: false, tabs: [] };
+  const states = Object.keys(labels) as model.Card["state"][];
+  data.cards = states.map((state) => ({ ...done, id: state, state }));
+  const facts = { ...model.taskFacts([]), decisions: ["Confirmed"] };
+  const resolved = { ...done, id: "resolved", state: "outcome_unknown" as const, facts };
+  data.cards.push(
+    resolved,
+    { ...done, id: "live", live: true },
+    { ...done, id: "pinned" },
+    { ...done, id: "approval" },
+    { ...done, id: "handoff", handoffs: [{ text: "Help", agent: true, at: 1 }] },
+    { ...resolved, id: "pending" },
+  );
+  data.display = { pinned: "pinned" };
+  data.approvals = [{ review: { taskId: "approval" } } as model.Approval];
+  data.verifications = [{ taskId: "pending" } as model.Centre["verifications"][number]];
+  const eligible = ["completed", "failed", "cancelled", "resolved"];
+  for (const { id } of data.cards)
+    expect(!!model.editTasks(data, ["display", "archive", id])).toBe(eligible.includes(id));
+  const archived = Object.fromEntries(eligible.map((id) => [id, "archived"]));
+  const bulk = model.editTasks(data, ["display", "archive_all"]);
+  expect(bulk).toEqual({ pinned: "pinned", ...archived });
+  expect(model.editTasks({ ...data, display: { live: "archived" } })).toEqual({});
+  await control.close();
+});

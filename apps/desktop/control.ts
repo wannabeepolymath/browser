@@ -13,6 +13,7 @@ import {
   type Card,
   type Centre,
   cardGroup,
+  editTasks,
   engineUnavailable,
   gridTabs,
   type ListedTask,
@@ -36,8 +37,9 @@ import {
 } from "./contract";
 import { fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
-import type { Preferences } from "./model";
+import { type Preferences, taskDisplay } from "./model";
 import { servicePaths } from "./service-paths";
+import type { Store } from "./store";
 
 const handingBack = Symbol();
 const name = "Browzer desktop";
@@ -301,6 +303,7 @@ export class Control {
     private resources?: string,
     private regularSession?: () => Electron.Session,
     private preset: () => Preferences["agentPreset"] = () => "balanced",
+    private store?: () => Pick<Store, "get" | "set">,
   ) {}
 
   async setPreset(preset: Preferences["agentPreset"]) {
@@ -623,7 +626,10 @@ export class Control {
       const people = agents.filter(
         (a) => a.name !== name || cards.some((t) => t.agent.id === a.id),
       );
+      const display =
+        this.data.display ?? taskDisplay.safeParse(this.store?.().get("taskDisplay")).data ?? {};
       this.data = {
+        display,
         stale: false,
         held,
         agents: people,
@@ -673,6 +679,11 @@ export class Control {
             };
           }),
       };
+      const pruned = editTasks(this.data);
+      if (pruned && Object.keys(pruned).length !== Object.keys(display).length) {
+        this.store?.().set("taskDisplay", pruned);
+        this.data.display = pruned;
+      }
       this.seen ||= status.emergencyStopped || !!people.length || !!cards.length;
       this.status = "connected";
       clearTimeout(this.expiry);
@@ -911,6 +922,19 @@ export class Control {
 
   async act(a: AgentAction) {
     const c = this.client;
+    if (a[0] === "display") {
+      if (this.status !== "connected" || this.data.stale || !this.store) return false;
+      const display = editTasks(this.data, a);
+      if (!display) return false;
+      try {
+        this.store().set("taskDisplay", display);
+      } catch {
+        return false;
+      }
+      this.data.display = display;
+      this.changed();
+      return true;
+    }
     if (a[0] === "usage")
       return this.status === "connected" && c ? c.agent_usage(a[1]).catch(() => false) : false;
     try {
