@@ -94,12 +94,16 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, **fields):
-        """After handback, set tab["ownership"] = client.control_status(tabId=tab["id"])."""
+    def act(self, tab, kind, *, observe=None, **fields):
+        """Use observe="snapshot" for an immediate read after a successful action.
+        If observation is None, the action completed. Retry only the read.
+        After handback, set tab["ownership"] = client.control_status(tabId=tab["id"]).
+        """
         return self.action_run(
             tabId=tab["id"],
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
+            **({"observe": observe} if observe is not None else {}),
         )
 
     def _read(self, deadline):
@@ -153,7 +157,7 @@ class _Client:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._socket.close()
             action = params.get("action") if method == "action_run" else None
-            if isinstance(action, dict) and action.get("kind") in ("click", "drag"):
+            if isinstance(action, dict) and action.get("kind") in ("click", "drag", "submit"):
                 code = "outcome_unknown"
             elif method in ("action_run", "tab_create"):
                 code = "action_failed"

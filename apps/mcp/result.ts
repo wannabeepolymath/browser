@@ -1,5 +1,10 @@
 import type { Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
-import { emergencyStoppedMessage, tableResult } from "@browzer/protocol";
+import {
+  emergencyStoppedMessage,
+  observation,
+  observedResult,
+  tableResult,
+} from "@browzer/protocol";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
 import sharp from "sharp";
 import { z } from "zod";
@@ -46,7 +51,7 @@ export function failure(code: ErrorCode, extra = {}, capacity?: Capacity): CallT
 }
 
 const limit = 16000;
-// The wire protocol uses z.custom for observations and PNG bytes for screenshots.
+// The wire protocol uses PNG bytes for screenshots.
 // Describe the JSON projection here, keeping binary data only in the image block.
 export const actionOutput = z.union([
   z.null(),
@@ -54,20 +59,8 @@ export const actionOutput = z.union([
   tableResult,
   z.object({ met: z.boolean() }),
   z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
-  z.object({
-    url: z.string(),
-    title: z.string(),
-    text: z.string(),
-    truncated: z.boolean(),
-    elements: z.array(
-      z.object({
-        ref: z.string(),
-        tag: z.string(),
-        label: z.string(),
-        testId: z.string().nullable(),
-      }),
-    ),
-  }),
+  observation,
+  observedResult,
   z.object({ width: z.int(), height: z.int(), reduced: z.boolean() }),
 ]);
 
@@ -108,6 +101,14 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
       result: value.slice(0, end),
       truncated,
       ...(truncated && { nextOffset: offset + end }),
+    });
+  }
+  if ("actionResult" in value) {
+    if (!value.observation) return reply({ result: value });
+    const { result, ...metadata } = snapshot(value.observation);
+    return reply({
+      result: { actionResult: value.actionResult, observation: result },
+      ...metadata,
     });
   }
   if ("rows" in value)
