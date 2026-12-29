@@ -861,8 +861,8 @@ export class Control {
   }
 
   async timeline(taskId: string) {
-    if (this.status !== "connected") return [];
-    return this.client?.events_list({ taskId }).catch(() => []) ?? [];
+    if (this.status !== "connected" || !this.client) return null;
+    return this.client.events_list({ taskId }).catch(() => null);
   }
 
   async stopAll() {

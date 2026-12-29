@@ -1155,6 +1155,59 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
+  if (timelineShots) {
+    await app.evaluate(({ app }) => {
+      const id = crypto.randomUUID();
+      const agent = { id: crypto.randomUUID(), name: "Reading assistant" };
+      const task = { id, agent, state: "completed", objective: "Check library hours" };
+      const rows = [
+        { type: "state", taskId: id, at: Date.now(), state: "running", message: "Checking hours" },
+      ];
+      const empty = async () => [];
+      const replies = [null, rows, null, []];
+      app.control.client = {
+        status: async () => ({}),
+        agents_list: async () => [agent],
+        tasks_list: async () => [task],
+        session_list: empty,
+        approvals_list: empty,
+        grants_list: empty,
+        identity_list: empty,
+        agent_usage: empty,
+        close() {},
+        events_list: async ({ from }) => {
+          if (from !== undefined) return rows;
+          const reply = replies.shift();
+          if (!reply) throw Error("busy");
+          return reply;
+        },
+      };
+      app.control.refresh();
+    });
+    const card = page.locator(".agent-card[data-task]");
+    const log = card.getByRole("list", { name: "Task activity" });
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await cmd("agents");
+      await card.getByText("Full activity log").click();
+      const notice = card.getByRole("alert").filter({ hasText: "Couldn’t load the activity log." });
+      await notice.waitFor();
+      assert.equal(await log.count(), 0);
+      await card.screenshot({ path: join(timelineShots, `${theme}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await log.getByText(/Task ID/).waitFor();
+      if (theme === "light") await log.getByText("Checking hours").waitFor();
+      else assert.equal(await log.getByRole("listitem").count(), 1);
+    }
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS activity log failure, retry, events and empty history");
+    process.exit(0);
+  }
   if (readerShots) {
     const enter = page.getByLabel("Reader", { exact: true });
     const leave = page.getByLabel("Exit Reader");

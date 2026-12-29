@@ -2382,7 +2382,7 @@ ipcMain.handle("timeline", (e, ...args) => {
   const task = id.safeParse(args[0]);
   return w?.tabs.active.url === "browzer://agents/" && args.length === 1 && task.success
     ? control.timeline(task.data)
-    : [];
+    : null;
 });
 let checkingQuit = false;
 async function closeForQuit() {
@@ -2547,7 +2547,8 @@ void app.whenReady().then(() => {
     autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
   }
   // Standalone owner smoke runs don't need a second browser.
-  if (
+  if (hidden && process.env.BROWZER_TIMELINE_CAPTURES) Object.assign(app, { control });
+  else if (
     !hidden ||
     !(
       process.env.BROWZER_NOTES_CAPTURES ||

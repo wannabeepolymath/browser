@@ -360,23 +360,27 @@ function Review({
 }
 
 function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
-  const [events, set] = useState<ServiceEvent[]>([]);
+  const [events, set] = useState<ServiceEvent[] | null>([]);
+  const [attempt, retry] = useState(0);
   const { id, revision } = card;
   useEffect(() => {
     let active = true;
-    if (revision)
-      void window.browzer.timeline(id).then((rows) => {
-        if (active) set(rows);
-      });
+    if (revision || attempt)
+      void window.browzer
+        .timeline(id)
+        .catch(() => null)
+        .then((rows) => {
+          if (active) set(rows);
+        });
     return () => {
       active = false;
     };
-  }, [id, revision]);
+  }, [id, revision, attempt]);
   const list = useRef<HTMLOListElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
     const node = list.current;
-    if (!node || !events.length) return;
+    if (!node || !events?.length) return;
     const reveal = () => {
       if (follow.current) node.scrollTop = node.scrollHeight;
     };
@@ -385,6 +389,15 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
     reveal();
     return () => observer.disconnect();
   }, [events]);
+  if (!events)
+    return (
+      <p role="alert" className="agent-row agent-notice">
+        Couldn’t load the activity log.
+        <button type="button" className="secondary ml-auto" onClick={() => retry((n) => n + 1)}>
+          Try again
+        </button>
+      </p>
+    );
   if (steps) {
     const rows = watchSteps(events);
     return (
