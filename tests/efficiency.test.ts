@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { lines } from "../packages/protocol";
 import { openSession } from "../packages/sdk";
 import { recordedAgent } from "./efficiency";
+import { tasks } from "./efficiency-tasks";
 
 const hello = { connectionId: "c", agentId: "a", resumeToken: "r" };
 const session = {
@@ -149,3 +150,123 @@ test("cancelled calls count once each, only a remote cancellation has response b
     },
   );
 });
+
+test("registration distinguishes the two textboxes from their identically named labels", async () => {
+  const field = (label: string, ref: string) => [
+    { tag: "label", label, ref: `${ref}-label` },
+    { tag: "input", label, ref },
+  ];
+  const button = (label: string) => ({ tag: "button", label, ref: label });
+  const contact = {
+    text: "textbox Full name [ref=n]\ntextbox Email [ref=e]",
+    elements: [...field("Full name", "n"), ...field("Email", "e"), button("Next")],
+  };
+  const workshop = {
+    text: "combobox Workshop [ref=w]",
+    elements: [{ tag: "select", label: "Workshop", ref: "w" }, button("Review")],
+  };
+  const review = {
+    text: "Ada Reed · ada@example.org · Bird count",
+    elements: [button("Submit registration")],
+  };
+  const results = [
+    session,
+    tab,
+    null,
+    contact,
+    null,
+    null,
+    null,
+    workshop,
+    null,
+    null,
+    review,
+    null,
+    { met: true },
+    "Registration confirmed\nConfirmation ID registration-1",
+    null,
+  ];
+  await withPeer(
+    (_, id) => frame(id, results[id - 2]),
+    async ({ client, sample }) => {
+      await tasks.registration(client, "http://127.0.0.1:12345");
+      expect(sample().actionCalls).toBe(12);
+    },
+  );
+});
+
+for (const drop of [false, true]) {
+  test(`log task ${drop ? "rejects a missing row" : "completes with all paged rows"}`, async () => {
+    const ids = Array.from({ length: 150 }, (_, i) => [String(i + 1), "note"]);
+    if (drop) ids.splice(95, 1);
+    const page = (offset: number) => ({
+      columns: ["ID", "Notes"],
+      rows: ids.slice(offset, offset + 75),
+      offset,
+      total: 150,
+      truncated: offset === 0,
+      ...(offset === 0 && { nextOffset: 75 }),
+    });
+    const results = [
+      session,
+      tab,
+      null,
+      { tables: [{ ref: "xt1", caption: "Log", total: 150 }] },
+      page(0),
+      page(75),
+      null,
+    ];
+    await withPeer(
+      (_, id) => frame(id, results[id - 2]),
+      async ({ client, sample }) => {
+        const run = tasks.log(client, "http://127.0.0.1:12345");
+        if (drop) {
+          await expect(run).rejects.toThrow();
+          expect(sample).toThrow("Task did not complete");
+        } else {
+          await run;
+          expect(sample().calls).toBe(7);
+        }
+      },
+    );
+  });
+}
+
+for (const total of [10, 11]) {
+  test(`cart task checks intermediate total $${total} even when clearing succeeds`, async () => {
+    const view = (items: number, dollars: number) => ({
+      text: `paragraph Items ${items} · Total $${dollars}\n  button Checkout${items ? "" : " disabled"} [ref=c]\n`,
+      elements: ["Add notebook", "Add pen", "Clear cart"].map((label, i) => ({
+        label,
+        tag: "button",
+        ref: String(i),
+      })),
+    });
+    const results = [
+      session,
+      tab,
+      null,
+      view(0, 0),
+      null,
+      view(1, 8),
+      null,
+      view(2, total),
+      null,
+      view(0, 0),
+      null,
+    ];
+    await withPeer(
+      (_, id) => frame(id, results[id - 2]),
+      async ({ client, sample }) => {
+        const run = tasks.cart(client, "http://127.0.0.1:12345");
+        if (total === 10) {
+          await run;
+          expect(sample().actionCalls).toBe(8);
+        } else {
+          await expect(run).rejects.toThrow();
+          expect(sample).toThrow("Task did not complete");
+        }
+      },
+    );
+  });
+}
