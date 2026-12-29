@@ -1402,6 +1402,9 @@ test("simultaneous downloads land exclusively in the initiating session director
     if (!name) throw Error("missing download");
     return Bun.file(join(s.directory, name)).bytes();
   };
+  // The final file name can exist before its bytes do; read only after completion.
+  for (const { s, id } of [first, second])
+    await until(async () => (await s.diagnostics(id)).downloads?.[0]?.state === "completed");
   expect(await onlyFile(first.s)).toEqual(new TextEncoder().encode("Station report\n"));
   expect((await onlyFile(second.s)).every((b) => b === 42)).toBe(true);
   expect((await onlyFile(second.s)).length).toBe(2 ** 20);
