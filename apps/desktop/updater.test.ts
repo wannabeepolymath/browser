@@ -8,22 +8,37 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Control } from "./control";
+import { updateMessage } from "./update-message";
 import { prepareUpdate, updater } from "./updater";
 
 const digest = `sha256:${createHash("sha256").update("dmg").digest("hex")}`;
-function fixture(version = "0.1.0", hidden = false, size = 3, body = "dmg") {
-  const store = new Map<string, unknown>();
+function fixture(
+  version = "0.1.0",
+  hidden = false,
+  size = 3,
+  body = "dmg",
+  store = new Map<string, unknown>(),
+) {
   const calls: string[] = [];
   const snapshots: string[] = [];
   let feed = "";
   const gate = { allowed: false, failInstall: false, failStorage: false, failPrepare: false };
   const holds: boolean[] = [];
+  const service = { failures: 0, held: false };
+  const profile = (privateMode: boolean) => ({
+    privateMode,
+    items: new Map<string, Pick<Electron.DownloadItem, "getState" | "isPaused">>(),
+  });
+  const regular = profile(false);
+  const guest = profile(true);
   const control = new Control("", () => {}, "/unused");
   Object.assign(control, {
     status: "connected",
     client: {
       async service_hold({ hold }: { hold: boolean }) {
         holds.push(hold);
+        if (!hold && service.failures-- > 0) throw Error("release failed");
+        service.held = hold;
         return { sessions: gate.allowed ? 0 : 1 };
       },
     },
@@ -87,7 +102,8 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "dmg") {
     () => control.canRestart({ allowDisconnected: true }),
     () => control.cancelRestart(),
   );
-  return { client, calls, snapshots, store, feed: () => feed, gate, holds, installer, control };
+  const owner = { control, regular, guest, service };
+  return { client, calls, snapshots, store, feed: () => feed, gate, holds, installer, ...owner };
 }
 
 test("stages a private local feed, cleans it and waits for permission to restart", async () => {
@@ -104,6 +120,7 @@ test("stages a private local feed, cleans it and waits for permission to restart
   expect(snapshots.join()).toContain('"percent":100');
   await client.restart();
   expect(client.state.status).toBe("waiting");
+  expect(updateMessage(client.state)).toBe("Waiting for agents to finish");
   expect(calls).not.toContain("quit");
   expect(holds).toEqual([true]);
   client.later();
@@ -155,6 +172,147 @@ test("a disconnected service does not delay restart", async () => {
   await client.restart();
   expect(calls.at(-1)).toBe("quit");
   expect(holds).toEqual([]);
+});
+
+test("regular and private downloads delay restart until the next clear check", async () => {
+  for (const paused of [false, true]) {
+    const { client, calls, gate, holds, regular, guest } = fixture();
+    gate.allowed = true;
+    await client.check();
+    const timers = spyOn(globalThis, "setTimeout");
+    try {
+      const pending = client.restart();
+      const items = (paused ? guest : regular).items;
+      items.set("report", { getState: () => "progressing", isPaused: () => paused });
+      expect(updateMessage(client.state)).toBe("Preparing to restart…");
+      await pending;
+      expect(calls).not.toContain("quit");
+      expect(updateMessage(client.state)).toBe("Waiting for downloads to finish");
+      items.clear();
+      const retry = timers.mock.calls.find(([, ms]) => ms === 15_000);
+      if (!retry) throw Error("Missing download retry");
+      await retry[0]();
+      expect(updateMessage(client.state)).toBe("Preparing to restart…");
+      expect(calls.at(-1)).toBe("quit");
+      expect(holds).toEqual([true, true]);
+    } finally {
+      timers.mockRestore();
+      client.later();
+    }
+  }
+});
+
+test("finished, cancelled and interrupted downloads allow restart", async () => {
+  const { client, calls, gate, regular } = fixture();
+  gate.allowed = true;
+  for (const state of ["completed", "cancelled", "interrupted"] as const)
+    regular.items.set(state, { getState: () => state, isPaused: () => false });
+  await client.check();
+  await client.restart();
+  expect(calls.at(-1)).toBe("quit");
+});
+
+test("Later releases admission with downloads alone or alongside agents", async () => {
+  const { client, guest, holds, gate, calls, control } = fixture();
+  guest.items.set("report", { getState: () => "progressing", isPaused: () => false });
+  await client.check();
+  await client.restart();
+  expect(updateMessage(client.state)).toBe("Waiting for agents and downloads to finish");
+  client.later();
+  expect(client.state.status).toBe("later");
+  expect(client.state).not.toHaveProperty("waitingFor");
+  gate.allowed = true;
+  await client.restart();
+  expect(calls).not.toContain("quit");
+  client.later();
+  expect(holds).toEqual([true, false, true, false]);
+  spyOn(control, "canRestart").mockRejectedValueOnce(Error("offline"));
+  await client.restart();
+  expect(updateMessage(client.state)).toBe("Waiting for the agent service and downloads");
+  client.later();
+});
+
+test("startup waits even before the owner connects, external and absent clients allow restart", async () => {
+  for (const status of ["starting", "external", "connected"]) {
+    const { client, calls, control, holds } = fixture();
+    Object.assign(control, { status });
+    if (status === "connected") Object.assign(control, { client: undefined });
+    await client.check();
+    await client.restart();
+    expect(calls.includes("quit")).toBe(status !== "starting");
+    if (status === "starting")
+      expect(updateMessage(client.state)).toBe("Waiting for the agent service");
+    client.later();
+    expect(holds).toEqual([]);
+    if (status === "starting") {
+      Object.assign(control, { client: undefined });
+      expect(await control.canRestart({ allowDisconnected: true })).toBeFalse();
+    }
+  }
+});
+
+for (const [outcome, expected] of Object.entries({
+  released: [true, false, false, false],
+  exhausted: [true, false, false, false],
+  restarted: [true, false, true],
+  disconnected: [true, false],
+})) {
+  test(`failed hold release: ${outcome}`, async () => {
+    const { client, control, holds, service } = fixture();
+    const release = spyOn(control, "cancelRestart");
+    await client.check();
+    await client.restart();
+    service.failures = outcome === "released" ? 2 : 5;
+    const start = performance.now();
+    client.later();
+    expect(client.state.status).toBe("later");
+    expect(holds).toEqual([true, false]);
+    if (outcome === "restarted") await client.restart();
+    if (outcome === "disconnected") Object.assign(control, { client: undefined });
+    await release.mock.results[0]?.value;
+    expect(holds).toEqual(expected);
+    if (outcome === "released") expect(performance.now() - start).toBeGreaterThan(400);
+    expect(service.held).toBe(outcome !== "released");
+    service.failures = 0;
+    client.later();
+  });
+}
+
+test("installer errors after staging are visible and retryable", async () => {
+  for (const later of [false, true]) {
+    const { client, installer } = fixture();
+    installer.emit("error", Error("unrelated"));
+    expect(client.state.status).toBe("idle");
+    await client.check();
+    if (later) client.later();
+    installer.emit("error", Error("staging lost"));
+    expect(client.state.status).toBe("install");
+    await client.check();
+    expect(client.state.status).toBe("ready");
+  }
+});
+
+test("manual and scheduled checks leave a staged update alone", async () => {
+  const { client, calls } = fixture();
+  await client.check();
+  const staged = [...calls];
+  for (const status of ["ready", "later"] as const) {
+    await client.check();
+    await client.check("replacement");
+    expect(calls).toEqual(staged);
+    expect(client.state.status).toBe(status);
+    client.later();
+  }
+});
+
+test("a fresh updater checks again with the same saved settings", async () => {
+  const { client, store } = fixture();
+  await client.check("synthetic");
+  client.later();
+  const fresh = fixture("0.2.0", false, 3, "dmg", store);
+  await fresh.client.check();
+  expect(fresh.calls).toEqual(["Bearer synthetic"]);
+  expect(fresh.client.state.status).toBe("current");
 });
 
 test("bad downloads and failed preparation leave no staging files or installer calls", async () => {
