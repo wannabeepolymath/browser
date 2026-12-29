@@ -4,6 +4,7 @@ import { Refusal, Scheduler } from "@browzer/core";
 import type { Observation } from "@browzer/protocol";
 import { type AgentSession, Runtime } from ".";
 import type { PageDriver } from "./driver";
+import { settleRequests } from "./page";
 
 const agent = { id: "reader" };
 const url = "http://127.0.0.1:8080";
@@ -248,4 +249,36 @@ test("the observation baseline never enters the click review", async () => {
   });
   approve();
   await run(click);
+});
+
+test("only wait polls mark a text read for immediate execution", async () => {
+  const { page, run, tab } = await fixture("browse");
+  const reads: unknown[] = [];
+  page.execute = async (_, action) => {
+    reads.push(action);
+    return "Saved";
+  };
+  await run({ ...tab, action: { kind: "wait", text: "Saved" } });
+  await run({ ...tab, action: { kind: "text" } });
+  expect(reads).toEqual([{ kind: "text", poll: true }, { kind: "text" }]);
+});
+
+test("a missing first frame bounds an idle read without shortening a pending request", async () => {
+  const stalled = () => new Promise<void>(() => {});
+  const idle = settleRequests(stalled, stalled);
+  const busy = settleRequests(stalled, stalled);
+  busy.start(false);
+  const start = performance.now();
+  idle.dispatched();
+  busy.dispatched();
+  try {
+    await Promise.race([idle.done, Bun.sleep(650)]);
+    expect(performance.now() - start).toBeGreaterThanOrEqual(200);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(idle.signal.aborted).toBe(true);
+    expect(busy.signal.aborted).toBe(false);
+  } finally {
+    idle.stop();
+    busy.stop();
+  }
 });
