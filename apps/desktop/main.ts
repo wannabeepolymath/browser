@@ -15,6 +15,7 @@ import {
   Notification,
   protocol,
   safeStorage,
+  screen,
   session,
   shell,
   systemPreferences,
@@ -255,7 +256,7 @@ const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
-    if (!w) return done(false);
+    if (!w || w.displayed !== wc) return done(false);
     w.ask(needs, (allowed) => {
       const usage = activity.get(wc);
       // ponytail: protect the whole document after a grant. Use track lifetimes when Electron exposes them.
@@ -281,6 +282,7 @@ function nextGeneration(wc: WebContents) {
 
 function fillOrigin(w: Shell) {
   const wc = w.page;
+  if (w.displayed !== wc) return;
   if (w.profile.privateMode || !wc || wc.isDestroyed() || w.front.crashed || w.front.error) return;
   const frame = wc.mainFrame;
   if (frame.isDestroyed() || frame.detached) return;
@@ -389,6 +391,42 @@ function readChatPage() {
     text: range ? "" : text,
   };
 }
+
+declare const READER_CODE: string;
+const articles = new Map<string, string>();
+function readerSession() {
+  const ses = session.fromPartition("reader", { cache: false });
+  ses.protocol.handle("article", ({ url }) => {
+    const html = articles.get(url);
+    articles.delete(url);
+    if (!html) return new Response(null, { status: 404 });
+    return new Response(html, {
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Security-Policy":
+          "sandbox; default-src 'none'; script-src 'none'; img-src http: https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+      },
+    });
+  });
+  ses.webRequest.onBeforeRequest(({ url, resourceType }, done) =>
+    done({
+      cancel: !(articles.has(url) || (resourceType === "image" && web(url))),
+    }),
+  );
+  ses.webRequest.onHeadersReceived(({ responseHeaders }, done) => {
+    const headers = responseHeaders ?? {};
+    for (const key in headers) if (key.toLowerCase() === "set-cookie") delete headers[key];
+    done({ responseHeaders: headers });
+  });
+  ses.setPermissionCheckHandler(() => false);
+  ses.setPermissionRequestHandler((_, __, done) => done(false));
+  ses.on("will-download", (e) => e.preventDefault());
+  return ses;
+}
+let reading: Electron.Session;
+type Reader = { ready?: boolean; view?: WebContentsView; style?: string; key?: string };
 
 class Shell {
   chat: ChatHost;
@@ -559,7 +597,7 @@ class Shell {
       windows.delete(this);
       windows.add(this);
       syncRecent();
-      if (canImport(this)) this.paint();
+      this.paint();
     });
     const chrome = win.webContents;
     const resources = app.isPackaged ? process.resourcesPath : undefined;
@@ -647,6 +685,67 @@ class Shell {
   // Only the live view is registered. History works through attach(), but sleeping, restore,
   // recently closed and agent chat all operate on the real workspace.
   peek: { owner: Tab; tab: Tab; chromeFocused: boolean } | undefined;
+  readers = new WeakMap<Tab, Reader>();
+  get displayed() {
+    return this.readers.get(this.front)?.view?.webContents ?? this.page;
+  }
+  async probe(t: Tab) {
+    const wc = this.views.get(t.id)?.webContents;
+    if (!wc || this.peek?.tab === t || !web(t.url) || wc.getURL() !== t.url || t.error || t.crashed)
+      return;
+    if (this.readers.get(t)?.view) return;
+    const state: Reader = {};
+    this.readers.set(t, state);
+    state.ready = (await requestFrame(wc, wc.mainFrame, "readerable")) === true;
+    if (state.ready && t === this.front) this.paint();
+  }
+  async toggleReader(t: Tab, wc: WebContents) {
+    const state = this.readers.get(t);
+    if (!state?.ready || this.peek || this.pending) return;
+    if (wc.getURL() !== t.url || wc.isLoadingMainFrame()) return;
+    if (state.view) {
+      this.readers.set(t, { ready: true });
+      state.view.webContents.close();
+      return this.paint();
+    }
+    const html = await wc
+      .executeJavaScriptInIsolatedWorld(1002, [{ code: READER_CODE }])
+      .catch(() => null);
+    if (this.readers.get(t) !== state || this.page !== wc || state.view || this.pending) return;
+    if (!html) {
+      state.ready = false;
+      return this.paint(undefined, undefined, "Couldn’t extract this article.");
+    }
+    const view = new WebContentsView({
+      webPreferences: { ...secure, javascript: false, session: reading },
+    });
+    const reader = view.webContents;
+    const url = `article://${newId()}/`;
+    articles.set(url, html);
+    state.view = view;
+    this.bindPage(t, view);
+    reader.setWindowOpenHandler(() => ({ action: "deny" }));
+    reader.on("will-frame-navigate", (e) => {
+      e.preventDefault();
+      if (e.isMainFrame && this.displayed === reader && web(e.url)) this.navigate(t, e.url);
+    });
+    reader.once("destroyed", () => articles.delete(url));
+    reader.once("dom-ready", () => {
+      if (this.readers.get(t) !== state) return;
+      reader.setZoomFactor(wc.getZoomFactor());
+      this.paint();
+    });
+    const fail = () => {
+      if (this.readers.get(t) !== state || state.view !== view) return;
+      delete state.view;
+      reader.close();
+      this.paint(undefined, undefined, "Couldn’t open Reader.");
+    };
+    reader.on("render-process-gone", fail);
+    this.clearFill();
+    this.clearLogin();
+    void reader.loadURL(url).catch(fail);
+  }
   get ownerPage() {
     return this.views.get(this.tabs.active.id)?.webContents;
   }
@@ -663,7 +762,7 @@ class Shell {
     const page = tab(url);
     if (this.peek) this.dropPeek();
     else {
-      void this.ownerPage
+      void this.displayed
         ?.capturePage()
         .then((image) => {
           if (this.peek?.owner === owner && !image.isEmpty() && !this.win.isDestroyed())
@@ -685,7 +784,7 @@ class Shell {
     this.views.delete(current.tab.id);
     wc?.close();
     if (current.chromeFocused && !hidden && this.win.isFocused()) {
-      this.visible = this.views.get(this.tabs.active.id);
+      this.visible = this.readers.get(this.front)?.view ?? this.views.get(this.tabs.active.id);
       this.win.webContents.focus();
     }
   }
@@ -694,6 +793,7 @@ class Shell {
     if (how === "close") this.dropPeek();
     else if (this.tabs.promote(this.peek.tab, this.pageWidth, how === "split")) {
       this.peek = undefined;
+      if (!this.front.loading) void this.probe(this.front);
       this.visible = undefined;
     }
     this.changed();
@@ -707,6 +807,7 @@ class Shell {
       if (!wc || wc.isDestroyed()) continue;
       const usage = activity.get(wc);
       if (
+        this.readers.get(t)?.view ||
         !usage ||
         !canSleep(
           t,
@@ -737,6 +838,31 @@ class Shell {
   get pageWidth() {
     return this.win.getContentBounds().width - this.bounds.x - this.bounds.inset;
   }
+  styleReader(state: Reader, wc: WebContents) {
+    const { size, serif } = regular.prefs.reader;
+    const { prefs, privateMode } = this.profile;
+    const hue = { Sage: 172, Blue: 251, Clay: 38, Iris: 298, Gold: 83 }[this.tabs.current.colour];
+    const theme = privateMode ? "dark" : prefs.theme === "system" ? "light dark" : prefs.theme;
+    const css = `
+      :root {color-scheme:${theme}; --hue:${privateMode ? 287 : hue};background:light-dark(white,oklch(21% 0.009 var(--hue)));color:light-dark(oklch(26% 0.038 var(--hue)),oklch(96% 0.012 var(--hue)))}
+      body {font:${{ Small: 17, Medium: 20, Large: 24 }[size]}px/1.65 ${serif ? "Georgia,serif" : "-apple-system,system-ui,sans-serif"};max-width:min(68ch,33em);margin:auto;padding:clamp(24px,6vw,80px) 6vw;overflow-wrap:anywhere}
+      header,figcaption {font:500 .8em/1.5 system-ui;opacity:.75}
+      h1,h2,h3 {line-height:1.16;letter-spacing:-.025em;margin:.5em 0 .8em}
+      a {color:light-dark(oklch(41% 0.107 var(--hue)),oklch(84% 0.108 var(--hue)));text-underline-offset:.16em}
+      img {max-width:100%;height:auto} figure {margin:1.5em 0}
+      blockquote {margin-inline:0;padding-left:1em;border-left:3px solid}
+      pre,table {display:block;overflow:auto;font-size:.9em}
+      pre,td,th {padding:.5em;background:color-mix(in srgb,currentColor 6%,transparent)}`;
+    if (state.style === css) return;
+    state.style = css;
+    if (state.key) void wc.removeInsertedCSS(state.key).catch(() => {});
+    void wc
+      .insertCSS(css, { cssOrigin: "user" })
+      .then((key) => {
+        state.key = key;
+      })
+      .catch(() => {});
+  }
   layout() {
     const inset = this.peek ? peekInset(this.pageWidth) : 0;
     const { y } = this.bounds;
@@ -749,7 +875,9 @@ class Shell {
     let active: WebContentsView | undefined;
     for (const [index, t] of panes.entries()) {
       if (t.asleep) this.attach(t);
-      const view = this.views.get(t.id);
+      const article = this.readers.get(t);
+      const view = article?.view ?? this.views.get(t.id);
+      if (article?.view) this.styleReader(article, article.view.webContents);
       if (!view || internal(t.url) || t.crashed || t.error) continue;
       if (t === this.front) active = view;
       next.push(view);
@@ -819,7 +947,7 @@ class Shell {
       undoClear: this.tabs.undo,
       recent: this.recent,
       private: privateMode,
-      prefs,
+      prefs: { ...prefs, reader: regular.prefs.reader },
       folder,
       grants: store.grants,
       historyRevision: store.historyRevision,
@@ -827,12 +955,16 @@ class Shell {
       downloads: store.downloads,
       back: wc.navigationHistory.canGoBack(),
       forward: wc.navigationHistory.canGoForward(),
-      zoom: wc.getZoomFactor(),
+      zoom: this.displayed?.getZoomFactor() ?? 1,
       prompt: this.pending?.prompt ?? null,
     };
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (canImport(this) && connections) data.connections = connections;
-    if (this.findRequest?.wc === wc && this.findRequest.result)
+    const article = this.readers.get(this.front);
+    if (article?.ready && !this.peek) data.reader = article.view ? "active" : "available";
+    const menu = Menu.getApplicationMenu()?.getMenuItemById("reader");
+    if (menu && this === focused()) menu.enabled = !!data.reader;
+    if (this.findRequest && this.findRequest.wc === this.displayed && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
     if (this.fillRow) data.fill = this.fillRow;
@@ -908,8 +1040,14 @@ class Shell {
         preload: join(app.getAppPath(), "dist", "page.cjs"),
       },
     });
-    view.setBorderRadius(12);
     this.views.set(t.id, view);
+    const wc = view.webContents;
+    const activate = this.bindPage(t, view);
+    this.observe(t, wc, activate);
+    this.load(t, wc);
+  }
+  bindPage(t: Tab, view: WebContentsView) {
+    view.setBorderRadius(12);
     const wc = view.webContents;
     const activate = () => {
       if (this.tabs.partner !== t || !this.attached.includes(view) || !view.getVisible()) return;
@@ -920,6 +1058,11 @@ class Shell {
     wc.on("before-mouse-event", (_, mouse) => {
       if (mouse.type === "mouseDown") activate();
     });
+    this.bindFind(wc);
+    this.bindMenu(t, wc);
+    return activate;
+  }
+  track(t: Tab, wc: WebContents) {
     handleUnload(wc, () => leaveSite(this.win));
     let pendingPaint = false;
     const usage = {
@@ -946,14 +1089,16 @@ class Shell {
       }
       usage.typed = true;
     });
-    const { store } = this.profile;
     wc.audioMuted = t.muted;
+    return usage;
+  }
+  bindFind(wc: WebContents) {
     wc.on("found-in-page", (_, result) => {
       const request = this.findRequest;
       if (
         !result.finalUpdate ||
         request?.wc !== wc ||
-        this.page !== wc ||
+        this.displayed !== wc ||
         request.id !== result.requestId
       )
         return;
@@ -964,6 +1109,17 @@ class Shell {
       };
       this.paint();
     });
+  }
+  observe(t: Tab, wc: WebContents, activate: () => void) {
+    const { store } = this.profile;
+    const usage = this.track(t, wc);
+    const discard = () => {
+      if (this.views.has(t.id) && this.views.get(t.id)?.webContents !== wc) return;
+      const state = this.readers.get(t);
+      this.readers.delete(t);
+      state?.view?.webContents.close();
+    };
+    wc.once("destroyed", discard);
     // Electron gives us neither a gesture flag nor the opening frame. Consume
     // one trusted main-frame click, matching the exact link if its referrer is absent.
     let clicked: string | undefined;
@@ -1101,6 +1257,7 @@ class Shell {
       }
     });
     wc.on("did-start-navigation", (e) => {
+      if (e.isMainFrame) discard();
       if (e.isMainFrame && !e.isSameDocument) clearUpgrade();
       if (e.isMainFrame && this.peek?.owner === t) this.finishPeek("close");
       if (e.isMainFrame && wc === this.ownerPage) {
@@ -1146,11 +1303,13 @@ class Shell {
         leave(url);
         wc.mainFrame.send("forget-generation");
         t.url = url;
+        void this.probe(t);
         this.changed();
       }
     });
     wc.on("did-finish-load", () => {
       if (web(t.url) && !t.error) {
+        void this.probe(t);
         t.title = wc.getTitle() || t.url;
         if (!this.profile.privateMode) {
           store.visit(t);
@@ -1208,10 +1367,13 @@ class Shell {
     });
     wc.on("render-process-gone", () => {
       leave();
+      discard();
       t.crashed = true;
       t.loading = false;
       this.paint();
     });
+  }
+  bindMenu(t: Tab, wc: WebContents) {
     wc.on("context-menu", (_, p) => {
       const items: Item[] = [];
       if (web(p.linkURL))
@@ -1221,7 +1383,7 @@ class Shell {
         );
       if (canPeek(t, this.front, p.linkURL))
         items.push({ label: "Peek Link", click: () => this.peekLink(t, p.linkURL) });
-      if (p.mediaType === "image") {
+      if (p.mediaType === "image" && wc === this.page) {
         items.push({ label: "Copy Image", click: () => wc.copyImageAt(p.x, p.y) });
         if (web(p.srcURL))
           items.push(
@@ -1255,7 +1417,7 @@ class Shell {
         },
         { label: "Reload", click: () => this.run("reload") },
         { label: "View Page Source", click: () => this.run("source") },
-        { label: "Inspect", click: () => wc.inspectElement(p.x, p.y) },
+        { label: "Inspect", visible: wc === this.page, click: () => wc.inspectElement(p.x, p.y) },
       );
       if (hidden) {
         if (process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { linkItems: items });
@@ -1263,6 +1425,8 @@ class Shell {
       }
       Menu.buildFromTemplate(items).popup({ window: this.win });
     });
+  }
+  load(t: Tab, wc: WebContents) {
     delete t.asleep;
     const history = this.histories.get(t);
     this.histories.delete(t);
@@ -1355,7 +1519,7 @@ class Shell {
     }
   }
   search(direction: string) {
-    const wc = this.page;
+    const wc = this.displayed;
     if (!wc) return;
     const previous = this.findRequest?.wc;
     if (previous && previous !== wc && !previous.isDestroyed())
@@ -1379,7 +1543,8 @@ class Shell {
   async capture(command: Capture, wc: WebContents) {
     const { profile, win } = this;
     const { url, title } = this.front;
-    const tell = (text: string) => this.page === wc && this.paint(undefined, undefined, text);
+    const source = this.page;
+    const tell = (text: string) => this.displayed === wc && this.paint(undefined, undefined, text);
     const unavailable = Error("Select a visible web page that has finished loading.");
     if (this.capturing) return tell("A capture is already in progress.");
     this.capturing = true;
@@ -1389,11 +1554,14 @@ class Shell {
         const visible =
           !win.isDestroyed() &&
           (!!hidden || win.isFocused()) &&
-          this.page === wc &&
+          this.page === source &&
+          this.displayed === wc &&
           this.visible?.webContents === wc &&
           this.visible.getVisible();
         if (
-          !canCapture(url, wc.getURL(), visible, wc.isLoadingMainFrame()) ||
+          !source ||
+          wc.isLoadingMainFrame() ||
+          !canCapture(url, source.getURL(), visible, source.isLoadingMainFrame()) ||
           wc.mainFrame !== frame
         )
           throw unavailable;
@@ -1425,9 +1593,10 @@ class Shell {
           const { cssContentSize: box } = await cdp.sendCommand("Page.getLayoutMetrics");
           if (!captureFits(box.width, box.height))
             return tell("Full screenshots are limited to 12,000 px tall and 24 megapixels.");
-          const ratio = await wc.executeJavaScriptInIsolatedWorld(1001, [
-            { code: "devicePixelRatio" },
-          ]);
+          const ratio =
+            source !== wc
+              ? screen.getDisplayMatching(win.getBounds()).scaleFactor * wc.getZoomFactor()
+              : await wc.executeJavaScriptInIsolatedWorld(1001, [{ code: "devicePixelRatio" }]);
           check();
           // CDP clips in device-independent pixels. Preserve the CSS bounds at page zoom.
           const zoom = wc.getZoomFactor();
@@ -1489,6 +1658,8 @@ class Shell {
     const wc = this.page;
     if (!wc) return;
     switch (command) {
+      case "reader":
+        return void this.toggleReader(t, wc);
       case "split":
         if (!tabs.partner) return this.pair();
         tabs.split = undefined;
@@ -1565,6 +1736,8 @@ class Shell {
         else wc.reload();
         return;
       case "palette": {
+        const wc = this.displayed;
+        if (!wc) return;
         // Native owner views sit above the shell. Start the capture before hiding
         // that view, and deliver it once, only to the window that requested it.
         const capture = Symbol();
@@ -1602,19 +1775,22 @@ class Shell {
       case "zoomOut":
       case "zoomReset": {
         if (!web(t.url)) return;
+        const wc = this.displayed;
+        if (!wc) return;
         const factor =
           command === "zoomReset" ? 1 : wc.getZoomFactor() * (command === "zoomIn" ? 1.1 : 1 / 1.1);
         wc.setZoomFactor(Math.max(0.3, Math.min(5, factor)));
-        store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
+        if (wc === this.page) store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
         break;
       }
       case "screenshot":
       case "fullScreenshot":
       case "copyScreenshot":
       case "savePDF":
-        return void this.capture(command, wc);
+        if (this.displayed) void this.capture(command, this.displayed);
+        return;
       case "print":
-        if (!hidden && web(t.url)) wc.print();
+        if (!hidden && web(t.url)) this.displayed?.print();
         return;
       case "tools":
         if (!hidden) wc.toggleDevTools();
@@ -1852,7 +2028,13 @@ class Shell {
           }
           refresh();
         });
+      case "reading":
+        if (!this.readers.get(this.front)?.view) return;
+        regular.prefs.reader = a[1];
+        regular.store.set("prefs", regular.prefs);
+        return refresh();
       case "prefs":
+        a[1].reader = this.profile.prefs.reader;
         // Only an acknowledged change from regular Settings can update capacity.
         a[1].agentPreset = this.profile.prefs.agentPreset;
         // A stale settings window cannot bring back a retired suggestion.
@@ -2235,6 +2417,7 @@ void app.whenReady().then(() => {
         });
     return new Response(null, { status: 404 });
   });
+  reading = readerSession();
   regular = profile(false);
   const owner = ownerHandlers(regular.session);
   const download = owner.download;
@@ -2310,6 +2493,7 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||
       process.env.BROWZER_CAPTURE_DIR ||
