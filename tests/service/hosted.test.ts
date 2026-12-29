@@ -319,6 +319,9 @@ test("login modes respect existing identity restrictions, grants and purchase ap
   const grants = await human.grants_list();
   expect(await c.profile_list()).toEqual([{ id: profile, name: "Travel" }]);
   await expect(c.identity_list()).rejects.toMatchObject({ code: "unauthorized" });
+  await expect(c.session_create({ profile: "Draft" })).rejects.toMatchObject({
+    message: 'No saved profile named "Draft" is available to this agent.',
+  });
   for (const id of [draft.id, restricted, denied, crypto.randomUUID()])
     await expect(c.session_create({ mode: "profile", profile: id })).rejects.toMatchObject({
       code: "permission_denied",
@@ -342,6 +345,17 @@ test("login modes respect existing identity restrictions, grants and purchase ap
   expect(headless.clicks).toBe(0);
 });
 
+function updateProfile(id: string, changes: { name?: string; lastUsed?: number }) {
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    const row = db.identities.get(id);
+    if (!row) throw Error("Missing profile fixture");
+    return db.identities.update({ ...row, ...changes });
+  } finally {
+    db.close();
+  }
+}
+
 test("profile names resolve only within the agent’s grants and stay bound by ID", async () => {
   await start();
   const missing = {
@@ -353,24 +367,38 @@ test("profile names resolve only within the agent’s grants and stay bound by I
   await savedProfile([human.agentId]);
   await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject(missing);
   const id = await savedProfile([c.agentId], true, " Café ");
+  for (const profile of ["   ", "x".repeat(257)])
+    await expect(c.session_create({ profile })).rejects.toMatchObject({
+      code: "invalid_request",
+      message: expect.stringMatching(/^profile:/),
+    });
+  await expect(
+    c.session_create({ profile: "Café", identity: crypto.randomUUID() }),
+  ).rejects.toMatchObject({ code: "invalid_request" });
   const { id: sessionId } = await c.session_create({ profile: "  CAFE\u0301 ", identityId: id });
   await expect(c.session_create({ profile: "Café" })).rejects.toMatchObject({ code: "busy" });
+  await expect(c.session_create({ profile: id })).rejects.toMatchObject({ code: "busy" });
   await expect(c.session_create({ profile: "Cafe" })).rejects.toMatchObject({
     code: "invalid_request",
   });
-  const db = openStore(join(dir, "browzer.sqlite"));
-  try {
-    const row = db.identities.get(id);
-    if (!row) throw Error();
-    expect(db.identities.update({ ...row, name: "Work" })).toBeTrue();
-  } finally {
-    db.close();
-  }
+  expect(updateProfile(id, { name: "Work" })).toBeTrue();
   await savedProfile([], true, "Café");
   expect(await c.session_status({ sessionId })).toMatchObject({ identityId: id, mode: "profile" });
   await expect(c.session_create({ profile: "Work" })).rejects.toMatchObject({ code: "busy" });
   await c.session_close({ sessionId });
   expect(await c.session_create({ profile: "work" })).toMatchObject({ identityId: id });
+});
+
+test("profile names keep long refusals within the RPC message limit", async () => {
+  await start();
+  const profile = "\u0001".repeat(100);
+  await expect(c.session_create({ profile })).rejects.toMatchObject({
+    message: "No saved profile with that name is available to this agent.",
+  });
+  for (let i = 0; i < 13; i++) await savedProfile();
+  await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject({
+    message: "Saved profile name is ambiguous. Use profile_list to choose an ID.",
+  });
 });
 
 test("profile names reject duplicate creates and renames but allow case-only edits", async () => {
@@ -386,16 +414,9 @@ test("profile names reject duplicate creates and renames but allow case-only edi
   );
   await human.identity_create({ ...fields, name: "Work" });
   await expect(human.identity_create({ ...fields, name: "work" })).rejects.toMatchObject(duplicate);
-  const db = openStore(join(dir, "browzer.sqlite"));
-  try {
-    const row = db.identities.get(id);
-    if (!row) throw Error();
-    expect(db.identities.update({ ...row, name: "CAFÉ" })).toBeTrue();
-    expect(db.identities.update({ ...row, name: " wOrK " })).toBeFalse();
-    expect(db.identities.get(id)?.name).toBe("CAFÉ");
-  } finally {
-    db.close();
-  }
+  expect(updateProfile(id, { name: "CAFÉ" })).toBeTrue();
+  expect(updateProfile(id, { name: " wOrK " })).toBeFalse();
+  expect(await human.identity_list()).toMatchObject([{ id, name: "CAFÉ" }]);
 });
 
 test("profile names disambiguate legacy duplicates by ID and reserve UUID-shaped selectors", async () => {
@@ -404,6 +425,7 @@ test("profile names disambiguate legacy duplicates by ID and reserve UUID-shaped
   const second = await savedProfile([], true, " TRAVEL ");
   await savedProfile([], false);
   const shadow = await savedProfile([], true, first);
+  expect(updateProfile(first, { lastUsed: 1 })).toBeTrue();
   const uuid = "12345678-1234-1234-1234-123456789012";
   const shaped = await savedProfile([], true, uuid);
   await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject({
@@ -584,6 +606,8 @@ test.each([false, true])(
     await start();
     const id = await savedProfile();
     const hidden = await savedProfile([], false);
+    const denied = await command(["session", "start", "--profile", hidden, "Book", "--json"]);
+    expect(JSON.parse(denied.error)).toEqual({ error: { code: "permission_denied" } });
     const other = ambiguous ? await savedProfile() : null;
     await c.close();
     const result = await command(

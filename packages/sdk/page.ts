@@ -1,6 +1,7 @@
 import type { Action, Input, Observation } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
+/** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
 type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mode" | "profile"> & {
   waitForApproval?: boolean;
 };

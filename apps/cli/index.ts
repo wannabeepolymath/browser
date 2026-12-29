@@ -21,8 +21,9 @@ if (["mcp", "setup"].includes(process.argv[2] ?? ""))
 
 const usage = `browzer session start "<objective>"                    Service default
 browzer session start --shared "<objective>"           Owner login (not available yet)
-browzer session start --profile <id> "<objective>"     Saved profile UUID
+browzer session start --profile <name-or-id> "<objective>"
 browzer session start --private "<objective>"          Signed out, discarded on close
+UUID-shaped names are treated as IDs. Use the profile’s actual ID.
 Add --engine headless or --engine hosted (private only).
 Flags choose logins and never grant site access or action permissions.
 Use browzer --session <id> call <operation> '<json>' within 30 seconds between commands.
@@ -181,18 +182,14 @@ function saveToken(path: string, token: string) {
 
 async function begin(client: Client, mode?: LoginMode) {
   const { profile, engine } = values;
-  if (
-    profile !== undefined &&
-    !operations.session_create.input.shape.profile.safeParse(profile).success
-  ) {
-    const choices = (await client.profile_list()).map((p) => `${JSON.stringify(p.name)} ${p.id}`);
-    invalid(
-      `--profile requires a saved profile UUID. Available profiles: ${choices.join(", ") || "none"}.`,
-    );
-  }
   const input = operations.session_create.input.safeParse({ objective: id, mode, profile, engine });
   if (!input.success) invalid(inputMessage(input.error.issues));
-  const session = await client.session_create(input.data);
+  const session = await client.session_create(input.data).catch(async (error) => {
+    if (!profile || !(error instanceof BrowzerError) || error.code !== "invalid_request")
+      throw error;
+    const choices = (await client.profile_list()).map((p) => `${JSON.stringify(p.name)} ${p.id}`);
+    invalid(`${error.message} Available profiles: ${choices.join(", ") || "none"}.`);
+  });
   const sessionId = session.id;
   try {
     saveToken(tokenPath(sessionId), client.resumeToken);

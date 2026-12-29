@@ -22,6 +22,9 @@ import { migrate } from "./schema";
 
 const finishedTaskRetentionMs = 30 * 24 * 60 * 60 * 1000;
 
+// NFC preserves distinct compatibility characters while equating composed and decomposed accents.
+const profileKey = (name: string) => name.trim().normalize("NFC").toLowerCase();
+
 export type Identity = {
   id: string;
   name: string;
@@ -312,9 +315,22 @@ function store(db: Database) {
           allowedAgents: JSON.parse(allowedAgents),
         }),
       ),
+      named(name: string) {
+        const key = profileKey(name);
+        return this.list().filter((i) => profileKey(i.name) === key);
+      },
       create: (i: Identity) => addIdentity(...identityValues(i), i.provisional),
       save: write<[id: string]>("UPDATE identities SET provisional=0 WHERE id=?"),
-      update: (i: Identity) => editIdentity(...identityValues(i)),
+      touch: write<[at: number, id: string]>("UPDATE identities SET lastUsed=? WHERE id=?"),
+      update(i: Identity) {
+        // Metadata changes must still work on legacy rows with duplicate names.
+        if (
+          this.get(i.id)?.name !== i.name &&
+          this.named(i.name).some((other) => other.id !== i.id)
+        )
+          return false;
+        return editIdentity(...identityValues(i));
+      },
       delete: write<[id: string]>("DELETE FROM identities WHERE id=?"),
     },
     tasks: {

@@ -1110,7 +1110,9 @@ function Task({
 type SignInForm = { adding: boolean; add: (show: boolean) => void };
 function Identities({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
   const name = useRef<HTMLInputElement>(null);
+  const [addError, setAddError] = useState("");
   useLayoutEffect(() => {
+    setAddError("");
     if (adding) name.current?.focus();
   }, [adding]);
   const [active, watch] = useState(false);
@@ -1163,9 +1165,19 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             e.preventDefault();
             const fields = new FormData(e.currentTarget);
             wait(true);
-            if (await act("sign_in", String(fields.get("name")), String(fields.get("url")))) {
+            setAddError("");
+            const result = await window.browzer
+              .agent("sign_in", String(fields.get("name")), String(fields.get("url")))
+              .catch(() => false);
+            if (result === true) {
               watch(true);
               add(false);
+            } else if (!engineUnavailable(result)) {
+              setAddError(
+                result === "invalid_request"
+                  ? "A saved sign-in already uses that name. Choose another name."
+                  : "Browzer couldn’t open this sign-in. Check the URL and try again.",
+              );
             }
             wait(false);
           }}
@@ -1175,11 +1187,17 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             <input
               className="field block mt-1 w-full"
               ref={name}
+              onChange={() => setAddError("")}
               required
               maxLength={80}
               name="name"
             />
           </label>
+          {addError && (
+            <p role="alert" className="warning">
+              {addError}
+            </p>
+          )}
           <label>
             Start URL
             <input

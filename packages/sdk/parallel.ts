@@ -9,6 +9,7 @@ import {
   type Session,
 } from "@browzer/sdk";
 
+/** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
 export type ParallelTask<T> = Pick<Input<"session_create">, "mode" | "profile"> & {
   objective: string;
   localOrigins?: string[];
