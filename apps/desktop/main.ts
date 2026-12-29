@@ -341,6 +341,42 @@ function leaveSite(win: BrowserWindow) {
   );
 }
 
+// Runs in an isolated world only for an attached Send. Never stringify a Selection:
+// Chromium can include selected input values. Read only rendered, non-field text nodes.
+function readChatPage() {
+  const selected = document.getSelection();
+  const range = selected && !selected.isCollapsed ? selected.getRangeAt(0) : null;
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const fields =
+    'input,textarea,select,output,[contenteditable],[role~="textbox" i],[role~="searchbox" i],[role~="combobox" i],[role~="spinbutton" i]';
+  let text = "";
+  while (text.length <= 24000 && walker.nextNode()) {
+    const node = walker.currentNode;
+    const el = node.parentElement;
+    if (
+      !el ||
+      el.closest(fields) ||
+      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+    )
+      continue;
+    if (range && !range.intersectsNode(node)) continue;
+    const part = (node.nodeValue ?? "")
+      .slice(
+        range?.startContainer === node ? range.startOffset : 0,
+        range?.endContainer === node ? range.endOffset : undefined,
+      )
+      .trim();
+    if (part) text += (text ? "\n" : "") + part.slice(0, 24001);
+  }
+  if (range && !text) throw Error("Selection unavailable");
+  return {
+    url: location.href,
+    title: document.title,
+    selection: range ? text : "",
+    text: range ? "" : text,
+  };
+}
+
 class Shell {
   chat: ChatHost;
   win: BrowserWindow;
@@ -504,6 +540,17 @@ class Shell {
     this.chat = new ChatHost({
       privateMode,
       now: Date.now,
+      active: () => this.tabs.active,
+      readPage: async () => {
+        const wc = this.page;
+        const { url } = this.tabs.active;
+        if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
+        const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
+          { code: `(${readChatPage.toString()})()` },
+        ]);
+        if (page.url !== url || this.page !== wc) throw Error("Page changed");
+        return page;
+      },
       discover: () =>
         discoverAgents(
           hidden
@@ -632,6 +679,7 @@ class Shell {
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
     this.layout();
+    this.chat.syncPage(this.tabs.active);
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(true);
     if (!privateMode) {
@@ -915,7 +963,10 @@ class Shell {
     });
     wc.on("did-start-navigation", (e) => {
       if (e.isMainFrame && !e.isSameDocument) clearUpgrade();
-      if (e.isMainFrame && wc === this.page) this.paletteCapture = undefined;
+      if (e.isMainFrame && wc === this.page) {
+        this.chat.syncPage();
+        this.paletteCapture = undefined;
+      }
       if (e.isMainFrame && !e.isSameDocument && this.findRequest?.wc === wc)
         this.findRequest = undefined;
       if (e.isMainFrame) leave(e.url);
