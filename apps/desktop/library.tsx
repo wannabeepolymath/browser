@@ -321,6 +321,11 @@ function PasswordSection() {
     ({ origin, username }) =>
       origin.toLowerCase().includes(term) || username.toLowerCase().includes(term),
   );
+  const cancel = (
+    <button type="button" onClick={() => select(undefined)}>
+      Cancel
+    </button>
+  );
   return (
     <section aria-label="Passwords">
       <h2>Passwords</h2>
@@ -372,7 +377,7 @@ function PasswordSection() {
               <>
                 {edit.op !== "remove" ? (
                   <form
-                    className="flex max-w-sm flex-wrap gap-2"
+                    className={`flex flex-wrap gap-2 ${edit.op === "setup" ? "w-full" : "max-w-sm"}`}
                     onSubmit={(e) => {
                       e.preventDefault();
                       const password = String(new FormData(e.currentTarget).get("password"));
@@ -393,7 +398,7 @@ function PasswordSection() {
                       required
                       name="password"
                       type="password"
-                      className="field"
+                      className={edit.op === "setup" ? "field min-w-0 flex-1" : "field"}
                       autoComplete="new-password"
                       placeholder={edit.op === "setup" ? "Setup key or address" : "New password"}
                       aria-label={edit.op === "setup" ? "Setup key" : "New password"}
@@ -408,6 +413,7 @@ function PasswordSection() {
                         Remove code
                       </button>
                     )}
+                    {edit.op === "setup" && cancel}
                   </form>
                 ) : (
                   <>
@@ -421,9 +427,7 @@ function PasswordSection() {
                     </button>
                   </>
                 )}
-                <button type="button" onClick={() => select(undefined)}>
-                  Cancel
-                </button>
+                {edit.op !== "setup" && cancel}
               </>
             ) : (
               <>

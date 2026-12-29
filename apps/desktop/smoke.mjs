@@ -588,12 +588,35 @@ async function exerciseLogins(page, cmd) {
           value: { writeText: async (v) => (window.copied = v) },
         });
       });
+      const win = await app.browserWindow(page);
+      const resize = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
       for (const mode of ["light", "dark"]) {
         await page.getByLabel("Appearance").selectOption(mode);
         await click("Add one-time code");
-        await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await capture(`${mode}-setup`);
-        await section.getByLabel("Setup key").fill("GEZDGNBVGY3TQOJQ".repeat(2));
+        const field = section.getByLabel("Setup key");
+        for (const width of [1250, 760]) {
+          await resize(width);
+          await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await capture(`${mode}-setup-${width}`);
+          const [row, user, note, input, save, cancel] = await field.evaluate((el) => {
+            const row = el.closest(".row");
+            return [
+              row,
+              row.querySelector("span"),
+              row.querySelector("p"),
+              ...el.form.elements,
+            ].map((item) => item.getBoundingClientRect().toJSON());
+          });
+          assert.ok(note.top >= user.bottom && input.top >= note.bottom);
+          assert.equal(input.left, row.left);
+          assert.equal(cancel.right, row.right);
+          assert.equal(input.top, save.top);
+          assert.equal(save.top, cancel.top);
+          assert.ok(save.left > input.right && cancel.left > save.right);
+          if (width === 1250) assert.ok(note.height < input.height);
+        }
+        await resize(1250);
+        await field.fill("GEZDGNBVGY3TQOJQ".repeat(2));
         await click("Save");
         await click("Show code");
         await section.getByText("287082").waitFor();
@@ -601,6 +624,8 @@ async function exerciseLogins(page, cmd) {
         await click("Copy");
         assert.equal(await page.evaluate(() => window.copied), "287082");
         if (mode === "light") {
+          await click("Edit one-time code");
+          await click("Cancel");
           await click("Edit one-time code");
           await click("Remove code");
         }
@@ -1392,8 +1417,9 @@ try {
     if (peekShots) {
       await page.keyboard.press("Escape");
       const owner = app.windows().find((p) => p.url() === notes);
+      owner.setDefaultTimeout(5000);
       const preview = page.getByRole("dialog", { name: "Link preview" });
-      const peek = async (site = owner, chrome = page) => {
+      const peek = async (site = owner, chrome = page, shortcut = "Shift-click") => {
         await app.evaluate(({ app }) => {
           app.linkItems = null;
         });
@@ -1402,14 +1428,16 @@ try {
           timeout: 5000,
           predicate: (p) => p.url() === reading,
         });
-        const labels = await app.evaluate(async ({ app }) => {
+        const [labels, hint] = await app.evaluate(async ({ app }) => {
           for (let i = 0; !app.linkItems && i < 50; i++)
             await new Promise((r) => setTimeout(r, 20));
-          app.linkItems.find((i) => i.label === "Peek Link").click();
-          return app.linkItems.map((i) => i.label);
+          const item = app.linkItems.find((i) => i.label === "Peek Link");
+          item.click();
+          return [app.linkItems.map((i) => i.label), item.sublabel];
         });
-        assert.ok(labels.includes("Open Link in New Tab") && labels.includes("Copy Link"));
         const p = await next;
+        assert.equal(hint, shortcut);
+        assert.ok(labels.includes("Open Link in New Tab") && labels.includes("Copy Link"));
         p.setDefaultTimeout(5000);
         await p.waitForURL(reading);
         await chrome.getByRole("dialog", { name: "Link preview" }).waitFor();
@@ -1424,7 +1452,15 @@ try {
         await p.getByText("Next", { exact: true }).click();
         await p.waitForURL(`${url}next`);
       };
-      const first = await peek();
+      const shift = { modifiers: ["Shift"] };
+      const openedByShift = app.waitForEvent("window", {
+        timeout: 5000,
+        predicate: (p) => p.url() === reading,
+      });
+      await owner.getByText("Read more").click(shift);
+      const first = await openedByShift;
+      first.setDefaultTimeout(5000);
+      await preview.waitFor();
       assert.equal(await page.locator(".tab").count(), 1);
       assert.equal((await app.evaluate(({ app }) => app.readPage())).url, notes);
       for (const width of [1250, 760]) {
@@ -1457,14 +1493,53 @@ try {
       );
       assert.equal(recent, false);
       console.log(
-        "PASS Peek Link, owner-only chat attachment, in-peek navigation, Escape, history without restore or recent",
+        "PASS Shift-click peek, owner-only chat attachment, in-peek navigation, Escape, history without restore or recent",
       );
       await owner.getByText("Next", { exact: true }).click({ modifiers: ["ControlOrMeta"] });
       await page.getByTitle("Local library", { exact: true }).waitFor();
       await active(notes);
+      assert.equal(await preview.count(), 0);
+      assert.equal(await page.locator(".tab").last().getAttribute("data-active"), "false");
       await send("close", await page.locator(".tab").last().getAttribute("data-tab"));
+      await follow(owner);
+      await active(`${url}next`);
+      await cmd("back");
+      await owner.waitForURL(notes);
+      await owner.evaluate(() => {
+        document.body.insertAdjacentHTML(
+          "beforeend",
+          `<form method="post" action="/post" target="_blank">
+            <input name="test" value="1"><button>Post</button></form>
+            <a href="mailto:reader@example.test">Mail</a>
+            <button id="script">Script</button>`,
+        );
+        document.querySelector("#script").onclick = () =>
+          window.open("/two", "_blank", "width=400");
+      });
+      await owner.getByText("Post", { exact: true }).click(shift);
+      await owner.evaluate(() => {
+        // Run after the preload expires the previous click.
+        setTimeout(() => window.open("/two", "_blank", "width=400"), 0);
+      });
+      const tray = page.getByRole("alert");
+      await tray.waitFor();
+      assert.match(await tray.innerText(), /popups/);
+      await tray.getByLabel("Dismiss").click();
+      await tray.waitFor({ state: "detached" });
+      await owner.getByText("Mail", { exact: true }).click(shift);
+      await tray.waitFor();
+      assert.match(await tray.innerText(), /mailto:reader/);
+      await tray.getByLabel("Dismiss").click();
+      await tray.waitFor({ state: "detached" });
+      assert.equal(await preview.count(), 0);
+      assert.equal(await page.locator(".tab").count(), 1);
+      await owner.locator("#script").click(shift);
+      await active(`${url}two`);
+      await cmd("close");
+      await active(notes);
+      console.log("PASS ordinary link, background tab, POST, popup, external link and button");
       const second = await peek();
-      const third = await peek(second);
+      const third = await peek(second, page, "");
       await destroyed(second);
       await preview.getByLabel("Close preview").click();
       await destroyed(third);
@@ -1502,7 +1577,15 @@ try {
       await destroyed(popup);
       await active(`${url}two`);
       await page.getByTitle("Local library", { exact: true }).waitFor();
-      await cmd("previous");
+      await cmd("close");
+      await active(reading);
+      const nested = await peek(live);
+      // The click destroys this page before Playwright can release the modifier.
+      await nested.keyboard.down("Shift");
+      await nested.getByText("Next", { exact: true }).click();
+      await destroyed(nested);
+      await active(`${url}next`);
+      await cmd("close");
       await active(reading);
       const paired = await peek(live);
       await preview.getByText("Open in Split View").click();
