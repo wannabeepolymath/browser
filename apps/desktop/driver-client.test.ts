@@ -366,7 +366,8 @@ test("hosted popup replies reserve before opening and release on refusal or canc
       expect(task.tabs).toHaveLength(outcome === "opened" ? 2 : 1);
       expect(task.state).toBe("running");
     }
-    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(5);
+    // A child that has already reported "closed" needs no second close.
+    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(4);
     const full = click();
     await Bun.sleep(0);
     reply({ popup: url }, true);

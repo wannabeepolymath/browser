@@ -213,15 +213,32 @@ export function createHostedSession(directory: string, options: HostedOptions = 
         const webContents = (options as { webContents: Electron.WebContents }).webContents;
         const trusted = { ...windowOptions, webContents };
         const win = new BrowserWindow(trusted);
-        const child = createPage(win, popup);
-        popups.set(popup.id, child);
-        // No caller awaits setup if admission is refused or the service disconnects.
-        void child.ready.catch(() => {});
-        return win.webContents;
+        const contents = win.webContents;
+        try {
+          const child = createPage(win, popup);
+          popups.set(popup.id, child);
+          // No caller awaits setup if admission is refused or the service disconnects.
+          void child.ready.catch(() => {});
+        } catch {
+          // createPage destroyed the window. Electron still needs its native contents.
+        }
+        return contents;
       },
     };
   }
   function createPage(win: BrowserWindow, popup?: Popup) {
+    try {
+      // The opener or session may have changed since the window-open handler ran.
+      lifetime.signal.throwIfAborted();
+      popup?.check();
+      return setup(win, popup);
+    } catch (error) {
+      gated.delete(win.webContents);
+      win.destroy();
+      throw error;
+    }
+  }
+  function setup(win: BrowserWindow, popup?: Popup) {
     win.excludedFromShownWindowsMenu = true;
     const wc = win.webContents;
     register(wc, { check, request, headers, download });
@@ -239,25 +256,15 @@ export function createHostedSession(directory: string, options: HostedOptions = 
     }
     wc.on("will-frame-navigate", navigate);
     wc.on("will-redirect", navigate);
-    // Window destruction can return before its contents are gone.
-    const closed = new Promise<void>((resolve, reject) =>
-      wc.once("destroyed", () => {
-        clearTimeout(expiry);
-        if (popup) popups.delete(popup.id);
-        void transfers.destroy().then(resolve, reject).finally(() => pages.delete(destroy));
-      }),
-    );
     let failure: Error | undefined;
     let closing = false;
     function destroy() {
-      if (closing) return closed;
+      if (closing) return closed.promise;
       closing = true;
       if (!wc.isDestroyed() && wc.debugger.isAttached()) wc.debugger.detach();
       if (!win.isDestroyed()) win.destroy();
-      return closed;
+      return closed.promise;
     }
-    pages.add(destroy);
-    const expiry = popup ? setTimeout(() => void destroy(), 10_000) : undefined;
     function admit() {
       if (!popup) return;
       popup.check();
@@ -267,11 +274,24 @@ export function createHostedSession(directory: string, options: HostedOptions = 
     }
     const elements = observations(wc);
     const control = takeover(wc, elements);
-    const transfers = files.watch(wc, control);
     const chooser = watchFiles(wc, control, elements.markInput);
     const driver = actions(wc, elements, allows, admit);
-    return { destroy, ready: prepare() };
-    async function prepare() {
+    // Finish synchronous setup before publishing any cleanup state. Window
+    // destruction can return before its contents are gone.
+    const closed = Promise.withResolvers<void>();
+    let expiry: ReturnType<typeof setTimeout> | undefined;
+    let transfers: ReturnType<typeof files.watch> | undefined;
+    wc.once("destroyed", () => {
+      clearTimeout(expiry);
+      gated.delete(wc);
+      if (popup) popups.delete(popup.id);
+      void transfers?.destroy().then(closed.resolve, closed.reject).finally(() => pages.delete(destroy));
+    });
+    transfers = files.watch(wc, control);
+    if (popup) expiry = setTimeout(() => void destroy(), 10_000);
+    pages.add(destroy);
+    return { destroy, ready: prepare(transfers) };
+    async function prepare(transfers: ReturnType<typeof files.watch>) {
       let capturePopup;
       try {
         await attachDebugger(wc, control.human, (error) => {

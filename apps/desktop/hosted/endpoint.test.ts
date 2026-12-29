@@ -377,6 +377,7 @@ for (const kind of ["ordinary", "published popup"]) {
       async openPage(_receive, effect) {
         return {
           async execute(_generation, action) {
+            if (action.kind === "text") return "";
             effect?.();
             if (action.kind === "goto" && action.url.endsWith("/login")) return;
             started.resolve();
@@ -405,6 +406,7 @@ for (const kind of ["ordinary", "published popup"]) {
         await opener.activate(0, "r", undefined, undefined, scope);
         if (!scope.openPopup) throw Error("No popup");
         page = await scope.openPopup(() => {});
+        expect(await Promise.race([page.execute(0, { kind: "text" }), Bun.sleep(350)])).toBe("");
         await page.execute(0, { kind: "goto", url: "https://127.0.0.1:8181/login" });
       }
       const load = page.execute(0, action, undefined, undefined, stop.signal);

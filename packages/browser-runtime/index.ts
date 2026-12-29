@@ -543,7 +543,7 @@ export class AgentSession {
       if (signal?.aborted) this.options.onCancelTooLate?.(signal);
       return tab.id;
     } catch (error) {
-      await tab.page?.close().catch(() => {});
+      if (!tab.closed.signal.aborted) await tab.page?.close().catch(() => {});
       release();
       throw error;
     }

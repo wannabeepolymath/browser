@@ -856,7 +856,7 @@ if (hosted)
 
     async function setup(allowed = true, pages = 2, flow = "login", popupResponse?: Promise<void>) {
       site = await startFixtureServer();
-      peer = await startFixtureServer({ popupResponse });
+      peer = await startFixtureServer(popupResponse ? { popupResponse } : {});
       scheduler = new Scheduler({ pages });
       session = await Runtime.createSession(scheduler, engine, agent, {
         localOrigins: allowed ? [site.url, peer.url] : [site.url],

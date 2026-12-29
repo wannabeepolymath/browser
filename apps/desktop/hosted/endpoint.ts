@@ -22,6 +22,7 @@ type Page = {
   sessionId: string;
   generation: number;
   applied: number;
+  initialPopup: boolean;
   tail: Promise<void>;
   check?: (dispatch?: boolean) => void;
 };
@@ -138,7 +139,9 @@ export function driverEndpoint(
         await driver.close();
         throw new Refusal("closed", "Session closed");
       }
-      pages.set(pageId, { driver, sessionId, generation, applied: 0, tail: Promise.resolve() });
+      pages.set(pageId, {
+        driver, sessionId, generation, applied: 0, initialPopup: !!popup, tail: Promise.resolve(),
+      });
       return;
     }
     if (!page || page.sessionId !== sessionId) throw new Refusal("closed", "Missing page");
@@ -177,6 +180,26 @@ export function driverEndpoint(
         }
       }
       case "execute": {
+        if (page.initialPopup && call.action.kind === "goto") {
+          // The service still holds the slot provisionally. A normal closePage
+          // waits on this page's tail, so abort the window directly on cancel.
+          const controller = new AbortController();
+          opening.set(call.id, { pageId, controller });
+          const stopped = Promise.withResolvers<never>();
+          controller.signal.addEventListener("abort", () => {
+            void d.close().then(
+              () => stopped.reject(new Refusal("closed", "Popup cancelled")),
+              stopped.reject,
+            );
+          }, { once: true });
+          try {
+            await Promise.race([d.execute(generation, call.action), stopped.promise]);
+            page.initialPopup = false;
+            return;
+          } finally {
+            opening.delete(call.id);
+          }
+        }
         const value = await d.execute(generation, call.action as DriverAction);
         return Buffer.isBuffer(value) ? { base64: value.toString("base64") } : value;
       }

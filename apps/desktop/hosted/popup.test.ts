@@ -25,6 +25,7 @@ const partition = {
 };
 class FakePage extends EventEmitter {
   destroyed = false;
+  cleanupFinished = false;
   audioMuted = false;
   attached = false;
   rejectSetup = false;
@@ -66,6 +67,7 @@ mock.module("electron", () => ({
     destroy() {
       this.webContents.destroyed = true;
       this.webContents.emit("destroyed");
+      this.webContents.cleanupFinished = true;
     }
   },
   session: { fromPartition: () => new Proxy(partition, { get: (p, k) => Reflect.get(p, k) ?? noop }) },
@@ -208,6 +210,7 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
         }
       }
       expect(child.destroyed).toBeTrue();
+      expect(await child.request()).toEqual({ cancel: false }); // No lingering bootstrap gate.
       await expect(host.openPage(undefined, id)).rejects.toThrow();
     } finally {
       timers.mockRestore();
@@ -217,7 +220,7 @@ for (const outcome of [...claimed, "discard", "timeout", "claimed timeout", "ses
   });
 }
 
-for (const failure of ["ordinary", "handler", "listener", "ownership", "shutdown"]) {
+for (const failure of ["ordinary", "handler", "listener", "transfers", "ownership", "shutdown"]) {
   test(`native popup setup leaves no live window after ${failure}`, async () => {
     const host = createHostedSession(join(tmpdir(), crypto.randomUUID()), { localOrigins: [origin] });
     const child = new FakePage();
@@ -244,12 +247,18 @@ for (const failure of ["ordinary", "handler", "listener", "ownership", "shutdown
         if (failure === "listener") child.on("newListener", (event) => {
           if (event === "will-redirect") fail();
         });
-        expect(response.createWindow?.({ webContents: child } as BrowserWindowConstructorOptions))
-          .toBe(child as unknown as WebContents);
+        const uuid = failure === "transfers" ? spyOn(crypto, "randomUUID").mockImplementationOnce(fail) : undefined;
+        try {
+          expect(response.createWindow?.({ webContents: child } as BrowserWindowConstructorOptions))
+            .toBe(child as unknown as WebContents);
+        } finally {
+          uuid?.mockRestore();
+        }
         finish();
         await expect(host.openPage(undefined, id)).rejects.toThrow("Popup closed");
       }
       expect(child.destroyed).toBeTrue();
+      expect(child.cleanupFinished).toBeTrue();
       expect(child.attached).toBeFalse();
       expect(await child.request()).toEqual({ cancel: false });
     } finally {
@@ -261,13 +270,16 @@ for (const failure of ["ordinary", "handler", "listener", "ownership", "shutdown
 
 test("non-popup debugger loss still closes a live page immediately", async () => {
   const host = createHostedSession(join(tmpdir(), crypto.randomUUID()));
+  const timers = spyOn(globalThis, "setTimeout");
   try {
     const page = await host.openPage();
+    expect(timers.mock.calls.some(([, ms]) => ms === 10_000)).toBeFalse();
     const wc = page.webContents as unknown as FakePage;
     wc.debugger.emit("detach", {}, "target closed");
     expect(wc.destroyed).toBeTrue();
     expect(page.failure).toBeInstanceOf(Error);
   } finally {
+    timers.mockRestore();
     await host.destroy();
   }
 });
