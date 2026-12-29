@@ -1293,40 +1293,63 @@ try {
     await send("navigate", url);
     await page.getByTitle("Local library", { exact: true }).waitFor();
     for (const theme of ["dark", "light"]) {
-      const result = await app.evaluate(({ app, Menu, nativeTheme }, theme) => {
+      const result = await app.evaluate(async ({ app, Menu, nativeTheme }, theme) => {
         nativeTheme.themeSource = theme;
         const shell = app.translateShell;
         const view = Menu.getApplicationMenu().getMenuItemById("translate");
-        const opened = [];
-        shell.open = (address) => opened.push(address);
-        app.getLocale = () => "fr-CA";
         const context = () => {
           shell.page.emit("context-menu", {}, { linkURL: "" });
           return app.linkItems.filter((i) => i.visible !== false).map((i) => i.label);
         };
         const local = { enabled: view.enabled, items: context() };
-        view.click();
-        // Only change the model. The real page stays on loopback.
         const original = shell.front.url;
+        const wc = shell.page;
+        const getURL = wc.getURL;
+        const translate = shell.translate;
+        const calls = [];
+        const originalRunner = shell.runTranslation;
+        shell.runTranslation = async (input) => {
+          const { paragraphs } = JSON.parse(input);
+          calls.push(paragraphs);
+          return JSON.stringify(paragraphs.map(() => "Lecture <img>"));
+        };
+        let task;
+        shell.translate = () => {
+          task = translate.call(shell);
+        };
+        view.click();
+        await task;
+        // Exercise real extraction and Reader with a synthetic public location, entirely offline.
+        await wc.executeJavaScript(`document.body.insertAdjacentHTML('beforeend',
+          '<textarea>secret</textarea><span hidden>hidden</span><div contenteditable>draft</div>')`);
         shell.front.url = "https://news.example/a?q=x#top";
+        wc.getURL = () => shell.front.url;
         shell.paint();
         const page = { enabled: view.enabled, items: context() };
-        view.click();
         const item = app.linkItems.find((i) => i.label === view.label);
-        item.click();
+        const rendered = [];
+        for (const command of [view, item]) {
+          command.click();
+          await task;
+          rendered.push(await shell.displayed.executeJavaScript("document.body.innerText"));
+          shell.run("reader");
+        }
         shell.front.url = "https://other.example/";
         item.click();
+        await task;
         shell.front.url = original;
+        wc.getURL = getURL;
+        shell.translate = translate;
+        shell.runTranslation = originalRunner;
         shell.paint();
-        return { local, page, opened, label: view.label, loaded: shell.page.getURL() };
+        return { local, page, calls, rendered, label: view.label, loaded: wc.getURL() };
       }, theme);
       assert.equal(result.loaded, url);
-      assert.equal(result.label, "Open Page URL in Google Translate");
+      assert.equal(result.label, "Translate Page on This Mac");
       assert.ok(!result.local.enabled && !result.local.items.includes(result.label));
       assert.ok(result.page.enabled && result.page.items.includes(result.label));
-      const target =
-        "https://translate.google.com/translate?sl=auto&tl=fr&u=https%3A%2F%2Fnews.example%2Fa%3Fq%3Dx%23top";
-      assert.deepEqual(result.opened, [target, target]);
+      assert.deepEqual(result.calls, Array(2).fill(["Local reading list", "Another page"]));
+      for (const text of result.rendered) assert.match(text, /Lecture <img>/);
       assert.equal(await visible(), false);
       console.log("PASS translation menus", theme, JSON.stringify(result));
     }
