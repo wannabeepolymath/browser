@@ -1,3 +1,5 @@
+// See example.ts for a local form submission with approval, outcome verification
+// and recovery after a disconnect.
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
