@@ -543,7 +543,15 @@ export function redact(text: string, values: string[]) {
 }
 
 export function cleanTable(result: TableResult, secrets: string[], refs: Map<string, unknown>) {
-  const clean = (value: string) => redact(value, secrets);
+  // The field-skipping walk inserts spaces between nodes and folds whitespace.
+  // Keep exact-match context, then withhold a cell if a reformatted copy remains.
+  const compact = (text: string) => text.replace(/\s+/g, "");
+  const privateText = secrets.map(compact).filter(Boolean);
+  const clean = (value: string) => {
+    const masked = redact(value, secrets);
+    const joined = compact(masked);
+    return privateText.some((text) => joined.includes(text)) ? "…" : masked;
+  };
   if ("tables" in result) {
     for (const key of refs.keys()) if (key.startsWith("xt")) refs.delete(key);
     for (const t of result.tables) t.caption = clean(t.caption).slice(0, 100);
