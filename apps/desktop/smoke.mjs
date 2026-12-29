@@ -1240,6 +1240,30 @@ try {
       await read.evaluate(() => window.browzer || document.body.id || document.body.dataset.script),
       undefined,
     );
+    const attachment = () => app.evaluate(({ app }) => app.readPage());
+    await source.evaluate(() => getSelection().selectAllChildren(document.querySelector("h2")));
+    const whole = await attachment();
+    assert.equal(whole.selection, "");
+    assert.match(whole.text, /Before sunrise/);
+    assert.match(whole.text, /From the/);
+    await read.evaluate(() => {
+      document.title = "Reader title";
+      const node = document.querySelector("p").firstChild;
+      getSelection().setBaseAndExtent(node, 7, node, 14);
+    });
+    assert.deepEqual(await attachment(), {
+      url: article,
+      title: "A morning on the estuary",
+      selection: "sunrise",
+      text: "",
+    });
+    // A selection containing only excluded content must never become a whole-page attachment.
+    await read.evaluate(() => document.querySelector("p").setAttribute("role", "textbox"));
+    await assert.rejects(attachment(), /Try again or turn off Reader/);
+    await read.evaluate(() => {
+      document.querySelector("p").removeAttribute("role");
+      getSelection().removeAllRanges();
+    });
     const win = await app.browserWindow(page);
     for (const width of [1250, 760]) {
       await win.evaluate((w, width) => w.setContentSize(width, 850), width);
@@ -1256,6 +1280,7 @@ try {
     await leave.click();
     await enter.waitFor();
     assert.equal(await source.evaluate(() => scrollY), 140);
+    assert.equal((await attachment()).selection, "At low tide");
     const linked = await open();
     await linked.waitForLoadState();
     assert.deepEqual(photos.at(-1), [undefined, undefined]);

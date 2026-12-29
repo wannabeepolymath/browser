@@ -27,7 +27,7 @@ import { sidebarTasks } from "./agent-model";
 import { applyFilterRules, type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
-import { ChatHost } from "./chat/host";
+import { ChatHost, readerUnavailable } from "./chat/host";
 import {
   type Action,
   action,
@@ -361,8 +361,12 @@ function leaveSite(win: BrowserWindow) {
 
 // Runs in an isolated world only for an attached Send. Never stringify a Selection:
 // Chromium can include selected input values. Read only rendered, non-field text nodes.
-function readChatPage() {
-  const selected = document.getSelection();
+function readChatPage(mode: "page" | "reader" | "whole") {
+  const selected = mode === "whole" ? null : document.getSelection();
+  if (mode === "reader") {
+    if (!selected) throw Error("Selection unavailable");
+    if (selected.isCollapsed) return "";
+  }
   const range = selected && !selected.isCollapsed ? selected.getRangeAt(0) : null;
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const fields =
@@ -387,6 +391,7 @@ function readChatPage() {
     if (part) text += (text ? "\n" : "") + part.slice(0, 24001);
   }
   if (range && !text) throw Error("Selection unavailable");
+  if (mode === "reader") return text;
   return {
     url: location.href,
     title: document.title,
@@ -614,13 +619,32 @@ class Shell {
       const wc = this.ownerPage;
       const { url } = this.tabs.active;
       if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
-      const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
-        { code: `(${readChatPage.toString()})()` },
-      ]);
+      const currentReader = () => this.readers.get(this.tabs.active)?.view?.webContents;
+      const reader = currentReader();
+      const read = (target: WebContents, mode: Parameters<typeof readChatPage>[0]) =>
+        target.executeJavaScriptInIsolatedWorld(1001, [
+          { code: `(${readChatPage.toString()})("${mode}")` },
+        ]);
+      let selection = "";
+      if (reader) {
+        try {
+          if (reader.isLoadingMainFrame()) throw readerUnavailable;
+          selection = await read(reader, "reader");
+          if (typeof selection !== "string") throw readerUnavailable;
+        } catch {
+          throw readerUnavailable;
+        }
+      }
+      // A selection left behind in the source page is hidden while Reader is open.
+      const page = selection
+        ? { url, title: wc.getTitle(), selection, text: "" }
+        : await read(wc, reader ? "whole" : "page");
+      if (reader !== currentReader()) throw readerUnavailable;
       if (page.url !== url || this.ownerPage !== wc) throw Error("Page changed");
       return page;
     };
-    if (hidden && process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { readPage });
+    if (hidden && (process.env.BROWZER_PEEK_CAPTURES || process.env.BROWZER_READER_CAPTURES))
+      Object.assign(app, { readPage });
     this.chat = new ChatHost({
       privateMode,
       now: Date.now,
