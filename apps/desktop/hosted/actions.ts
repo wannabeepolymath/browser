@@ -6,7 +6,8 @@ import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
-import type { ClickFacts } from "../../../packages/browser-runtime/driver";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { canvasPoint, type ClickFacts } from "../../../packages/browser-runtime/driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { boundedFrame, settleRequests } from "../../../packages/browser-runtime/page.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -31,8 +32,13 @@ export function policyFacts<T extends ClickFacts>(facts: T) {
 }
 
 // Runs in the observation's isolated world with the exact original node as receiver.
-function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
+function interact(this: HTMLElement, action: HostedAction & { point?: Point; prepare?: boolean }) {
   if (this.ownerDocument !== document || !this.isConnected) return;
+  const range = action.kind === "fill" && this instanceof HTMLInputElement && this.type === "range";
+  if (action.prepare) {
+    if (Reflect.get(globalThis, "browzer").query(this, "file")) return "file";
+    if (!range) return true;
+  }
   if (action.kind === "scroll") {
     this.scrollBy(action.x, action.y);
     return true;
@@ -62,6 +68,23 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     return !!hit;
   }
   const { query } = Reflect.get(globalThis, "browzer");
+  const changed = () => {
+    query(this, "filled");
+    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+  if (range) {
+    const editable = () => !this.readOnly && Reflect.get(globalThis, "browzer").enabled(this);
+    if (action.prepare) {
+      if (!editable()) return false;
+      this.focus();
+    }
+    if (!this.matches(":focus") || !editable()) return false;
+    if (action.prepare) return true;
+    this.value = action.value.trim();
+    return changed();
+  }
   if (action.kind === "select" && this instanceof HTMLSelectElement) {
     const choices = JSON.parse(query(this, "options").textContent);
     const index = choices.findIndex(
@@ -69,10 +92,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     );
     if (index < 0 || choices[index].disabled) return false;
     this.selectedIndex = index;
-    query(this, "filled");
-    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    this.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+    return changed();
   }
   this.focus();
   if (document.activeElement !== this) return false;
@@ -218,13 +238,18 @@ export function actions(
       throw new Refusal("denied", "Target unavailable");
     return info;
   }
-  async function act(action: HostedAction, before?: () => void, needsNetwork?: () => boolean) {
+  async function act(
+    action: HostedAction,
+    before?: (dispatch?: boolean) => void,
+    needsNetwork?: () => boolean,
+  ) {
     if (!needsNetwork) return perform(action, before);
     let watch: ReturnType<typeof settleRequests> | undefined;
     try {
-      await perform(action, () => {
-        before?.();
-        watch = watchRequests(action.kind === "scroll" ? "scroll" : "navigation", needsNetwork());
+      await perform(action, (dispatch) => {
+        before?.(dispatch);
+        if (dispatch !== false)
+          watch = watchRequests(action.kind === "scroll" ? "scroll" : "navigation", needsNetwork());
       });
       watch?.dispatched();
     } catch (error) {
@@ -232,7 +257,7 @@ export function actions(
       throw error;
     }
   }
-  async function perform(action: HostedAction, before?: () => void) {
+  async function perform(action: HostedAction, before?: (dispatch?: boolean) => void) {
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
@@ -282,14 +307,16 @@ export function actions(
       await input.dispatch();
       return;
     }
-    if (
-      action.kind === "fill" &&
-      (await elements.call(node, 'function(){return !!browzer.query(this,"file")}', null, ref))
-    )
-      throw new Refusal("invalid_request", "Only the owner can choose files");
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
     try {
+      if (action.kind === "fill") {
+        // Focus can redirect or disable a slider. Check it before committing the value write.
+        const prepare = { kind: "fill", prepare: true };
+        const ready = await elements.call(node, String(interact), prepare, ref, () => before?.(false));
+        if (ready === "file") throw new Refusal("invalid_request", "Only the owner can choose files");
+        if (!ready) throw new Refusal("denied", "Target unavailable");
+      }
       if (!(await elements.call(node, String(interact), action, ref, before)))
         throw new Refusal("denied", "Target unavailable");
     } finally {
@@ -387,6 +414,7 @@ export function actions(
     kind: "click" | "hover" = "click",
     deadline?: number,
     implicit = false,
+    offset?: Point,
   ) {
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
@@ -395,15 +423,19 @@ export function actions(
     function available(at?: Point) {
       return elements.call(node, String(interact), { kind, ref, point: at }, ref, check);
     }
+    async function candidate() {
+      if (offset) return canvasPoint(offset, await elements.canvas(ref));
+      const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
+      const q = quads[0];
+      if (!q) throw new Refusal("stale", "Observe the page again");
+      return { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+    }
     async function position() {
       for (;;) {
         check();
         if (await available()) {
-          const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
-          const q = quads[0];
-          if (!q) throw new Refusal("stale", "Observe the page again");
-          const candidate = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
-          if (await available(candidate)) return candidate;
+          const at = await candidate();
+          if (await available(at)) return at;
         }
         if (kind !== "click") throw unavailable();
         await delay(40);
@@ -423,6 +455,8 @@ export function actions(
       async inspect() {
         const target = await bounded(readTarget(ref));
         // After hover there are no retries: check the exact point we will press.
+        if (offset && !isDeepStrictEqual(point, await bounded(candidate())))
+          throw unavailable();
         if (!area && !implicit && !(await bounded(available(point)))) throw unavailable();
         return target;
       },

@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // Shared sessions expose same-origin downloads and require review for each export.
+    // action_run now describes padding-box offsets for canvas clicks.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "bc941d4ade7ea69a760a45d9cc71233690fb770e28e2690743b899ea2b2526c9",
+      "2527797f1b50fa8f8b9e8ad8d0787e5d6c3223c85fbde1d2477227e4b60b6617",
     );
     const annotations = {
       session_create: "add",
@@ -131,6 +131,7 @@ test("modern tools describe every public operation and its identifiers before co
       description: expect.stringMatching(/localhost.*127.0.0.1.*headless.*port.*no path/i),
     });
     const action = tool("action_run");
+    expect(action?.description).toMatch(/canvas.*offset.*CSS pixels.*top-left/i);
     expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
     expect(action?.description).toMatch(
       /other tabs.*snapshot, text, table or wait with text.*Other actions wait/,

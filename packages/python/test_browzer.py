@@ -420,6 +420,15 @@ class ClientTests(unittest.TestCase):
             {"tabId": "orders", "generation": 3, "action": {"kind": "paste", "ref": "field"}},
         ] * 3)
 
+    def test_canvas_click(self):
+        from unittest.mock import Mock
+        client = Mock()
+        tab = {"id": "drawing", "ownership": {"generation": 3}}
+        _Client.act(client, tab, "click", ref="map", offset={"x": 80, "y": 60})
+        client.action_run.assert_called_with(
+            tabId="drawing", generation=3, action={"kind": "click", "ref": "map", "offset": {"x": 80, "y": 60}}
+        )
+
     def test_snapshot_delta(self):
         from browzer import _Client
         from unittest.mock import Mock

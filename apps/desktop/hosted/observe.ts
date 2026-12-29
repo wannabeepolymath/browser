@@ -10,7 +10,7 @@ import { Refusal } from "../../../packages/core/index.ts";
 
 type Facts = {
   [key: `table:${number}`]: TableResult | null;
-  info: { tag: string; testId: string | null; file: boolean; invalid?: dom.Marker["reason"] };
+  info: { tag: string; testId: string | null; file: boolean; canvas?: dom.Marker["canvas"]; invalid?: dom.Marker["reason"] };
   playwright: dom.ReviewTarget;
   dragReview: dom.ReviewTarget;
   submitReview: dom.ReviewTarget;
@@ -358,11 +358,11 @@ export function observations(wc: WebContents) {
               }),
             );
           }
-          // Never repeat text underneath an editable control as ordinary page text.
+          // Skip text under editable controls and Chromium’s internal media controls.
           if (
             !(probe && menu) &&
             !selects.has(node) &&
-            !["textbox", "searchbox", "combobox", "spinbutton"].includes(role)
+            !["textbox", "searchbox", "combobox", "spinbutton", "Video", "Audio"].includes(role)
           )
             for (const id of (node.childIds ?? []).toReversed()) stack.push(tree.get(id));
           if (
@@ -407,15 +407,15 @@ export function observations(wc: WebContents) {
       if (!node) throw stale();
       current.set(ref, node);
       info.push(
-        facts(node, "info").then(({ tag, testId, invalid, file }) => {
-          if (invalid || file) markers.push({ at, line, reason: invalid, file });
+        facts(node, "info").then(({ tag, testId, invalid, file, canvas }) => {
+          if (invalid || file || canvas) markers.push({ at, line, reason: invalid, file, canvas });
           el.tag = dom.redact(tag, secrets).slice(0, 100);
           el.testId = testId === null ? null : dom.redact(testId, secrets).slice(0, 100);
         }),
       );
     });
     await Promise.all(info);
-    dom.markFields(view, markers);
+    dom.markFields(view, markers, secrets);
     if (start !== revision) throw replaced;
     if (current !== refs) throw stale();
     return view;
@@ -462,6 +462,7 @@ export function observations(wc: WebContents) {
     snapshot,
     main,
     discard,
+    canvas: async (ref: string) => (await facts(main(ref), "info")).canvas,
     submitTarget,
     bind,
     retain(ref: string, url: string, facts?: ClickFacts, node = main(ref)) {

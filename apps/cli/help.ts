@@ -1,4 +1,10 @@
-import { type Action, description, type Operation, operations } from "@browzer/protocol";
+import {
+  type Action,
+  canvasHint,
+  description,
+  type Operation,
+  operations,
+} from "@browzer/protocol";
 
 const names = (Object.keys(operations) as Operation[]).filter(
   (n) => operations[n].role !== "human",
@@ -79,7 +85,10 @@ const pages = {
     "<file.png> [<ref>]",
     "See entered values and visual state that snapshots omit. Saving a PNG replaces an existing file.",
   ],
-  click: ["<ref>", "Click a control and show the page."],
+  click: [
+    "<ref> [<x> <y>]",
+    "Click a control and show the page. Only canvas clicks accept x and y in CSS pixels from the padding box’s top-left.",
+  ],
   fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
   select: ["<ref> <value>", "Choose an option by label or value and show the page."],
   submit: ["<ref>", "Submit a form using a field or submit button and show the page."],
@@ -162,6 +171,7 @@ function guidance(name: Operation, kind?: string) {
     );
   if (!kind || kind === "snapshot")
     tips.push("After a truncated snapshot, since returns a full snapshot with the same cap.");
+  if (!kind || kind === "click") tips.push(canvasHint);
   if (!kind || kind === "scroll")
     tips.push("Scroll in CSS pixels. Positive x goes right, positive y down. Negatives reverse.");
   if (!kind || kind === "select")

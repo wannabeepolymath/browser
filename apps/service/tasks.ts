@@ -27,6 +27,7 @@ import type {
 import { agentText } from "@browzer/protocol";
 import type { Identity, Store, StoredApproval } from "@browzer/storage";
 import { destinations } from "../../packages/browser-runtime/destinations";
+import { canvasAdvice } from "../../packages/browser-runtime/driver";
 
 import { exportTypes, filename, publish, verify } from "./download";
 import { grants } from "./grants";
@@ -529,6 +530,13 @@ export async function createHost(
     // Keep the runtime's exact review unchanged for approval and rejection.
     const grantableOrigin = review.operation === "download_export" ? null : s.grantableOrigin;
     const displayReview = { ...review, grantableOrigin };
+    const action = "action" in review.request ? review.request.action : undefined;
+    if (action?.kind === "click" && action.offset) {
+      const [text, digest] = JSON.parse(review.details);
+      const { x, y } = action.offset;
+      const point = `Canvas click at ${x}, ${y} CSS px from the padding box’s top-left`;
+      displayReview.details = JSON.stringify([`${point}\n${text}`, digest]);
+    }
     store.approvals.create({ ...a, review: displayReview });
     s.review = a;
     event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
@@ -679,6 +687,8 @@ export async function createHost(
         requestApproval(s, review, tabId);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
+      if (action.kind === "click" && action.offset && code === "invalid_request")
+        throw new Fault(code, { message: canvasAdvice });
       if (action.kind === "table" && code === "invalid_request")
         throw new Fault(code, { message: "The referenced element is not a table." });
       if (code === "pending_verification") throw error;

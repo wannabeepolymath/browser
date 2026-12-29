@@ -113,6 +113,7 @@ test("bad or oversized input ends the channel once, discarding trailing messages
       { ...call, expected: null },
       { ...call, script: "private" },
       { ...execute, action: { kind: "click", ref } },
+      { ...execute, action: { kind: "click", ref, offset: { x: 80, y: 60 } } },
       { ...execute, action: drag },
     ].map((x) => `${JSON.stringify(x)}\n`),
   ]) {
@@ -135,6 +136,15 @@ test("the private pipe accepts unreviewed clicks and only supported session opti
   const options = { localOrigins: ["http://localhost:5000"] };
   const accepts = (message: unknown) => fromService.schema.safeParse(message).success;
   expect(accepts(plain)).toBe(true);
+  const point = { kind: "click", ref: "drawing", offset: { x: 80, y: 60 } };
+  for (const op of ["inspectClick", "activate"]) {
+    expect(accepts({ ...plain, op, ref: point })).toBe(true);
+    const submit =
+      op === "inspectClick" ? { submit: true } : { expected: { ...expected, submit: true } };
+    expect(accepts({ ...plain, op, ...submit })).toBe(true);
+    expect(accepts({ ...plain, op, ...submit, ref: point })).toBe(false);
+    expect(accepts({ ...plain, op, ref: { ...point, offset: { x: 80, y: -1 } } })).toBe(false);
+  }
   expect(accepts({ ...plain, expected: { ...expected, method: 1 } })).toBe(false);
   expect(accepts({ ...open, options })).toBe(true);
   for (const viewport of [

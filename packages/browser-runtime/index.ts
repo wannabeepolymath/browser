@@ -904,12 +904,12 @@ export class AgentSession {
           return image;
         }
       }
-      // The protocol groups click, hover and paste into a single union member.
       if (action.kind !== "click" && action.kind !== "submit" && action.kind !== "drag")
         return await page.execute(generation, action as DriverAction, check, undefined, signal);
       if (action.kind === "drag" && action.from === action.to)
         throw new Refusal("invalid_request", "Choose two different refs");
-      const ref = action.kind === "drag" ? action : action.ref;
+      const ref =
+        action.kind === "drag" || (action.kind === "click" && action.offset) ? action : action.ref;
       const info = await page.inspectClick(generation, ref, scope, action.kind === "submit");
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)

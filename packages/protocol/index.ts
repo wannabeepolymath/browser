@@ -102,6 +102,11 @@ const hints = {
     "A fill alone preserves refs. The page can still change or replace elements afterward. Verify the result before reporting success.",
 };
 const ref = z.string().min(1);
+export const click = z.strictObject({
+  kind: z.literal("click"),
+  ref,
+  offset: z.strictObject({ x: z.number().nonnegative(), y: z.number().nonnegative() }).optional(),
+});
 export const drag = z.strictObject({ kind: z.literal("drag"), from: ref, to: ref });
 const size = z.int().min(1).max(4096);
 const since = ref
@@ -140,7 +145,8 @@ const request = z.strictObject({
         .optional()
         .describe("Continue reading the same page or ref from nextOffset (UTF-16 units)."),
     }),
-    z.strictObject({ kind: z.enum(["click", "hover", "paste"]), ref }),
+    click,
+    z.strictObject({ kind: z.enum(["hover", "paste"]), ref }),
     drag,
     z.strictObject({ kind: z.literal("submit"), ref }),
     z.strictObject({

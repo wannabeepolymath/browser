@@ -40,6 +40,18 @@ function fake(overrides: Partial<Client> = {}) {
   return { client, calls };
 }
 
+test("invalid offsets reach the service instead of becoming centre clicks", async () => {
+  const { client, calls } = fake();
+  const page = await (await openSession(client, options)).newPage();
+  for (const offset of [null, false, 0, ""]) {
+    await page.click("canvas", { offset: offset as never });
+    expect(calls.at(-1)).toMatchObject({ action: { kind: "click", ref: "canvas", offset } });
+  }
+  await page.click("canvas", { offset: undefined });
+  expect(calls.at(-1)).toMatchObject({ action: { kind: "click", ref: "canvas" } });
+  expect(calls.at(-1)).not.toHaveProperty("action.offset");
+});
+
 test("page and session forward protocol fields and keep the tab generation", async () => {
   const { client, calls } = fake();
   const session = await openSession(client, { ...options, waitForApproval: true });
@@ -52,6 +64,7 @@ test("page and session forward protocol fields and keep the tab generation", asy
   await page.click("b");
   await page.drag("b", "c");
   await page.fill("a", "Ada");
+  await page.click("canvas", { offset: { x: 80, y: 60 } });
   await page.select("d", "birds");
   await page.submit("b");
   await page.hover("c");
@@ -75,6 +88,7 @@ test("page and session forward protocol fields and keep the tab generation", asy
     { kind: "click", ref: "b" },
     { kind: "drag", from: "b", to: "c" },
     { kind: "fill", ref: "a", value: "Ada" },
+    { kind: "click", ref: "canvas", offset: { x: 80, y: 60 } },
     { kind: "select", ref: "d", value: "birds" },
     { kind: "submit", ref: "b" },
     { kind: "hover", ref: "c" },
@@ -359,6 +373,7 @@ test("observation stays outside movement actions", async () => {
   const { client, calls } = fake();
   const page = await (await openSession(client, options)).newPage();
   const o = { observe: "snapshot" } as const;
+  await page.click("canvas", { ...o, offset: { x: 80, y: 60 } });
   await page.drag("a", "b", o);
   await page.hover("b", o);
   await page.select("a", "one", o);
@@ -368,6 +383,7 @@ test("observation stays outside movement actions", async () => {
   await page.reload(o);
   expect(calls.slice(2)).toStrictEqual(
     [
+      { kind: "click", ref: "canvas", offset: { x: 80, y: 60 } },
       { kind: "drag", from: "a", to: "b" },
       { kind: "hover", ref: "b" },
       { kind: "select", ref: "a", value: "one" },

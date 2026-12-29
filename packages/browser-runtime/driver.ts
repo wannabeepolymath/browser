@@ -19,7 +19,23 @@ export type ClickFacts = ClickInfo & {
   details: string;
 };
 
-type TargetRef = string | Extract<Action, { kind: "drag" }>;
+type TargetRef = string | Extract<Action, { kind: "drag" | "click" }>;
+
+export function pointerTarget(input: TargetRef) {
+  return typeof input !== "string" && input.kind === "click"
+    ? { target: input.ref, offset: input.offset }
+    : { target: input };
+}
+
+type Point = { x: number; y: number };
+export const canvasAdvice =
+  "Choose a point inside the padding box of a canvas with no transforms except translation.";
+
+export function canvasPoint(offset: Point, box?: Point & { width: number; height: number }) {
+  if (!box || offset.x >= box.width || offset.y >= box.height)
+    throw new Refusal("invalid_request", canvasAdvice);
+  return { x: box.x + offset.x, y: box.y + offset.y };
+}
 
 // Follow classifyName precedence across both ends, including privately masked names.
 export function dragFacts(from: ClickFacts, to: ClickFacts): ClickFacts {
@@ -56,8 +72,7 @@ type ClickScope = {
   dispatch?: (expected?: Expected, before?: () => void) => Promise<Activation>;
 };
 
-// Action groups several kinds in one union member, so Exclude<Action, ...> alone
-// would still allow an unqualified click. Wait stays in the service.
+// Pointer activations require inspection. Wait stays in the service.
 export type DriverAction = Action & {
   poll?: true; // Internal text wait, never supplied by a caller.
   kind: Exclude<Action["kind"], "click" | "submit" | "drag" | "wait">;
