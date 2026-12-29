@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // diagnostics names the download fields and explains why network can show ERR_ABORTED.
+    // Shared sessions expose same-origin downloads and require review for each export.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "2dc11f899b904eb0b1a88eb6536719a4585d055e3858e6b8ac199de81a49603f",
+      "c4f299272e7e8d9080d798f0891012902ca8c1c3fe66a2b0c4254eaca1e10bbd",
     );
     const annotations = {
       session_create: "add",

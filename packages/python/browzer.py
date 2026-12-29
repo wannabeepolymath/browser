@@ -90,7 +90,7 @@ _OPERATIONS = {
         ' -> session with id, task and engine. Private sessions default to engine="headless". '
         'Check client.status()["hostedAvailable"] before requesting engine="hosted". '
         'Hosted requires dialogs="dismiss" and no profile or identity. prompt() throws. '
-        'One popup tab per click. Download export requires private mode. Shared cancels downloads. No iframe clicks or fills. '
+        'One popup tab per click. Shared saves only same-origin HTTPS or blob downloads. No iframe clicks or fills. '
         'Screenshots must fit the viewport.'
     ),
     "session_status": "(sessionId) -> session with task state",
@@ -102,7 +102,7 @@ _OPERATIONS = {
     "tab_list": "(sessionId) -> list of tabs",
     "tab_close": "(tabId) -> None",
     "diagnostics": (
-        "(tabId) -> console, errors, network and downloads. In headless and private hosted sessions, "
+        "(tabId) -> console, errors, network and downloads. Shared sessions show download records only. "
         "downloads entries include name, bytes, state (in_progress, completed or cancelled) and downloadId when completed. "
         "Trust the download state even if network shows the request as aborted (net::ERR_ABORTED). "
         "Poll diagnostics while in_progress. Use downloadId for download_export only when completed."

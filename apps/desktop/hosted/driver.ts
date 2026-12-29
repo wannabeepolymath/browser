@@ -128,7 +128,10 @@ async function adapt(
   if (wc.isDestroyed() || page.failure) throw new Refusal("closed", "Page closed");
   return {
     ...(diagnostics && { download: diagnostics.download }),
-    pauseDiagnostics: (generation) => diagnostics?.pause(generation),
+    pauseDiagnostics: (generation) => {
+      page.transfers?.controlChanged(true);
+      diagnostics?.pause(generation);
+    },
     discardClick: elements.discard,
     async execute(generation, action, allowed, _acquireCapture, signal) {
       elements.discard();
@@ -192,6 +195,7 @@ async function adapt(
         await page.handback(old, checkPending);
         diagnostics?.resume(generation);
       } else control.transferAgent();
+      page.transfers?.controlChanged(human);
       check(generation);
     },
     async humanInput(generation, input) {
@@ -359,9 +363,8 @@ export function hostedDriver(directory: string, options: HostedOptions, owner?: 
     owner ? { ...options, sharedSites: { allowed, listeners } } : options,
     owner,
   );
-  const logs = hostedDiagnostics();
   // Ordinary diagnostics retain network paths and page-controlled messages.
-  if (owner) logs.stop();
+  const logs = hostedDiagnostics(!!owner);
   return {
     ...(owner && {
       async allowOrigin(origin: string) {

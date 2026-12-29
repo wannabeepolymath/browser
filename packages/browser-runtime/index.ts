@@ -617,6 +617,10 @@ export class AgentSession {
   }
   async diagnostics(id: string) {
     const log = await this.#tab(id).page.diagnostics();
+    if (this.options.shared) {
+      if (!log) throw new Refusal("denied", "Shared sessions show download records only");
+      return { console: [], errors: [], network: [], downloads: log.downloads ?? [] };
+    }
     if (!log)
       throw new Refusal("denied", "Diagnostics are unavailable after human input in this session");
     return log;
