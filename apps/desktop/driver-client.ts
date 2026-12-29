@@ -11,6 +11,7 @@ import {
   type DriverRequest,
   type DriverResponse,
   fromService,
+  metadataPrefix,
   pipeWriter,
 } from "./driver-pipe";
 
@@ -223,7 +224,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     viewport?: Options["viewport"],
     shared?: boolean,
   ): Promise<SessionDriver> {
-    const sessionId = crypto.randomUUID();
+    const sessionId = metadataPrefix + crypto.randomUUID();
+    let metadata = false;
     const owned = new Set<string>();
     function end(failed: boolean) {
       if (!sessions.delete(sessionId)) return;
@@ -254,7 +256,8 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         },
       },
       (result) => {
-        empty(result);
+        if (result === "metadata") metadata = true;
+        else empty(result);
         sessions.set(sessionId, end);
       },
       undefined,
@@ -299,6 +302,12 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         });
         if (!pages.has(pageId)) throw new Fault("engine_unavailable");
         return {
+          ...(metadata && {
+            metadata: (generation: number) =>
+              call({ ...page, generation, op: "metadata" }, (r) =>
+                r && typeof r === "object" && "title" in r && !("elements" in r) ? r : empty(r),
+              ),
+          }),
           async execute(generation, action, check, acquireCapture, signal) {
             const release = action.kind === "screenshot" && (await acquireCapture?.());
             try {

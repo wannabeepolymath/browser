@@ -152,6 +152,19 @@ for (const state of ["destroyed", "failed", "closed", "alive", "gone"]) {
   });
 }
 
+test("hosted tab details redact private fields before clipping and crossing the pipe", async () => {
+  const { window, page } = await pipe();
+  Object.assign(window.webContents, {
+    getURL: () => `${url}?note=private&${"x".repeat(2100)}`,
+    getTitle: () => `Cart private ${"y".repeat(300)}`,
+  });
+  Object.assign(window.elements, { secrets: async () => ["private"] });
+  expect(await page.metadata?.(0)).toEqual({
+    url: `${url}?note=…&`.padEnd(2048, "x"),
+    title: "Cart … ".padEnd(256, "y"),
+  });
+});
+
 async function buttonFixture(selectId?: number) {
   const { window, emit } = (await pipe()).prepare();
   const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "Cart" });

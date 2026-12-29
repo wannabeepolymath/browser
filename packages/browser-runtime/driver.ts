@@ -93,6 +93,7 @@ export type PageEvent =
   | { type: "closed" | "lost" };
 
 export interface PageDriver {
+  metadata?(generation: number): Promise<Pick<Observation, "url" | "title"> | undefined>;
   execute(
     generation: number,
     action: DriverAction,
