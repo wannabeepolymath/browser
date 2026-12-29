@@ -173,6 +173,89 @@ test("workspaces restore independently, closed tabs return to their workspace", 
   first.url = "browzer://chrome/";
   expect(restore([data])).toEqual([]);
 });
+test("workspace edits use creation rules and survive restore without switching", () => {
+  const tabs = new Tabs();
+  const original = tabs.current;
+  const work = tabs.addSpace("Work", "Blue");
+  const edit = (name: string, colour = "Clay") => ["editSpace", original.id, name, colour];
+  for (const name of ["", "  ", "x".repeat(41)]) {
+    expect(action.safeParse(edit(name)).success).toBeFalse();
+    expect(action.safeParse(["create", name, "Blue"]).success).toBeFalse();
+  }
+  expect(action.safeParse(edit("Work", "Red")).success).toBeFalse();
+  expect(action.safeParse(edit("x".repeat(40))).success).toBeTrue();
+  expect(action.safeParse(["editSpace", "unknown", "Work", "Blue"]).success).toBeFalse();
+  expect(action.safeParse(["deleteSpace", original.id]).success).toBeTrue();
+  expect(action.safeParse(["deleteSpace", "unknown"]).success).toBeFalse();
+  const parsed = action.parse(edit(" Work "));
+  if (parsed[0] !== "editSpace") throw Error("Expected workspace edit");
+  tabs.editSpace(parsed[1], parsed[2], parsed[3]);
+  tabs.editSpace(crypto.randomUUID(), "Gone", "Gold");
+  expect(original).toMatchObject({ name: "Work", colour: "Clay" });
+  expect(tabs.current).toMatchObject({ name: "Work", colour: "Blue" });
+  expect(tabs.active).toBe(work);
+  expect(restore([snapshot(tabs.state)])[0]?.spaces[0]).toMatchObject({
+    id: original.id,
+    name: "Work",
+    colour: "Clay",
+  });
+});
+
+for (const current of [true, false]) {
+  test(`delete a ${current ? "current" : "background"} workspace without losing tabs`, () => {
+    const tabs = new Tabs();
+    const first = tabs.current;
+    const stayed = tabs.open(url);
+    tabs.close(stayed.id);
+    tabs.open(url);
+    const pin = tabs.addSpace("Study", "Blue");
+    pin.pinned = true;
+    const source = tabs.current;
+    const closed = tabs.open(url);
+    const sleeper = tabs.open(url);
+    sleeper.asleep = true;
+    const watch = tabs.open("browzer://agents/");
+    tabs.close(closed.id);
+    const other = tabs.addSpace("Work", "Iris");
+    tabs.open(url);
+    if (current) tabs.select(watch.id);
+    const active = tabs.active;
+    const target = current ? first : tabs.current;
+    const order = [...target.tabs, pin, sleeper, watch];
+    tabs.deleteSpace(crypto.randomUUID());
+    expect(tabs.state.spaces).toHaveLength(3);
+    tabs.deleteSpace(source.id);
+    expect(tabs.state.spaces.map((s) => s.name)).toEqual(["Personal", "Work"]);
+    expect(tabs.state.current).toBe(target.id);
+    expect(tabs.active).toBe(active);
+    expect(target.tabs).toEqual(order);
+    expect(target.tabs.at(-2)).toBe(sleeper);
+    expect(sleeper.asleep).toBeTrue();
+    expect(tabs.closed.map((b) => b.space)).toEqual([target.id, first.id]);
+    const saved = snapshot(tabs.state);
+    const [restored] = restore([saved]);
+    expect(restored).toEqual(saved);
+    expect(restored?.spaces.find((s) => s.id === target.id)?.tabs[2]?.pinned).toBeTrue();
+    tabs.select(current ? other.id : first.active);
+    tabs.reopen();
+    expect(tabs.current).toBe(target);
+    expect(target.tabs[3]?.id).toBe(closed.id);
+  });
+}
+
+test("deleting the first workspace selects the next and protects the last one", () => {
+  const tabs = new Tabs();
+  const original = tabs.active;
+  const second = tabs.addSpace("Travel", "Gold");
+  tabs.select(original.id);
+  tabs.deleteSpace(tabs.current.id);
+  expect(tabs.current.name).toBe("Travel");
+  expect(tabs.current.tabs).toEqual([second, original]);
+  const saved = snapshot(tabs.state);
+  tabs.deleteSpace(tabs.current.id);
+  expect(snapshot(tabs.state)).toEqual(saved);
+});
+
 for (const removed of [false, true]) {
   const target = removed ? "current workspace when the original is gone" : "original workspace";
   test(`reopen selects the ${target}`, () => {

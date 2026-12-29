@@ -67,6 +67,47 @@ export const examples = [
   "browzer session close SESSION",
 ];
 
+const pages = {
+  goto: ["<address>", "Open an HTTP or HTTPS address and show the page."],
+  snapshot: ["", "Show the page with fresh refs. This replaces all earlier refs."],
+  text: ["", "Read visible page text without replacing refs."],
+  click: ["<ref>", "Click a control and show the page."],
+  fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
+  select: ["<ref> <value>", "Choose an option by label or value and show the page."],
+  submit: ["<ref>", "Submit a form using a field or submit button and show the page."],
+} as const;
+export type PageCommand = keyof typeof pages;
+export function isPageCommand(name?: string): name is PageCommand {
+  return !!name && Object.hasOwn(pages, name);
+}
+
+const changes =
+  "With --since <snapshot-id>, unchanged lines may be omitted. Use the fresh refs shown, or run snapshot for the full page.";
+
+export function pageHelp(kind: PageCommand) {
+  const [args, description] = pages[kind];
+  return [
+    `browzer --session SESSION [--tab TAB] ${kind} ${args}`.trimEnd(),
+    `${description} Use --tab to switch the current tab.`,
+    kind !== "text" && changes,
+    (kind === "click" || kind === "submit") && verifyHint,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+export const quickStart = `browzer session start --url https://example.com/register "Register for the workshop"
+browzer --session SESSION fill NAME_REF "Ada"
+browzer --session SESSION click SUBMIT_REF
+${example("approval_status")}
+browzer --session SESSION call task_complete '{"taskId":"TASK","result":"Registration confirmed"}'
+
+Use the returned SESSION and task ID, and fresh refs from each page. Check approval_status only on approval_required.
+If approved, repeat the same command once unchanged. Verify success before task_complete.
+browzer --session SESSION [--tab TAB] ${Object.keys(pages).join(" | ")}
+Actions show the page immediately. Use browzer help <command> for arguments.
+${changes}`;
+
 function fields(s: Schema, prefix = ""): string[] {
   return Object.entries(s.properties ?? {}).flatMap(([key, field]) => {
     const required = s.required?.includes(key) ? "required" : "optional";

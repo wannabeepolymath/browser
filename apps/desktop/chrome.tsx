@@ -71,6 +71,7 @@ import {
   findCount,
   home,
   internal,
+  moveDestination,
   olderTabsLabel,
   paletteHint,
   paneMin,
@@ -285,7 +286,17 @@ function Strip({
     </nav>
   );
 }
-function Workspaces({ s, space, compact = false }: { s: State; space: Space; compact?: boolean }) {
+function Workspaces({
+  s,
+  space,
+  compact = false,
+  manage,
+}: {
+  s: State;
+  space: Space;
+  compact?: boolean;
+  manage: () => void;
+}) {
   return (
     <label className="workspaces flex items-center gap-2" title={space.name}>
       <span className="dot" />
@@ -300,6 +311,7 @@ function Workspaces({ s, space, compact = false }: { s: State; space: Space; com
         value={space.id}
         onChange={(e) => {
           if (e.target.value === "new") run("workspace");
+          else if (e.target.value === "manage") manage();
           else send("space", e.target.value);
         }}
       >
@@ -309,29 +321,128 @@ function Workspaces({ s, space, compact = false }: { s: State; space: Space; com
           </option>
         ))}
         <option value="new">New workspace…</option>
+        <option value="manage">Manage workspaces…</option>
       </select>
     </label>
   );
 }
-function Create({ close }: { close: () => void }) {
-  const [name, setName] = useState("");
-  const [colour, setColour] = useState<Space["colour"]>("Blue");
+function focusButton(button: HTMLButtonElement | null) {
+  button?.focus();
+}
+function ManageSpaces({ s, close }: { s: State; close: () => void }) {
+  const [choice, choose] = useState<{
+    id: string;
+    action: "Rename" | "Change colour" | "Delete";
+  }>();
+  const space = s.spaces.find((w) => w.id === choice?.id);
+  const destination = space && moveDestination(s, space.id);
+  if (space && choice) {
+    if (choice.action !== "Delete")
+      return (
+        <SpaceForm space={space} pickColour={choice.action === "Change colour"} close={close} />
+      );
+    if (destination)
+      return (
+        <div className="tray">
+          <div className="min-w-0" id="delete-space">
+            <strong className="block truncate" title={space.name}>
+              Delete “{space.name}”?
+            </strong>
+            <p className="truncate" title={destination.name}>
+              All tabs will move to “{destination.name}”.
+            </p>
+          </div>
+          <button
+            type="button"
+            ref={focusButton}
+            className="secondary ml-auto"
+            aria-describedby="delete-space"
+            onClick={close}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary"
+            aria-describedby="delete-space"
+            onClick={() => {
+              send("deleteSpace", space.id);
+              close();
+            }}
+          >
+            Delete
+          </button>
+        </div>
+      );
+  }
+  return (
+    <section className="tray" aria-label="Manage workspaces">
+      <div className="max-h-44 min-w-0 max-w-xl flex-1 overflow-auto">
+        {s.spaces.map((w) => (
+          <div className="flex items-center gap-2 py-1" key={w.id}>
+            <span className="dot" data-colour={w.colour} />
+            <strong className="truncate" title={w.name}>
+              {w.name}
+            </strong>
+            {w.id === s.current && <Check size={14} aria-label="Current workspace" />}
+            <div className="ml-auto flex gap-2 whitespace-nowrap">
+              {(["Rename", "Change colour", "Delete"] as const).map((action) => {
+                const last = action === "Delete" && s.spaces.length === 1;
+                return (
+                  <button
+                    key={action}
+                    type="button"
+                    ref={w.id === s.current && action === "Rename" ? focusButton : undefined}
+                    className="secondary"
+                    aria-label={`${action} ${w.name}`}
+                    disabled={last}
+                    aria-description={last ? "Keep at least one workspace." : undefined}
+                    onClick={() => choose({ id: w.id, action })}
+                  >
+                    {action}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <Icon label="Cancel" icon={X} click={close} />
+    </section>
+  );
+}
+function SpaceForm({
+  close,
+  space,
+  pickColour,
+}: {
+  close: () => void;
+  space?: Space;
+  pickColour?: boolean;
+}) {
+  const [name, setName] = useState(space?.name ?? "");
+  const [colour, setColour] = useState<Space["colour"]>(space?.colour ?? "Blue");
+  const field = useRef<HTMLInputElement>(null);
+  const picker = useRef<HTMLSelectElement>(null);
+  useLayoutEffect(() => {
+    if (pickColour) picker.current?.focus();
+    else field.current?.select();
+  }, [pickColour]);
   return (
     <form
       className="tray"
       onSubmit={(e) => {
         e.preventDefault();
         if (name.trim()) {
-          send("create", name, colour);
+          if (space) send("editSpace", space.id, name, colour);
+          else send("create", name, colour);
           close();
         }
       }}
     >
       <input
-        className="field flex-1"
-        ref={(el) => {
-          if (el) el.focus();
-        }}
+        className="field min-w-0 flex-1"
+        ref={field}
         maxLength={40}
         required
         aria-label="Workspace name"
@@ -341,6 +452,7 @@ function Create({ close }: { close: () => void }) {
       />
       <span className="dot" data-colour={colour} />
       <select
+        ref={picker}
         value={colour}
         aria-label="Workspace colour"
         onChange={(e) => setColour(e.target.value as Space["colour"])}
@@ -349,8 +461,8 @@ function Create({ close }: { close: () => void }) {
           <option key={c}>{c}</option>
         ))}
       </select>
-      <button className="primary" type="submit">
-        Create
+      <button className="primary" type="submit" disabled={!name.trim()}>
+        {space ? "Save" : "Create"}
       </button>
       <Icon label="Cancel" icon={X} click={close} />
     </form>
@@ -778,7 +890,7 @@ function Browser() {
   const [, expire] = useState(0);
   const [s, set] = useState<State>();
   const [backdrop, setBackdrop] = useState("");
-  const [mode, modeSet] = useState<Signal>();
+  const [mode, modeSet] = useState<Signal | "manage">();
   const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
   const palette = mode === "palette";
   const shield = useRef<HTMLElement>(null);
@@ -922,6 +1034,8 @@ function Browser() {
   }, [ready, palette, overlay]);
   function dismiss() {
     if (mode === "find") send("find", "", "stop");
+    if (mode === "workspace" || mode === "manage")
+      document.querySelector<HTMLSelectElement>(".workspaces select")?.focus();
     setStill(null);
     modeSet(undefined);
     write("");
@@ -932,6 +1046,7 @@ function Browser() {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
         if (shield.current?.matches(":popover-open")) return;
+        if (mode === "workspace" || mode === "manage") return dismiss();
         if (s?.fill) {
           send("fill", "dismiss");
           return;
@@ -1149,6 +1264,7 @@ function Browser() {
     </div>
   );
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
+  const manage = () => modeSet("manage");
   const strip = (
     <Strip
       split={s.split}
@@ -1170,7 +1286,7 @@ function Browser() {
     >
       {horizontal ? (
         <div className="horizontal drag">
-          <Workspaces s={s} space={space} />
+          <Workspaces s={s} space={space} manage={manage} />
           {strip}
           {plus}
         </div>
@@ -1226,7 +1342,7 @@ function Browser() {
               </>
             )}
           </nav>
-          <Workspaces s={s} space={space} compact={compact} />
+          <Workspaces s={s} space={space} manage={manage} compact={compact} />
           <div className="sidebar-lists">
             <div className="sidebar-list">{strip}</div>
             {!!groups.length && (
@@ -1483,7 +1599,8 @@ function Browser() {
             ))}
           </nav>
         )}
-        {mode === "workspace" && <Create close={dismiss} />}
+        {mode === "workspace" && <SpaceForm close={dismiss} />}
+        {mode === "manage" && <ManageSpaces key={space.id} s={s} close={dismiss} />}
         {s.reader === "active" && (
           <div className="tray justify-center">
             <strong>Reader</strong>

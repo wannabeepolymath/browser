@@ -165,9 +165,10 @@ const savedTab = z.object({
   muted: z.boolean(),
   title: z.string(),
 });
+export const workspaceName = z.string().trim().min(1).max(40);
 const workspace = z.object({
   id,
-  name: z.string().trim().min(1).max(40),
+  name: workspaceName,
   colour: z.enum(colours),
   tabs: z.array(savedTab).min(1),
   active: id,
@@ -218,6 +219,9 @@ export function canSleep(
 }
 export type Space = Omit<z.infer<typeof workspace>, "tabs"> & { tabs: Tab[] };
 export type WindowState = { current: string; collapsed: boolean; spaces: Space[] };
+export function moveDestination({ current, spaces }: WindowState, removed: string) {
+  return spaces.find((s) => (current === removed ? s.id !== removed : s.id === current));
+}
 export const newId = () => crypto.randomUUID();
 export function tab(url: string): Tab {
   return {
@@ -382,6 +386,26 @@ export class Tabs {
     this.state.spaces.push(s);
     this.select(s.active);
     return this.active;
+  }
+  editSpace(id: string, name: string, colour: Space["colour"]) {
+    const target = this.state.spaces.find((s) => s.id === id);
+    if (target) Object.assign(target, { name, colour });
+  }
+  deleteSpace(id: string) {
+    const { spaces } = this.state;
+    const source = spaces.find((s) => s.id === id);
+    const target = moveDestination(this.state, id);
+    if (!source || !target) return;
+    for (const batch of this.closed) {
+      if (batch.space !== id) continue;
+      batch.space = target.id;
+      for (const item of batch.items) item.index += target.tabs.length;
+    }
+    // Keep the active page (including any peek) and the original Tab objects alive.
+    target.active = this.active.id;
+    this.state.current = target.id;
+    target.tabs = target.tabs.concat(source.tabs);
+    spaces.splice(spaces.indexOf(source), 1);
   }
   select(id: string, now = Date.now()) {
     const s = this.state.spaces.find((s) => s.tabs.some((t) => t.id === id));
