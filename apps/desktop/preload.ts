@@ -56,6 +56,7 @@ const bridge: Bridge = {
     }
   },
   history: (q) => ipcRenderer.invoke("history", q),
+  historyPage: (request) => ipcRenderer.invoke("history", request),
   subscribe: (listener) => {
     const receive = (_: unknown, state: State, signal?: Signal) => listener(state, signal);
     ipcRenderer.on("state", receive);

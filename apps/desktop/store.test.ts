@@ -139,3 +139,49 @@ test("profile hints survive restart and retire independently on import, connecti
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("History pages tied visits and search matches by time and rowid across edits", () => {
+  execFileSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `
+    import {Store} from "./store.ts"
+    import assert from "node:assert/strict"
+    const s=new Store(":memory:")
+    const add=s.db.prepare("INSERT INTO history VALUES(?,?,?)")
+    const visit=(n,time=100,title="Archive")=>add.run("https://library.test/"+n,title+" "+n,time)
+    const page=(q="",after)=>s.historyPage({q,after})
+    const ids=p=>p.rows.map(v=>v.rowid)
+    for(let n=1;n<=500;n++) visit(n)
+    assert.equal(page().rows.length,500)
+    assert.equal(page().more,false)
+    visit(501)
+    const first=page(), last=first.rows.at(-1)
+    assert.equal(first.more,true)
+    assert.deepEqual(ids(first),Array.from({length:500},(_,i)=>501-i))
+    const tail=page("",last)
+    assert.deepEqual(ids(tail),[1])
+    assert.equal(tail.more,false)
+    visit(502,101,"Journal")
+    assert.deepEqual(ids(page("",last)),[1])
+    s.deleteVisit(first.rows[0])
+    s.deleteVisit(last)
+    assert.deepEqual(ids(page("",last)),[1])
+    visit(503,99,"Journal")
+    visit(504,98)
+    visit(505,97)
+    const found=page("arch")
+    assert.equal(found.more,true)
+    assert.equal(found.rows.length,500)
+    assert.equal(found.rows.at(-1).rowid,504)
+    assert.deepEqual(ids(page("arch",found.rows.at(-1))),[505])
+    assert.deepEqual(ids(page("arch",last)),[1,504,505])
+    assert.deepEqual(ids(page("",last)),[1,503,504,505])
+    s.db.close()
+    `,
+    ],
+    { cwd: import.meta.dir },
+  );
+});

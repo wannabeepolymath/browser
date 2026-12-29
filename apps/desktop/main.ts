@@ -2337,7 +2337,10 @@ ipcMain.handle("browser-import", async (e, ...args) => {
 ipcMain.handle("history", (e, ...args) => {
   const w = sender(e);
   const q = query.safeParse(args[0]);
-  return w && args.length === 1 && q.success ? w.profile.store.search(q.data) : [];
+  if (!w || args.length !== 1 || !q.success) return [];
+  return typeof q.data === "string"
+    ? w.profile.store.search(q.data)
+    : w.profile.store.historyPage(q.data);
 });
 ipcMain.handle("agent", (e, ...args) => {
   const w = sender(e);

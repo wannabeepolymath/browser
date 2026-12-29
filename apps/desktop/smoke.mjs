@@ -1156,6 +1156,61 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const historyShots = process.env.BROWZER_HISTORY_CAPTURES;
+  if (historyShots) {
+    const db = new DatabaseSync(join(dir, "browser.sqlite"));
+    db.exec(`WITH RECURSIVE t(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM t WHERE n<502)
+      INSERT INTO history SELECT 'https://library.test/guide/'||n, 'Library guide '||n,
+        1767225600000+n*60000 FROM t;
+      INSERT INTO history VALUES('https://journal.test/', 'Journal', 1767300000000);`);
+    db.close();
+    await cmd("history");
+    const older = page.getByRole("button", { name: "Show older", exact: true });
+    const rows = page.locator("article .row");
+    const search = page.getByLabel("Search history");
+    const top = () => page.locator("main").evaluate((el) => el.scrollTop);
+    const win = await app.browserWindow(page);
+    for (const colorScheme of ["light", "dark"]) {
+      if (colorScheme === "dark") await win.evaluate((w) => w.setContentSize(760, 850));
+      await page.emulateMedia({ colorScheme });
+      await older.scrollIntoViewIfNeeded();
+      await delay(160);
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(historyShots, `${colorScheme}.png`) });
+    }
+    async function append(count) {
+      await older.scrollIntoViewIfNeeded();
+      assert.equal(await rows.count(), 500);
+      const before = await top();
+      assert.ok(before > 0);
+      await older.click();
+      await older.waitFor({ state: "detached" });
+      assert.equal(await rows.count(), count);
+      assert.equal(await rows.last().locator("strong").innerText(), "Library guide 1");
+      assert.equal(await top(), before);
+      assert.ok(
+        await rows
+          .nth(500)
+          .locator(".link")
+          .evaluate((el) => el === document.activeElement),
+      );
+    }
+    await append(503);
+    await search.fill("guide");
+    await append(502);
+    await page.getByLabel("Remove visit to Library guide 1", { exact: true }).click();
+    await older.waitFor();
+    assert.equal(await rows.count(), 500);
+    await search.fill("journal");
+    await rows.getByText("Journal", { exact: true }).waitFor();
+    assert.equal(await rows.count(), 1);
+    assert.equal(await older.count(), 0);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS history paging, search, focus, scroll, deletion and short results");
+    process.exit(0);
+  }
   const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
   if (timelineShots) {
     await app.evaluate(({ app }) => {
