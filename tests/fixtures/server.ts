@@ -237,16 +237,22 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
       }
       const site = routes.find((route) => route.path === path);
       if (read && site) {
+        const content = await Bun.file(import.meta.dir + path + ".html").text();
+        if (path === "/canvas" && query.has("popup"))
+          return page(site.purpose, content + `<script>
+            canvas.addEventListener("click", () => { if (hits) window.open("/article"); });
+          </script>`);
         if (path === "/canvas" && query.has("points"))
-          return page(site.purpose, (await Bun.file(import.meta.dir + "/canvas.html").text()) + `
-            <button data-testid="button">Reset</button><output id="events"></output>
+          return page(site.purpose, content + `
+            <button data-testid="button">Send</button><output id="events"></output>
             <script>
               canvas.style.cssText = "width:240px;height:120px;padding:4px;border:8px solid;display:block";
               document.addEventListener("pointerdown", e => {
-                document.querySelector("#events").textContent += e.target.localName + " " + e.offsetX + "," + e.offsetY + " ";
+                document.querySelector("#events").textContent += e.target.localName + " " + Math.round(e.offsetX) + "," + Math.round(e.offsetY) + " ";
               });
               canvas.onpointermove = e => {
                 if (e.offsetX < 160) return;
+                if (e.offsetY < 20) return canvas.style.marginLeft = "15px";
                 if (e.offsetY > 80) return canvas.style.width = "120px";
                 const cover = document.createElement("div");
                 cover.style.cssText = "position:fixed;width:20px;height:20px;left:" + (e.clientX-10) + "px;top:" + (e.clientY-10) + "px";
@@ -254,7 +260,7 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
               };
             </script>`);
         if (path === "/media" && query.has("controls"))
-          return page(site.purpose, (await Bun.file(import.meta.dir + "/media.html").text()) + `
+          return page(site.purpose, content + `
             <label>Volume <input data-testid="volume" type="range" min="0" max="100" step="5"></label>
             <player-controls></player-controls><output id="events"></output>
             <script>
@@ -264,7 +270,7 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
                 get("volume").addEventListener(type, e => document.querySelector("#events").textContent += type + "=" + e.target.value + " ");
               get("clipboard").oninput = e => document.querySelector("#events").textContent += "text length=" + e.target.value.length;
             </script>`);
-        return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());
+        return page(site.purpose, content);
       }
 
       if (read && path === "/drafts/edition") {

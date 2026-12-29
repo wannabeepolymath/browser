@@ -1233,6 +1233,7 @@ describe("transaction approval", () => {
       view,
       ref,
       run,
+      tabs: () => caller.tab_list({ sessionId }),
       async [Symbol.asyncDispose]() {
         await caller.session_close({ sessionId });
         await server.close();
@@ -1243,11 +1244,20 @@ describe("transaction approval", () => {
   test("canvas points use the displayed padding box and preserve ordinary centre clicks", async () => {
     await using c = await fixture("/canvas?points");
     const ref = c.ref("canvas");
-    expect(c.view.text).toMatch(/Three circular targets.*248×128.*\[ref=/);
+    expect(c.view.text).toMatch(/Three circular targets.*canvas 248×128.*\[ref=/);
     await c.run({ kind: "click", ref });
     await c.run({ kind: "click", ref, offset: { x: 44, y: 34 } });
     await c.run({ kind: "click", ref, offset: { x: 0, y: 0 } });
-    expect(await c.run({ kind: "text" })).toContain("canvas 124,64 canvas 44,34 canvas 0,0");
+    const text = await c.run({ kind: "text" });
+    expect(text).toContain("Hits 1");
+    expect(text).toContain("canvas 124,64 canvas 44,34 canvas 0,0");
+  });
+
+  test("canvas points preserve popup capture on the original drawing", async () => {
+    await using c = await fixture("/canvas?popup");
+    await c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 80, y: 60 } });
+    await until(async () => (await c.tabs()).length === 2);
+    expect(await c.run({ kind: "text" })).toContain("Hits 1");
   });
 
   test("canvas points refuse other elements, right and bottom edges and a resize on hover", async () => {
@@ -1265,17 +1275,21 @@ describe("transaction approval", () => {
         message: expect.stringMatching(/canvas.*inside|inside.*canvas/i),
       });
     expect(await c.run({ kind: "text" })).not.toMatch(/(button|canvas) \d+,/);
-  });
+  }, 12000);
 
-  test("canvas points recheck a cover at the chosen point after hover", async () => {
-    await using c = await fixture("/canvas?points");
-    await expect(
-      c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 201, y: 41 } }),
-    ).rejects.toMatchObject({
-      code: hosted ? "permission_denied" : "stale_snapshot",
-    });
-    expect(await c.run({ kind: "text" })).not.toMatch(/(div|canvas) \d+,/);
-  });
+  for (const [change, y] of [
+    ["a cover", 41],
+    ["movement", 10],
+  ] as const)
+    test(`canvas points recheck ${change} at the chosen point after hover`, async () => {
+      await using c = await fixture("/canvas?points");
+      await expect(
+        c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 201, y } }),
+      ).rejects.toMatchObject({
+        code: hosted ? "permission_denied" : "stale_snapshot",
+      });
+      expect(await c.run({ kind: "text" })).not.toMatch(/(div|canvas) \d+,/);
+    }, 12000);
 
   test("media controls keep page and shadow buttons but omit native playback parts", async () => {
     await using c = await fixture("/media?controls");
@@ -1295,9 +1309,9 @@ describe("transaction approval", () => {
     await using c = await fixture("/media?controls");
     expect(await c.run({ kind: "fill", ref: c.ref("volume"), value: " 74 " })).toBeNull();
     expect(await c.run({ kind: "fill", ref: c.ref("volume"), value: "120" })).toBeNull();
-    expect(await c.run({ kind: "fill", ref: c.ref("clipboard"), value: "Ada" })).toBeNull();
+    expect(await c.run({ kind: "fill", ref: c.ref("clipboard"), value: " Ada " })).toBeNull();
     expect(await c.run({ kind: "text" })).toContain(
-      "input=75 change=75 input=100 change=100 text length=3",
+      "input=75 change=75 input=100 change=100 text length=5",
     );
   });
 

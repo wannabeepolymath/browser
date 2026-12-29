@@ -111,6 +111,9 @@ test("help shows schema limits, table calls and how to verify a click or submit"
   expect(operationHelp("handoff_request", false)).toMatch(/reason: .*1–256 characters/);
   expect(operationHelp("action_run", false, "wait")).toMatch(/text: .*1–1024 characters/);
   expect(operationHelp("action_run", false, "fill")).toMatch(/ref: .*at least 1 character/);
+  expect(operationHelp("action_run", false, "click")).toMatch(
+    /canvas.*offset.*CSS pixels.*top-left/,
+  );
   const table = operationHelp("action_run", false, "table") ?? "";
   expect(table).toMatch(/Without ref.*lists tables.*with ref.*columns and rows/);
   const calls = table.split("\n").filter((line) => line.startsWith("browzer "));
@@ -307,6 +310,9 @@ test("page help and argument errors work offline", () => {
     ["1", "2", "3"],
     ["-1", "3"],
     ["0", "-5"],
+    ["-.5", "-2"],
+    ["-Infinity", "5"],
+    ["--", "-1", "2"],
     ["a", "3"],
     ["2", "Infinity"],
     ["", "2"],
