@@ -471,6 +471,14 @@ describe("transaction approval", () => {
       expect(await text()).toContain("start zone=ticket-7 end");
       expect(await drag("a", "b")).toBeNull();
       expect(await text()).toContain("down Beta,Alpha");
+      expect(await text()).toMatch(/Draft\s+Ready/);
+      expect(await drag("p", "q")).toBeNull();
+      const pointer = await text();
+      expect(pointer).toMatch(/Ready\s+Draft/);
+      expect(pointer).toContain(
+        `pointerdown mousedown ${"pointermove mousemove ".repeat(8)}pointerup mouseup`,
+      );
+      expect(pointer).toContain("NotFoundError");
       await expect(drag("card", "hidden")).rejects.toMatchObject(stale);
       await expect(drag("card", "archive")).rejects.toMatchObject({ code: "approval_required" });
       const [pending] = await human.approvals_list();

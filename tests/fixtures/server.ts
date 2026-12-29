@@ -87,6 +87,9 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           <button data-testid="reject" ondrop="record('unexpected')">Closed</button>
           <ol id="cards"><li><button data-testid="a">Alpha</button></li>
           <li><button data-testid="b">Beta</button></li></ol>
+          <ol id="lanes"><li><button data-testid="p">Draft</button></li>
+          <li><button data-testid="q">Ready</button></li></ol>
+          <output id="sequence"></output><output id="capture"></output>
           <iframe srcdoc='<button data-testid="inside">Other frame</button>'></iframe>
           <output id="log"></output><script>
           const record = s => document.querySelector("#log").textContent += s + " ";
@@ -107,6 +110,24 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           get("b").onmouseup = e => {
             if (moves?.size >= 3 && !e.buttons) cards.append(get("a").parentElement);
             record([...cards.children].map(li => li.textContent).join(","));
+          };
+          for (const type of ["pointerdown","mousedown","pointermove","mousemove","pointerup","mouseup"])
+            lanes.addEventListener(type, e => {
+              sequence.textContent += type + " ";
+              if (e.isTrusted || e.buttons !== Number(!type.endsWith("up"))) record("unexpected");
+            }, true);
+          addEventListener("error", e => capture.textContent = e.error.name);
+          get("p").addEventListener("pointerdown", e => get("p").setPointerCapture(e.pointerId));
+          let pointer;
+          const positions = new Set();
+          get("p").onpointerdown = e => {
+            if (e.isPrimary && e.pointerType === "mouse" && e.button === 0) pointer = e.pointerId;
+          };
+          lanes.onpointermove = e => {
+            if (e.pointerId === pointer && e.button === -1) positions.add(e.clientY);
+          };
+          get("q").onpointerup = e => {
+            if (e.pointerId === pointer && positions.size >= 3) lanes.append(get("p").parentElement);
           };
           if (location.search) {
             get("a").dispatchEvent(new MouseEvent("mousedown",{buttons:1}));
