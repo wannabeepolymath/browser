@@ -11,6 +11,7 @@ import {
   MonitorOff,
   MousePointer2,
   Plus,
+  Search,
   ShieldCheck,
   TriangleAlert,
   X,
@@ -39,6 +40,7 @@ import {
   forwardInput,
   gridTabs,
   group,
+  matchesTask,
   orderedTasks,
   pageEvidence,
   pending,
@@ -50,6 +52,8 @@ import {
   siteDuration,
   siteGranted,
   statuses,
+  taskDestination,
+  taskEffects,
   taskName,
   taskStatus,
   watchLabel,
@@ -525,6 +529,7 @@ function WatchDock({
           </h2>
         )}
         {task.reviews}
+        <Effects card={card} />
         <Timeline card={card} steps />
       </div>
       {driving && <p className="subtle px-4 py-2 text-xs">{handback}</p>}
@@ -984,7 +989,18 @@ function RecentActivity({ card }: { card: Card }) {
   );
 }
 
+function Effects({ card, compact }: { card: Card; compact?: boolean }) {
+  const { unknown, text } = taskEffects(card);
+  if (!text) return null;
+  return (
+    <p className={`mt-2 ${unknown ? "warning" : ""} ${compact ? "truncate" : ""}`}>
+      <strong>Recorded activity</strong> · {text}
+    </p>
+  );
+}
+
 function Task({
+  privateMode,
   reviews,
   card,
   data,
@@ -998,6 +1014,7 @@ function Task({
   act: Act;
   now: number;
   reviews?: React.ReactNode[] | undefined;
+  privateMode?: boolean | undefined;
   selected: string;
   select: (tabId: string) => void;
 }) {
@@ -1045,9 +1062,7 @@ function Task({
         />
       </section>
     );
-  const site = data.approvals.find(
-    (a) => a.review.taskId === id && a.review.operation !== "download_export",
-  )?.review.destination;
+  const site = taskDestination(card, data);
   const stopped = ["Failed", "Finished"].includes(group(state));
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const status = taskStatus(card, data);
@@ -1075,7 +1090,7 @@ function Task({
         ) : null}
         {site && (
           <>
-            Destination · <bdi>{URL.parse(site)?.host}</bdi> ·{" "}
+            Destination · <bdi>{site}</bdi> ·{" "}
           </>
         )}
         {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
@@ -1091,6 +1106,7 @@ function Task({
           ))}
         </div>
       )}
+      {!privateMode && (open || stopped) && <Effects card={card} compact={!open} />}
       {card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
@@ -1098,7 +1114,9 @@ function Task({
       )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "failed" && <p className="warning">Task failed.</p>}
-      {state === "outcome_unknown" && !card.recent[0]?.resolved && (
+      {(privateMode
+        ? state === "outcome_unknown" && !card.recent[0]?.resolved
+        : taskEffects(card).unknown) && (
         <p className="warning">
           Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
@@ -1858,6 +1876,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       : "",
   );
   const [adding, add] = useState(false);
+  const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("All tasks");
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
@@ -1867,6 +1886,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     (id: string | null) => {
       select("");
       if (id) setGrid(false);
+      setQuery("");
       setFilter("All tasks");
       requestAnimationFrame(() => {
         const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
@@ -1951,8 +1971,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     orderedTasks(data).filter((t) =>
       grid
         ? t.tabs.includes(selected)
-        : filter === "All tasks" ||
-          taskStatus(t, data) === filter ||
+        : matchesTask(t, data, filter, query) ||
           t.tabs.includes(selected) ||
           t.tabs.some((tab) => data.held[tab] !== undefined),
     );
@@ -2084,6 +2103,24 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
             <section className="task-list">
               <div className="agent-row task-heading">
                 <h2 className="mr-auto">Tasks</h2>
+                {!grid && !privateMode && (
+                  <label className="page-search">
+                    <Search size={15} />
+                    <input
+                      type="search"
+                      aria-label="Search tasks"
+                      placeholder="Search tasks"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.stopPropagation();
+                          setQuery("");
+                        }
+                      }}
+                    />
+                  </label>
+                )}
                 <select
                   hidden={grid}
                   aria-label="Filter tasks"
@@ -2098,12 +2135,17 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
               {grid && <Grid data={data} open={viewPage} />}
               {!grid && !cards?.length && (
                 <p className="subtle">
-                  {data.cards.length ? "No tasks match this filter." : "No tasks yet."}
+                  {query.trim()
+                    ? "No tasks match."
+                    : data.cards.length
+                      ? "No tasks match this filter."
+                      : "No tasks yet."}
                 </p>
               )}
               {cards?.map((card) => (
                 <Task
                   key={card.id}
+                  privateMode={privateMode}
                   card={card}
                   data={data}
                   act={act}

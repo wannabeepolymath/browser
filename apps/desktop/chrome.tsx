@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Bookmark,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -47,6 +48,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import {
   agentMark,
@@ -56,7 +58,7 @@ import {
   watchLabel,
 } from "./agent-model";
 import { ChatDock } from "./chat";
-import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
+import { type Command, captures, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
@@ -401,6 +403,23 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
     </div>
   );
 }
+function StrongPassword({ token }: { token: string }) {
+  const [value, show] = useState<string>();
+  return (
+    <>
+      <span className="flex-1 font-mono">{value ?? "••••••••••••"}</span>
+      <button
+        type="button"
+        onClick={async () => show(value ? undefined : await window.browzer.revealStrong(token))}
+      >
+        {value ? "Hide" : "Reveal"}
+      </button>
+      <button type="button" className="primary" onClick={() => send("fill", token)}>
+        Use a strong password
+      </button>
+    </>
+  );
+}
 function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
   useEffect(() => {
     function outside(event: PointerEvent) {
@@ -428,6 +447,8 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
             ))}
           </div>
         </>
+      ) : typeof row === "object" ? (
+        <StrongPassword key={row.generate} token={row.generate} />
       ) : (
         <span className="flex-1" role="status">
           {row === "none"
@@ -471,7 +492,11 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
   );
 }
 type Suggestion = { key?: string; label: string; detail: string; go: () => void } & (
-  | { group: "Tabs" | "Bookmarks" | "History"; url: string; icon?: string | undefined }
+  | {
+      group: "Tabs" | "Bookmarks" | "History" | "Recently Closed";
+      url: string;
+      icon?: string | undefined;
+    }
   | { group: "Commands"; command: Command | "pair" }
 );
 const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
@@ -495,6 +520,10 @@ const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
   zoomOut: [ZoomOut, "⌘−"],
   zoomReset: [Minus, "⌘0"],
   print: [Printer, "⌘P"],
+  screenshot: [Camera, "⇧⌘E"],
+  fullScreenshot: [Camera, "⌥⇧⌘E"],
+  copyScreenshot: [Copy],
+  savePDF: [FileCode, "⌥⇧⌘P"],
   tools: [SquareTerminal, "⌥⌘I"],
   source: [FileCode, "⌥⌘U"],
   bookmark: [Star, "⌘D"],
@@ -545,6 +574,10 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
 }
 
 const titles: Partial<Record<Command, string>> = {
+  screenshot: "Screenshot visible page",
+  fullScreenshot: "Screenshot full page",
+  copyScreenshot: "Copy visible screenshot",
+  savePDF: "Save page as PDF…",
   split: "Close split view",
   otherPane: "Focus other pane",
   new: "New tab",
@@ -709,10 +742,10 @@ function Browser() {
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
   const [width, setWidth] = useState(0);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<{ id: string; text: string }>();
   useEffect(() => {
     if (!message) return;
-    const timer = setTimeout(() => setMessage(""), 3500);
+    const timer = setTimeout(() => setMessage(undefined), 3500);
     return () => clearTimeout(timer);
   }, [message]);
   const space = s?.spaces.find((w) => w.id === s.current);
@@ -735,8 +768,7 @@ function Browser() {
           return;
         }
         set(next);
-        if (next.splitMessage) setMessage(next.splitMessage);
-        else if (active && next.split?.ids.includes(active.id)) setMessage("");
+        if (next.message && active) setMessage({ id: active.id, text: next.message });
         if (signal === "chat") {
           setChat((open) => !open);
           return;
@@ -920,6 +952,17 @@ function Browser() {
           });
           seen.add(t.url);
         }
+    if (mode === "palette")
+      for (const row of s.recent)
+        if (matches(`Recently Closed ${row.title} ${row.url}`))
+          suggestions.push({
+            group: "Recently Closed",
+            key: row.id,
+            label: row.title || row.url,
+            url: row.url,
+            detail: "",
+            go: () => send("reopen", row.id),
+          });
     for (const b of s.bookmarks)
       if (!seen.has(b.url) && matches(`${b.title} ${b.url}`)) {
         seen.add(b.url);
@@ -976,6 +1019,12 @@ function Browser() {
   const limit = mode === "palette" ? suggestions.length : Math.min(7, suggestions.length);
   function choose(i: number) {
     const item = suggestions[i];
+    if (item?.group === "Commands" && captures.some((c) => c === item.command)) {
+      // The layout effect sends the restored native pane bounds before the command.
+      flushSync(dismiss);
+      send("focusPage");
+      return item.go();
+    }
     if (item) item.go();
     else if (value.trim()) send("navigate", value);
     dismiss();
@@ -1325,6 +1374,14 @@ function Browser() {
           />
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
+          {message?.id === tab.id && !prompt && (
+            <div
+              role="status"
+              className="pointer-events-none absolute left-1/2 w-max max-w-[95%] -translate-x-1/2 rounded-lg bg-[var(--paper)] px-3 py-2 shadow"
+            >
+              {message.text}
+            </div>
+          )}
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
         </header>
         {!prompt &&
@@ -1363,11 +1420,6 @@ function Browser() {
           </nav>
         )}
         {mode === "workspace" && <Create close={dismiss} />}
-        {message && (
-          <div className="tray" role="status">
-            {message}
-          </div>
-        )}
         {mode === "find" && (
           <div className="tray justify-end">
             <input

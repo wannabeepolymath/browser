@@ -10,7 +10,6 @@ import { promisify } from "node:util";
 import type { PreviewFrame } from "@browzer/protocol";
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import {
-  type AgentState,
   type Card,
   type Centre,
   cardGroup,
@@ -24,6 +23,7 @@ import {
   siteAccess,
   siteDuration,
   siteGranted,
+  taskFacts,
 } from "./agent-model";
 import {
   type AgentAction,
@@ -32,9 +32,11 @@ import {
   type PreviewUpdate,
   promptDelay,
   type Remote,
+  type State,
 } from "./contract";
 import { fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
+import type { Preferences } from "./model";
 import { servicePaths } from "./service-paths";
 
 const handingBack = Symbol();
@@ -59,11 +61,14 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
   const events = await c.events_list({ taskId: task.id, from: old?.lastAt ?? 0 });
   const lastAt = events.at(-1)?.at ?? old?.lastAt ?? 0;
   const recent = [...(old?.recent ?? [])];
+  const hosts = new Set(old?.visitedHosts);
   let handoffs = live ? (old?.handoffs ?? []) : [];
   const tabs = new Set(old?.tabs);
   let tail = 0;
-  for (const e of events.slice(old?.tail ?? 0)) {
+  const added = events.slice(old?.tail ?? 0);
+  for (const e of added) {
     const row = recordActivity(recent, e);
+    if (row && e.kind === "goto" && e.outcome === "completed" && e.host) hosts.add(e.host);
     if (
       live &&
       e.tabId &&
@@ -86,6 +91,8 @@ async function summary(c: Client, task: ListedTask, live: boolean, old?: Card): 
     start: old?.start || events[0]?.at || 0,
     lastAt,
     handoffs,
+    visitedHosts: [...hosts],
+    facts: taskFacts(added, old?.facts),
     recent,
     tail,
     revision: (old?.revision ?? 0) + events.length - (old?.tail ?? 0),
@@ -284,6 +291,7 @@ export class Control {
   private dirty = new Set<string>();
   private reading = false;
   private again = false;
+  private presetFailed = false;
 
   constructor(
     private root: string,
@@ -292,14 +300,28 @@ export class Control {
     private downloads?: string,
     private resources?: string,
     private regularSession?: () => Electron.Session,
+    private preset: () => Preferences["agentPreset"] = () => "balanced",
   ) {}
 
-  state(detail: boolean): AgentState {
+  async setPreset(preset: Preferences["agentPreset"]) {
+    const client = this.client;
+    if (!client || this.status !== "connected") return false;
+    const applied = await client.service_preset({ preset }).then(
+      () => true,
+      () => false,
+    );
+    if (client !== this.client) return false;
+    this.presetFailed = !applied;
+    return applied;
+  }
+
+  state(detail: boolean): State["agents"] {
     const { cards, approvals } = this.data;
     const waiting = new Set(approvals.map((a) => a.review.taskId));
     for (const t of cards) if (cardGroup(t) === "Waiting on you") waiting.add(t.id);
     return {
       status: this.status,
+      ...(this.presetFailed && { presetFailed: true }),
       visible: this.seen || this.status === "external",
       running: cards.filter((t) => cardGroup(t) === "Running").length,
       waiting: waiting.size + this.data.verifications.length,
@@ -348,6 +370,7 @@ export class Control {
     const { hostedDriver } = await import("./hosted/driver");
     if (this.closed) return;
     this.status = "starting";
+    this.presetFailed = false;
     this.changed();
     const controlToken = randomUUID();
     const socketPath = this.socketPath;
@@ -359,6 +382,7 @@ export class Control {
         ...process.env,
         ...env,
         BROWZER_SOCKET: socketPath,
+        BROWZER_PRESET: this.preset(),
         BROWZER_DOWNLOADS: this.downloads,
       },
       stdio: ["pipe", "pipe", "inherit"],

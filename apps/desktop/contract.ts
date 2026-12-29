@@ -25,6 +25,21 @@ import type { PasswordReply, PasswordRequest } from "./passwords";
 import type { UpdateState } from "./updater";
 
 export const chromeURL = "browzer://chrome/";
+export const captures = ["screenshot", "fullScreenshot", "copyScreenshot", "savePDF"] as const;
+export type Capture = (typeof captures)[number];
+export function captureName(title: string, privateMode: boolean, date = new Date()) {
+  const time = date.toISOString().slice(0, 19).replace("T", " ").replaceAll(":", "-");
+  const clean = privateMode ? "" : title.replace(/[\p{Cc}\p{Cf}/\\:*?"<>|]+/gu, " ").trim();
+  const short = [...clean].slice(0, 48).join("");
+  const name = short.replace(/^\.+|[. ]+$/g, "").trim();
+  return `${name || "Page"} ${time} UTC`;
+}
+export function captureFits(width: number, height: number) {
+  return width > 0 && height > 0 && height <= 12000 && width * height <= 24000000;
+}
+export function canCapture(url: string, committed: string, visible: boolean, loading: boolean) {
+  return visible && !loading && web(url) && url === committed;
+}
 export const commands = [
   "new",
   "close",
@@ -43,6 +58,7 @@ export const commands = [
   "zoomIn",
   "zoomOut",
   "zoomReset",
+  ...captures,
   "print",
   "source",
   "tools",
@@ -76,6 +92,13 @@ export type Decision = "allow" | "block";
 export type Grant = { origin: string; right: Right; decision: Decision };
 export type Entry = { url: string; title: string };
 export type Visit = Entry & { time: number };
+const storedVisit = z.object({
+  rowid: z.int().positive(),
+  url: z.string().refine(web),
+  time: z.number(),
+  title: z.string(),
+});
+export type StoredVisit = z.infer<typeof storedVisit>;
 export type Bookmark = Entry & { folder: string };
 export type Transfer = {
   id: string;
@@ -89,12 +112,12 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   split?: Split;
-  splitMessage?: string;
+  message?: string;
   paletteStill?: string;
   findResult?: FindResult;
   undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
-  agents: AgentState;
+  agents: AgentState & { presetFailed?: boolean };
   update: UpdateState;
   defaultBrowser?: boolean;
   connections?: Connections | "busy" | "failed";
@@ -103,6 +126,7 @@ export type State = WindowState & {
   prefs: Preferences;
   folder: string;
   grants: Grant[];
+  recent: (Entry & { id: string })[];
   historyRevision: number;
   bookmarks: Bookmark[];
   downloads: Transfer[];
@@ -112,9 +136,11 @@ export type State = WindowState & {
   prompt: Prompt | null;
   login?: LoginOffer;
   canFill?: boolean;
-  fill?: { id: string; username: string }[] | "stale" | "none" | "unavailable";
+  fill?: { id: string; username: string }[] | { generate: string } | FillError;
 };
 export const id = z.string().uuid();
+type FillError = "stale" | "none" | "unavailable";
+export const fillProbe = z.strictObject({ token: id, length: z.number().optional() });
 export const loginMessage = z.strictObject({
   username: z.string(),
   password: z.string(),
@@ -162,7 +188,7 @@ export const action = z.union([
     z.enum(["codex", "claude", "cursor"]),
     z.enum(["Connect", "Repair", "Remove"]),
   ]),
-  z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair"]), id]),
+  z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair", "reopen"]), id]),
   z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
@@ -173,11 +199,13 @@ export const action = z.union([
   z.tuple([z.literal("continueHttp"), id, z.string()]),
   z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
+  z.tuple([z.literal("agentPreset"), operations.service_preset.input.shape.preset]),
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
+  z.tuple([z.literal("deleteVisit"), storedVisit]),
   z.tuple([z.literal("remove"), text.refine(web)]),
   z.tuple([z.literal("download"), id, z.enum(["cancel", "pause", "resume", "show"])]),
   z.tuple([z.literal("fill"), z.union([id, z.enum(["open", "dismiss"])])]),
@@ -259,6 +287,7 @@ export interface Bridge {
   chooseChatFolder: () => Promise<string | null>;
   chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;
+  revealStrong: (token: string) => Promise<string | undefined>;
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
   browserImport: (
@@ -281,7 +310,7 @@ export interface Bridge {
           | (A[0] extends "sign_in" | "save_sign_in" ? { signInError: string } : never)
   >;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
-  history: (q: string) => Promise<Visit[]>;
+  history: (q: string) => Promise<StoredVisit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
 }
 export function trusted(

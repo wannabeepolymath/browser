@@ -1,4 +1,12 @@
-import type { Action, Input, Observation, ObservedResult, SnapshotDelta } from "@browzer/protocol";
+import type {
+  Action,
+  Input,
+  Observation,
+  ObservedResult,
+  Output,
+  SnapshotDelta,
+  TableResult,
+} from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
 /** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
@@ -17,6 +25,13 @@ type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
 type Incremental = { delta?: boolean };
 type Observe = { observe: "snapshot" } & Incremental;
 type Query = { role?: string; name?: string; text?: string };
+type TableRows = Extract<TableResult, { rows: string[][] }>;
+type TableOptions = Pick<Fields<"table">, "offset"> & { all?: boolean };
+type PasteResult = Extract<Output<"action_run">, { sourceOrigin: string }> & {
+  blockedOrigin?: string;
+};
+// ponytail: Bound all to 100 pages. Resume with nextOffset or stream larger tables later.
+const maxTablePages = 100;
 
 export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
   const { id, task, mode } = await client.session_create(options);
@@ -103,9 +118,19 @@ function pageFor(client: Client, tabId: string, generation: number, options: Opt
     }
   }
 
+  function act(action: { kind: "paste"; ref: string }): Promise<PasteResult>;
+  function act(action: Action, options?: Observe): Promise<ReturnType<typeof observed>>;
   async function act(action: Action, options?: Observe) {
     const previous = latest;
-    const result = unpack(await dispatch(action, options)) as ObservedResult | null;
+    const result = unpack(await dispatch(action, options));
+    if (action.kind === "paste") {
+      const origins = result as PasteResult;
+      return blockedOrigin ? { ...origins, blockedOrigin } : origins;
+    }
+    return observed(result as ObservedResult | null, previous);
+  }
+
+  function observed(result: ObservedResult | null, previous?: Observation) {
     const block = blockedOrigin ? { blockedOrigin } : {};
     if (!result)
       return blockedOrigin ? { actionResult: null, observation: undefined, blockedOrigin } : null;
@@ -116,6 +141,25 @@ function pageFor(client: Client, tabId: string, generation: number, options: Opt
     }
     latest = restore(result.observation, previous);
     return { actionResult: null, observation: latest, ...block };
+  }
+
+  /** List tables with fresh refs, captions and row counts. */
+  function table(ref?: undefined): Promise<Exclude<TableResult, TableRows>>;
+  /** Read rows from offset. With all, follow nextOffset for up to 100 pages. */
+  function table(ref: string, options?: TableOptions): Promise<TableRows>;
+  async function table(ref?: string, { offset, all }: TableOptions = {}) {
+    if (ref === undefined) return run({ kind: "table" }) as Promise<TableResult>;
+    const read = (offset?: number) =>
+      run({ kind: "table", ref, ...(offset !== undefined && { offset }) }) as Promise<TableRows>;
+    let result = await read(offset);
+    if (!all) return result;
+    const start = result.offset;
+    const rows = [...result.rows];
+    for (let count = 1; count < maxTablePages && result.nextOffset !== undefined; count++) {
+      result = await read(result.nextOffset);
+      rows.push(...result.rows);
+    }
+    return { ...result, offset: start, rows };
   }
 
   return {
@@ -167,6 +211,9 @@ function pageFor(client: Client, tabId: string, generation: number, options: Opt
       );
     },
     text: (options: Fields<"text"> = {}) => run({ ...options, kind: "text" }) as Promise<string>,
+    table,
+    /** Paste the task clipboard (page.click on a site's Copy button) into a focused ref. Never uses the system clipboard. */
+    paste: (ref: string) => act({ kind: "paste", ref }),
     drag: (from: string, to: string, options?: Observe) => act({ kind: "drag", from, to }, options),
     click: (ref: string, options?: Observe) => act({ kind: "click", ref }, options),
     fill: (ref: string, value: string, options?: Observe) =>

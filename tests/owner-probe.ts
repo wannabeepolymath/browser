@@ -47,6 +47,7 @@ async function measure(
       const pages: { open: number; close?: number }[] = [];
       const exits: { ms: number; type: string; reason: string }[] = [];
       const failures: unknown[] = [];
+      const retries: string[] = [];
       if (diagnose) {
         // Join a failed command to its own window by exception identity. Never copy
         // command payloads, navigation URLs, arbitrary messages or renderer stacks.
@@ -83,6 +84,8 @@ async function measure(
           },
         });
         app.on("browser-window-created", (_, win) => {
+          const eventsEmitter: NodeJS.EventEmitter = win.webContents;
+          eventsEmitter.on("browzer-read-retry", (kind: string) => retries.push(kind));
           const window = win.id;
           const debug = win.webContents.debugger;
           const events: { ms: number; method: string; context?: number }[] = [];
@@ -167,6 +170,7 @@ async function measure(
             pages,
             exits,
             failures,
+            retries,
             start,
             started,
             stop,

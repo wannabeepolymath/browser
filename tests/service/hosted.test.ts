@@ -543,6 +543,7 @@ test.skipIf(!Bun.which("python3"))(
 import json
 from browzer import connect, BrowzerError
 with connect("reader") as client:
+    assert not hasattr(client, "events_list") and not hasattr(client, "events_subscribe")
     assert client.session_create(mode="private")["mode"] == "private"
     expected = input()
     assert client.session_create(mode="profile", profile="Travel")["identityId"] == expected
@@ -1274,6 +1275,71 @@ test("battery-saver pressure samples one-minute load per available core by defau
   }
 });
 
+test("only the owner can resize live sessions and pages without interrupting work", async () => {
+  await start(true, false, 60000, { sampleLoad: () => 0 });
+  const low = { preset: "battery-saver" } as const;
+  await expect(c.service_preset(low)).rejects.toMatchObject({ code: "unauthorized" });
+  for (const input of [{ preset: "turbo" }, {}, { ...low, tasks: 50 }])
+    await expect(human.service_preset(input as never)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  const { id: sessionId } = await c.session_create(hosted);
+  const page = () => c.tab_create({ sessionId });
+  const { id: tabId } = await page();
+  const other = await c.session_create();
+  const sessions = [];
+  for (let i = 2; i < 5; i++) sessions.push(await c.session_create());
+  for (let i = 1; i < 20; i++) await page();
+  const full = async (limit: number) => {
+    await expect(c.session_create()).rejects.toMatchObject({
+      code: "busy",
+      capacity: { resource: "sessions", limit },
+    });
+    await expect(page()).rejects.toMatchObject({ code: "busy" });
+  };
+  await full(5);
+  expect(await human.service_preset(low)).toBeNull();
+  expect(await c.status()).toMatchObject({
+    ...low,
+    limits: { tasks: 2, pages: 8, screenshots: 2 },
+    counts: { sessions: 5, tabs: 20 },
+  });
+  await full(2);
+  expect((await c.session_list()).map((s) => s.task.state)).toEqual(Array(5).fill("running"));
+  expect(await c.action_run({ tabId, generation: 0, action: { kind: "text" } })).toBe("Visit");
+  await human.service_preset({ preset: "performance" });
+  expect(await c.status()).toMatchObject({
+    preset: "performance",
+    limits: { tasks: 8, pages: 32 },
+  });
+  for (let i = 5; i < 8; i++) sessions.push(await c.session_create());
+  for (let i = 20; i < 32; i++) await page();
+  await full(8);
+  await human.service_preset(low);
+  for (const s of sessions) await c.session_close({ sessionId: s.id });
+  for (const t of (await c.tab_list({ sessionId })).slice(8)) await c.tab_close({ tabId: t.id });
+  await full(2);
+  await c.session_close({ sessionId: other.id });
+  await c.tab_close({ tabId });
+  await c.session_create();
+  await page();
+  await full(2);
+});
+
+test("live preset changes switch Mac load sampling on and off", async () => {
+  const load = spyOn(os, "loadavg").mockReturnValue([2 * os.availableParallelism(), 0, 0]);
+  try {
+    await start();
+    await human.service_preset({ preset: "battery-saver" });
+    expect((await c.status()).pressureHolding).toBeTrue();
+    await human.service_preset({ preset: "balanced" });
+    expect((await c.status()).pressureHolding).toBeFalse();
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    load.mockRestore();
+  }
+});
+
 test("explicit admission limits override each preset resource independently", async () => {
   await start(true, false, 60000, { preset: "performance", limits: { tasks: 1, pages: 2 } });
   expect(await c.status()).toMatchObject({
@@ -1569,6 +1635,9 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       new StdioClientTransport({ command: process.execPath, args: [cli, "mcp"], env }),
     );
     const tools = (await client.listTools()).tools;
+    expect(JSON.stringify(tools)).not.toMatch(
+      /events_list|events_subscribe|actionOrigin|consequence"|reviewDecision|savedName/,
+    );
     const description = tools.find((t) => t.name === "session_create")?.description;
     expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/i);
     expect(description).not.toMatch(/omit[^.]*viewport/);
@@ -1614,8 +1683,8 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
   }
 });
 
-async function sample(name = "invoice.pdf", configured = true) {
-  await start(true, configured);
+async function sample(name = "invoice.pdf", configured = true, idleNow = Date.now) {
+  await start(true, configured, 60000, { idleNow });
   const { id: sessionId } = await c.session_create({ localOrigins: [url] });
   const { id: tabId } = await c.tab_create({ sessionId });
   const downloadId = crypto.randomUUID();
@@ -1638,7 +1707,7 @@ async function sample(name = "invoice.pdf", configured = true) {
   return { send, ask, approve, request, file, path, browzer, sessionId, tabId };
 }
 
-test("download export binds one approved PDF, preserves collisions and records only ids", async () => {
+test("download export binds one approved PDF and records the published basename", async () => {
   const { send, ask, request, file, browzer, path, sessionId } = await sample();
   const approvalId = await ask();
   expect(existsSync(browzer)).toBeFalse();
@@ -1672,9 +1741,9 @@ test("download export binds one approved PDF, preserves collisions and records o
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
   const events = await human.events_list({ taskId: sessionId });
   expect(events.filter((e) => e.operation === "download_export")).toMatchObject([
-    { approvalId, outcome: "completed" },
+    { approvalId, outcome: "completed", savedName: "invoice (2).pdf" },
   ]);
-  expect(JSON.stringify(events)).not.toMatch(/invoice|agent-task-|Browzer\//);
+  expect(JSON.stringify(events)).not.toMatch(/agent-task-|Browzer\//);
   await c.session_close({ sessionId });
   expect(existsSync(path)).toBeFalse();
   expect(existsSync(result.path)).toBeTrue();
@@ -1688,8 +1757,9 @@ test.each([
   ["../sub/final.v2.csv", "final_v2.csv"],
   [".pdf", "download.pdf"],
 ])("download export safe name %s", async (raw, expected) => {
-  const { send, approve, browzer } = await sample(raw);
+  const { send, approve, browzer, sessionId } = await sample(raw);
   expect((await send(await approve())).name).toBe(expected);
+  expect((await human.events_list({ taskId: sessionId })).at(-1)?.savedName).toBe(expected);
   expect(readdirSync(browzer)).toEqual([expected]);
   expect(statSync(browzer).mode & 0o777).toBe(0o700);
 });
@@ -1785,6 +1855,10 @@ test.each(["takeover", "pause", "close", "stop", "session", "reject", "expire", 
       else if (method === "session") await c.session_close({ sessionId });
       else if (method === "reject") await human.approval_decide({ approvalId, decision: "reject" });
       expect((await c.approval_status({ approvalId })).status).toBe("denied");
+      const events = await human.events_list({ taskId: sessionId });
+      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual([
+        method === "reject" ? "rejected" : method === "pending pause" ? "cancelled" : "allowed",
+      ]);
       await expect(send(approvalId)).rejects.toMatchObject({
         code:
           method === "takeover"
@@ -2012,6 +2086,14 @@ test.each(["approve_once", "reject", "close", "expire"] as const)(
     expect(await first).toEqual(expected);
     expect(await second).toEqual(expected);
     expect(await c.approval_status(query, abort)).toEqual(expected);
+    const decisions = {
+      approve_once: "allowed",
+      reject: "rejected",
+      close: "cancelled",
+      expire: "expired",
+    } as const;
+    const events = await human.events_list({ taskId: sessionId });
+    expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual([decisions[reason]]);
   },
 );
 
@@ -2063,6 +2145,57 @@ test("approval wait ignores a newer pending review in the same session", async (
 describe("owner step details", () => {
   const secret = "canary-private";
   const request = `http://canary-user:canary-pass@127.0.0.1:9000/canary-path?q=${secret}#canary-fragment`;
+
+  test.each(["private", "shared"] as const)(
+    "owner summary fields stay private in %s sessions",
+    async (mode) => {
+      await start();
+      const { id: taskId } = await c.session_create({ ...hosted, mode });
+      const { id: tabId } = await c.tab_create({ sessionId: taskId });
+      const page = desktop.lastPage?.page;
+      if (!page) throw Error("Missing page");
+      const info = await page.inspectClick(0, "book");
+      const destination = "https://1.1.1.1/pay";
+      const run = () =>
+        c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } });
+      for (const site of [request, "null", "ftp://private.example"]) {
+        page.inspectClick = async () => ({ ...info, site, submits: false, destination });
+        await expect(run()).rejects.toMatchObject({ code: "approval_required" });
+        const approval = await c.approval_request({ sessionId: taskId });
+        await human.approval_decide({ ...approval, decision: "approve_once" });
+        expect(await run()).toBeNull();
+        const keys = Object.keys(await c.approval_status(approval));
+        expect(keys.sort()).toEqual(["expiresAt", "id", "status"]);
+      }
+      const events = await human.events_list({ taskId });
+      const effects = events.filter((e) => e.consequence || e.actionOrigin);
+      expect(effects.map((e) => e.actionOrigin)).toEqual([url, undefined, undefined]);
+      for (const e of effects)
+        expect(e).toMatchObject({ outcome: "completed", consequence: "purchase" });
+      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual(Array(3).fill("allowed"));
+      const error = { code: "unauthorized" };
+      await expect(c.events_list({ taskId })).rejects.toMatchObject(error);
+      await expect(c.events_subscribe({ taskId }).next()).rejects.toMatchObject(error);
+      const replies = [
+        await c.session_list(),
+        await c.session_status({ sessionId: taskId }),
+        await c.tab_list({ sessionId: taskId }),
+        await c.status(),
+      ];
+      expect(JSON.stringify(replies)).not.toMatch(
+        /actionOrigin|consequence"|reviewDecision|savedName/,
+      );
+      for (const method of ["events_list", "events_subscribe"]) {
+        const proc = Bun.spawn(
+          [process.execPath, cli, "--json", "call", method, JSON.stringify({ taskId })],
+          { env: { BROWZER_SOCKET: service.socketPath }, stderr: "pipe", stdout: "pipe" },
+        );
+        expect(await proc.exited).toBe(1);
+        expect(await new Response(proc.stderr).json()).toMatchObject({ error });
+        expect(await new Response(proc.stdout).text()).toBe("");
+      }
+    },
+  );
 
   async function task(label = "Checkout") {
     const { id: taskId } = await c.session_create({ localOrigins: [url] });
@@ -2293,6 +2426,8 @@ describe("owner step details", () => {
           await t.click();
         }
         expect((await c.control_status({ tabId: t.tabId })).generation).toBeGreaterThan(0);
+        const events = await human.events_list({ taskId: t.taskId });
+        expect(events.some((e) => e.actionOrigin || e.consequence)).toBeFalse();
         await t.check();
       },
     );
@@ -3067,4 +3202,201 @@ test("MCP publishes observe and reports a completed action separately from its r
   } finally {
     await client.close();
   }
+});
+
+describe("idle sessions", () => {
+  const minute = 60000;
+  let now = 0;
+  const idleNow = () => now;
+  const setup = (tasks = 1) =>
+    start(true, false, 60000, { idleNow, limits: { tasks }, sampleLoad: () => 0 });
+  const busy = () =>
+    expect(c.session_create()).rejects.toMatchObject({
+      code: "busy",
+      capacity: { resource: "sessions", limit: 1 },
+    });
+  const last = async (taskId: string) => (await human.events_list({ taskId })).at(-1);
+
+  test("only the longest idle eligible session makes room, with private feedback", async () => {
+    await setup(3);
+    const first = await c.session_create();
+    now += minute;
+    const { id: sessionId } = await c.session_create();
+    const { id: tabId } = await c.tab_create({ sessionId });
+    now += minute;
+    const third = await c.session_create(hosted);
+    now += minute;
+    await c.session_status({ sessionId: first.id });
+    now += 15 * minute;
+    await human.tab_list({ sessionId });
+    const other = await connect({ socketPath: service.socketPath, name: "other" });
+    try {
+      await other.session_create();
+      await expect(other.session_status({ sessionId })).rejects.toThrow("session_not_found");
+      await expect(other.control_status({ tabId })).rejects.toThrow("tab_not_found");
+    } finally {
+      await other.close();
+    }
+    expect((await c.session_list()).map((s) => s.id)).toEqual([first.id, third.id]);
+    const message =
+      "This session was closed after being idle. Private browsing data was discarded. Do not retry this call. Start a new session.";
+    const missing = { code: "session_not_found", message };
+    await expect(c.session_status({ sessionId })).rejects.toMatchObject(missing);
+    const gone = { code: "tab_not_found", message };
+    await expect(c.control_status({ tabId })).rejects.toMatchObject(gone);
+    c = await c.reconnect();
+    await expect(c.session_status({ sessionId })).rejects.toThrow("session_not_found");
+    expect(await last(sessionId)).toMatchObject({
+      state: "cancelled",
+      message: "Closed after being idle to make room for another agent.",
+    });
+  });
+
+  test("14 minutes is too early and both reads and sibling tab requests restart the clock", async () => {
+    await setup();
+    const { id: sessionId } = await c.session_create();
+    const { id: tabId } = await c.tab_create({ sessionId });
+    await c.tab_create({ sessionId });
+    for (const read of [
+      () => c.session_status({ sessionId }),
+      () => c.tab_list({ sessionId }),
+      () => c.control_status({ tabId }),
+    ]) {
+      now += 14 * minute;
+      await busy();
+      await read();
+    }
+    now += 14 * minute;
+    await busy();
+    now += minute;
+    const invalid = { localOrigins: ["https://example.org"] };
+    await expect(c.session_create(invalid)).rejects.toThrow("invalid_request");
+    expect(await c.session_list()).toHaveLength(1);
+    await c.session_create({ localOrigins: [url] });
+  });
+
+  test("free capacity leaves sessions alone until six hours, even across session_list", async () => {
+    await setup(3);
+    const first = await c.session_create({ mode: "shared" });
+    now += 360 * minute - 1;
+    const other = await c.session_create();
+    await service.sweepIdle();
+    expect(await c.session_list()).toHaveLength(2);
+    now++;
+    await service.sweepIdle();
+    expect(await c.session_list()).toMatchObject([{ id: other.id }]);
+    await expect(c.session_status({ sessionId: first.id })).rejects.toMatchObject({
+      message:
+        "This session was closed after being idle. Do not retry this call. Start a new session.",
+    });
+    expect(await last(first.id)).toMatchObject({
+      state: "cancelled",
+      message: "Closed after being idle.",
+    });
+  });
+
+  test("owner sign-in stays open even after the owner hands back the tab", async () => {
+    await setup();
+    const identityId = await savedProfile();
+    const { tab } = await human.identity_open({ identityId, url, localOrigins: [url] });
+    await human.handback({ tabId: tab.id, generation: tab.ownership.generation });
+    now += 360 * minute;
+    await service.sweepIdle();
+    await busy();
+  });
+
+  test("failure during idle cleanup returns busy and frees the admission reservation", async () => {
+    await setup();
+    await c.session_create();
+    const close = browser.close.bind(browser);
+    spyOn(browser, "close").mockImplementationOnce(async () => {
+      await close();
+      throw Error("cleanup failed");
+    });
+    now += 15 * minute;
+    await busy();
+    await c.session_create();
+    now += 15 * minute;
+    await c.session_create();
+  });
+
+  test("disconnect grace keeps a paused session and emergency stop retains its own reason", async () => {
+    await setup();
+    const { id: sessionId } = await c.session_create();
+    now += 360 * minute;
+    await c.close();
+    await service.sweepIdle();
+    await expect(human.session_create()).rejects.toMatchObject({ code: "busy" });
+    const { socketPath } = service;
+    c = await connect({ socketPath, name: "agent", resumeToken: c.resumeToken });
+    expect(await c.session_status({ sessionId })).toMatchObject({ task: { state: "paused" } });
+    now += 360 * minute;
+    await human.emergency_stop();
+    await service.sweepIdle();
+    await expect(c.session_create()).rejects.toMatchObject({ code: "emergency_stopped" });
+    expect(await last(sessionId)).toMatchObject({ state: "cancelled" });
+    expect(await last(sessionId)).not.toHaveProperty("message");
+  });
+
+  test("an action and a download remain protected until each finishes", async () => {
+    const { tabId, approve, send } = await sample("invoice.pdf", true, idleNow);
+    headless.read = async () => {
+      now += 360 * minute;
+      await service.sweepIdle();
+      return "Done";
+    };
+    const action = { kind: "text" } as const;
+    expect(await c.action_run({ tabId, generation: 0, action })).toBe("Done");
+    const approvalId = await approve();
+    const original = downloads.publish;
+    const publish = spyOn(downloads, "publish").mockImplementationOnce(async (...args) => {
+      now += 360 * minute;
+      await service.sweepIdle();
+      return original(...args);
+    });
+    try {
+      expect((await send(approvalId)).bytes).toBe(8);
+    } finally {
+      publish.mockRestore();
+    }
+    await c.approval_status({ approvalId });
+    await service.sweepIdle();
+    expect(await c.session_list()).toHaveLength(1);
+    now += 360 * minute;
+    await service.sweepIdle();
+    await expect(c.approval_status({ approvalId })).rejects.toThrow("closed after being idle");
+  });
+
+  test.each(["pause", "takeover", "watch", "site", "pending", "approved"])(
+    "protects %s under pressure and at the ceiling",
+    async (kind) => {
+      await setup();
+      const { id: sessionId } = await c.session_create(
+        kind === "site" ? { mode: "shared" } : { localOrigins: [url] },
+      );
+      await c.tab_create({ sessionId });
+      const { id: tabId } = await c.tab_create({ sessionId });
+      if (kind === "pause") await human.session_pause({ sessionId });
+      else if (kind === "takeover") await human.takeover({ tabId });
+      else if (kind === "watch") await human.preview_subscribe({ tabId });
+      else {
+        const action: Action =
+          kind === "site"
+            ? { kind: "goto", url: "https://1.1.1.1/" }
+            : { kind: "click", ref: "book" };
+        await expect(c.action_run({ tabId, generation: 0, action })).rejects.toMatchObject({
+          code: "approval_required",
+        });
+        if (kind === "approved")
+          await human.approval_decide({
+            ...(await c.approval_request({ sessionId })),
+            decision: "approve_once",
+          });
+      }
+      now += 360 * minute;
+      await service.sweepIdle();
+      await busy();
+      expect(await c.session_list()).toMatchObject([{ id: sessionId }]);
+    },
+  );
 });

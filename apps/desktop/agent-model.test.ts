@@ -70,6 +70,32 @@ test("restart checks keep admission held until cancellation on the same service"
   expect(await pending).toBeFalse();
 });
 
+test("only the current desktop service can acknowledge a capacity change", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const calls: string[] = [];
+  const client = {
+    async service_preset({ preset }: { preset: string }) {
+      calls.push(preset);
+      if (preset === "performance") throw Error();
+    },
+  };
+  expect(action.safeParse(["agentPreset", "battery-saver"]).success).toBeTrue();
+  expect(action.safeParse(["agentPreset", "turbo"]).success).toBeFalse();
+  Object.assign(control, { status: "external", client });
+  expect(await control.setPreset("balanced")).toBeFalse();
+  expect(calls).toEqual([]);
+  Object.assign(control, { status: "connected" });
+  expect(await control.setPreset("performance")).toBeFalse();
+  expect(control.state(false).presetFailed).toBeTrue();
+  expect(await control.setPreset("battery-saver")).toBeTrue();
+  expect(control.state(false).presetFailed).toBeFalsy();
+  const pending = control.setPreset("balanced");
+  Object.assign(control, { client: undefined });
+  expect(await pending).toBeFalse();
+  expect(await control.setPreset("balanced")).toBeFalse();
+  expect(calls).toEqual(["performance", "battery-saver", "balanced"]);
+});
+
 test("usage only reaches the connected desktop service", async () => {
   const control = new Control("", () => {}, "/unused");
   const read = () => control.act(["usage", { days: 7 }]);
@@ -2062,4 +2088,212 @@ test("grid rotates across windows, waits for teardown and yields to live watch",
       { ...card, state: "completed" },
     ]),
   ).toEqual([]);
+});
+
+test("task search matches visible words across fields and status, including older sites", async () => {
+  const { control, emit } = await activityStream();
+  const visit = { operation: "action_run", kind: "goto", host: "archive.test" };
+  await emit({ ...visit, outcome: "completed" });
+  await emit({ ...visit, host: "failed.test", outcome: "denied" });
+  for (let i = 0; i < 8; i++) await emit({ message: "ignore-progress" });
+  const data = control.state(true).centre;
+  const first = data?.cards[0];
+  await control.close();
+  if (!data || !first) throw Error("missing task");
+  data.held = {};
+  const card = {
+    ...first,
+    live: false,
+    state: "completed" as const,
+    objective: "Find books",
+    result: "Three available",
+  };
+  const match = (q: string, filter = "All tasks") => model.matchesTask(card, data, filter, q);
+  expect(match("  AVAILABLE   survey books Archive.test ", "Done")).toBeTrue();
+  expect(match("books absent")).toBeFalse();
+  expect(match("books", "Working")).toBeFalse();
+  expect(match("  ")).toBeTrue();
+  for (const word of ["failed.test", "ignore-progress", "survey.test"])
+    expect(match(word)).toBeFalse();
+  const live = { ...first, sharedSites: ["https://shared.test"] };
+  const site = (q: string) => model.matchesTask(live, data, "All tasks", q);
+  expect(site("shared.test survey.test")).toBeTrue();
+  for (const hidden of [
+    { ...live, tabs: [] },
+    { ...live, state: "human_controlled" as const },
+  ])
+    expect(model.matchesTask(hidden, data, "All tasks", "survey.test")).toBeFalse();
+  data.held[live.tabs[0] ?? ""] = 0;
+  expect(site("survey.test")).toBeFalse();
+});
+
+test("task search uses only displayed destination hosts", async () => {
+  const { control, review, refresh } = await sharedReview();
+  review.operation = "purchase";
+  review.destination = "https://orders.test/receipt?token=secret";
+  await refresh();
+  const data = control.state(true).centre;
+  const card = data?.cards[0];
+  await control.close();
+  if (!data || !card) throw Error("missing task");
+  expect(model.matchesTask(card, data, "Needs you", "orders.test")).toBeTrue();
+  expect(model.matchesTask(card, data, "All tasks", "secret")).toBeFalse();
+  expect(model.matchesTask({ ...card, id: "other" }, data, "All tasks", "orders.test")).toBeFalse();
+  Object.assign(data.approvals[0]?.review ?? {}, { operation: "download_export" });
+  expect(model.matchesTask(card, data, "All tasks", "orders.test")).toBeFalse();
+});
+
+const eventBase = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+const result = (events: Parameters<typeof model.taskFacts>[0]) =>
+  model.taskEffects({ state: events.at(-1)?.state ?? "running", facts: model.taskFacts(events) });
+
+test("recorded activity groups completed consequences by site across updates", () => {
+  const submit = {
+    ...eventBase,
+    operation: "action_run",
+    kind: "submit",
+    outcome: "completed",
+    consequence: "submit",
+    actionOrigin: "https://shop.example",
+  } as const;
+  const other = { ...submit, kind: "click", actionOrigin: "https://other.example:8443" };
+  const first = model.taskFacts([submit, other, { ...submit, outcome: "outcome_unknown" }]);
+  const facts = model.taskFacts(
+    [
+      submit,
+      { ...submit, consequence: "purchase" },
+      { ...submit, consequence: "send" },
+      { ...submit, consequence: "delete" },
+      { ...submit, operation: "cancel_too_late" },
+      { ...submit, actionOrigin: undefined, consequence: "delete" },
+    ],
+    first,
+  );
+  const text = (f: typeof facts) => model.taskEffects({ facts: f, state: "completed" }).text;
+  expect(text(first)).toBe(
+    "Outcome unknown · Submitted a form on shop.example · Submitted a request on other.example:8443",
+  );
+  expect(text(facts)).toBe(
+    "Outcome unknown · Submitted 2 forms on shop.example · Submitted a purchase request on shop.example · Submitted a send request on shop.example · Submitted a deletion request on shop.example · Submitted a request on other.example:8443 · Submitted a deletion request",
+  );
+});
+
+test("recorded activity distinguishes review endings and names three published files", () => {
+  const review = { ...eventBase, operation: "approval_denied" };
+  const file = { ...eventBase, operation: "download_export", outcome: "completed" } as const;
+  const first = model.taskFacts([
+    { ...review, operation: "approval_approved", reviewDecision: "allowed" },
+    { ...review, reviewDecision: "rejected" },
+    { ...review, reviewDecision: "expired" },
+    { ...review, reviewDecision: "cancelled" },
+    { ...review, reviewDecision: "cancelled" },
+    { ...review, operation: "approval_request", reviewDecision: "rejected" },
+    { ...file, savedName: "failed.pdf", outcome: "cancelled" },
+    { ...file, savedName: "invoice (2).pdf" },
+  ]);
+  const facts = model.taskFacts(
+    ["a.txt", "b.csv", "c.pdf", "d.pdf"].map((savedName) => ({ ...file, savedName })),
+    first,
+  );
+  expect(model.taskEffects({ facts: first, state: "completed" }).text).toBe(
+    "Saved invoice (2).pdf · You allowed 1 request · You rejected 1 request · 1 request expired · 2 requests cancelled",
+  );
+  expect(model.taskEffects({ facts, state: "completed" }).text).toBe(
+    "Saved invoice (2).pdf, a.txt, b.csv and 2 more · You allowed 1 request · You rejected 1 request · 1 request expired · 2 requests cancelled",
+  );
+});
+
+test("recorded activity agrees with the log and excludes claims, page labels and refusals", () => {
+  const submit = { ...eventBase, operation: "action_run", kind: "submit", actionId: "1" };
+  const saved = { ...eventBase, operation: "download_export" };
+  const done = { outcome: "completed" } as const;
+  const ignored = [
+    { ...eventBase, operation: "task_progress", message: "Submitted 9 forms. You took control" },
+    { ...submit, outcome: "approval_required" as const },
+    { ...submit, ...done, kind: "click", controlLabel: "Buy /?token=secret" },
+    { ...saved, outcome: "cancelled" as const },
+    { ...submit, operation: "cancel_too_late", ...done },
+    { ...eventBase, operation: "approval_denied" },
+    { ...eventBase, operation: "handoff_request" },
+    { ...eventBase, state: "completed" as const, message: "Saved 3 downloads" },
+  ];
+  expect(result(ignored).text).toBe("");
+  const events = [
+    submit,
+    { ...submit, ...done },
+    { ...saved, ...done },
+    { ...eventBase, operation: "takeover" },
+  ];
+  const { text } = result(events);
+  expect(text).toBe("Submitted 1 form · Saved 1 download · You took control");
+  expect(model.activityLog(events).map((r) => r.text)).toEqual([
+    "Submitted a form",
+    "Saved a download",
+    "You took control",
+  ]);
+  const facts = model.taskFacts(events, model.taskFacts(events));
+  expect(model.taskEffects({ facts, state: "completed" }).text).toBe(
+    "Submitted 2 forms · Saved 2 downloads · You took control",
+  );
+});
+
+test("recorded activity keeps uncertain actions separate from confirmations and dismissal", () => {
+  const action = {
+    ...eventBase,
+    operation: "action_run",
+    kind: "submit",
+    actionId: "a",
+    outcome: "outcome_unknown",
+  } as const;
+  const resolve = {
+    ...eventBase,
+    state: "outcome_unknown",
+    operation: "verification_resolve",
+    actionId: "a",
+  } as const;
+  expect(result([action])).toEqual({ unknown: true, text: "Outcome unknown" });
+  expect(model.activityLog([action])[0]?.text).toContain("result unknown");
+  for (const message of [
+    "The owner confirmed it went through.",
+    "The owner confirmed it did not go through.",
+  ]) {
+    const decision = { ...resolve, message };
+    expect(result([action, decision])).toEqual({ unknown: false, text: message });
+    expect(result([action, { ...decision, actionId: "b" }]).unknown).toBeTrue();
+    expect(result([action, { ...decision, operation: "task_progress" }]).text).toBe(
+      "Outcome unknown",
+    );
+  }
+  expect(result([{ ...action, kind: "text" }]).unknown).toBeTrue();
+  const message = "The owner dismissed verification.";
+  expect(result([{ ...resolve, message }]).unknown).toBeTrue();
+  expect(result([action, { ...resolve, message }])).toEqual({
+    unknown: true,
+    text: `Outcome unknown · ${message}`,
+  });
+  expect(result([{ ...resolve, operation: "restart" }]).unknown).toBeTrue();
+  expect(result([{ ...resolve, message: "untrusted" }]).text).toBe("Outcome unknown");
+});
+
+test("recorded activity requires a complete read history before saying only pages were read", () => {
+  const start = { ...eventBase, state: "created" } as const;
+  const end = { ...eventBase, state: "completed" } as const;
+  const read = { ...eventBase, operation: "action_run", actionId: "r", kind: "text" };
+  const done = { ...read, outcome: "completed" } as const;
+  const history = [start, { ...eventBase, operation: "tab_create" }, read, done];
+  expect(result([...history, end]).text).toBe("Only page reads were recorded.");
+  for (const rows of [
+    history,
+    [read, done, end],
+    [start, end],
+    [start, done, end],
+    [...history, { ...read, actionId: "b" }, end],
+    [...history, { ...read, kind: "fill" }, end],
+    [start, { ...read, kind: "wait" }, { ...done, kind: "wait" }, end],
+    [...history, { ...eventBase, operation: "tab_create", human: true }, end],
+    [...history, { ...eventBase, state: "human_controlled" as const }, end],
+    [...history, { ...eventBase, operation: "restart" }, end],
+    [start, read, { ...done, outcome: "cancelled" as const }, end],
+  ])
+    expect(result(rows).text).toBe("");
 });

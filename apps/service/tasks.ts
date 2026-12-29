@@ -26,6 +26,7 @@ import type {
 } from "@browzer/protocol";
 import { agentText } from "@browzer/protocol";
 import type { Identity, Store, StoredApproval } from "@browzer/storage";
+import { destinations } from "../../packages/browser-runtime/destinations";
 
 import { filename, publish, verify } from "./download";
 import { grants } from "./grants";
@@ -67,6 +68,9 @@ export function grantableOrigin(frameUrl: string, info: ClickInfo) {
     : null;
 }
 const defaultMode = "private";
+// ponytail: fixed 15-minute threshold and six-hour ceiling. Make these owner settings if needed.
+const idlePressureMs = 15 * 60_000;
+const idleCeilingMs = 6 * 60 * 60_000;
 
 function login(input: Input<"session_create">, resolve: (profile: string) => string) {
   const selected = input.profile ?? input.identity ?? input.identityId;
@@ -92,6 +96,7 @@ function login(input: Input<"session_create">, resolve: (profile: string) => str
 }
 
 type Live = {
+  lastRequest: number;
   readonly mode: LoginMode;
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
@@ -127,6 +132,9 @@ export async function createHost(
   secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
+  idleNow = Date.now,
+  watching = (_tabId: string) => false,
+  reconnecting = (_agent: Agent) => false,
 ) {
   const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -178,6 +186,9 @@ export async function createHost(
     }
   }
   const live = new Map<string, Live>();
+  // One hint per reclaimed session, scoped to the connection and dropped on disconnect.
+  type Hint = { mode: LoginMode; tabs: string[] };
+  const reclaimed = new WeakMap<Agent, Map<string, Hint>>();
   const holds = new Set<Principal>();
   let admitting = 0;
   const permissions = grants(store, notify);
@@ -273,14 +284,30 @@ export async function createHost(
       change(s.task, "running");
     change(s.task, next);
   }
+  function missing(code: "session_not_found" | "tab_not_found", id: string, ctx?: Context) {
+    const ids = ctx && reclaimed.get(ctx.principal.agent);
+    const hint =
+      code === "session_not_found"
+        ? ids?.get(id)
+        : ids && [...ids.values()].find((h) => h.tabs.includes(id));
+    if (!hint) return new Fault(code);
+    const data = hint.mode === "private" ? " Private browsing data was discarded." : "";
+    return new Fault(code, {
+      message: `This session was closed after being idle.${data} Do not retry this call. Start a new session.`,
+    });
+  }
+  function touch(s: Live, ctx?: Context) {
+    if (ctx && !ctx.principal.human) s.lastRequest = idleNow();
+    return s;
+  }
   function session(id: string, ctx?: Context) {
     const s = live.get(id);
     if (
       !s ||
       (ctx && (s.task.agent.id !== ctx.principal.agent.id || (s.humanOnly && !ctx.principal.human)))
     )
-      throw new Fault("session_not_found");
-    return s;
+      throw missing("session_not_found", id, ctx);
+    return touch(s, ctx);
   }
   function tab(id: string, ctx?: Context) {
     for (const s of live.values()) {
@@ -290,9 +317,9 @@ export async function createHost(
       )
         continue;
       const t = s.browser.tabs.find((t) => t.id === id);
-      if (t) return { s, t };
+      if (t) return { s: touch(s, ctx), t };
     }
-    throw new Fault("tab_not_found");
+    throw missing("tab_not_found", id, ctx);
   }
   async function controlStatus(
     { tabId, afterGeneration, waitMs }: Input<"control_status">,
@@ -336,12 +363,18 @@ export async function createHost(
     state(s);
     return { id: s.task.id, task: s.task, identityId: s.identityId, mode: s.mode };
   }
-  function reviewStatus(s: Live, status: StoredApproval["status"]) {
+  function reviewStatus(
+    s: Live,
+    status: StoredApproval["status"],
+    decision: TaskEvent["reviewDecision"] = "cancelled",
+  ) {
     const a = s.review;
     if (!a) return;
+    // Consuming or invalidating an already allowed action isn't a second decision.
+    const reviewDecision = a.status === "pending" ? decision : undefined;
     a.status = status;
     store.approvals.update(a.id, status);
-    event(s.task, { operation: `approval_${status}`, approvalId: a.id });
+    event(s.task, { operation: `approval_${status}`, approvalId: a.id, reviewDecision });
     if (status !== "approved" || a.review.operation === "site_access") delete s.review;
   }
   function transfer(s: Live, tabId: string) {
@@ -363,14 +396,16 @@ export async function createHost(
     const owner = transferred(s, tabId, "takeover");
     return { ...owner, ...(await pending) };
   }
-  function reject(s: Live, a: StoredApproval, explicit = true) {
+  function reject(s: Live, a: StoredApproval, reason: "rejected" | "expired" | "cancelled") {
+    const explicit =
+      reason === "rejected" || (reason === "expired" && a.review.operation === "site_access");
     if (a.status === "pending") s.browser.reject(a.review, explicit);
-    reviewStatus(s, "denied");
+    reviewStatus(s, "denied", reason);
     state(s);
   }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) reject(s, a, a.review.operation === "site_access");
+    if (a && a.expiresAt <= Date.now()) reject(s, a, "expired");
   }
   function checkReservation(s: Live, tabId: string) {
     expire(s);
@@ -381,7 +416,7 @@ export async function createHost(
   function cancelExport(s: Live) {
     s.exporting?.abort();
     if (s.review && ["download_export", "site_access"].includes(s.review.review.operation))
-      reject(s, s.review, false);
+      reject(s, s.review, "cancelled");
   }
   function pause(s: Live, human = false, disconnected = false) {
     // A CLI call disconnects between requesting a site and checking the decision.
@@ -442,6 +477,41 @@ export async function createHost(
   }
   // Finish cancellation if the last process exited just after persisting the stop.
   if (emergencyStopped) await stopAll();
+
+  function idleSessions(age: number) {
+    const cutoff = idleNow() - age;
+    return [...live.values()].filter((s) => {
+      if (
+        emergencyStopped ||
+        s.lastRequest > cutoff ||
+        s.humanOnly ||
+        s.pausedBy === "human" ||
+        s.inFlight || // Includes download exports through publication.
+        reconnecting(s.task.agent)
+      )
+        return false;
+      const tabs = s.browser.tabs;
+      if (humanControlled(tabs) || tabs.some((t) => watching(t.id))) return false;
+      expire(s);
+      return !s.review; // Includes open site requests and approved, unused actions.
+    });
+  }
+  function closeIdle(s: Live, pressure = false) {
+    const ids = reclaimed.get(s.task.agent) ?? new Map<string, Hint>();
+    reclaimed.set(s.task.agent, ids);
+    ids.set(s.task.id, { mode: s.mode, tabs: s.browser.tabs.map((t) => t.id) });
+    return close(
+      s,
+      false,
+      pressure
+        ? "Closed after being idle to make room for another agent."
+        : "Closed after being idle.",
+    );
+  }
+  async function sweepIdle() {
+    await Promise.all(idleSessions(idleCeilingMs).map((s) => closeIdle(s)));
+  }
+  const sweep = setInterval(() => track(sweepIdle()), 60_000);
 
   function requestApproval(s: Live, review: StoredApproval["review"], tabId: string): never {
     reviewStatus(s, "denied");
@@ -507,6 +577,7 @@ export async function createHost(
     event(s.task, fields);
     s.inFlight++;
     let effect: ReturnType<typeof checkVerification>;
+    let actionOrigin: string | undefined;
     const current = () =>
       live.has(s.task.id) &&
       s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation);
@@ -521,7 +592,11 @@ export async function createHost(
         throw new Fault("pending_verification");
     };
     const complete = (current: boolean) => {
-      const detail: Pick<TaskEvent, "host" | "controlLabel"> = {};
+      const detail: Partial<TaskEvent> = {};
+      if (current && effect) {
+        detail.consequence = effect.operation;
+        detail.actionOrigin = actionOrigin;
+      }
       if (current && action.kind === "goto") {
         const origin = s.browser.origin(tabId);
         const host = origin && URL.parse(origin)?.hostname;
@@ -551,8 +626,12 @@ export async function createHost(
         (info) => {
           // Another session may have lost its result while this driver prepared the click.
           effect = checkVerification(info, s.mode === "shared");
-          if (effect)
+          if (effect) {
+            // Verification can fall back to the destination. Only label the actual page.
+            const page = URL.parse(info.site);
+            if (page && /^https?:$/.test(page.protocol)) actionOrigin = page.origin;
             store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
+          }
         },
         observe && { complete: () => complete(current()), check: checkObservation, codeOf },
         onBlocked,
@@ -613,11 +692,17 @@ export async function createHost(
         message: "Browzer is holding new agent work while this Mac is busy. Try again in a minute.",
       });
     const release = slots.tryAcquire();
-    if (!release)
+    if (!release) {
+      // After a preset reduction, don't end work if freeing one slot can't admit the caller.
+      if (slots === scheduler.tasks && live.size + admitting === limits.tasks) {
+        const [oldest] = idleSessions(idlePressureMs).sort((a, b) => a.lastRequest - b.lastRequest);
+        if (oldest) return oldest;
+      }
       throw new Fault("busy", {
         capacity:
           slots === scheduler.tasks ? { resource: "sessions", limit: limits.tasks } : undefined,
       });
+    }
     release();
   }
 
@@ -675,7 +760,7 @@ export async function createHost(
     }
     const identity = identityId ? store.identities.get(identityId) : null;
     const signal = AbortSignal.any([ctx.signal, stop.signal]);
-    admit(scheduler.tasks);
+    const idle = admit(scheduler.tasks);
     if (identityId) {
       if (!identity || (!humanOnly && !canUseProfile(agent.id, identity)))
         throw new Fault("permission_denied");
@@ -685,6 +770,14 @@ export async function createHost(
     // No yield since admit(). Count even while recovering the engine or opening a profile.
     admitting++;
     try {
+      if (idle) {
+        destinations(localOrigins); // Reject invalid origins before closing another session.
+        try {
+          await closeIdle(idle, true);
+        } catch {
+          throw new Fault("busy", { capacity: { resource: "sessions", limit: limits.tasks } });
+        }
+      }
       let s: Live;
       owner ??= runtime ?? (await recover());
       signal.throwIfAborted();
@@ -746,6 +839,7 @@ export async function createHost(
         change(task, "queued");
         change(task, "running");
         s = {
+          lastRequest: idleNow(),
           task,
           browser,
           engine,
@@ -775,6 +869,9 @@ export async function createHost(
     }
   }
   const handlers = {
+    service_preset({ preset }) {
+      scheduler.setPreset(preset);
+    },
     service_hold({ hold }, { principal }) {
       if (hold) holds.add(principal);
       else holds.delete(principal);
@@ -964,8 +1061,8 @@ export async function createHost(
       s.inFlight++;
       s.exporting = new AbortController();
       const signal = AbortSignal.any([ctx.signal, s.exporting.signal]);
-      const record = (outcome: TaskEvent["outcome"]) =>
-        event(s.task, { operation: "download_export", tabId, approvalId, outcome });
+      const record = (outcome: TaskEvent["outcome"], savedName?: string) =>
+        event(s.task, { operation: "download_export", tabId, approvalId, outcome, savedName });
       try {
         const result = await publish(downloads, path, name, bytes, signal, () => {
           if (!s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
@@ -973,7 +1070,7 @@ export async function createHost(
           if (!isDeepStrictEqual(file, s.browser.download(tabId, downloadId)))
             throw new Fault("permission_denied");
         });
-        record("completed");
+        record("completed", result.name);
         return result;
       } catch (error) {
         const code = signal.aborted ? "cancelled" : codeOf(error);
@@ -1007,6 +1104,9 @@ export async function createHost(
       const a = store.approvals.get(approvalId);
       if (!a || a.review.agentId !== ctx.principal.agent.id) throw new Fault("permission_denied");
       const s = live.get(a.review.taskId);
+      if (s) touch(s, ctx);
+      else if (reclaimed.get(ctx.principal.agent)?.has(a.review.taskId))
+        throw missing("session_not_found", a.review.taskId, ctx);
       const review = s?.review;
       if (s && waitMs && review?.id === approvalId && review.status === "pending") {
         const ms = Math.min(waitMs, review.expiresAt - Date.now());
@@ -1025,11 +1125,11 @@ export async function createHost(
       expire(s);
       const a = s.review;
       if (a?.status !== "pending") throw new Fault("permission_denied");
-      if (decision === "reject") reject(s, a);
+      if (decision === "reject") reject(s, a, "rejected");
       else {
         if (a.review.operation === "site_access") await s.browser.approveSite(a.review);
         else s.browser.approve(a.review, a.expiresAt);
-        reviewStatus(s, "approved");
+        reviewStatus(s, "approved", "allowed");
         state(s);
       }
     },
@@ -1111,6 +1211,7 @@ export async function createHost(
   } satisfies Handlers;
   return {
     handlers,
+    sweepIdle,
     get emergencyStopped() {
       return emergencyStopped;
     },
@@ -1118,6 +1219,7 @@ export async function createHost(
     releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,
     pause(agent: Agent) {
+      reclaimed.delete(agent);
       for (const s of owned(agent)) pause(s, false, true);
     },
     async disconnect(agent: Agent) {
@@ -1129,6 +1231,7 @@ export async function createHost(
       );
     },
     async shutdown() {
+      clearInterval(sweep);
       closing = true;
       permissions.close();
       stop.abort();

@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import {
   app,
   autoUpdater,
   BrowserWindow,
+  ClipboardItem,
   clipboard,
   dialog,
   type MenuItemConstructorOptions as Item,
@@ -29,10 +31,15 @@ import {
   type Action,
   action,
   agentAction,
+  type Capture,
   type Command,
+  canCapture,
   canImport,
+  captureFits,
+  captureName,
   chromeURL,
   decision,
+  fillProbe,
   id,
   loginAnswer,
   loginMessage,
@@ -50,6 +57,7 @@ import {
   verificationTarget,
 } from "./contract";
 import { Control } from "./control";
+import { filePath } from "./download";
 import { browserImport } from "./import";
 import { closeInOrder, handleUnload } from "./leave";
 import {
@@ -64,7 +72,7 @@ import {
   type PendingLogin,
   pendingLogins,
 } from "./login";
-import { menus } from "./menus";
+import { menus, updateRecent } from "./menus";
 import {
   canContinueHttp,
   canExempt,
@@ -96,6 +104,7 @@ import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } 
 import { Profile } from "./profile";
 import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
+import { strongPassword } from "./strong-password";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -174,6 +183,7 @@ const control = new Control(
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
   () => regular.session,
+  () => regular.prefs.agentPreset,
 );
 let mode: Mode = "needed";
 const records: Notice[] = [];
@@ -205,6 +215,9 @@ const notify = notifications({
 });
 let popup: ReturnType<typeof menus>;
 const focused = () => [...windows].find((w) => w.win.isFocused()) ?? [...windows].at(-1);
+function syncRecent() {
+  updateRecent(focused()?.recent ?? []);
+}
 function updateTakeover() {
   const w = focused();
   const view = control.preview.current;
@@ -283,11 +296,12 @@ function fillOrigin(w: Shell) {
   });
 }
 
+const canGenerate = new WeakSet<WebContents>();
 function hasLogin(w: Shell) {
   const origin = fillOrigin(w);
   if (!origin) return false;
   try {
-    return passwordAccess(w, () => false).vault.has(origin);
+    return (w.page && canGenerate.has(w.page)) || passwordAccess(w, () => false).vault.has(origin);
   } catch {
     return false;
   }
@@ -415,6 +429,7 @@ class Shell {
     frame: Electron.WebFrameMain;
     pending: ReturnType<typeof pendingLogins<FillAccounts>>;
     token?: string;
+    strong?: string;
     timer: NodeJS.Timeout;
   };
   clearFill(reason?: "stale" | "none" | "unavailable") {
@@ -473,10 +488,18 @@ class Shell {
     try {
       const { vault } = passwordAccess(this, current);
       if (choice === "open") {
-        const token = await requestFrame(wc, frame, "fill-probe");
+        const probe = fillProbe.safeParse(await requestFrame(wc, frame, "fill-probe"));
         if (!current()) return finish("stale");
-        if (!id.safeParse(token).success || typeof token !== "string") return finish("none");
+        if (!probe.success) return finish("none");
+        const { token, length } = probe.data;
         picker.token = token;
+        if (length !== undefined) {
+          const password = strongPassword(length);
+          if (!password) return finish("none");
+          picker.strong = password;
+          this.fillRow = { generate: token };
+          return this.paint();
+        }
         const accounts = await fillAccounts({ vault, pending }, binding);
         if (!current()) return finish("stale");
         if (!accounts.length) return finish("unavailable");
@@ -485,13 +508,16 @@ class Shell {
       }
       if (
         !picker.token ||
-        !Array.isArray(this.fillRow) ||
-        !this.fillRow.some((a) => a.id === choice)
+        !(picker.strong
+          ? this.fillRow && choice === picker.token
+          : Array.isArray(this.fillRow) && this.fillRow.some((a) => a.id === choice))
       )
         return;
       if (!current()) return finish("stale");
       this.fillRow = undefined;
-      const login = await fillLogin({ vault, pending }, choice, binding, current);
+      const login = picker.strong
+        ? { password: picker.strong }
+        : await fillLogin({ vault, pending }, choice, binding, current);
       if (!current()) return finish("stale");
       if ("error" in login) return finish(login.error === "unavailable" ? "unavailable" : "stale");
       const result = await requestFrame(wc, frame, "fill-release", picker.token, login);
@@ -535,6 +561,7 @@ class Shell {
       // Keep the session in last-used order, including across restores.
       windows.delete(this);
       windows.add(this);
+      syncRecent();
       if (canImport(this)) this.paint();
     });
     const chrome = win.webContents;
@@ -596,6 +623,7 @@ class Shell {
     });
     win.on("closed", () => {
       windows.delete(this);
+      syncRecent();
       this.clearFill();
       this.clearLogin();
       this.cancel();
@@ -696,7 +724,7 @@ class Shell {
       }
     }
   }
-  paint(signal?: Signal, paletteStill?: string, splitMessage?: string) {
+  paint(signal?: Signal, paletteStill?: string, message?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -736,6 +764,7 @@ class Shell {
       update: updates.state,
       ...this.tabs.state,
       undoClear: this.tabs.undo,
+      recent: this.recent,
       private: privateMode,
       prefs,
       folder,
@@ -757,7 +786,7 @@ class Shell {
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
     if (this.tabs.split) data.split = this.tabs.split;
-    if (splitMessage) data.splitMessage = splitMessage;
+    if (message) data.message = message;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
@@ -885,6 +914,13 @@ class Shell {
         this.clearFill();
         this.paint();
       }
+    });
+    wc.ipc.on("can-generate", (event, enabled) => {
+      if (event.senderFrame !== wc.mainFrame || this.profile.privateMode) return;
+      if (canGenerate.has(wc) === enabled) return;
+      if (enabled === true) canGenerate.add(wc);
+      else canGenerate.delete(wc);
+      if (wc === this.page) this.paint();
     });
     if (!this.profile.privateMode)
       wc.ipc.on("login", async (event, ...args) => {
@@ -1020,6 +1056,7 @@ class Shell {
       this.paint();
     });
     wc.on("did-navigate", (_, url) => {
+      canGenerate.delete(wc);
       clearUpgrade();
       usage.blocked = 0;
       usage.typed = usage.media = false;
@@ -1037,6 +1074,7 @@ class Shell {
     wc.on("did-navigate-in-page", (_, url, main) => {
       if (main && !t.error && web(url)) {
         leave(url);
+        wc.mainFrame.send("forget-generation");
         t.url = url;
         this.changed();
       }
@@ -1120,6 +1158,19 @@ class Shell {
             { label: "Save Image", click: () => wc.downloadURL(p.srcURL) },
           );
       }
+      if (
+        p.formControlType === "input-password" &&
+        p.frame === wc.mainFrame &&
+        wc === this.page &&
+        canGenerate.has(wc) &&
+        fillOrigin(this)
+      )
+        items.push({
+          label: "Use a strong password",
+          click: () => {
+            if (wc === this.page) void this.fill("open");
+          },
+        });
       if (p.isEditable)
         items.push({ role: "cut" }, { role: "copy" }, { role: "paste" }, { role: "selectAll" });
       else if (p.selectionText) items.push({ role: "copy" });
@@ -1157,11 +1208,24 @@ class Shell {
     this.closing = true;
     try {
       const closed = await closeInOrder(this, targets);
-      if (!closed) this.changed();
+      if (!closed) {
+        syncRecent();
+        this.changed();
+      }
       return closed;
     } finally {
       this.closing = false;
     }
+  }
+  get recent() {
+    return this.tabs.recent(this.profile.privateMode);
+  }
+  reopen(id?: string) {
+    if (id !== undefined && !this.recent.some((row) => row.id === id)) return;
+    const tab = this.tabs.reopen(id);
+    if (tab) this.attach(tab);
+    syncRecent();
+    this.changed();
   }
   async close(id: string) {
     const tab = this.tabs.current.tabs.find((t) => t.id === id);
@@ -1173,6 +1237,7 @@ class Shell {
     if (!(await this.closePages([tab]))) return;
     if (!this.tabs.current.tabs.includes(tab)) this.tabs.select(id);
     this.tabs.close(id);
+    syncRecent();
     if (!this.page) this.attach(this.tabs.active);
     this.changed();
   }
@@ -1234,6 +1299,113 @@ class Shell {
   pair(id?: string) {
     this.paint(undefined, undefined, this.tabs.pair(this.pageWidth, id));
   }
+  capturing = false;
+  async capture(command: Capture, wc: WebContents) {
+    const { profile, win } = this;
+    const { url, title } = this.tabs.active;
+    const tell = (text: string) => this.page === wc && this.paint(undefined, undefined, text);
+    const unavailable = Error("Select a visible web page that has finished loading.");
+    if (this.capturing) return tell("A capture is already in progress.");
+    this.capturing = true;
+    try {
+      const frame = wc.mainFrame;
+      const check = () => {
+        const visible =
+          !win.isDestroyed() &&
+          (!!hidden || win.isFocused()) &&
+          this.page === wc &&
+          this.visible?.webContents === wc &&
+          this.visible.getVisible();
+        if (
+          !canCapture(url, wc.getURL(), visible, wc.isLoadingMainFrame()) ||
+          wc.mainFrame !== frame
+        )
+          throw unavailable;
+      };
+      check();
+      const name = captureName(title, profile.privateMode);
+      if (command === "savePDF") {
+        const path = hidden
+          ? join(process.env.BROWZER_CAPTURE_DIR || hidden, "page.pdf")
+          : (
+              await dialog.showSaveDialog(win, {
+                defaultPath: join(profile.folder, `${name}.pdf`),
+                filters: [{ name: "PDF", extensions: ["pdf"] }],
+                properties: ["dontAddToRecent"],
+              })
+            ).filePath;
+        if (!path) return;
+        check();
+        const pdf = await wc.printToPDF({ printBackground: true });
+        check();
+        await writeFile(path, pdf);
+        return tell("PDF saved.");
+      }
+      let png: Buffer;
+      if (command === "fullScreenshot") {
+        const cdp = wc.debugger;
+        cdp.attach();
+        try {
+          const { cssContentSize: box } = await cdp.sendCommand("Page.getLayoutMetrics");
+          if (!captureFits(box.width, box.height))
+            return tell("Full screenshots are limited to 12,000 px tall and 24 megapixels.");
+          const ratio = await wc.executeJavaScriptInIsolatedWorld(1001, [
+            { code: "devicePixelRatio" },
+          ]);
+          check();
+          // CDP clips in device-independent pixels. Preserve the CSS bounds at page zoom.
+          const zoom = wc.getZoomFactor();
+          const result = await cdp.sendCommand("Page.captureScreenshot", {
+            captureBeyondViewport: true,
+            clip: {
+              x: box.x * zoom,
+              y: box.y * zoom,
+              width: box.width * zoom,
+              height: box.height * zoom,
+              scale: 1 / ratio,
+            },
+          });
+          png = Buffer.from(result.data, "base64");
+        } finally {
+          cdp.detach();
+        }
+      } else {
+        const image = await wc.capturePage(undefined, { stayHidden: true });
+        check();
+        if (image.isEmpty()) throw Error("Empty screenshot");
+        png = image.toPNG();
+        if (command === "copyScreenshot") {
+          const blob = new Blob([new Uint8Array(png)], { type: "image/png" });
+          const item = new ClipboardItem({ "image/png": blob });
+          if (hidden) Object.assign(app, { copied: item });
+          else await clipboard.write([item]);
+          return tell("Screenshot copied.");
+        }
+      }
+      check();
+      const path = filePath(
+        profile.folder,
+        `${name}.png`,
+        (p) => existsSync(p) || [...profile.items.values()].some((d) => d.getSavePath() === p),
+      );
+      await writeFile(path, png, { flag: "wx" });
+      if (win.isDestroyed()) return;
+      profile.store.transfer({
+        id: newId(),
+        path,
+        name: basename(path),
+        state: "completed",
+        received: png.length,
+        total: png.length,
+      });
+      for (const w of windows) if (w !== this && w.profile === profile) w.paint();
+      tell("Screenshot saved to Downloads.");
+    } catch (error) {
+      tell(error === unavailable ? unavailable.message : "Couldn’t capture this page.");
+    } finally {
+      this.capturing = false;
+    }
+  }
   run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
@@ -1261,11 +1433,8 @@ class Shell {
         return this.open();
       case "close":
         return this.close(t.id);
-      case "reopen": {
-        const tab = tabs.reopen();
-        if (tab) this.attach(tab);
-        break;
-      }
+      case "reopen":
+        return this.reopen();
       case "pin":
         t.pinned = !t.pinned;
         tabs.sort();
@@ -1361,6 +1530,11 @@ class Shell {
         store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
         break;
       }
+      case "screenshot":
+      case "fullScreenshot":
+      case "copyScreenshot":
+      case "savePDF":
+        return void this.capture(command, wc);
       case "print":
         if (!hidden && web(t.url)) wc.print();
         return;
@@ -1429,6 +1603,7 @@ class Shell {
                   w.tabs.closed = [];
                 }
               if (importing?.owner.profile === profile) importing.cancelled = true;
+              syncRecent();
               store.clear();
               profile.exemptHosts.clear();
               refresh();
@@ -1507,6 +1682,7 @@ class Shell {
         return this.layout();
       case "ready":
         this.ready = true;
+        syncRecent();
         this.paint(this.tabs.active.url === home ? "address" : undefined);
         if (!hidden) this.win.show();
         if (blocker === undefined) {
@@ -1532,15 +1708,19 @@ class Shell {
         break;
       case "close":
         return this.close(a[1]);
+      case "reopen":
+        return this.reopen(a[1]);
       case "clearStale":
         for (const id of this.tabs.clearStale(a[1], a[2])) {
           const view = this.views.get(id);
           this.views.delete(id);
           view?.webContents.close();
         }
+        syncRecent();
         break;
       case "undoClear":
         for (const tab of this.tabs.undoClear(a[1])) this.attach(tab);
+        syncRecent();
         break;
       case "tabsMenu": {
         const t = this.tabs.current.tabs.find((t) => t.id === a[1]);
@@ -1582,7 +1762,18 @@ class Shell {
         regular.store.set("notifications", a[1]);
         mode = a[1];
         return refresh();
+      case "agentPreset":
+        if (!canImport(this)) return;
+        return void control.setPreset(a[1]).then((applied) => {
+          if (applied) {
+            regular.prefs.agentPreset = a[1];
+            regular.store.set("prefs", regular.prefs);
+          }
+          refresh();
+        });
       case "prefs":
+        // Only an acknowledged change from regular Settings can update capacity.
+        a[1].agentPreset = this.profile.prefs.agentPreset;
         // A stale settings window cannot bring back a retired suggestion.
         a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
         this.profile.prefs = a[1];
@@ -1593,6 +1784,10 @@ class Shell {
         if (b) store.save({ ...b, folder: a[2] });
         return refresh();
       }
+      case "deleteVisit":
+        if (this.tabs.active.url !== "browzer://history/") return;
+        store.deleteVisit(a[1]);
+        return refresh();
       case "remove":
         store.remove(a[1]);
         return refresh();
@@ -1673,6 +1868,10 @@ function passwordAccess(w: Shell, active: () => boolean) {
   return { vault: passwords, canAuth, auth, smoke };
 }
 
+ipcMain.handle("reveal-strong", (e, token) => {
+  const picker = sender(e)?.picker;
+  if (picker?.token === token) return picker?.strong;
+});
 ipcMain.handle("login-answer", async (e, ...args) => {
   const w = sender(e);
   const current = w?.login;
@@ -2015,8 +2214,16 @@ void app.whenReady().then(() => {
     // Squirrel closes windows before before-quit. Preserve the session while it is still intact.
     autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
   }
-  // The standalone split smoke only needs owner pages. Don't launch a second browser.
-  if (!hidden || !process.env.BROWZER_SPLIT_CAPTURES) void control.start();
+  // Standalone owner smoke runs don't need a second browser.
+  if (
+    !hidden ||
+    !(
+      process.env.BROWZER_SPLIT_CAPTURES ||
+      process.env.BROWZER_CAPTURE_DIR ||
+      process.env.BROWZER_RECENT_CAPTURES
+    )
+  )
+    void control.start();
   popup = menus(
     (c) => {
       const w = focused();
@@ -2027,6 +2234,7 @@ void app.whenReady().then(() => {
     },
     (i) => focused()?.select(i),
     () => updateTakeover()?.send("takeover"),
+    (id) => focused()?.reopen(id),
   );
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];

@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
 import { actionRequest, inputMessage, observation, operations } from ".";
 
+test("owner summary fields allow web origins and basenames only", () => {
+  const state = { type: "state", taskId: "t", at: 1, state: "running" };
+  const valid = (fields: object) =>
+    operations.events_list.output.safeParse([{ ...state, ...fields }]).success;
+  expect(
+    valid({ actionOrigin: "https://shop.example:8443", savedName: "bill (2).pdf" }),
+  ).toBeTrue();
+  for (const actionOrigin of ["ftp://shop.example", "https://shop.example/pay?q=secret"])
+    expect(valid({ actionOrigin })).toBeFalse();
+  for (const savedName of ["/tmp/bill.pdf", "dir\\bill.pdf"])
+    expect(valid({ savedName })).toBeFalse();
+});
+
 test("input hints use only field names and rules, even if the validator includes private input", () => {
   const marker = "nothing-from-this-value";
   const secret = marker.repeat(6);

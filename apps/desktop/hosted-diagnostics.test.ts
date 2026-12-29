@@ -444,3 +444,151 @@ test("a full history of long methods remains readable through the pipe", async (
   for (let i = 0; i < 100; i++) p.request(String(i), undefined, method);
   expect((await p.page.diagnostics())?.network).toHaveLength(100);
 });
+
+// Commands 3/4 initialize the isolated helper and read the body. Commands 7/8
+// initialize it again and collect private values. At 5/6 both halves succeed.
+const missing = "Cannot find context with specified id";
+async function reading(at: number[], onChange?: () => void, same = false) {
+  const p = await pipe();
+  const { window, emit } = p.prepare();
+  const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "" });
+  const retries: string[] = [];
+  wc.on("browzer-read-retry", (kind) => retries.push(kind));
+  let command = 0;
+  let effects = 0;
+  let doc = 1;
+  const replace = () => {
+    doc++;
+    emit(same ? "Page.navigatedWithinDocument" : "Page.frameNavigated", { frame: { id: "main" } });
+    onChange?.();
+  };
+  Object.assign(wc.debugger, {
+    async sendCommand(method: string, args: { contextId: number; expression: string }) {
+      if (method.startsWith("Network.")) return;
+      if (at.includes(++command)) replace();
+      const body = doc === 1 ? "review human-edit" : "confirmed fresh-edit";
+      if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "main" } } };
+      if (method === "Page.createIsolatedWorld") return { executionContextId: doc };
+      if (method === "Accessibility.getFullAXTree")
+        return { nodes: [{ role: { value: "StaticText" }, name: { value: body } }] };
+      if (method === "DOM.getDocument") return { root: { backendNodeId: 1 } };
+      if (method !== "Runtime.evaluate") throw Error(method);
+      if (args.contextId !== doc) throw Error(missing);
+      if (at.includes(-command)) replace(); // Commit after evaluation, before response delivery.
+      if (args.expression.includes('"private"'))
+        return { result: { value: JSON.stringify([doc === 1 ? "human-edit" : "fresh-edit"]) } };
+      return { result: { value: args.expression.includes('"tables"') ? '{"tables":[]}' : body } };
+    },
+  });
+  const elements = observations(wc as unknown as WebContents);
+  Object.assign(window, {
+    elements,
+    snapshot: window.control.agent(elements.snapshot, "read"),
+    driver: {
+      async act(_: unknown, effect: () => void) {
+        effect();
+        effects++;
+      },
+    },
+  });
+  const direct = (check?: () => void) => hostedDriver("", {}).openPage(() => {}, check);
+  return {
+    client: p.client,
+    direct,
+    control: window.control,
+    counts: () => [command, effects],
+    retries,
+  };
+}
+
+for (const [kind, at] of [
+  ["wait", 3],
+  ["wait", 4],
+  ["wait", 7],
+  ["wait", 8],
+  ["text", 4],
+  ["text", 5],
+  ["text", 6],
+  ["snapshot", 5],
+  ["snapshot", -5],
+  ["observe", 5],
+  ["table", 4],
+  ["table", 6],
+] as const) {
+  test(`hosted ${kind} restarts the entire read on document replacement at command ${at}`, async () => {
+    const p = await reading([at]);
+    const agent = { id: "a" };
+    const session = await Runtime.createSession(new Scheduler(), p.client, agent);
+    try {
+      const tab = { tabId: await session.open(), generation: 0 };
+      const request =
+        kind === "observe"
+          ? { action: { kind: "scroll", x: 0, y: 1 }, observe: "snapshot" }
+          : { action: kind === "wait" ? { kind, text: "confirmed" } : { kind } };
+      const result = await session.run(agent, { ...tab, ...request });
+      const snapshot = { text: "text confirmed …\n" };
+      if (kind === "text") expect(result).toBe("confirmed …");
+      if (kind === "table") expect(result).toEqual({ tables: [] });
+      if (kind === "wait") expect(result).toEqual({ met: true });
+      if (kind === "snapshot") expect(result).toMatchObject(snapshot);
+      if (kind === "observe") expect(result).toMatchObject({ observation: snapshot });
+      expect(p.counts()[1]).toBe(kind === "observe" ? 1 : 0);
+      const read = kind === "wait" ? "text" : kind === "observe" ? "snapshot" : kind;
+      expect(p.retries).toEqual(process.env.BROWZER_SMOKE_DIR ? [read] : []);
+    } finally {
+      await session.close();
+    }
+  });
+}
+
+test("one stable read masks the original human edit and never retries", async () => {
+  const p = await reading([]);
+  expect(await (await p.direct()).execute(0, { kind: "text" })).toBe("review …");
+  expect(p.counts()).toEqual([8, 0]);
+});
+
+test("a second replacement between body and redaction cannot leak a mixed result", async () => {
+  const p = await reading([3, 8]);
+  await expect((await p.direct()).execute(0, { kind: "text" })).rejects.toMatchObject({
+    code: "stale",
+  });
+  expect(p.counts()).toEqual([11, 0]);
+});
+
+for (const [reason, message] of Object.entries({
+  twice: missing,
+  other: `${missing} (other)`,
+  abort: "abort",
+  transfer: "Ownership changed",
+  pending: "stop",
+  allowed: "stop",
+  same: missing,
+  object: missing,
+})) {
+  test(`hosted read stops on ${reason}`, async () => {
+    const cancel = new AbortController();
+    const p = await reading(
+      [3, 6],
+      () => {
+        if (reason === "transfer") p.control.transferAgent();
+        if (reason === "abort") cancel.abort(Error("abort"));
+        if (reason === "other") throw Error(message);
+        if (reason === "object") throw { message: missing };
+      },
+      reason === "same",
+    );
+    const stop = () => {
+      throw Error("stop");
+    };
+    const page = await p.direct(reason === "pending" ? stop : undefined);
+    const read = page.execute(
+      0,
+      { kind: "text" },
+      reason === "allowed" ? stop : undefined,
+      undefined,
+      cancel.signal,
+    );
+    await expect(read).rejects.toThrow(message);
+    expect(p.counts()[0]).toBe(reason === "twice" ? 6 : 3);
+  });
+}

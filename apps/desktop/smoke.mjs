@@ -325,6 +325,7 @@ exec "$BROWZER_LOGIN_HEADLESS" "$@" "${flags[0]}"
             document.getElementById("status").textContent =
               !window.browzer && [...document.querySelectorAll("input")].every(input=>!input.value) ? "Empty fields" : "Populated";
           }
+          if (location.pathname === "/signup") document.querySelector("input[type=password]").autocomplete = "new-password";
           check(); if (${!!headless}) addEventListener("input",check);
         </script>`);
     });
@@ -345,6 +346,7 @@ function watchLogins() {
     window.canaryHits += text.split("fake-canary-owner-vault-4").length - 1;
     if (window.checkExclusion && (state.canFill || state.fill || state.login))
       window.offered = true;
+    if (state.fill?.generate) window.candidate = state.fill.generate;
     if (Array.isArray(state.fill))
       window.pick = state.fill.find((a) => a.username === "ada@example.test")?.id;
   });
@@ -371,6 +373,7 @@ async function exerciseLogins(page, cmd) {
     await bar.blur();
     await chrome
       .getByRole("button", { name: "Example sign in", exact: true })
+      .last()
       .waitFor({ timeout: 5000 });
     for (let i = 0; i < 100 && !app.windows().some((p) => p.url() === address); i++)
       await delay(30);
@@ -538,7 +541,7 @@ async function exerciseLogins(page, cmd) {
         words.every((word) => {
           const range = document.createRange();
           range.selectNodeContents(word);
-          return range.getClientRects().length === 1;
+          return new Set([...range.getClientRects()].map((r) => r.top)).size === 1;
         }),
       ),
     );
@@ -650,6 +653,64 @@ async function exerciseLogins(page, cmd) {
     await closed();
     await site.reload();
     console.log("PASS", theme, "key, explicit selection, form events, replay and replaced field");
+    await cmd("new");
+    const temp = await visit(page, origins[1]);
+    const name = `signup-${theme}@example.test`;
+    for (const step of ["drop", "edit", "save"]) {
+      if (step === "save" && theme === "light") break;
+      const signup = step === "drop" ? temp : site;
+      await signup.locator("input[type=email]").fill(name);
+      await signup.evaluate(() => {
+        const field = document.querySelector("input[type=password]");
+        field.autocomplete = "new-password";
+        field.insertAdjacentHTML("afterend", '<input type="password" maxlength="16">');
+        window.edits = new Set();
+        document.oninput = (e) => window.edits.add(e.target);
+        field.focus();
+      });
+      await key(page).click();
+      await button("Reveal").waitFor();
+      if (step === "edit") await capture("generated");
+      await button("Reveal").click();
+      await button("Hide").waitFor();
+      if (step === "drop") {
+        if (theme === "light") await temp.reload();
+        else await cmd("close");
+        await changed.waitFor();
+        assert.ok(
+          await page.evaluate(async () => !(await window.browzer.revealStrong(window.candidate))),
+        );
+        await button("Dismiss").click();
+        if (theme === "light") await cmd("close");
+        continue;
+      }
+      const secret = await tray.locator(".font-mono").innerText();
+      assert.equal(secret.length, 16);
+      if (step === "edit") await capture("reveal");
+      await button("Use a strong password").click();
+      await closed();
+      const matches = (s) =>
+        window.edits.size === 2 && [...window.edits].every((e) => e.value === s);
+      assert.ok(await site.evaluate(matches, secret));
+      const fields = site.locator("input[type=password]");
+      if (step === "edit") await fields.nth(theme === "light" ? 0 : 1).fill("changed");
+      await site.locator("button").click();
+      await site.waitForURL(`**/?done=${++count}`);
+      if (step === "edit") {
+        await delay(180);
+        assert.equal(await tray.count(), 0);
+        continue;
+      }
+      await button("Save").click();
+      await tray.waitFor({ state: "detached" });
+      await key(page).click();
+      await button(name).click();
+      await closed();
+      assert.ok(await site.evaluate((s) => document.forms[0].elements[1].value === s, secret));
+      await site.locator("button").click();
+      await site.waitForURL(`**/?done=${++count}`);
+      console.log("PASS", theme, "generation, discard, edit, save and sign in");
+    }
   }
   const stale = await open();
   await site.reload();
@@ -730,7 +791,7 @@ async function agentLogins(page, origin, excluded) {
         reports.observations.push(result);
         return result;
       };
-      await run({ kind: "goto", url: origin });
+      await run({ kind: "goto", url: `${origin}/signup` });
       const card = page.locator(`[data-task="${sessionId}"]`);
       await card.getByRole("button", { name: "Watch tab 1", exact: true }).click();
       const preview = card.getByRole("region", { name: "Page preview" });
@@ -774,7 +835,7 @@ async function agentLogins(page, origin, excluded) {
           const wc = BrowserWindow.getAllWindows().find((w) =>
             w.webContents.getURL().startsWith(`${origin}/`),
           ).webContents;
-          return wc.executeJavaScript(`[...document.forms[0].elements].map(e=>{
+          return wc.executeJavaScript(`document.forms[0].elements[1].autocomplete="new-password"; [...document.forms[0].elements].map(e=>{
             const {x,y}=e.getBoundingClientRect();return {x:x+8,y:y+8,empty:!e.value}
           })`);
         }, origin);
@@ -922,6 +983,174 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const recentShots = process.env.BROWZER_RECENT_CAPTURES;
+  if (recentShots) {
+    const shot = async (name) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await delay(200);
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(recentShots, `${colorScheme}-${name}.png`) });
+      }
+    };
+    const recent = () =>
+      app.evaluate(({ Menu }) => {
+        const item = Menu.getApplicationMenu().getMenuItemById("recent");
+        if (!item.visible || item.label !== "Recently Closed") throw Error("Missing list");
+        return [item.enabled, ...item.submenu.items.filter((i) => i.visible).map((i) => i.label)];
+      });
+    assert.deepEqual(await recent(), [false]);
+    for (const suffix of ["", "notes", "reading"]) {
+      if (suffix) await cmd("new");
+      await send("navigate", url + suffix);
+      await page.waitForFunction(
+        async (u) => (await window.browzer.history("")).some((r) => r.url === u),
+        url + suffix,
+      );
+    }
+    for (const title of ["Reading list", "Field notes"]) {
+      await page.getByTitle(title).waitFor();
+      await cmd("close");
+      await page.getByTitle(title).waitFor({ state: "detached" });
+    }
+    assert.deepEqual(await recent(), [true, "Field notes", "Reading list"]);
+    await cmd("palette");
+    const palette = page.locator(".palette");
+    await palette.getByText("Recently Closed", { exact: true }).waitFor();
+    await shot("recent");
+    await page.keyboard.press("Escape");
+    await menu("Shift+T", "Reopen Closed Tab");
+    await page.getByTitle("Field notes").waitFor();
+    assert.deepEqual(await recent(), [true, "Reading list"]);
+    await cmd("palette");
+    await palette.getByText("Reading list", { exact: true }).click();
+    await page.getByTitle("Reading list").waitFor();
+    assert.deepEqual(await recent(), [false]);
+    console.log("PASS Go menu order, shortcut, palette reopen and disabled empty list");
+    await page.waitForFunction(
+      async () => (await window.browzer.history("reading list")).length === 2,
+    );
+    await cmd("history");
+    const remove = page.getByRole("button", { name: "Remove visit to Reading list" });
+    await remove.nth(1).waitFor();
+    await shot("history");
+    await page.getByLabel("Search history").fill("reading list");
+    await remove.first().press("Enter");
+    await remove.nth(1).waitFor({ state: "detached" });
+    await remove.first().waitFor();
+    assert.equal(
+      await page.evaluate(async () => (await window.browzer.history("reading list")).length),
+      1,
+    );
+    console.log("PASS keyboard removal leaves the other visit in search and storage");
+    await cmd("close");
+    await page.getByLabel("Search history").waitFor({ state: "detached" });
+    await app.evaluate(({ Menu }) =>
+      Menu.getApplicationMenu().getMenuItemById("recent").submenu.items[0].click(),
+    );
+    await page.getByLabel("Search history").waitFor();
+    console.log("PASS Recently Closed menu callback");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
+  const output = process.env.BROWZER_CAPTURE_DIR;
+  if (output) {
+    const status = (text) =>
+      page.locator("header [role=status]").filter({ hasText: text }).waitFor();
+    await cmd("settings");
+    await page.getByRole("heading", { name: "Settings" }).waitFor();
+    await cmd("savePDF");
+    await status("Select a visible web page");
+    await send("navigate", `${url}reading`);
+    await page.getByTitle("Reading list").waitFor();
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await send("navigate", `${url}notes`);
+    await page.getByTitle("Field notes").waitFor();
+    await cmd("split");
+    await page.getByRole("separator", { name: "Resize split view" }).waitFor();
+    const site = app.windows().find((p) => p.url() === `${url}notes`);
+    await site.evaluate(() => {
+      const input = document.body.appendChild(document.createElement("input"));
+      input.value = "Pier at low tide";
+      input.focus();
+      input.setSelectionRange(2, 6);
+      const rows = document.querySelectorAll("p");
+      for (let i = 0; i < 14; i++) document.body.append(rows[i % 2].cloneNode(true));
+      scrollTo(0, 120);
+    });
+    await delay(250);
+    const before = await site.evaluate(() => {
+      // Chromium can notify at unchanged bounds. Check actual geometry at events and frames.
+      const input = document.querySelector("input");
+      const geometry = () => [innerWidth, innerHeight, scrollY, devicePixelRatio].join();
+      const initial = geometry();
+      window.events = [];
+      function check(e) {
+        if (
+          geometry() !== initial ||
+          document.activeElement !== input ||
+          input.selectionStart !== 2 ||
+          input.selectionEnd !== 6 ||
+          ["focus", "blur"].includes(e?.type)
+        )
+          window.events.push([e?.type, geometry()]);
+        if (!e?.type) requestAnimationFrame(check);
+      }
+      for (const e of ["focus", "blur", "resize", "scroll"]) addEventListener(e, check);
+      check();
+      return {
+        w: innerWidth,
+        h: innerHeight,
+        full: document.documentElement.scrollHeight,
+        y: scrollY,
+      };
+    });
+    assert.equal(before.y, 120);
+    await menu("Shift+E", "Screenshot Visible Page");
+    await status("Screenshot saved");
+    await cmd("palette");
+    await page.locator(".palette").getByText("Copy visible screenshot").click();
+    await status("Screenshot copied");
+    assert.ok(await app.evaluate(async ({ app }) => (await app.copied.getType("image/png")).size));
+    await menu("Alt+Shift+E", "Screenshot Full Page");
+    await status("Screenshot saved");
+    await menu("Alt+Shift+P", "Save Page as PDF…");
+    await status("PDF saved");
+    await delay(100);
+    assert.deepEqual(await site.evaluate(() => window.events), []);
+    assert.equal(readFileSync(join(output, "page.pdf")).subarray(0, 5).toString(), "%PDF-");
+    await site.evaluate(() => document.body.style.setProperty("height", "13000px"));
+    await cmd("fullScreenshot");
+    await status("12,000");
+    await cmd("agents");
+    await page.locator(".tab[data-active=true]").filter({ hasText: "Agents" }).waitFor();
+    await cmd("screenshot");
+    await status("Select a visible web page");
+    const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+    const rows = db.prepare("SELECT * FROM downloads ORDER BY rowid").all();
+    db.close();
+    assert.equal(rows.length, 2);
+    for (const [i, row] of rows.entries()) {
+      assert.equal(row.state, "completed");
+      assert.match(row.name, /^Field notes .*\.png$/);
+      assert.equal(row.path, join(folder, row.name));
+      const png = readFileSync(row.path);
+      const scale = png.readUInt32BE(16) / before.w;
+      assert.ok(
+        scale >= 1 && Math.abs(png.readUInt32BE(20) - (i ? before.full : before.h) * scale) < 3,
+      );
+      writeFileSync(join(output, i ? "full.png" : "visible.png"), png);
+    }
+    console.log("PASS split PNGs, copy, PDF, downloads and undisturbed page", before);
+    console.log("PASS Settings, Agents and oversized full page refused");
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   const splitShots = process.env.BROWZER_SPLIT_CAPTURES;
   if (splitShots) {
     const win = await app.browserWindow(page);

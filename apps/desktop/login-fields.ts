@@ -43,13 +43,43 @@ type Form = {
   }[];
 };
 
-export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill") {
+export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill" | "generate") {
   if (
     form.method.toLowerCase() !== "post" ||
     (form.target && form.target.toLowerCase() !== "_self")
   )
     return;
   if (!submissionOrigin(pageUrl, form.action, form.formAction)) return;
+
+  if (mode === "generate") {
+    const candidates: number[] = [];
+    const names: number[] = [];
+    const preferred: number[] = [];
+    let explicit = false;
+    for (const [i, field] of form.fields.entries()) {
+      const tokens = field.autocomplete.toLowerCase().split(/\s+/);
+      if (tokens.includes("one-time-code")) continue;
+      if (field.type === "password") {
+        if (tokens.includes("current-password")) continue;
+        if (!field.visible || !field.editable) return;
+        if (tokens.includes("new-password")) {
+          // An unmarked old password may precede the explicitly marked new one.
+          if (!explicit) candidates.length = 0;
+          explicit = true;
+        }
+        candidates.push(i);
+      } else if (field.visible && (field.type === "text" || field.type === "email")) {
+        names.push(i);
+        if (field.type === "email" || tokens.includes("username")) preferred.push(i);
+      }
+    }
+    const [password, confirm] = candidates;
+    if (password === undefined || candidates.length > 2 || (!explicit && confirm === undefined))
+      return;
+    const users = preferred.length ? preferred : names;
+    const username = users.length === 1 ? users[0] : undefined;
+    return { username, password, confirm };
+  }
 
   let username: number | undefined;
   let password: number | undefined;

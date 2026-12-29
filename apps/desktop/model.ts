@@ -104,6 +104,7 @@ export const sleepMinutes = {
   Never: Infinity,
 };
 export const preferences = z.strictObject({
+  agentPreset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
   blocking: z.boolean().default(true),
   httpsFirst: z.boolean().default(true),
   sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
@@ -117,6 +118,7 @@ export const preferences = z.strictObject({
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
+  agentPreset: "balanced",
   blocking: true,
   httpsFirst: true,
   sleep: "2 hours",
@@ -262,7 +264,10 @@ export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
     reload: "Reload",
   };
 }
-export function paletteHint(group: "Tabs" | "Commands" | "Bookmarks" | "History") {
+export function paletteHint(
+  group: "Tabs" | "Commands" | "Bookmarks" | "History" | "Recently Closed",
+) {
+  if (group === "Recently Closed") return "Reopen";
   return group === "Tabs" ? "Switch to tab" : group === "Commands" ? "Run" : "Open";
 }
 export type FindResult = { query: string; current: number; total: number };
@@ -440,15 +445,33 @@ export class Tabs {
     this.sort();
     return restored.map((item) => item.tab);
   }
-  reopen() {
-    const batch = this.closed[0];
+  recent(privateMode: boolean) {
+    const rows: Pick<Tab, "id" | "title" | "url">[] = [];
+    if (privateMode) return rows;
+    for (const batch of this.closed)
+      for (const {
+        tab: { id, title, url },
+      } of batch.items) {
+        if (url === home || url === "browzer://agents/") continue;
+        rows.push({ id, title, url });
+        if (rows.length === 25) return rows;
+      }
+    return rows;
+  }
+  reopen(id?: string) {
+    const batch =
+      id === undefined
+        ? this.closed[0]
+        : this.closed.find((b) => b.items.some((i) => i.tab.id === id));
     if (!batch) return;
-    const item = batch.items.shift();
+    const offset = id === undefined ? 0 : batch.items.findIndex((i) => i.tab.id === id);
+    const [item] = batch.items.splice(offset, 1);
     if (!item) return;
     delete batch.undo;
-    if (!batch.items.length) this.closed.shift();
+    if (!batch.items.length) this.closed.splice(this.closed.indexOf(batch), 1);
     const space = this.state.spaces.find((s) => s.id === batch.space) ?? this.current;
-    space.tabs.splice(item.index, 0, item.tab);
+    // Earlier members of the same batch still leave gaps in the original order.
+    space.tabs.splice(item.index - offset, 0, item.tab);
     this.select(item.tab.id);
     this.sort();
     return item.tab;

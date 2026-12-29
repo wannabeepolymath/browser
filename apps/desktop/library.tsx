@@ -1,6 +1,5 @@
 import {
   Activity,
-  ArrowUpRight,
   Bookmark,
   Clock3,
   Download,
@@ -17,7 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents } from "./agents";
-import type { Entry, State, Visit } from "./contract";
+import type { Entry, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import {
   engines,
@@ -35,7 +34,7 @@ import { Icon, run, SiteIcon, send } from "./ui";
 import { updateMessage } from "./update-message";
 
 export function useHistory(q: string, enabled: boolean, revision = 0) {
-  const [entries, set] = useState<{ revision: number; rows: Visit[] }>();
+  const [entries, set] = useState<{ revision: number; rows: StoredVisit[] }>();
   useEffect(() => {
     let valid = true;
     if (enabled)
@@ -709,6 +708,33 @@ function Settings({ state: s }: { state: State }) {
           </select>
         </label>
       )}
+      {!s.private && (
+        <div className="row flex-wrap">
+          <div>
+            <label htmlFor="agent-capacity">Agent capacity</label>
+            <small className="block">
+              {s.agents.status === "external"
+                ? "A separate service controls these limits."
+                : s.agents.status !== "connected"
+                  ? "Available when the agent service connects."
+                  : "Limits apply across all agents. Current work continues."}
+            </small>
+            {s.agents.presetFailed && (
+              <small role="alert">Couldn’t change capacity. Try again.</small>
+            )}
+          </div>
+          <select
+            id="agent-capacity"
+            disabled={s.agents.status !== "connected"}
+            value={p.agentPreset}
+            onChange={(e) => send("agentPreset", e.target.value as typeof p.agentPreset)}
+          >
+            <option value="battery-saver">Battery saver · 2 sessions, 8 pages</option>
+            <option value="balanced">Balanced · 5 sessions, 20 pages</option>
+            <option value="performance">Performance · 8 sessions, 32 pages</option>
+          </select>
+        </div>
+      )}
       {!s.private && <ImportSection />}
       {!s.private && <PasswordSection />}
       <h2>Site permissions</h2>
@@ -870,10 +896,14 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
           )}
           {history.map((v) => (
-            <div key={v.url + v.time} className="row">
+            <div key={v.rowid} className="row">
               <Link entry={v} />
               <time className="subtle">{new Date(v.time).toLocaleString()}</time>
-              <ArrowUpRight size={14} />
+              <Icon
+                label={`Remove visit to ${v.title}`}
+                icon={Trash2}
+                click={() => send("deleteVisit", v)}
+              />
             </div>
           ))}
         </>
