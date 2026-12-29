@@ -631,6 +631,7 @@ export function describe(
   title: string,
   secrets: string[],
   remember: (ref: string, key: string, el: Observation["elements"][number]) => void,
+  layout?: { lines: string[]; refLines: number[] },
 ) {
   const observation: Observation = {
     url: redact(url, secrets).slice(0, 2048),
@@ -642,6 +643,13 @@ export function describe(
   // Playwright may reuse eN across tabs, documents and snapshots. Only issue scoped keys.
   const prefix = crypto.randomUUID().slice(0, 12);
   let remaining = 16000 - JSON.stringify(observation).length;
+  // Page text can contain newlines and marker lookalikes. Record the real
+  // marker positions while rendering, before adding them to the descriptions.
+  function append(description: string, ending: string, ref?: string) {
+    layout?.lines.push(...description.split("\n"));
+    if (layout && ref) layout.refLines.push(layout.lines.length - 1);
+    observation.text += description + ending;
+  }
   function visit(nodes: Iterable<Aria | string>, depth = 0) {
     for (const item of nodes) {
       const n = typeof item === "string" ? { role: "text", text: item } : item;
@@ -662,16 +670,16 @@ export function describe(
       ]
         .filter(Boolean)
         .join(" ");
-      const line = `${description}${ref ? ` [ref=${ref}]` : ""}\n`;
+      const ending = ref ? ` [ref=${ref}]\n` : "\n";
       const label = (name || text).slice(0, 100);
-      const cost = line.length + (ref ? label.length + 180 : 0);
+      const cost = description.length + ending.length + (ref ? label.length + 180 : 0);
       if (cost > remaining) {
         observation.truncated = true;
-        observation.text += description.slice(0, remaining);
+        append(description.slice(0, remaining), "");
         return;
       }
       remaining -= cost;
-      observation.text += line;
+      append(description, ending, ref);
       if (ref && n.ref) {
         const el: Observation["elements"][number] = { ref, label, tag: n.role, testId: null };
         observation.elements.push(el);
