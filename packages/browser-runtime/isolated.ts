@@ -8,6 +8,7 @@ export function isolated() {
   const nodes = new Map<string, Element>();
   // Keep field identities in the isolated document, never a transcript of host input.
   const edited = new Set<HTMLElement>();
+  const agentFilled = new WeakSet<Element>();
   let reviewed: Element | undefined;
   let point: [number, number] | undefined;
   function moved(e: PointerEvent) {
@@ -375,7 +376,11 @@ export function isolated() {
       )
     )
       return;
-    if (!el.matches(":user-invalid")) return;
+    if (
+      !el.matches(":user-invalid") &&
+      (!agentFilled.has(el) || !el.willValidate || el.form?.noValidate || el.validity.valid)
+    )
+      return;
     const v = el.validity;
     if (v.valueMissing) return "missing";
     if (v.patternMismatch || v.typeMismatch) return "format";
@@ -483,6 +488,10 @@ export function isolated() {
       return el?.isConnected ? el : null;
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key === "filled") {
+      agentFilled.add(root);
+      return null;
+    }
     if (key === "dragSource" || key === "dragTarget") {
       if (window !== top || !center(root)) return null;
       if (key === "dragSource") dragSource = root;

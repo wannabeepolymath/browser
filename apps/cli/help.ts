@@ -112,6 +112,7 @@ function guidance(name: Operation, kind?: string) {
   if (!kind || kind === "fill")
     tips.push(
       "Snapshots omit entered values, so check visible page feedback and, after submitting, look for fields marked invalid.",
+      "An invalid marker can appear immediately after a fill, so observe the page after filling and fix the field before clicking Submit or Pay.",
     );
   if (!kind || kind === "click" || kind === "submit")
     tips.push(

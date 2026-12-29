@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import { runInNewContext } from "node:vm";
 import type { WebContents } from "electron";
 import { actionTimeout } from "../../../packages/browser-runtime/containment";
 import { actions } from "./actions";
@@ -29,8 +30,42 @@ function pointerFixture(mouse?: (type: string) => void) {
   });
   elements.resolve = async () =>
     ({ destination: "https://shop.test" }) as Awaited<ReturnType<typeof elements.resolve>>;
-  return { elements, moves, pointer: actions(wc, elements, async () => true).pointer };
+  const { pointer, act } = actions(wc, elements, async () => true);
+  return { elements, moves, pointer, act };
 }
+
+test("only a successful hosted fill records the field for validation", async () => {
+  const { elements, act } = pointerFixture();
+  const document = {};
+  class Input {
+    ownerDocument = document;
+    isConnected = true;
+    matches = () => false;
+    closest = () => null;
+    checkVisibility = () => true;
+    focus() {}
+    select() {}
+  }
+  const field = new Input();
+  Object.assign(document, { activeElement: field });
+  const recorded: Input[] = [];
+  const browzer = {
+    query(el: Input, key: string) {
+      if (key === "filled") recorded.push(el);
+      return key === "paste:Ada";
+    },
+  };
+  elements.call = async (_, fn, action) =>
+    runInNewContext(`(${fn})`, { document, browzer, HTMLInputElement: Input }).call(field, action);
+  const ref = "name";
+  await act({ kind: "type", ref, text: "Ada" });
+  await expect(act({ kind: "fill", ref, value: "failed" })).rejects.toMatchObject({
+    code: "denied",
+  });
+  expect(recorded).toEqual([]);
+  await act({ kind: "fill", ref, value: "Ada" });
+  expect(recorded).toEqual([field]);
+});
 
 test("cancelling a stalled hosted hit check stops the wait and late replies cannot move the pointer", async () => {
   const hit = Promise.withResolvers<boolean>();
