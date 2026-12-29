@@ -1,10 +1,18 @@
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import type { Writable } from "node:stream";
 import type { HostedClickScope, Options } from "../../packages/browser-runtime";
 import { DestinationChanged } from "../../packages/browser-runtime/destinations";
 import type { PageEvent, SessionDriver } from "../../packages/browser-runtime/driver";
 import type { FrameHandler, PreviewOptions } from "../../packages/browser-runtime/preview";
 import { Fault } from "../service/tasks";
-import { type DriverRequest, type DriverResponse, fromService, pipeWriter } from "./driver-pipe";
+import {
+  type DownloadSource,
+  type DriverRequest,
+  type DriverResponse,
+  fromService,
+  pipeWriter,
+} from "./driver-pipe";
 
 type CallFields<T> = T extends { id: string } ? Omit<T, "v" | "id"> : never;
 type Call = CallFields<Exclude<DriverRequest, { op: "cancel" }>>;
@@ -274,6 +282,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
         if (!sessions.has(sessionId)) throw new Fault("engine_unavailable");
         const pageId = crypto.randomUUID();
         const page = { sessionId, pageId, generation: 0 };
+        let sources: DownloadSource[] = [];
         await call({ op: "openPage", ...page }, (result) => {
           empty(result);
           owned.add(pageId);
@@ -343,6 +352,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               { ...page, op: "setControl", human, generation },
               empty,
               () => {
+                sources = [];
                 page.generation = generation;
               },
               signal,
@@ -362,10 +372,37 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
               undefined,
               signal,
             ),
-          diagnostics: () =>
-            call({ ...page, op: "diagnostics" }, (r) =>
-              r && typeof r === "object" && "console" in r ? r : empty(r),
-            ),
+          diagnostics() {
+            const { generation } = page;
+            return call({ ...page, op: "diagnostics" }, (r) => {
+              sources = [];
+              if (!r || typeof r !== "object" || !("console" in r)) return empty(r);
+              // Only the evidence crosses the agent boundary.
+              const { sources: files, downloads, ...log } = r;
+              if (!downloads || generation !== page.generation) return log;
+              sources =
+                files?.filter((file) =>
+                  downloads.some(
+                    (d) =>
+                      d.state === "completed" &&
+                      d.downloadId === file.downloadId &&
+                      d.bytes === file.bytes,
+                  ),
+                ) ?? [];
+              return { ...log, downloads };
+            });
+          },
+          download(id) {
+            const source = sources.find((s) => s.downloadId === id);
+            if (!source || !pages.has(pageId)) return;
+            const { directory, directoryId, guid, fileId } = source;
+            const options = { bigint: true, throwIfNoEntry: false } as const;
+            const folder = lstatSync(directory, options);
+            if (!folder?.isDirectory() || folder.ino.toString() !== directoryId) return;
+            const file = lstatSync(join(directory, guid), options);
+            if (file?.isFile() && file.nlink === 1n && `${file.ino}:${file.ctimeNs}` === fileId)
+              return source;
+          },
           close: () => call({ ...page, op: "closePage" }, empty),
           async preview({ onPointer, ...size }, frame) {
             const options = onPointer ? { ...size, pointer: true } : size;

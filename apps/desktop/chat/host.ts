@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
-import { type Action, promptDelay } from "../contract";
-import { newId, type Tab, web } from "../model";
-import type { ChatEvent, CodexChat, Launcher } from "./codex";
+import { type Action, chatSelection, promptDelay } from "../contract";
+import { newId, type Preferences, type Tab, web } from "../model";
+import type { ChatEvent, ChatModel, CodexChat, Launcher } from "./codex";
 import type { Activity, Permission } from "./codex-events";
 import { type Discovery, MIN_CODEX_VERSION } from "./discovery";
 
@@ -53,6 +53,7 @@ export type ChatState = {
   folder: string;
   nextFolder: string;
   agents: (Pick<Discovery, "agent" | "status" | "auth"> & { version?: string | null })[];
+  models: ChatModel[];
   items: Item[];
   permissions: (Permission & { readyAt: number })[];
   message: string;
@@ -72,6 +73,7 @@ export class ChatHost {
     folder: "",
     nextFolder: "",
     agents: [],
+    models: [],
     items: [],
     permissions: [],
     message: "",
@@ -196,6 +198,9 @@ export class ChatHost {
         state.status = "ready";
         state.permissions = [];
         break;
+      case "models":
+        state.models = event.models;
+        break;
       case "browserTools":
         state.tools = event;
         break;
@@ -210,7 +215,10 @@ export class ChatHost {
     this.publish();
   }
 
-  async act(action: Extract<Action, ["chat", ...unknown[]]>) {
+  async act(
+    action: Extract<Action, ["chat", ...unknown[]]>,
+    prefs: Pick<Preferences, "chatModel" | "chatEffort"> = {},
+  ) {
     if (this.deps.privateMode) return this.inspect();
     if (action[1] === "retry" && !this.session) {
       this.discovery = undefined;
@@ -279,6 +287,7 @@ export class ChatHost {
     try {
       if (action[1] === "send" && this.state.status === "ready" && !this.state.reading) {
         const [, , draft, key] = action;
+        const { model, effort } = chatSelection(this.state.models, prefs);
         let page: ReturnType<typeof pageBlock> | undefined;
         if (key) {
           const current = () => this.state.page?.key === key && this.tab === this.deps.active();
@@ -309,7 +318,7 @@ export class ChatHost {
           at: this.deps.now(),
         });
         this.publish("");
-        this.sending = client.send(page ? `${page.block}\n\n${draft}` : draft);
+        this.sending = client.send(page ? `${page.block}\n\n${draft}` : draft, model, effort);
         await this.sending;
       } else if (action[1] === "stop" && this.state.status === "running") {
         this.state.status = "stopping";
@@ -341,6 +350,7 @@ export class ChatHost {
     if (this.deps.privateMode) return this.cleanup;
     this.state.permissions = [];
     this.state.tools = null;
+    this.state.models = [];
     if (!exited) this.state.items = [];
     if (!exited || this.state.status !== "signedOut") this.state.status = "closed";
     this.publish(exited ? undefined : "");

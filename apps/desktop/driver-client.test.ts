@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import { mkdtempSync } from "node:fs";
+import { linkSync, lstatSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -50,6 +50,75 @@ async function pair(lifecycleMs?: number) {
     losses: () => losses,
   };
 }
+
+test("only current completed evidence unlocks its matching private source", async () => {
+  const { open, last, send, reply } = await pair();
+  const page = await open();
+  const { pageId } = last();
+  const directory = mkdtempSync(join(tmpdir(), "source-"));
+  try {
+    const guid = crypto.randomUUID(),
+      downloadId = crypto.randomUUID();
+    const path = join(directory, guid);
+    writeFileSync(path, "hello");
+    const stat = lstatSync(path, { bigint: true });
+    const record = { downloadId, name: "log.txt", bytes: 5 };
+    const source = {
+      ...record,
+      guid,
+      directory,
+      origin: "https://example.org",
+      directoryId: String(lstatSync(directory).ino),
+      fileId: `${stat.ino}:${stat.ctimeNs}`,
+    };
+    const log = {
+      console: [],
+      errors: [],
+      network: [],
+    };
+    const lookup = async (change = {}, file = source) => {
+      const read = page.diagnostics();
+      const downloads = [{ ...record, state: "completed" as const, ...change }];
+      reply({ ...log, downloads, sources: [file] });
+      expect(await read).toEqual({ ...log, downloads });
+      return page.download?.(downloadId);
+    };
+    expect(await lookup()).toEqual(source);
+    for (const mismatch of [
+      { state: "cancelled" },
+      { bytes: 6 },
+      { downloadId: crypto.randomUUID() },
+    ])
+      expect(await lookup(mismatch)).toBeUndefined();
+    expect(await lookup({}, { ...source, directoryId: "0" })).toBeUndefined();
+    expect(await lookup()).toEqual(source);
+    for (const link of [symlinkSync, linkSync]) {
+      const guid = crypto.randomUUID();
+      link(path, join(directory, guid));
+      const file = lstatSync(join(directory, guid), { bigint: true });
+      expect(
+        await lookup({}, { ...source, guid, fileId: `${file.ino}:${file.ctimeNs}` }),
+      ).toBeUndefined();
+      rmSync(join(directory, guid));
+    }
+    source.fileId = `${stat.ino}:${lstatSync(path, { bigint: true }).ctimeNs}`;
+    expect(await lookup()).toEqual(source);
+    const stale = page.diagnostics();
+    const id = last().id;
+    const transfer = page.setControl(1, false);
+    const downloads = [{ ...record, state: "completed" }];
+    send({ id, dispatched: false, result: { ...log, downloads, sources: [source] } });
+    reply();
+    await transfer;
+    expect(await stale).toEqual({ console: [], errors: [], network: [] });
+    expect(page.download?.(downloadId)).toBeUndefined();
+    expect(await lookup()).toEqual(source);
+    send({ event: "closed", sequence: 1, pageId });
+    expect(page.download?.(downloadId)).toBeUndefined();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("diagnostics distinguish an empty log, stopped collection and a mismatched reply", async () => {
   const { open, reply, losses } = await pair();

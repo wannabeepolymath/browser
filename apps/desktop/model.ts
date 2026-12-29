@@ -118,6 +118,8 @@ export const preferences = z.strictObject({
   startup: z.enum(["restore", "new"]),
   bar: z.boolean(),
   chatNoticeDismissed: z.boolean().optional(),
+  chatModel: z.string().max(256).optional(),
+  chatEffort: z.string().max(64).optional(),
   hints: z.array(z.enum(["import", "agents"])).optional(),
 });
 export type Preferences = z.infer<typeof preferences>;

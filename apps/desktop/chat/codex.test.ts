@@ -15,7 +15,7 @@ function session(
   accountRead = 'reply({account:{type:"chatgpt",planType:"plus"}})',
   statusRead = "reply({data:[server],nextCursor:null})",
   launcher = { command: "/fake/bun", args: ["--no-install", "/fake/mcp.js"] },
-  stallAt = "",
+  { stallAt = "", modelRead = "", overrides = {} } = {},
 ) {
   const { file, cwd } = fakeAgent(`
     import assert from "node:assert/strict";
@@ -32,12 +32,18 @@ function session(
     const complete = (status="completed",error=null) => event("turn/completed",{turn:{id:"u",status,error}});
     const expected = ["initialize","initialized","account/read","thread/start","mcpServerStatus/list"];
     const server={name:"browzer",runtimeStatus:"connected",tools:{tabs:{},action_run:{}}};
-    let checks=0,launch;
+    let checks=0,launch,listed=false;
     const lines = createInterface({input:process.stdin});
     lines.on("line", line => {
       const msg = JSON.parse(line);
       const {method,params,id} = msg;
       const reply = result => send({id,result});
+      if(method==="model/list"){
+        assert(!expected.length && !listed);
+        assert.deepEqual(params,{includeHidden:false,limit:64});
+        listed=true;
+        ${modelRead}; return;
+      }
       if(method!=="mcpServerStatus/list") appendFileSync("requests", (method ?? id)+"\\n");
       assert(!("jsonrpc" in msg));
       if (expected.length) assert.equal(method,expected.shift());
@@ -66,7 +72,8 @@ function session(
           checks++;
           ${statusRead}; return;
         case "turn/start":
-          assert.deepEqual(params,{threadId:"t",input:[{type:"text",text:"hello"}]});
+          assert(listed);
+          assert.deepEqual(params,{threadId:"t",input:[{type:"text",text:"hello"}],...${JSON.stringify(overrides)}});
       }
       ${script}
     });`);
@@ -108,7 +115,9 @@ for (const stage of [
     const timers = spyOn(globalThis, "setTimeout");
     const cleared = spyOn(globalThis, "clearTimeout");
     try {
-      const { chat, events, cwd } = session("", undefined, undefined, undefined, stage);
+      const { chat, events, cwd } = session("", undefined, undefined, undefined, {
+        stallAt: stage,
+      });
       const index = timers.mock.calls.findIndex(([, ms]) => ms === 30_000);
       const deadline = timers.mock.calls[index];
       if (!deadline) throw Error("Missing startup deadline");
@@ -180,22 +189,85 @@ test("handshake, restrictive fresh thread, scoped streaming, tool metadata and c
   await expect(chat.send("hello")).rejects.toThrow("unavailable");
 });
 
-for (const answer of [
-  "reply({account:null,requiresOpenaiAuth:true})",
-  "reply({account:{}})",
-  'reply({account:{type:"unknown"}})',
-  'send({id,error:{code:-1,message:"private"}})',
-  "process.exit(2)",
-]) {
+const startupError = { type: "error", message: "Could not start Codex chat." } as const;
+for (const [answer, expected] of [
+  [
+    "reply({account:null,requiresOpenaiAuth:true})",
+    { type: "signedOut", message: "Sign in with Codex in your terminal." },
+  ],
+  ["reply({})", startupError],
+  ["reply({account:{}})", startupError],
+  ['reply({account:{type:"unknown"}})', startupError],
+  ['send({id,error:{code:-1,message:"private"}})', startupError],
+  ["process.exit(2)", startupError],
+] as const) {
   test(`account gate: ${answer}`, async () => {
     const { chat, events, requests } = session("", answer);
     expect(await chat.ready).toBeFalse();
     await expect(chat.send("hello")).rejects.toThrow("unavailable");
-    expect(events).toEqual([
-      { type: "signedOut", message: "Sign in with Codex in your terminal." },
-      { type: "closed" },
-    ]);
+    expect(events).toEqual([expected, { type: "closed" }]);
     expect(requests()).toEqual(["initialize", "initialized", "account/read"]);
+  });
+}
+
+const listedModel = {
+  model: "fast",
+  displayName: "Fast <preview>",
+  hidden: false,
+  isDefault: true,
+  supportedReasoningEfforts: [{ reasoningEffort: "low" }],
+};
+function modelSession(modelRead: string, overrides = {}) {
+  return session('reply({turn:{id:"u"}}); complete()', undefined, undefined, undefined, {
+    modelRead,
+    overrides,
+  });
+}
+
+for (const overrides of [
+  {},
+  { model: "fast" },
+  { effort: "low" },
+  { model: "fast", effort: "low" },
+]) {
+  test(`model list: exact turn overrides ${JSON.stringify(overrides)}`, async () => {
+    const { chat, events, done } = modelSession(
+      `
+      const first=${JSON.stringify(listedModel)};
+      reply({data:[{...first,hidden:true},first,...Array.from({length:64},(_,i)=>({
+        ...first,model:"extra-"+i,isDefault:false
+      }))],nextCursor:"more"});
+    `,
+      overrides,
+    );
+    await chat.send("hello", overrides.model, overrides.effort);
+    await done;
+    const list = events[0];
+    if (list?.type !== "models") throw Error("Expected the model list");
+    expect(list.models).toHaveLength(64);
+    expect(list.models[0]).toEqual(listedModel);
+    expect(list.models.at(-1)?.model).toBe("extra-62");
+    expect(events[1]?.type).toBe("turnCompleted");
+  });
+}
+
+const badModel = (fields: Record<string, unknown>) =>
+  `reply({data:[${JSON.stringify({ ...listedModel, ...fields })}]})`;
+for (const [name, answer] of [
+  ["RPC error", 'send({id,error:{code:-1,message:"private"}})'],
+  ["malformed page", "reply({data:null})"],
+  ["empty list", "reply({data:[]})"],
+  ["long model", badModel({ model: "x".repeat(257) })],
+  ["missing label", badModel({ displayName: "" })],
+  ["missing effort", badModel({ supportedReasoningEfforts: [{}] })],
+  ["long effort", badModel({ supportedReasoningEfforts: [{ reasoningEffort: "x".repeat(65) }] })],
+  ["no reply", ""],
+] as const) {
+  test(`model list: chat works without controls for ${name}`, async () => {
+    const { chat, events, done } = modelSession(answer);
+    await chat.send("hello");
+    await done;
+    expect(events).toEqual([{ type: "turnCompleted", turnId: "u", status: "completed" }]);
   });
 }
 

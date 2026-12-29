@@ -861,12 +861,12 @@ async function checkExports(host: Hosted, wc: WebContents, directory: string) {
     const files = host.downloads.slice(start);
     record(wc, name, { result, sizes: files.map((file) => file.size) });
     for (const file of files) {
-      assert.equal(dirname(file.path), directory);
+      assert.equal(dirname(dirname(file.path)), directory);
       assert.equal(file.size, size);
       assert.equal(statSync(file.path).size, size);
     }
     assert.deepEqual(
-      readdirSync(directory).sort(),
+      readdirSync(dirname(files[0]?.path ?? "")).sort(),
       host.downloads.map((file) => basename(file.path)).sort(),
     );
     assert.deepEqual(readdirSync(fallback), []);
@@ -912,6 +912,7 @@ async function check() {
     const { checkClicks } = await import("./hosted/pipe-cases.ts");
     hooks.deregister();
     await checkClicks(root);
+    assert.deepEqual(readdirSync(fallback), []);
     assert.deepEqual(readdirSync(root), []);
     assert.equal(BrowserWindow.getAllWindows().length, 0);
     return;
@@ -1649,7 +1650,10 @@ async function check() {
     .map((p) => p.pid);
   assert(renderers.includes(wc.getOSProcessId()));
   mark("destroy first");
+  const slow = a.downloads[4];
   await first.destroy();
+  assert.equal(slow?.state, "cancelled");
+  assert.equal(a.downloads.length, 0);
   assert(wc.isDestroyed());
   assert.equal(
     await sibling.executeJavaScript("get('identity').textContent"),
@@ -1681,7 +1685,6 @@ async function check() {
   for (const pid of renderers) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   assert(!app.getAppMetrics().some((p) => p.type === "Tab"));
   console.log(Date.now(), "PASS teardown, exited renderers", renderers);
-  assert.equal(a.downloads[4]?.state, "cancelled");
   await policy();
   await checkNetwork(create);
   await drafts();

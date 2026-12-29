@@ -661,7 +661,7 @@ export const siteHint =
   "blockedOrigin identifies a site Browzer did not open because the owner has not allowed it. Use goto on that site to ask.";
 export const hostedLimits = [
   "Hosted requires dialogs=dismiss and no profile or identity. prompt() throws.",
-  "One popup tab per click. No download export or clicks and fills in iframes.",
+  "One popup tab per click. Download export requires private mode. Shared cancels downloads. No iframe clicks or fills.",
   "Screenshots must fit the viewport.",
 ] as const;
 export const expiredAdvice =
@@ -672,7 +672,7 @@ export const approvalAdvice =
 export function description(name: Operation) {
   switch (name) {
     case "session_create":
-      return `Defaults to private, engine=headless. Private starts signed out and resets on close. Profile uses profile_list names or IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. ${hostedLimits.join(" ")}`;
+      return `Default private sessions (engine=headless) start signed out, reset on close. Profile accepts profile_list names/IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. ${hostedLimits.join(" ")}`;
     case "profile_list":
       return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":
@@ -692,7 +692,7 @@ export function description(name: Operation) {
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":
-      return 'Read recent console messages, errors and network activity for tabId. Only headless sessions include download records. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
+      return 'Read recent console messages, errors and network activity for tabId. Headless and private hosted sessions include download records. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
     case "status":
       return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":
@@ -716,7 +716,7 @@ export function description(name: Operation) {
         "On permission_denied, do not retry during this session.",
       ].join(" ");
     case "download_export":
-      return "Save a completed headless download in the owner’s Browzer folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, check approval_status. You can still read other tabs while waiting. Retry the approved action first. If it was this export, repeat it once with the same arguments plus approvalId.";
+      return "Save a completed headless or private hosted download in the owner’s Browzer folder before task_complete. Pass tabId and generation plus the downloadId from diagnostics. On approval_required, check approval_status. You can still read other tabs while waiting. Retry the approved action first. If it was this export, repeat it once with the same arguments plus approvalId.";
     case "approval_request":
       return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":

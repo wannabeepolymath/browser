@@ -148,8 +148,14 @@ export function driverEndpoint(
         return;
       case "closePage":
         return d.close();
-      case "diagnostics":
-        return d.diagnostics();
+      case "diagnostics": {
+        const log = await d.diagnostics();
+        if (!log?.downloads) return log;
+        const sources = log.downloads.flatMap(({ downloadId }) =>
+          downloadId ? (d.download?.(downloadId) ?? []) : [],
+        );
+        return { ...log, sources };
+      }
       case "inspectClick":
         return facts(await d.inspectClick(generation, call.ref, undefined, call.submit));
       case "activate": {

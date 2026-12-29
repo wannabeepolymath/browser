@@ -124,9 +124,10 @@ async function adapt(
       })
       .toPNG();
   };
-  const diagnostics = await logs.watch(wc, control.human);
+  const diagnostics = await logs.watch(wc, control.human, page.transfers);
   if (wc.isDestroyed() || page.failure) throw new Refusal("closed", "Page closed");
   return {
+    ...(diagnostics && { download: diagnostics.download }),
     pauseDiagnostics: (generation) => diagnostics?.pause(generation),
     discardClick: elements.discard,
     async execute(generation, action, allowed, _acquireCapture, signal) {

@@ -151,17 +151,13 @@ export function createHostedSession(directory: string, options: HostedOptions = 
     if (!shared) await partition.clearData();
   });
   const finish = cleanup(async () => {
-    const closed = await Promise.allSettled([
-      files.destroy(),
-      ...Array.from(pages, (close) => close()),
-    ]);
-    const [cleared] = await Promise.allSettled([clear()]);
-    for (const result of [...closed, cleared])
+    const closed = await Promise.allSettled(Array.from(pages, (close) => close()));
+    const cleared = await Promise.allSettled([clear(), files.destroy()]);
+    for (const result of [...closed, ...cleared])
       if (result.status === "rejected") throw result.reason;
   });
   const lifetime = new AbortController();
   const host = {
-    downloads: files.records,
     async openPage() {
       const win = new BrowserWindow({
         ...(options.viewport && {
@@ -200,10 +196,9 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       wc.on("will-frame-navigate", restrictNavigation);
       wc.on("will-redirect", restrictNavigation);
       // Window destruction can return before its contents are gone.
-      const closed = new Promise<void>((resolve) =>
+      const closed = new Promise<void>((resolve, reject) =>
         wc.once("destroyed", () => {
-          pages.delete(destroy);
-          resolve();
+          void transfers.destroy().then(resolve, reject).finally(() => pages.delete(destroy));
         }),
       );
       let failure: Error | undefined;
@@ -218,6 +213,7 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       pages.add(destroy);
       const elements = observations(wc);
       const control = takeover(wc, elements);
+      const transfers = files.watch(wc, control);
       const chooser = watchFiles(wc, control, elements.markInput);
       const driver = actions(wc, elements, allows);
       let capturePopup;
@@ -234,6 +230,7 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       }
       return {
         webContents: wc,
+        transfers,
         capturePopup,
         elements,
         control,
@@ -263,6 +260,9 @@ export function createHostedSession(directory: string, options: HostedOptions = 
   };
   return {
     ...host,
+    get downloads() {
+      return files.records();
+    },
     openPage(signal?: AbortSignal) {
       const alive = lifetime.signal;
       return enqueue(signal ? AbortSignal.any([alive, signal]) : alive, host.openPage);

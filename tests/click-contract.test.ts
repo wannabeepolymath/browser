@@ -672,7 +672,7 @@ describe("transaction approval", () => {
       service = await startService({
         socketPath,
         controlToken,
-        ...(hosted && { hosted: hosted.driver }),
+        ...(hosted && { hosted: hosted.driver, downloads: directory }),
       });
     } finally {
       stub?.mockRestore();
@@ -689,6 +689,96 @@ describe("transaction approval", () => {
       if (directory) rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  if (hosted)
+    for (const kind of ["attachment", "download", "blob", "data"]) {
+      test(`private hosted ${kind} click exports only after review`, async () => {
+        const finish = Promise.withResolvers<void>();
+        const name = `report.${kind}.txt`;
+        const generated = kind === "blob" || kind === "data";
+        const bytes = generated ? 4 : 65536;
+        const server = Bun.serve({
+          hostname: "127.0.0.1",
+          port: 0,
+          fetch(req) {
+            if (new URL(req.url).pathname === "/favicon.ico")
+              return new Response(null, { status: 404 });
+            if (generated)
+              return new Response(
+                `<button onclick="const a=document.createElement('a');
+              a.download='${name}'; a.href=${kind === "blob" ? "window.URL.createObjectURL(new Blob(['blob']))" : "'data:text/plain,data'"}; a.click()">Report</button>`,
+                { headers: { "Content-Type": "text/html" } },
+              );
+            if (new URL(req.url).pathname === "/")
+              return new Response(
+                `<a href="/file" ${kind === "download" ? `download="${name}"` : ""}>Report</a>`,
+                { headers: { "Content-Type": "text/html" } },
+              );
+            const headers = new Headers({ "Content-Type": "text/plain" });
+            if (kind === "attachment")
+              headers.set("Content-Disposition", `attachment; filename="${name}"`);
+            return new Response(
+              new ReadableStream({
+                start(c) {
+                  c.enqueue(new Uint8Array(65536));
+                  void finish.promise.then(() => c.close());
+                },
+              }),
+              { headers },
+            );
+          },
+        });
+        const { origin } = server.url;
+        const { id: sessionId } = await caller.session_create({
+          engine: "hosted",
+          localOrigins: [origin],
+        });
+        try {
+          const { id: tabId } = await caller.tab_create({ sessionId });
+          const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+          await run({ kind: "goto", url: origin });
+          const view = (await run({ kind: "snapshot" })) as Observation;
+          const ref = view.elements.find((e) => e.label === "Report")?.ref;
+          assert(ref);
+          await run({ kind: "click", ref });
+          expect((await caller.diagnostics({ tabId })).errors).toEqual([]);
+          const read = async () => (await caller.diagnostics({ tabId })).downloads?.[0];
+          if (!generated) {
+            await until(async () => (await read())?.state === "in_progress");
+            expect(await read()).toEqual({ name, bytes: expect.any(Number), state: "in_progress" });
+          }
+          finish.resolve();
+          await until(async () => !!(await read())?.downloadId);
+          const downloadId = (await read())?.downloadId;
+          assert(downloadId);
+          expect(await read()).toEqual({ name, bytes, state: "completed", downloadId });
+          const request = { tabId, generation: 0, downloadId };
+          await expect(caller.download_export(request)).rejects.toMatchObject({
+            code: "approval_required",
+          });
+          const { approvalId } = await caller.approval_request({ sessionId });
+          const saved = `report_${kind}.txt`;
+          const path = join(directory, "Browzer", saved);
+          expect(await Bun.file(path).exists()).toBeFalse();
+          expect((await human.approvals_list())[0]?.review).toMatchObject({
+            actionLabel: saved,
+            destination: origin,
+          });
+          await human.approval_decide({ approvalId, decision: "approve_once" });
+          expect(await caller.download_export({ ...request, approvalId })).toEqual({
+            name: saved,
+            path,
+            bytes,
+          });
+          if (generated) expect(await Bun.file(path).text()).toBe(kind);
+          else expect(await Bun.file(path).bytes()).toEqual(new Uint8Array(bytes));
+        } finally {
+          finish.resolve();
+          await caller.session_close({ sessionId });
+          await server.stop(true);
+        }
+      });
+    }
 
   if (hosted)
     test("agent clicks create one quiet session tab with the opener's rules", async () => {
