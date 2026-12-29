@@ -247,7 +247,8 @@ test("login modes report a fixed choice on creation, status, list, pause and res
     const request = { sessionId: session.id };
     expect(session).toMatchObject(expected);
     expect(await c.session_list()).toMatchObject([expected]);
-    expect(await human.session_list()).toMatchObject([expected]);
+    expect(await human.session_list()).toMatchObject([{ ...expected, allowedOrigins: [] }]);
+    expect((await c.session_list())[0]).not.toHaveProperty("allowedOrigins");
     expect(await c.session_pause(request)).toMatchObject(expected);
     await expect(c.session_resume({ ...request, mode: "shared" } as never)).rejects.toMatchObject({
       code: "invalid_request",
@@ -1549,7 +1550,7 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
     );
     const tools = (await client.listTools()).tools;
     const description = tools.find((t) => t.name === "session_create")?.description;
-    expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/);
+    expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/i);
     expect(description).not.toMatch(/omit[^.]*viewport/);
     expect(description).not.toContain("In-app diagnostics are unavailable");
     for (const engine of ["hosted", "headless"]) {

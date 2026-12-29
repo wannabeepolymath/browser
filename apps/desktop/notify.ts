@@ -1,5 +1,5 @@
 import { agentText } from "@browzer/protocol";
-import { type Approval, type Card, type Centre, taskName } from "./agent-model";
+import { type Approval, agentName, type Card, type Centre, taskName } from "./agent-model";
 import type { Action } from "./contract";
 import type { Store } from "./store";
 
@@ -53,7 +53,7 @@ const verbs = {
   download_export: "save a download",
 };
 
-function event(card: Card, approval: Approval | undefined, site: string | undefined) {
+function event(data: Centre, card: Card, approval: Approval | undefined, site: string | undefined) {
   const { state } = card;
   if (approval) {
     const { destination, operation } = approval.review;
@@ -62,7 +62,10 @@ function event(card: Card, approval: Approval | undefined, site: string | undefi
       key: approval.id,
       kind: "approval" as const,
       site,
-      body: `Needs your approval to ${verbs[operation]}${site ? ` on ${site}` : ""}`,
+      body:
+        operation === "site_access"
+          ? `${agentText(agentName(data, approval.review.agentId))} wants to use your sign-in on ${destination}.`
+          : `Needs your approval to ${verbs[operation]}${site ? ` on ${site}` : ""}`,
     };
   }
   const terminal = { key: state, site };
@@ -133,7 +136,7 @@ export function notifications(options: {
         card.tabs.length === 1 && card.currentOrigin
           ? URL.parse(card.currentOrigin)?.host
           : undefined;
-      const notice = event(card, approval, card.live ? host : (host ?? sites.get(id)));
+      const notice = event(data, card, approval, card.live ? host : (host ?? sites.get(id)));
       if (host) hosts.set(id, host);
       if (!notice) continue;
       next.set(id, notice.key);

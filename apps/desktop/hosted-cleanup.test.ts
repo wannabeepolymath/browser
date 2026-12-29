@@ -1,4 +1,4 @@
-import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as files from "node:fs/promises";
@@ -12,7 +12,7 @@ const clearData = mock(async () => {});
 const noop = () => {};
 const partition = {
   clearData,
-  on: noop,
+  on: (_event: string, _download: PageHandlers["download"]) => {},
   webRequest: { onBeforeRequest: noop, onHeadersReceived: noop },
   setPermissionCheckHandler: noop,
   setPermissionRequestHandler: noop,
@@ -33,7 +33,7 @@ mock.module("electron", () => ({
       debugger: Object.assign(new EventEmitter(), {
         attach: noop,
         isAttached: () => false,
-        sendCommand: async () => ({ frameTree: { frame: { id: 1 } } }),
+        sendCommand: mock(async () => ({ frameTree: { frame: { id: 1 } } })),
       }),
       loadURL: noop,
       setWindowOpenHandler: noop,
@@ -90,7 +90,25 @@ test("single destroy finishes cleanup once", async () => {
   ]);
 });
 
+function networkCommands(wc: WebContents) {
+  const send = wc.debugger.sendCommand as Mock<WebContents["debugger"]["sendCommand"]>;
+  return send.mock.calls.filter(
+    ([name]) => name.startsWith("Network.") || name === "Runtime.runIfWaitingForDebugger",
+  );
+}
+
+function report() {
+  return Object.assign(new EventEmitter(), {
+    setSavePath: mock(noop),
+    getFilename: () => "report.csv",
+    getURL: () => "https://reports.example.org/export",
+    getState: () => "progressing",
+    getReceivedBytes: () => 42,
+  });
+}
+
 test("dedicated hosts keep partition-wide denials and the private download path", async () => {
+  const on = spyOn(partition, "on");
   const device = spyOn(partition, "setDevicePermissionHandler");
   const display = spyOn(partition, "setDisplayMediaRequestHandler");
   const path = spyOn(partition, "setDownloadPath");
@@ -101,6 +119,14 @@ test("dedicated hosts keep partition-wide denials and the private download path"
   expect(device).toHaveBeenCalledTimes(1);
   expect(display).toHaveBeenCalledTimes(1);
   expect(path).toHaveBeenCalledTimes(1);
+  expect(networkCommands(webContents)).toEqual([]);
+  const listener = on.mock.calls.find(([event]) => event === "will-download")?.[1];
+  if (!listener) throw Error("Missing dedicated download handler");
+  const item = report();
+  listener({} as Electron.Event, item as unknown as Electron.DownloadItem, webContents);
+  item.emit("done", {}, "completed");
+  expect(item.setSavePath).toHaveBeenCalledWith(host.downloads[0]?.path);
+  expect(host.downloads[0]).toMatchObject({ name: "report.csv", size: 42, state: "completed" });
   await host.destroy();
 });
 
@@ -249,6 +275,35 @@ for (const first of ["hosted", "owner"]) {
   });
 }
 
+test("shared site policy cancels downloads, raw partition sharing keeps private saves", async () => {
+  const events = new EventEmitter();
+  const owner = Object.assign(events, { ...partition, on: events.on }) as unknown as Session;
+  const ownerDownload = mock(noop);
+  ownerHandlers(owner).download = ownerDownload;
+  const create = (options = {}) =>
+    createHostedSession(join(tmpdir(), crypto.randomUUID()), options, owner);
+  const raw = create();
+  const shared = create({ sharedSites: { allowed: new Set(), listeners: new WeakMap() } });
+  try {
+    const page = (await shared.openPage()).webContents;
+    const preventDefault = mock(noop);
+    const blocked = report();
+    events.emit("will-download", { preventDefault }, blocked, page);
+    blocked.emit("done", {}, "cancelled");
+    expect(blocked.setSavePath).not.toHaveBeenCalled();
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(shared.downloads).toEqual([]);
+    expect(ownerDownload).not.toHaveBeenCalled();
+    const item = report();
+    events.emit("will-download", { preventDefault }, item, (await raw.openPage()).webContents);
+    item.emit("done", {}, "completed");
+    expect(item.setSavePath).toHaveBeenCalledWith(raw.downloads[0]?.path);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+  } finally {
+    await Promise.all([raw.destroy(), shared.destroy()]);
+  }
+});
+
 test("shared documents use live per-session origins, including subframes and redirects", async () => {
   const { hostedDriver } = await import("./hosted/driver");
   const { expectNavigation } = await import("./hosted/network");
@@ -274,6 +329,22 @@ test("shared documents use live per-session origins, including subframes and red
     const [one, two] = registered.mock.calls.map(([wc]) => wc);
     if (!one || !two) throw Error("missing pages");
     expect(one.session).toBe(owner);
+    const bypass: ReturnType<typeof networkCommands> = [
+      ["Network.enable", {}, undefined],
+      ["Network.setBypassServiceWorker", { bypass: true }, undefined],
+    ];
+    for (const wc of [one, two]) expect(networkCommands(wc)).toEqual(bypass);
+    one.debugger.emit("message", {}, "Target.attachedToTarget", {
+      targetInfo: { type: "iframe" },
+      sessionId: "child",
+    });
+    await Bun.sleep(0);
+    expect(networkCommands(one)).toEqual([
+      ...bypass,
+      ["Network.enable", {}, "child"],
+      ["Network.setBypassServiceWorker", { bypass: true }, "child"],
+      ["Runtime.runIfWaitingForDebugger", {}, "child"],
+    ]);
     const preventDefault = mock(noop);
     for (const url of [origin, "blob:https://1.1.1.1/value", "data:text/html,x"])
       one.emit("will-frame-navigate", { url, isMainFrame: false, preventDefault });
@@ -322,6 +393,14 @@ test("shared documents use live per-session origins, including subframes and red
     ])
       expect(await request(url, "subFrame")).toBeTrue();
     expect(events).toContainEqual({ type: "siteBlocked", origin: `${origin}:8443` });
+    one.debugger.emit("message", {}, "Network.requestWillBeSent", {
+      requestId: "private",
+      request: { url: `${origin}/private`, method: "GET" },
+    });
+    one.debugger.emit("message", {}, "Runtime.consoleAPICalled", {
+      type: "log",
+      args: [{ type: "string", value: "secret" }],
+    });
     expect(await first.diagnostics()).toBeUndefined();
     expect(JSON.stringify(events)).not.toMatch(/private|secret/);
   } finally {

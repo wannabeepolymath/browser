@@ -1,10 +1,11 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { Scheduler } from "@browzer/core";
-import { type Action, operations } from "@browzer/protocol";
-import { createHost } from "../../apps/service/tasks";
+import { type Action, operations, rpcError } from "@browzer/protocol";
+import { createHost, Fault } from "../../apps/service/tasks";
 import { openStore } from "../storage";
 import { type HostedDriver, Runtime } from ".";
 import type { ClickFacts, PageDriver, PageEvent } from "./driver";
+import { formatReview } from "./isolated";
 
 const agent = { id: crypto.randomUUID() };
 const ctx = { principal: { agent, human: false }, signal: new AbortController().signal };
@@ -25,6 +26,7 @@ async function setup(enabled = true, available = true, ms = 60000) {
     loads: Action[] = [],
     allowed: string[] = [];
   let send!: (event: PageEvent) => void;
+  const execute = mock(() => {});
   const close = mock(async () => {});
   const submit = { submits: true, method: "post", name: "Send" };
   const facts = { ...submit, site: origin, url: origin, destination: origin } as ClickFacts;
@@ -42,6 +44,7 @@ async function setup(enabled = true, available = true, ms = 60000) {
           send = receive;
           const page: Partial<PageDriver> = {
             async execute(_, action) {
+              execute();
               if (action.kind === "goto") loads.push(action);
               return action.kind === "text" ? "sibling" : undefined;
             },
@@ -59,7 +62,12 @@ async function setup(enabled = true, available = true, ms = 60000) {
   };
   store = openStore(":memory:");
   store.agents.create(agent);
-  const runtime = { onDisconnect() {}, async close() {} } as unknown as Runtime;
+  const scheduler = new Scheduler();
+  const runtime = {
+    onDisconnect() {},
+    async close() {},
+    session: Runtime.createSession.bind(Runtime, scheduler, driver),
+  } as unknown as Runtime;
   const launch = spyOn(Runtime, "start").mockResolvedValue(runtime);
   host = await createHost(
     store,
@@ -68,7 +76,7 @@ async function setup(enabled = true, available = true, ms = 60000) {
     (e) => events.push(e),
     () => 1,
     (p) => work.push(p),
-    new Scheduler(),
+    scheduler,
     { get: async () => null, set: async () => {} },
     driver,
     undefined,
@@ -89,8 +97,8 @@ async function setup(enabled = true, available = true, ms = 60000) {
   }
   const approve = (id: { approvalId: string }) =>
     h.approval_decide({ ...id, decision: "approve_once" });
-  const blocked = () => send({ type: "siteBlocked", origin });
-  return { h, create, page, facts, approve, loads, allowed, events, blocked, close };
+  const blocked = (target = origin) => send({ type: "siteBlocked", origin: target });
+  return { h, create, page, facts, approve, loads, allowed, events, blocked, execute, close };
 }
 
 test("production entry points leave shared unavailable", async () => {
@@ -158,13 +166,51 @@ test("only the assigned agent can request access, only origins enter history", a
   const rows = [store.actions.list(), store.approvals.list(), store.events.list(sessionId), events];
   expect(JSON.stringify(rows)).not.toMatch(/private-path|secret-query/);
 });
+test("only the owner lists approved shared origins, in order, without creating grants", async () => {
+  const { h, page, approve } = await setup();
+  const { sessionId, ask, run } = await page();
+  const owner = { ...ctx, principal: { ...ctx.principal, human: true } };
+  const list = () => operations.session_list.output.parse(h.session_list({}, owner));
+  expect(list()).toMatchObject([{ mode: "shared", allowedOrigins: [] }]);
+  const before = h.grants_list().length;
+  const sites = [`${origin}:8443`, origin];
+  for (const site of sites) {
+    const action = goto(site);
+    await approve(await ask(action));
+    await run(action);
+  }
+  expect(h.grants_list()).toHaveLength(before);
+  expect(list()[0]?.allowedOrigins).toEqual(sites);
+  expect(
+    operations.session_list.output.safeParse([{ ...list()[0], extra: true }]).success,
+  ).toBeFalse();
+  expect(h.session_list({}, ctx)[0]).not.toHaveProperty("allowedOrigins");
+  expect(h.session_status({ sessionId }, ctx)).not.toHaveProperty("allowedOrigins");
+  expect(h.session_list({}, other)).toEqual([]);
+  expect(() => h.session_status({ sessionId }, other)).toThrow("session_not_found");
+  for (const invalid of [
+    "http://store.test",
+    "https://store.test/path",
+    "https://store.test:443",
+  ]) {
+    expect(
+      operations.session_list.output.safeParse([{ ...list()[0], allowedOrigins: [invalid] }])
+        .success,
+    ).toBeFalse();
+  }
+  await h.stop_task({ taskId: sessionId });
+  expect(list()).toEqual([]);
+});
+
 test.each([true, false])("site denial is session-local, explicit=%s", async (explicit) => {
   const { h, page } = await setup(true, true, explicit ? 60000 : 100);
-  const { ask, run } = await page();
+  const { ask, run, sessionId } = await page();
   const id = await ask();
+  host.pause(agent);
   if (explicit) await h.approval_decide({ ...id, decision: "reject" });
   else await Bun.sleep(110);
   expect((await h.approval_status(id, ctx))?.status).toBe("denied");
+  h.session_resume({ sessionId }, ctx);
   await expect(run()).rejects.toMatchObject(permission);
   await (await page()).ask();
 });
@@ -202,6 +248,8 @@ test("shared submits require site then action approval even with a working priva
   facts.destination = `${origin}:8443`;
   await approve(await ask(click));
   const id = await ask(click);
+  host.pause(agent);
+  h.session_resume({ sessionId }, ctx);
   expect(h.approvals_list()[0]?.review.operation).toBe("submit");
   await approve(id);
   await expect(sibling.run()).rejects.toMatchObject({ code: "approval_required" });
@@ -211,6 +259,88 @@ test("shared submits require site then action approval even with a working priva
   const review = h.approvals_list()[0]?.review;
   expect(review).toMatchObject({ operation: "submit", grantableOrigin: null });
   expect(lookup).not.toHaveBeenCalled();
+});
+test("only shared sessions review account links and buttons as submits", async () => {
+  const { h, page, facts, approve, events } = await setup();
+  const profile = crypto.randomUUID();
+  store.identities.create({
+    id: profile,
+    name: "Work",
+    colour: "blue",
+    allowedSites: [origin],
+    allowedAgents: [agent.id],
+    lastUsed: null,
+    provisional: false,
+    profileDir: profile,
+  });
+  h.grant_create({
+    agentId: agent.id,
+    operation: "identity",
+    resources: [profile],
+    expiresAt: Date.now() + 60000,
+    reusable: true,
+  });
+  const privateTab = await page((await h.session_create({ mode: "private" }, ctx)).id);
+  const profileTab = await page((await h.session_create({ mode: "profile", profile }, ctx)).id);
+  const { ask, run, sessionId } = await page();
+  await approve(await ask());
+  await run();
+  const stage = spyOn(store.verifications, "stage");
+  const click = { kind: "click", ref: "menu" } as const;
+  const control = {
+    url: origin,
+    destination: origin,
+    testId: null,
+    area: false,
+    summary: "",
+    payload: "",
+    ambiguous: false,
+    submits: false,
+    implicitWrite: false,
+    method: "",
+    payment: false,
+    password: false,
+  };
+  for (const name of [
+    "Sign out",
+    "Sign off",
+    "Log out",
+    "Logout",
+    "Log off",
+    "Signout",
+    "Switch account",
+    "Switch accounts",
+    "Change account",
+    "Use another account",
+    "Add another account",
+    "Sign out of all accounts",
+  ]) {
+    for (const link of [false, true]) {
+      Object.assign(
+        facts,
+        formatReview({ ...control, link }, name, [], () => "digest"),
+      );
+      await privateTab.run(click);
+      await profileTab.run(click);
+      const id = await ask(click);
+      const cards = operations.approvals_list.output.parse(h.approvals_list());
+      expect(cards[0]?.review).toMatchObject({
+        operation: "submit",
+        actionLabel: name,
+        grantableOrigin: null,
+      });
+      await approve(id);
+      await run(click);
+      expect(stage).toHaveBeenLastCalledWith(expect.any(String), {
+        site: origin,
+        operation: "submit",
+        description: name,
+      });
+    }
+  }
+  expect(stage).toHaveBeenCalledTimes(24);
+  const rows = [store.approvals.list(), store.actions.list(), store.events.list(sessionId), events];
+  expect(JSON.stringify(rows)).not.toContain('"operation":"account"');
 });
 test("lost origin acknowledgement closes shared session", async () => {
   const { page, approve, close } = await setup();
@@ -225,4 +355,48 @@ test("an acknowledgement after cancellation cannot restore access", async () => 
   h.session_pause({ sessionId }, ctx);
   await expect(approval).rejects.toMatchObject({ code: "closed" });
   expect(close).toHaveBeenCalled();
+});
+
+test("disconnect preserves the site decision and exact retry, even during a sibling read", async () => {
+  const { h, page, approve, loads } = await setup();
+  const { ask, run, sessionId } = await page();
+  const sibling = await page(sessionId);
+  const id = await ask();
+  const read = sibling.run({ kind: "text" }).catch(() => {});
+  host.pause(agent);
+  await read;
+  expect((await h.approval_status(id, ctx))?.status).toBe("pending");
+  await approve(id);
+  expect((await h.approval_status(id, ctx))?.status).toBe("approved");
+  h.session_resume({ sessionId }, ctx);
+  await run();
+  expect(loads).toEqual([goto()]);
+});
+
+test.each(["private", "shared"] as const)("blocked frame and redirect in %s", async (mode) => {
+  const { h, page, approve, execute, blocked } = await setup();
+  const { id: sessionId } = await h.session_create({ engine: "hosted", mode }, ctx);
+  const { ask, run } = await page(sessionId);
+  if (mode === "shared") await approve(await ask());
+  const blockedOrigin = `${origin}:8443`;
+  const report = () => blocked(`${blockedOrigin}/secret?query#fragment`);
+  const tabs = () => operations.tab_list.output.parse(h.tab_list({ sessionId }, ctx));
+  const before = tabs();
+  execute.mockImplementationOnce(report);
+  const result = operations.action_run.output.parse(await run());
+  const details = mode === "shared" ? { blockedOrigin } : {};
+  expect(JSON.stringify(result)).toBe(
+    mode === "shared" ? JSON.stringify({ actionResult: null, blockedOrigin }) : "null",
+  );
+  expect(h.approvals_list()).toEqual([]);
+  execute.mockImplementationOnce(() => {
+    report();
+    throw new Fault("outcome_unknown");
+  });
+  const failure = await run().catch((e: Fault) => rpcError.parse({ code: e.code, ...e.details }));
+  expect(failure).toEqual({ code: "outcome_unknown", ...details });
+  expect(JSON.stringify(tabs())).toBe(JSON.stringify([{ ...before[0], ...details }]));
+  expect(await run({ kind: "text" })).toBe("sibling");
+  expect(tabs()).toEqual(before);
+  if (mode === "shared") await ask(goto(blockedOrigin));
 });

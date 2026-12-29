@@ -32,6 +32,7 @@ export class BrowzerError extends Error {
    * If approved, retry the reviewed action unchanged once before another consequential action.
    */
   readonly approvalId: string | undefined;
+  readonly blockedOrigin?: string;
   readonly capacity?: ErrorDetails["capacity"];
   constructor(code: ErrorCode, approvalId?: string) {
     super(code);

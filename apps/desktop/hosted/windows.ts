@@ -34,6 +34,10 @@ export function createHostedSession(directory: string, options: HostedOptions = 
   if (shared) ownerHandlers(shared);
   const { allows, register } = restrictNetwork(partition, options);
   const files = downloads(directory);
+  const sharedLogin = !!options.sharedSites;
+  const download: PageHandlers["download"] = sharedLogin
+    ? (event) => event.preventDefault()
+    : files.download;
   const check = () => false;
   const request: PageHandlers["request"] = (_, __, done) => done(false);
   // Also disable native video controls' PiP entry point in the document policy.
@@ -108,7 +112,7 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       });
       win.excludedFromShownWindowsMenu = true;
       const wc = win.webContents;
-      register(wc, { check, request, headers, download: files.download });
+      register(wc, { check, request, headers, download });
       registerClipboard(wc, clipboard);
       wc.audioMuted = true;
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -141,7 +145,7 @@ export function createHostedSession(directory: string, options: HostedOptions = 
           if (closing || wc.isDestroyed()) return;
           failure = error;
           void destroy();
-        });
+        }, sharedLogin);
       } catch (error) {
         await destroy();
         throw error;

@@ -37,8 +37,26 @@ test("approval destinations always show the real site and mask private echoes af
   }
 });
 
-for (const [input, expected] of [
+for (const [input, expected, shared = expected] of [
   [{ link: true, name: "Book" }, "browse"],
+  [{ link: true, name: "  LoG OUT!  " }, "browse", "submit"],
+  [{ name: "Sign\u00a0out" }, "browse", "submit"],
+  [{ link: true, name: "Switch account…" }, "browse", "submit"],
+  [{ link: true, name: "Sign out of Work" }, "browse", "submit"],
+  [{ link: true, name: "Log out: Work" }, "browse", "submit"],
+  [{ link: true, name: "Account settings" }, "browse"],
+  [{ link: true, name: "Sign in" }, "browse"],
+  [{ link: true, name: "Help: how to log out" }, "browse"],
+  [{ link: true, name: "How to sign out of old devices safely" }, "browse"],
+  [{ link: true, name: "Sign outside" }, "browse"],
+  [{ link: true, name: "Switch accounting" }, "browse"],
+  [{ link: true, name: "Change accounts" }, "browse"],
+  [{ link: true, name: "Logoff" }, "browse"],
+  [{ link: true, name: "Signoff" }, "browse"],
+  [{ ...post, name: "Sign out" }, "submit"],
+  [{ ...post, payment: true, name: "Log out" }, "purchase"],
+  [{ name: "Switch accounts to buy now" }, "purchase"],
+  [{ name: "Sign out and delete data" }, "delete"],
   [{ ...get, name: "Search" }, "browse"],
   [{ ...get, name: "Next page" }, "browse"],
   [{ name: "Previous page" }, "browse"],
@@ -74,6 +92,7 @@ for (const [input, expected] of [
       expect(facts.name).toBe(secrets.length ? "…" : name);
       if (secrets.length) expect(JSON.stringify(facts)).not.toContain(name);
       expect(classifyClick({ ...facts, site })).toBe(expected);
+      expect(classifyClick({ ...facts, site }, true)).toBe(shared);
     }
   });
 }
