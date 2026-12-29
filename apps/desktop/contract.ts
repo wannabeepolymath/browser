@@ -140,6 +140,7 @@ export const action = z.union([
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
+  z.tuple([z.literal("continueHttp"), id, z.string()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("prefs"), preferences]),
