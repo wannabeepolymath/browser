@@ -845,6 +845,14 @@ export class Control {
     } catch (error) {
       this.engineFailed(c, error);
       if (
+        (method === "files_choose" || method === "files_suggested") &&
+        error instanceof BrowzerError &&
+        error.code === "outcome_unknown"
+      ) {
+        if (view.file?.requestId === data.requestId) delete view.file;
+        return "outcome_unknown";
+      }
+      if (
         this.preview.current === view &&
         "generation" in data &&
         data.generation === view.generation

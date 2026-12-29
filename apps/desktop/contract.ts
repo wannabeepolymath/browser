@@ -402,7 +402,9 @@ export interface Bridge {
     progress?: (percent: number) => void,
   ) => Promise<ImportReply>;
 
-  remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
+  remote: (
+    ...args: Remote
+  ) => Promise<number | boolean | "outcome_unknown" | Output<"human_input">>;
   thumbnails: (receive: (frame: PreviewFrame) => void) => () => void;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;

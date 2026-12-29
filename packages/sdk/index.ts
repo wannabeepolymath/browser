@@ -231,13 +231,15 @@ export async function connect(options: Options): Promise<Client> {
         name,
         async (params: unknown = {}, signal?: AbortSignal) => {
           const value = await send(++sequence, name, params, signal).catch((error) => {
-            // Older services reject the optional field on this read-only request.
-            if (
-              name !== "tab_list" ||
-              !(error instanceof BrowzerError) ||
-              error.code !== "invalid_request"
-            )
-              throw error;
+            // Older services reject new fields before handling the request.
+            if (!(error instanceof BrowzerError) || error.code !== "invalid_request") throw error;
+            if (name === "handoff_request") {
+              const ask = operations.handoff_request.input.safeParse(params);
+              if (!ask.success || !ask.data.suggestedFile) throw error;
+              const { tabId, reason } = ask.data;
+              return send(++sequence, name, { tabId, reason }, signal);
+            }
+            if (name !== "tab_list") throw error;
             const parsed = operations.tab_list.input.safeParse(params);
             if (!parsed.success || !parsed.data.details) throw error;
             return send(++sequence, name, { sessionId: parsed.data.sessionId }, signal);

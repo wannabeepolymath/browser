@@ -679,8 +679,11 @@ function LiveView({
         : pick
           ? await window.browzer.remote("files_choose", data)
           : await window.browzer.remote("files_answer", { ...data, paths: null });
-    if (ok) request((current) => (current === file ? null : current));
-    else if (pick === "files_suggested")
+    if (ok) {
+      request((current) => (current === file ? null : current));
+      if (ok === "outcome_unknown")
+        say("The site may already have received the file. Check the page before sharing it again.");
+    } else if (pick === "files_suggested")
       say(
         "Couldn’t share the suggested file. Check the folder and file, or choose a file manually.",
       );
