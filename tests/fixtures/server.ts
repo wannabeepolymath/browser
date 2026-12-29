@@ -45,7 +45,7 @@ function tone() {
   return new Response(bytes, { headers: { "Content-Type": "audio/wav" } });
 }
 
-export async function startFixtureServer(opts: { port?: number } = {}) {
+export async function startFixtureServer(opts: { port?: number; scrollDelayMs?: number } = {}) {
   const orders: { id: string; items: unknown[] }[] = [];
   const holds = new Map<string, { id: string; expiresAt: number }>();
   const bookings: { id: string; slot: string }[] = [];
@@ -295,6 +295,7 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
         });
       }
       if (read && path === "/scroll/api/items") {
+        if (opts.scrollDelayMs) await Bun.sleep(opts.scrollDelayMs);
         const start = number("page", 1);
         return json(Array.from({ length: 25 }, (_, i) => (start - 1) * 25 + i + 1));
       }

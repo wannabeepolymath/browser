@@ -1,4 +1,5 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import type { WebContents } from "electron";
 import { actionTimeout } from "../../../packages/browser-runtime/containment";
@@ -284,16 +285,60 @@ test("hosted idle clicks use the existing dispatch frame once", async () => {
   expect(frames).toBe(1);
 });
 
-test("private clicks borrow Network only when diagnostics have stopped", async () => {
+test("overlapping hosted click and scroll share temporary Network until both finish", async () => {
+  const events = new EventEmitter();
+  const start = (requestId: string) =>
+    events.emit("message", {}, "Network.requestWillBeSent", { requestId, type: "Fetch" });
+  const { wc, elements, moves } = pointerFixture(type => {
+    if (type === "mouseReleased") start("click");
+  });
+  Object.assign(wc, { isDestroyed: () => false, debugger: Object.assign(events, {
+    sendCommand: wc.debugger.sendCommand,
+  }) });
+  elements.call = async (_node, _fn, action, _ref, before) => {
+    before?.();
+    if ((action as { kind: string }).kind === "scroll") start("scroll");
+    return true;
+  };
+  const driver = actions(wc, elements, async () => true);
+  const click = driver.pointer("r", false);
+  await click.hover();
+  await click.dispatch(undefined, () => true);
+  await driver.act({ kind: "scroll", ref: "r", x: 0, y: 20 }, undefined, () => true);
+  const read = driver.settledRead()?.then(() => "ready");
+  events.emit("message", {}, "Network.loadingFinished", { requestId: "scroll" });
+  const early = await Promise.race([read, Bun.sleep(20)]);
+  const network = () => moves.filter(m => m.startsWith("Network."));
+  const during = network();
+  events.emit("message", {}, "Network.loadingFinished", { requestId: "click" });
+  expect(early).toBeUndefined();
+  expect(during).toEqual(["Network.enable"]);
+  expect(await read).toBe("ready");
+  expect(network()).toEqual(["Network.enable", "Network.disable"]);
+
+  // A real navigation retires all prior waits, even if Chromium never sends loadingFailed.
+  await driver.act({ kind: "scroll", ref: "r", x: 0, y: 20 }, undefined, () => true);
+  wc.loadURL = async () => {};
+  await driver.act({ kind: "goto", url: "http://127.0.0.1/" }, undefined, () => true);
+  await Promise.race([driver.settledRead(), Bun.sleep(200)]);
+  expect(driver.settledRead()).toBeUndefined();
+  expect(moves.at(-1)).toBe("Network.disable");
+});
+
+test("private clicks, navigation and scroll borrow Network only when diagnostics have stopped", async () => {
   const original = { default: require("electron") };
   mock.module("electron", () => ({ BrowserWindow: class {}, session: {} }));
   const windows = await import("./windows");
   const { hostedDriver } = await import("./driver");
   const { wc, elements, moves } = pointerFixture();
-  Object.assign(wc, { once() {}, isDestroyed: () => false });
+  Object.assign(wc, { once() {}, isDestroyed: () => false, async loadURL() {} });
   const driver = actions(wc, elements, async () => true);
   const facts = { destination: "https://shop.test", details: undefined };
-  Object.assign(elements, { main: elements.current, consume: () => ({ facts }), call: async () => true });
+  Object.assign(elements, { main: elements.current, consume: () => ({ facts }) });
+  elements.call = async (_node, _fn, _value, _ref, before) => {
+    before?.();
+    return true;
+  };
   const control = { human: () => false, owner: () => ({ generation: 0 }), agent: (fn: unknown) => fn };
   const create = spyOn(windows, "createHostedSession").mockReturnValue({
     openPage: async () => ({ webContents: wc, driver, control, elements }),
@@ -305,14 +350,22 @@ test("private clicks borrow Network only when diagnostics have stopped", async (
       moves.length = 0;
       await p.activate(0, "r");
       await driver.settledRead();
+      await p.execute(0, { kind: "goto", url: "https://shop.test/" });
+      await driver.settledRead();
+      await p.execute(0, { kind: "scroll", ref: "r", x: 0, y: 100 });
+      await driver.settledRead();
       return moves.filter(m => m.startsWith("Network."));
     };
     const active = await commands(page);
     await session.stopDiagnostics();
     const stopped = await commands(page);
     const later = await commands(await session.openPage(() => {}));
-    const borrowed = ["Network.enable", "Network.disable"];
+    const borrowed = Array(3).fill(["Network.enable", "Network.disable"]).flat();
     expect({ active, stopped, later }).toEqual({ active: [], stopped: borrowed, later: borrowed });
+    wc.loadURL = async () => { throw Error("cancelled"); };
+    await expect(page.execute(0, { kind: "goto", url: "https://shop.test/" })).rejects.toThrow("cancelled");
+    expect(driver.settledRead()).toBeUndefined();
+    expect(moves.at(-1)).toBe("Network.disable");
   } finally {
     create.mockRestore();
     mock.module("electron", () => original);

@@ -34,10 +34,11 @@ export async function boundedFrame(frame: Promise<unknown>, ms = 250) {
   }
 }
 
-// One click owns one window. Only the next read waits, never dispatch or its completion.
+// One action owns one window. Only the next read waits, never dispatch or its completion.
 export function settleRequests(
-  frame: (grace: boolean) => Promise<unknown>,
+  frame: (afterPaint: boolean) => Promise<unknown>,
   loaded: (signal: AbortSignal) => Promise<unknown>,
+  kind: "click" | "navigation" | "scroll" = "click",
 ) {
   const end = new AbortController();
   const done = Promise.withResolvers<void>();
@@ -60,7 +61,7 @@ export function settleRequests(
     if (!followed) responseUntil = performance.now() + 50;
   }
   function start(document: boolean) {
-    if (end.signal.aborted) return false;
+    if (end.signal.aborted || (document && kind !== "click")) return false;
     if (!accepting) {
       if (followed || performance.now() >= responseUntil) return false;
       followed = true;
@@ -82,7 +83,10 @@ export function settleRequests(
   }
   async function settle(frameSeen: boolean) {
     if (end.signal.aborted) return;
-    if (!frameSeen) await boundedFrame(frame(false)).catch(() => {});
+    // Navigation already awaited load. Only outstanding requests and new ones count.
+    if (kind === "navigation") seen = pending > 0;
+    // IntersectionObserver can dispatch after the animation frame callbacks.
+    if (!frameSeen) await boundedFrame(frame(kind !== "click")).catch(() => {});
     if (!seen || end.signal.aborted) return;
     // Reopen just once for requests issued by the response handler.
     await drain();

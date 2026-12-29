@@ -282,3 +282,24 @@ test("a missing first frame bounds an idle read without shortening a pending req
     busy.stop();
   }
 });
+
+test("navigation skips completed requests, scroll and navigation include post-paint fetches", async () => {
+  for (const kind of ["navigation", "scroll", "click"] as const) {
+    const frames: boolean[] = [];
+    const wait = settleRequests(
+      async (postPaint) => {
+        frames.push(postPaint);
+      },
+      async () => {},
+      kind,
+    );
+    const document = wait.start(true);
+    expect(document).toBe(kind === "click");
+    if (document) wait.finish();
+    expect(wait.start(false)).toBeTrue();
+    wait.finish();
+    wait.dispatched();
+    await wait.done;
+    expect(frames).toEqual(kind === "navigation" ? [true] : [kind === "scroll", true]);
+  }
+});
