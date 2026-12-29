@@ -2005,7 +2005,7 @@ try {
     );
     await page.keyboard.insertText(" in one line.");
     await page.keyboard.press("Enter");
-    await dock.getByText("Summary received.", { exact: true }).waitFor();
+    await dock.getByText("Summary received.", { exact: true }).first().waitFor();
     await ready.waitFor();
     assert.equal(await reads(), 4);
     assert.equal(await prompts.count(), 0);
