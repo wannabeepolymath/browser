@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import type { Input } from "@browzer/protocol";
 import {
   BrowzerError,
   type Client,
@@ -8,7 +9,7 @@ import {
   type Session,
 } from "@browzer/sdk";
 
-export type ParallelTask<T> = {
+export type ParallelTask<T> = Pick<Input<"session_create">, "mode" | "profile"> & {
   objective: string;
   localOrigins?: string[];
   run(page: Page, session: Session): Promise<T> | T;
@@ -32,9 +33,12 @@ async function admit<T>(open: () => Promise<T>, signal?: AbortSignal) {
 }
 
 async function execute<T>(client: Client, task: ParallelTask<T>, signal?: AbortSignal) {
-  const { objective, localOrigins } = task;
+  const { objective, localOrigins, mode, profile } = task;
   // Await admission even on abort so a late session ID always reaches cleanup.
-  const session = await admit(() => openSession(client, { objective, localOrigins }), signal);
+  const session = await admit(
+    () => openSession(client, { objective, localOrigins, mode, profile }),
+    signal,
+  );
   const cancelled = Promise.withResolvers<never>();
   const abort = () => cancelled.reject(signal?.reason);
   let completed = false;

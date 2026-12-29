@@ -3,7 +3,13 @@
 README
     from browzer import connect
     with connect("reader") as client:
-        print(client.session_list())
+        session = client.session_create(mode="private", objective="Read the survey")
+        print(session["mode"])
+        client.session_close(sessionId=session["id"])
+
+Omit mode for the service default. For a saved sign-in use mode="profile" and
+profile=<identity UUID>. Shared login raises BrowzerError with code
+"mode_unavailable". Modes never grant site access or action permissions.
 """
 
 import json

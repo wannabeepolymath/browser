@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -23,7 +24,7 @@ import type { PageDriver, PageEvent, SessionDriver } from "../../packages/browse
 import { formatReview } from "../../packages/browser-runtime/isolated";
 import { Refusal } from "../../packages/core";
 import type { Action, TaskEvent } from "../../packages/protocol";
-import { type Client, connect } from "../../packages/sdk";
+import { type Client, connect, openSession, runParallel } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
 import { until } from "../client";
 
@@ -330,6 +331,252 @@ test("login modes respect existing identity restrictions, grants and purchase ap
   }
   expect(headless.clicks).toBe(0);
 });
+
+test("login clients SDK and parallel tasks carry profile, private and shared without fallback", async () => {
+  await start();
+  const profile = await savedProfile();
+  const session = await openSession(c, { mode: "profile", profile });
+  expect(session.mode).toBe("profile");
+  await session.complete();
+  await expect(openSession(c, { mode: "shared" })).rejects.toMatchObject(unavailable);
+  const results = await runParallel(c, [
+    { objective: "Work", mode: "profile", profile, run: (_, s) => s.mode },
+    { objective: "Read", mode: "private", run: (_, s) => s.mode },
+    { objective: "Shared", mode: "shared", run: () => "unexpected" },
+  ]);
+  expect(results).toMatchObject([
+    { status: "done", value: "profile" },
+    { status: "done", value: "private" },
+    { status: "failed", error: unavailable },
+  ]);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login clients MCP publishes both fields and reports unavailable shared login", async () => {
+  await start();
+  const client = new Mcp(
+    { name: "agent", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, "mcp"],
+        env: { BROWZER_SOCKET: service.socketPath },
+      }),
+    );
+    const tool = (await client.listTools()).tools.find((t) => t.name === "session_create");
+    expect(tool?.inputSchema.properties).toMatchObject({
+      mode: { enum: ["shared", "profile", "private"] },
+      profile: { format: "uuid" },
+    });
+    expect(tool?.description).toMatch(/private.*profile.*shared.*unavailable.*never grant/i);
+    const create = (mode: string) =>
+      client.callTool({ name: "session_create", arguments: { mode } });
+    const denied = await create("shared");
+    expect(denied).toMatchObject({ isError: true, structuredContent: unavailable });
+    expect(denied.content).toEqual([{ type: "text", text: JSON.stringify(unavailable) }]);
+    expect(await human.session_list()).toEqual([]);
+    expect((await create("private")).structuredContent).toMatchObject({
+      result: { mode: "private" },
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+test.skipIf(!Bun.which("python3"))(
+  "login clients Python sends mode and profile and preserves the service error",
+  async () => {
+    await start();
+    const script = `
+import json
+from browzer import connect, BrowzerError
+with connect("reader") as client:
+    assert client.session_create(mode="private")["mode"] == "private"
+    try:
+        client.session_create(mode="profile", profile="Travel")
+    except BrowzerError as exc:
+        assert exc.code == "invalid_request" and "uuid" in exc.message
+    else:
+        raise AssertionError()
+    try:
+        client.session_create(mode="shared")
+    except BrowzerError as exc:
+        print(json.dumps(dict(code=exc.code, message=exc.message)))
+`;
+    const child = Bun.spawn(["python3", "-B", "-c", script], {
+      cwd: join(import.meta.dir, "../../packages/python"),
+      env: { BROWZER_SOCKET: service.socketPath },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+    expect(await new Response(child.stdout).json()).toEqual(unavailable);
+    expect(await human.session_list()).toHaveLength(1);
+  },
+);
+
+async function command(args: string[], token?: string) {
+  const child = Bun.spawn([process.execPath, cli, ...args], {
+    env: { HOME: dir, BROWZER_SOCKET: service.socketPath, BROWZER_RESUME_TOKEN: token },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, out, error] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, out, error };
+}
+
+test("login CLI syntax, helpful profile IDs and no shared fallback", async () => {
+  await start();
+  expect((await command(["session", "start", "--help"])).out).toMatch(
+    /--shared.*--profile.*--private.*never grant/s,
+  );
+  const run = (...args: string[]) => command(["session", "start", ...args]);
+  for (const flags of [
+    ["--shared", "--private"],
+    ["--private", "--profile", "work"],
+    ["--profile", "work", "--shared"],
+    ["--shared", "--shared"],
+  ]) {
+    const result = await run(...flags, "Check");
+    expect(result.code).toBe(1);
+    for (const flag of flags.filter((f) => f.startsWith("--")))
+      expect(result.error).toContain(flag);
+  }
+  for (const args of [[], ["--profile"], ["one", "two"], ["--engine", "bad", "Check"]])
+    expect((await run(...args)).code).toBe(1);
+  for (const args of [
+    ["sessions", "--private"],
+    ["session", "open", "Read"],
+    ["session", "start", "Read", "--session", "x"],
+  ])
+    expect((await command(args)).error).toContain("browzer session start");
+  expect((await run("--shared", "Check")).error).toContain(
+    `${unavailable.code}: ${unavailable.message}`,
+  );
+  const denied = await run("--shared", "Check", "--json");
+  expect(denied.code).toBe(1);
+  expect(JSON.parse(denied.error)).toEqual({ error: unavailable });
+  const profile = await savedProfile();
+  const forbidden = await savedProfile([], false);
+  await c.close();
+  const list = await command(["session", "start", "--profile", "Travel", "Check"], c.resumeToken);
+  expect(list.code).toBe(1);
+  expect(list.error).toMatch(/UUID.*Travel/);
+  expect(list.error).toContain(profile);
+  expect(list.error).not.toContain(forbidden);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login CLI opens only an already granted profile by UUID", async () => {
+  await start();
+  const profile = await savedProfile();
+  const args = ["session", "start", "--profile", profile, "Book"];
+  expect((await command(args)).error).toContain("permission_denied");
+  await c.close();
+  const opened = await command(args, c.resumeToken);
+  expect(opened.code).toBe(0);
+  expect(opened.out).toMatch(/\(profile\)\nWithin 30 seconds/);
+  expect(await human.session_list()).toMatchObject([{ identityId: profile, mode: "profile" }]);
+  expect((await command(["session", "close", opened.out.split(" ")[0] ?? ""])).code).toBe(0);
+});
+
+test("login CLI rotates a private token between processes, respects owner pause and removes it on close", async () => {
+  await start();
+  const opened = await command([
+    "--json",
+    "session",
+    "start",
+    "--private",
+    "--engine",
+    "hosted",
+    "Look",
+  ]);
+  expect(opened.code).toBe(0);
+  const { id, mode, next } = JSON.parse(opened.out);
+  expect(mode).toBe("private");
+  expect(next).toContain(`--session ${id} call tab_create`);
+  expect(await human.session_list()).toMatchObject([{ id, engine: "hosted" }]);
+  const file = `${service.socketPath}.${id}.resume`;
+  const token = () => readFileSync(file, "utf8");
+  const old = token();
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(opened.out + opened.error).not.toContain(old);
+  const session = { sessionId: id };
+  const args = ["--json", "--session", id, "call", "tab_create", JSON.stringify(session)];
+  await expect(c.session_resume(session)).rejects.toMatchObject({ code: "session_not_found" });
+  expect((await command(args, c.resumeToken)).code).toBe(1);
+  chmodSync(file, 0o640);
+  expect((await command(args)).error).toContain("unauthorized");
+  chmodSync(file, 0o600);
+  chmodSync(dir, 0o750);
+  expect((await command(args)).error).toContain("unauthorized");
+  chmodSync(dir, 0o700);
+  const tab = await command(args);
+  expect(tab.code).toBe(0);
+  expect(JSON.parse(tab.out)).toMatchObject(session);
+  expect(token()).not.toBe(old);
+  expect(tab.out + tab.error).not.toContain(token());
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  await expect(
+    connect({ name: "browzer", socketPath: service.socketPath, resumeToken: old }),
+  ).rejects.toMatchObject({ code: "unauthorized" });
+  await human.session_pause(session);
+  const inspect = await command([
+    "--json",
+    "--session",
+    id,
+    "call",
+    "session_status",
+    JSON.stringify(session),
+  ]);
+  expect(inspect.code).toBe(0);
+  expect(JSON.parse(inspect.out).task.state).toBe("paused");
+  expect((await command(args)).error).toContain("permission_denied");
+  await human.session_resume(session);
+  const tabId = JSON.parse(tab.out).id;
+  const { generation } = await human.takeover({ tabId });
+  const close = () => command(["session", "close", id]);
+  expect((await close()).error).toContain("not_owner");
+  await human.handback({ tabId, generation });
+  expect((await close()).code).toBe(0);
+  expect(existsSync(file)).toBeFalse();
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login CLI refuses non-files and unsafe token locations", async () => {
+  await start();
+  const id = crypto.randomUUID();
+  const file = `${service.socketPath}.${id}.resume`;
+  mkdirSync(file, { mode: 0o700 });
+  writeFileSync(`${service.socketPath}.missing.resume`, "", { mode: 0o600 });
+  for (const key of [id, "missing", crypto.randomUUID()])
+    expect((await command(["session", "close", key])).error).toContain("unauthorized");
+  chmodSync(dir, 0o750);
+  expect((await command(["session", "start", "Read"])).error).toContain("unauthorized");
+  chmodSync(dir, 0o700);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test.each(["session_close", "task_complete"])(
+  "login CLI uses the service default and cleans up after %s",
+  async (op) => {
+    await start();
+    const { id, mode } = JSON.parse((await command(["--json", "session", "start", "Read"])).out);
+    expect(mode).toBe("private");
+    if (op === "session_close") await human.session_pause({ sessionId: id });
+    const input = op === "session_close" ? { sessionId: id } : { taskId: id };
+    const result = await command(["--session", id, "call", op, JSON.stringify(input)]);
+    expect(result.code).toBe(0);
+    expect(readdirSync(dir).some((name) => name.endsWith(".resume"))).toBeFalse();
+  },
+);
 
 test.each(["headless", "hosted"] as const)(
   "text waits use visible reads in order on %s",

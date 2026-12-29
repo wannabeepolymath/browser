@@ -1,9 +1,11 @@
 #!/usr/bin/env bun
 import { spawn } from "node:child_process";
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { inputMessage, isOperation, operations } from "@browzer/protocol";
-import { BrowzerError, type Client, connect } from "@browzer/sdk";
+import { inputMessage, isOperation, type LoginMode, operations } from "@browzer/protocol";
+import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import { version } from "../../package.json";
 import { runWithProjectBun } from "./runtime";
 
@@ -17,10 +19,36 @@ if (process.argv[2] === "--version") {
 if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
 
-const { positionals, values } = parseArgs({
-  allowPositionals: true,
-  options: { json: { type: "boolean" } },
-});
+const usage = `browzer session start "<objective>"                    Service default
+browzer session start --shared "<objective>"           Owner login (not available yet)
+browzer session start --profile <id> "<objective>"     Saved profile UUID
+browzer session start --private "<objective>"          Signed out, discarded on close
+Add --engine headless or --engine hosted (private only).
+Flags choose logins and never grant site access or action permissions.
+Use browzer --session <id> call <operation> '<json>' within 30 seconds between commands.
+Finish with browzer session close <id>.`;
+
+function args() {
+  try {
+    return parseArgs({
+      allowPositionals: true,
+      tokens: true,
+      options: {
+        json: { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+        shared: { type: "boolean" },
+        private: { type: "boolean" },
+        profile: { type: "string" },
+        engine: { type: "string" },
+        session: { type: "string" },
+      },
+    });
+  } catch {
+    console.error(usage);
+    process.exit(1);
+  }
+}
+const { positionals, values, tokens } = args();
 const [group, command, id] = positionals;
 const options = {
   name: "browzer",
@@ -33,8 +61,8 @@ function print(value: unknown) {
   else if (value === null || value === undefined) console.log("OK");
   else console.table(Array.isArray(value) ? value : [value]);
 }
-function invalid(): never {
-  throw new BrowzerError("invalid_request");
+function invalid(message = "invalid_request"): never {
+  throw Object.assign(new BrowzerError("invalid_request"), { message });
 }
 
 async function start() {
@@ -105,10 +133,9 @@ async function execute(c: Client) {
       if (!isOperation(command) || command === "approval_decide" || command === "service_hold")
         invalid();
       const input = operations[command].input.safeParse(JSON.parse(id ?? "{}"));
-      if (!input.success)
-        throw Object.assign(new BrowzerError("invalid_request"), {
-          message: inputMessage(input.error.issues),
-        });
+      if (!input.success) invalid(inputMessage(input.error.issues));
+      if (values.session && !operations[command].readOnly && command !== "session_close")
+        await c.session_resume({ sessionId: values.session });
       if (command === "events_subscribe") {
         for await (const event of c.events_subscribe(input.data as never)) print(event);
         return;
@@ -120,11 +147,98 @@ async function execute(c: Client) {
   }
 }
 
-async function main() {
-  if (group === "service" && command === "start") return print(await start());
-  const client = await connect(options);
+// Keep each credential beside its service socket and out of ordinary CLI calls.
+function privateEntry(path: string) {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat || stat.uid !== process.getuid?.() || stat.mode & 0o077)
+    throw new BrowzerError("unauthorized");
+  return stat;
+}
+
+function tokenPath(sessionId: string) {
+  const socket = defaultSocketPath();
+  if (!/^[a-f0-9-]{36}$/.test(sessionId) || !privateEntry(dirname(socket)).isDirectory())
+    throw new BrowzerError("unauthorized");
+  return `${socket}.${sessionId}.resume`;
+}
+
+function readToken(path: string) {
+  if (options.resumeToken !== undefined || !privateEntry(path).isFile())
+    throw new BrowzerError("unauthorized");
+  return readFileSync(path, "utf8");
+}
+
+function saveToken(path: string, token: string) {
+  const temp = `${path}.${crypto.randomUUID()}`;
+  writeFileSync(temp, token, { flag: "wx", mode: 0o600 });
   try {
+    renameSync(temp, path);
+  } catch (error) {
+    unlinkSync(temp);
+    throw error;
+  }
+}
+
+async function begin(client: Client, mode?: LoginMode) {
+  const { profile, engine } = values;
+  if (
+    profile !== undefined &&
+    !operations.session_create.input.shape.profile.safeParse(profile).success
+  ) {
+    const choices = (await client.profile_list()).map((p) => `${JSON.stringify(p.name)} ${p.id}`);
+    invalid(
+      `--profile requires a saved profile UUID. Available profiles: ${choices.join(", ") || "none"}.`,
+    );
+  }
+  const input = operations.session_create.input.safeParse({ objective: id, mode, profile, engine });
+  if (!input.success) invalid(inputMessage(input.error.issues));
+  const session = await client.session_create(input.data);
+  const sessionId = session.id;
+  try {
+    saveToken(tokenPath(sessionId), client.resumeToken);
+  } catch (error) {
+    await client.session_close({ sessionId });
+    throw error;
+  }
+  const next = `Within 30 seconds run browzer --session ${sessionId} call tab_create '${JSON.stringify({ sessionId })}'`;
+  if (values.json) print({ id: sessionId, mode: session.mode, next });
+  else console.log(`${sessionId} (${session.mode})\n${next}`);
+}
+
+async function main() {
+  if (values.help) return console.log(usage);
+  const starting = group === "session" && command === "start";
+  const closing = group === "session" && command === "close";
+  const modes = tokens.flatMap((t) =>
+    t.kind === "option" && (t.name === "shared" || t.name === "profile" || t.name === "private")
+      ? [t.name]
+      : [],
+  );
+  if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
+  if (
+    (!starting && (modes.length || values.engine !== undefined)) ||
+    (values.session !== undefined && group !== "call") ||
+    (group === "session" && ((!starting && !closing) || !id || positionals.length !== 3))
+  )
+    invalid(usage);
+  if (group === "service" && command === "start") return print(await start());
+  const sessionId = closing ? id : values.session;
+  const path = sessionId === undefined ? undefined : tokenPath(sessionId);
+  const client = await connect(
+    path ? { name: options.name, resumeToken: readToken(path) } : options,
+  );
+  try {
+    if (starting) return await begin(client, modes[0]);
+    if (path && sessionId) {
+      saveToken(path, client.resumeToken);
+      if (closing) {
+        await client.session_close({ sessionId });
+        unlinkSync(path);
+        return print(null);
+      }
+    }
     const result = await execute(client);
+    if (path && (command === "session_close" || command === "task_complete")) unlinkSync(path);
     if (result !== undefined) print(result);
   } finally {
     await client.close();
@@ -137,12 +251,18 @@ if (import.meta.main) {
     const code = error instanceof BrowzerError ? error.code : "invalid_request";
     const message =
       error instanceof BrowzerError &&
-      (code === "busy" || code === "invalid_request" || code === "emergency_stopped") &&
+      (code === "mode_unavailable" ||
+        code === "busy" ||
+        code === "invalid_request" ||
+        code === "emergency_stopped") &&
       error.message !== code
         ? error.message
         : undefined;
     if (values.json) console.error(JSON.stringify({ error: { code, message } }));
-    else console.error(`browzer: ${message ?? code}`);
+    else
+      console.error(
+        `browzer: ${code === "mode_unavailable" ? "mode_unavailable: " : ""}${message ?? code}`,
+      );
     process.exitCode = 1;
   }
 }
