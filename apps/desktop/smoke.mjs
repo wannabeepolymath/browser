@@ -1215,6 +1215,32 @@ try {
     await page.locator('.workspaces[title="Work"]').waitFor();
     assert.deepEqual(await read(), ["", null]);
     await read("discard");
+    const answer = join(dir, "leave-site");
+    writeFileSync(answer, "Stay");
+    const kept = await app.evaluate(async ({ app }, draft) => {
+      const shell = app.spaceShell;
+      shell.peekLink(shell.front, draft);
+      const peek = shell.page;
+      await new Promise((done) => peek.once("did-finish-load", done));
+      await peek.executeJavaScript(
+        `document.body.innerHTML = "<textarea>unfinished</textarea>";
+         window.onbeforeunload = e => { e.preventDefault(); e.returnValue = true };`,
+        true,
+      );
+      await shell.deleteSpace(shell.tabs.current.id);
+      return [
+        app.leaveQuestions,
+        peek === shell.page,
+        !peek.isDestroyed() &&
+          (await peek.executeJavaScript('document.querySelector("textarea").value')),
+      ];
+    }, url + "draft");
+    assert.deepEqual(kept, [1, true, "unfinished"]);
+    assert.deepEqual(await read(), ["who=discard", "discard"]);
+    // Outside workspace deletion a preview remains disposable.
+    await app.evaluate(({ app }) => app.spaceShell.finishPeek("close"));
+    assert.equal(await app.evaluate(({ app }) => app.leaveQuestions), 1);
+    writeFileSync(answer, "Leave");
     await switcher.selectOption("manage");
     await button("Rename Work").click();
     await page.getByText("Separate logins", { exact: true }).waitFor();

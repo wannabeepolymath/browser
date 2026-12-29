@@ -772,3 +772,67 @@ test("background and reopened tabs resolve their owning space, drag stays within
   expect(tabs.spaceFor(moved)).toBe(tabs.spaceFor(personal));
   expect(tabs.spaceFor(moved).separateLogins).toBeUndefined();
 });
+
+test("explicit false and edits keep an ordinary workspace shared", () => {
+  const tabs = new Tabs();
+  tabs.addSpace("Family", "Blue", false);
+  expect(!!tabs.current.separateLogins).toBeFalse();
+  tabs.editSpace(tabs.current.id, "Family travel", "Gold");
+  expect(!!tabs.current.separateLogins).toBeFalse();
+  const saved = new Tabs(restore([snapshot(tabs.state)])[0]);
+  expect(saved.current.name).toBe("Family travel");
+  expect(!!saved.current.separateLogins).toBeFalse();
+});
+
+test("undo for stale tabs follows a deleted separate workspace into its destination", () => {
+  const tabs = new Tabs();
+  const destination = tabs.current;
+  const kept = tabs.addSpace("Work", "Blue", true);
+  const old = tabs.open("https://mail.example.org/inbox", true);
+  old.lastSelected = 1;
+  expect(tabs.clearStale(tabs.current.id, [old.id])).toEqual([old.id]);
+  const undo = tabs.undo;
+  if (!undo) throw Error("Expected a live undo");
+  tabs.deleteSpace(tabs.current.id);
+  expect(tabs.current).toBe(destination);
+  expect(tabs.undo).toEqual(undo);
+  expect(tabs.undoClear(undo.id).map((t) => t.id)).toEqual([old.id]);
+  expect(destination.tabs.slice(1).map((t) => t.id)).toEqual([kept.id, old.id]);
+});
+
+test("restore rejects later duplicate ids across windows without reserving rejected ids", () => {
+  const a = new Tabs();
+  a.addSpace("Work", "Blue", true);
+  const b = new Tabs();
+  b.addSpace("School", "Iris", true);
+  const first = snapshot(a.state);
+  const second = snapshot(b.state);
+  expect(restore([first, second])).toEqual([first, second]);
+  for (const duplicate of [a.current.id, a.active.id]) {
+    const repeatedSpace = snapshot(b.state);
+    const space = repeatedSpace.spaces.at(-1);
+    if (!space) throw Error("Expected School");
+    repeatedSpace.current = space.id = duplicate;
+    const repeatedTab = snapshot(b.state);
+    const work = repeatedTab.spaces.at(-1);
+    const page = work?.tabs[0];
+    if (!work || !page) throw Error("Missing tab");
+    work.active = page.id = duplicate;
+    for (const invalid of [repeatedSpace, repeatedTab])
+      expect(restore([first, invalid, second])).toEqual([first, second]);
+  }
+});
+
+test("agent verification keeps shared tabs local and leaves separate logins", () => {
+  const tabs = new Tabs();
+  const first = tabs.current;
+  tabs.addSpace("Reading", "Gold");
+  expect(tabs.verificationSpace).toBe(tabs.current);
+  const reading = tabs.current;
+  tabs.addSpace("Work", "Blue", true);
+  expect(tabs.verificationSpace).toBe(first);
+  tabs.deleteSpace(first.id);
+  expect(tabs.verificationSpace).toBe(reading);
+  tabs.deleteSpace(reading.id);
+  expect(tabs.verificationSpace).toBeUndefined();
+});

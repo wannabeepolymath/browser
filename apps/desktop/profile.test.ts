@@ -68,7 +68,9 @@ function setup(privateMode = false) {
   const wc = { getURL: () => origin + "/inbox", isDestroyed: () => false } as WebContents;
   const usage = { onBlock: mock(() => {}), downloads: 0 };
   const upgrade = mock(() => {});
-  const ask = mock(() => {});
+  const ask = mock((_wc: WebContents, _needs: string[], done: (allowed: boolean) => void) =>
+    done(false),
+  );
   const profile = new Profile(privateMode, () => {}, ask, {
     activity: new WeakMap([[wc, usage]]),
     upgrades: new WeakMap([[wc, upgrade]]),
@@ -118,7 +120,7 @@ test("even a flagged private workspace stays in the single in-memory jar", async
   expect(profile.pageSession(team)).toBe(profile.session);
   expect(profile.canUsePasswords(profile.session)).toBeFalse();
   expect(profile.store.get("spacePartitions")).toBeUndefined();
-  await profile.clearData();
+  await profile.clearData([]);
   expect(partitions.size).toBe(1);
   for (const [name, ses] of partitions) {
     expect(name.startsWith("persist:")).toBeFalse();
@@ -140,6 +142,9 @@ for (const mode of ["private", "shared", "separate"]) {
     expect(handler({ url: "browzer://new/" }).headers.get("Content-Security-Policy")).toContain(
       "default-src 'none'",
     );
+    expect(handler({ url: "browzer://new/" }).headers.get("Content-Security-Policy")).toContain(
+      "frame-ancestors 'none'",
+    );
     expect(handler({ url: "browzer://chrome/" }).status).toBe(404);
     expect(ses.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
     expect(ses.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
@@ -149,8 +154,14 @@ for (const mode of ["private", "shared", "separate"]) {
     profile.store.grant(origin, "location", "allow");
     expect(check(wc, "geolocation", origin, top)).toBeTrue();
     expect(check(wc, "geolocation", "https://elsewhere.example", top)).toBeFalse();
-    request(wc, "geolocation", () => {}, top as Parameters<typeof request>[3]);
-    expect(ask).toHaveBeenCalledTimes(1);
+    for (const allowed of [false, true]) {
+      ask.mockImplementationOnce((_wc, _needs, done) => done(allowed));
+      const answer = mock(() => {});
+      request(wc, "geolocation", answer, top as Parameters<typeof request>[3]);
+      expect(answer).toHaveBeenCalledTimes(1);
+      expect(answer).toHaveBeenCalledWith(allowed);
+    }
+    expect(ask).toHaveBeenCalledTimes(2);
     const denied = mock(() => {});
     request(wc, "geolocation", denied, { ...top, isMainFrame: false } as Parameters<
       typeof request
@@ -169,6 +180,8 @@ for (const mode of ["private", "shared", "separate"]) {
     expect(await load("http://mail.example.org/inbox", "mainFrame")).toEqual({
       redirectURL: origin + "/inbox",
     });
+    profile.allowedHttp.add("mail.example.org");
+    expect(await load("http://mail.example.org/inbox", "mainFrame")).toEqual({});
     expect(upgrade).toHaveBeenCalledTimes(1);
     const ad = "https://ads.example.com/sale.js";
     expect(await load(ad)).toEqual({ cancel: true });
@@ -218,14 +231,14 @@ test("clear reaches cold partitions even after session snapshots are discarded",
   profile.store.set("spacePartitions", [team.id, "not-a-space", family.id, team.id]);
   partitions.clear();
   const { profile: next } = setup();
-  await next.clearData();
+  await next.clearData([team, family]);
   expect([...partitions.keys()]).toEqual([
     "persist:pages",
     "persist:space-" + team.id,
     "persist:space-" + family.id,
   ]);
   for (const ses of partitions.values()) expect(ses.clearData).toHaveBeenCalledTimes(1);
-  await next.clearData();
+  await next.clearData([team, family]);
   for (const ses of partitions.values()) expect(ses.clearData).toHaveBeenCalledTimes(2);
 });
 
@@ -250,16 +263,71 @@ test("delete clears just the removed partition and forgets it only after success
   await deleting;
   expect(profile.clearing.size).toBe(0);
   expect(profile.store.get("spacePartitions")).toEqual([family.id]);
-  await profile.clearData();
+  await profile.clearData([family]);
   expect(ses.clearData).toHaveBeenCalledTimes(2);
   expect(partitions.get("persist:space-" + family.id)?.clearData).toHaveBeenCalledTimes(1);
   expect(partitions.get("persist:pages")?.clearData).toHaveBeenCalledTimes(1);
+  // If Electron returns a new object the profile must not retain the deleted one.
+  partitions.delete("persist:space-" + team.id);
+  expect(profile.pageSession(team)).not.toBe(ses as unknown as Session);
 });
 
 test("a missing list or another preference type never becomes a partition name", async () => {
   const { profile } = setup();
   profile.store.set("spacePartitions", { obsolete: true });
   partitions.clear();
-  await setup().profile.clearData();
+  await setup().profile.clearData([]);
   expect([...partitions.keys()]).toEqual(["persist:pages"]);
 });
+
+test("a failed registration cannot open an untracked persistent jar", () => {
+  const { profile, team } = setup();
+  spyOn(profile.store, "set").mockImplementationOnce(() => {
+    throw Error("disk full");
+  });
+  expect(() => profile.pageSession(team)).toThrow("disk full");
+  expect([...partitions.keys()]).toEqual(["persist:pages"]);
+  profile.pageSession(team);
+  expect(profile.store.get("spacePartitions")).toEqual([team.id]);
+});
+
+test("private windows have distinct nonpersistent sessions", () => {
+  const a = setup(true);
+  const b = setup(true);
+  expect(a.profile.session).not.toBe(b.profile.session);
+  expect([...partitions.keys()].every((name) => !name.startsWith("persist:"))).toBeTrue();
+});
+
+test("startup forgets only successfully cleared orphan partitions", async () => {
+  const { profile, team, family } = setup();
+  profile.pageSession(team);
+  profile.pageSession(family);
+  partitions.clear();
+  const next = setup().profile;
+  await next.clearData([team], "orphans");
+  expect(next.store.get("spacePartitions")).toEqual([team.id]);
+  expect(partitions.has("persist:space-" + team.id)).toBeFalse();
+  expect(partitions.get("persist:pages")?.clearData).not.toHaveBeenCalled();
+  expect(partitions.get("persist:space-" + family.id)?.clearData.mock.calls).toEqual([[]]);
+  await next.clearData([], "orphans");
+  expect(next.store.get("spacePartitions")).toEqual([]);
+  expect(partitions.get("persist:space-" + team.id)?.clearData.mock.calls).toEqual([[]]);
+});
+
+for (const mode of ["all", "orphans"] as const) {
+  test(`${mode} retries orphan cleanup after a failure and keeps live registrations`, async () => {
+    const { profile, team, family } = setup();
+    profile.pageSession(team);
+    profile.pageSession(family);
+    const orphan = partitions.get("persist:space-" + family.id);
+    if (!orphan) throw Error("Missing family session");
+    orphan.clearData.mockRejectedValueOnce(Error("busy"));
+    await expect(profile.clearData([team], mode)).rejects.toThrow("busy");
+    expect(profile.store.get("spacePartitions")).toEqual([team.id, family.id]);
+    await profile.clearData([team]);
+    expect(profile.store.get("spacePartitions")).toEqual([team.id]);
+    expect(orphan.clearData.mock.calls).toEqual([[], []]);
+    for (const name of ["persist:pages", "persist:space-" + team.id])
+      expect(partitions.get(name)?.clearData.mock.calls).toEqual(mode === "all" ? [[], []] : [[]]);
+  });
+}
