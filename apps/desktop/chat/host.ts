@@ -1,7 +1,7 @@
 import type { Action } from "../contract";
 import type { ChatEvent, CodexChat, Launcher } from "./codex";
 import type { Activity, Permission } from "./codex-events";
-import type { Discovery } from "./discovery";
+import { type Discovery, MIN_CODEX_VERSION } from "./discovery";
 
 type Client = Pick<CodexChat, "ready" | "send" | "interrupt" | "decide" | "close">;
 type Dependencies = {
@@ -17,6 +17,7 @@ type Live = "starting" | "ready" | "running" | "stopping";
 type Item = ({ type: "user" | "assistant"; text: string } | Activity) & { at: number };
 export type ChatState = {
   status: "private" | "idle" | Live | "signedOut" | "closed";
+  minimum: string;
   agents: (Pick<Discovery, "agent" | "status" | "auth"> & { version?: string | null })[];
   items: Item[];
   permissions: Permission[];
@@ -31,6 +32,7 @@ export const MAX_ITEMS = 120,
 export class ChatHost {
   private readonly state: ChatState = {
     status: "idle",
+    minimum: MIN_CODEX_VERSION,
     agents: [],
     items: [],
     permissions: [],
@@ -125,6 +127,12 @@ export class ChatHost {
 
   async act(action: Extract<Action, ["chat", ...unknown[]]>) {
     if (this.deps.privateMode) return this.inspect();
+    if (action[1] === "retry" && !this.session) {
+      this.discovery = undefined;
+      this.state.status = "idle";
+      this.state.message = "";
+      return this.inspect();
+    }
     if (action[1] === "start") {
       if (this.session) return this.publish("This window already has a chat.");
       const key = Symbol();

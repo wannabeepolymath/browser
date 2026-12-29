@@ -32,6 +32,7 @@ export function menus(
     item("Zoom In", "zoomIn", "CmdOrCtrl+Plus"),
     item("Zoom Out", "zoomOut", "CmdOrCtrl+-"),
     sep,
+    item("Toggle Agent Chat", "chat"),
     item("View Source", "source", "CmdOrCtrl+Alt+U"),
     item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),
   ];
@@ -126,6 +127,7 @@ export function menus(
       ...file.slice(0, 4),
       sep,
       ...library,
+      item("Toggle Agent Chat", "chat"),
       sep,
       print,
       ...view.slice(4, 8),

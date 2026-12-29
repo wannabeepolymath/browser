@@ -183,3 +183,16 @@ test("unsupported installations and account failure cannot send", async () => {
   await b.act(["chat", "send", "bad"]);
   expect(b.calls).not.toContain("bad");
 });
+
+test("retry refreshes installation and sign-in state without starting a process", async () => {
+  let installed = false;
+  const a = windowHost(false, async () =>
+    installed ? [agent] : [{ agent: "codex", status: "missing", auth: "unknown" }],
+  );
+  await a.host.inspect();
+  expect(a.state().agents[0]?.status).toBe("missing");
+  installed = true;
+  await a.act(["chat", "retry"]);
+  expect(a.state().agents[0]?.status).toBe("supported");
+  expect(a.calls).toEqual(["discover", "discover"]);
+});

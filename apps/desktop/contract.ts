@@ -54,6 +54,7 @@ export const commands = [
   "agents",
   "stopAgents",
   "sidebar",
+  "chat",
   "next",
   "previous",
   "bar",
@@ -139,7 +140,7 @@ export const agentAction = z.union([
 export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
-  z.tuple([z.literal("chat"), z.enum(["start", "stop", "close"])]),
+  z.tuple([z.literal("chat"), z.enum(["start", "stop", "close", "retry"])]),
   z.tuple([z.literal("chat"), z.literal("send"), text.refine((s) => s.trim().length > 0)]),
   z.tuple([z.literal("chat"), z.literal("decide"), id, z.enum(["allow", "deny"])]),
   z.tuple([z.literal("command"), z.enum(commands)]),
@@ -169,7 +170,12 @@ export const action = z.union([
   z.tuple([z.literal("answer"), id, z.enum(["allow", "block", "dismiss"])]),
   z.tuple([z.literal("revoke"), text.refine(web), z.enum(rights)]),
   z.tuple([z.literal("find"), z.string().max(1024), z.enum(["start", "next", "previous", "stop"])]),
-  z.tuple([z.literal("bounds"), z.int().min(0).max(4096), z.int().min(0).max(4096)]),
+  z.tuple([
+    z.literal("bounds"),
+    z.int().min(0).max(4096),
+    z.int().min(0).max(4096),
+    z.int().min(0).max(16384),
+  ]),
   z.tuple([z.literal("takeoverReady"), id.nullable()]),
   z.tuple([z.literal("focusPage")]),
   z.tuple([z.literal("makeDefault")]),
@@ -177,7 +183,7 @@ export const action = z.union([
 ]);
 export type Action = z.infer<typeof action>;
 export const query = z.string().max(8192);
-export type Signal = "address" | "palette" | "find" | "workspace";
+export type Signal = "chat" | "address" | "palette" | "find" | "workspace";
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
   z.tuple([z.literal("handback"), operations.handback.input]),

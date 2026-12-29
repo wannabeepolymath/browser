@@ -400,3 +400,7 @@ export class Tabs {
     this.current.tabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }
 }
+
+export function chatWidth(request: number, windowWidth: number) {
+  return Math.max(320, Math.min(Math.round(request), Math.floor(windowWidth / 2)));
+}

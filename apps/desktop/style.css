@@ -362,7 +362,7 @@ footer {
   flex: 1;
   padding-right: 9px;
 }
-[data-compact="true"] aside {
+[data-compact="true"] aside:not(.chat-dock) {
   width: 56px;
 }
 [data-compact="true"] :is(.sections, footer) {
@@ -1458,7 +1458,7 @@ main:has(.agent-panel) {
   height: 100%;
   pointer-events: none;
 }
-.palette-shade[data-native="true"] ~ main {
+.palette-shade[data-native="true"] ~ .page-split main {
   background: var(--tint);
 }
 .palette {
@@ -1549,4 +1549,50 @@ main:has(.agent-panel) {
 .tray.login-row button[type="button"] {
   height: 28px;
   flex: none;
+}
+
+.page-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+.page-split .watch-dock {
+  right: calc(12px + var(--chat-width));
+}
+.chat-dock {
+  width: var(--chat-width);
+  position: relative;
+  gap: 0;
+  padding: 0;
+  border-left: 1px solid var(--edge);
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+.chat-resize {
+  height: 100%;
+  border: 0;
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 7px;
+  touch-action: none;
+  cursor: col-resize;
+  z-index: 1;
+}
+.chat-resize:hover,
+.chat-resize:focus-visible,
+.chat-resize:active {
+  box-shadow: inset 2px 0 var(--accent);
+  outline: none;
+}
+.chat-setup {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--edge);
+  border-radius: var(--panel-radius);
+}
+.chat-other {
+  margin-top: 18px;
+  font-size: var(--detail-size);
 }

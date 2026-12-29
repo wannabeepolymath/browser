@@ -11,6 +11,7 @@ import {
 } from "./contract";
 import {
   canExempt,
+  chatWidth,
   destination,
   engines,
   exportMessage,
@@ -285,8 +286,20 @@ test("only chrome main frame and structured messages", () => {
       ["undoClear", 42],
     ],
     [
-      ["bounds", 230, 80],
-      ["bounds", -1, 99999],
+      ["bounds", 230, 80, 392],
+      ["bounds", -1, 99999, 8],
+    ],
+    [
+      ["bounds", 0, 0, 8],
+      ["bounds", 0, 0, -1],
+    ],
+    [
+      ["command", "chat"],
+      ["command", "startChat"],
+    ],
+    [
+      ["bounds", 0, 0, 8],
+      ["bounds", 0, 0],
     ],
     [
       ["answer", id, "allow"],
@@ -529,4 +542,10 @@ test("only the attempted upgrade can offer HTTP, and only that warning can grant
   expect(canContinueHttp(tab, tab.id, http)).toBeTrue();
   expect(canContinueHttp(tab, crypto.randomUUID(), http)).toBeFalse();
   expect(canContinueHttp(tab, tab.id, `${http}login`)).toBeFalse();
+});
+
+test("agent chat leaves at least half the window for browsing", () => {
+  expect(chatWidth(230, 760)).toBe(320);
+  expect(chatWidth(412.8, 1250)).toBe(413);
+  expect(chatWidth(900, 901)).toBe(450);
 });
