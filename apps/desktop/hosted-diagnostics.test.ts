@@ -205,7 +205,8 @@ test("hosted native selects list only option and group labels, keeping typed tex
       ax(9, "option", "Suggestion"),
       { ...ax(10, "option", "Custom choice"), value: undefined },
       { ...ax(11, "option", "Choose"), ...flag("selected") },
-      ax(12, "group", "Morning", 13, 14),
+      ax(12, "group", "Morning", 15),
+      { ...ax(15, "none", "", 13, 14), ignored: true },
       ax(13, "option", "Birds private-copy"),
       ax(14, "option", "Plants"),
     ),
@@ -215,7 +216,8 @@ test("hosted native selects list only option and group labels, keeping typed tex
   for (const count of [50, 51]) {
     const ids = Array.from({ length: count }, (_, i) => i + 10);
     const text = await snapshot(
-      ax(2, "listbox", "Multiple", ...ids),
+      ax(2, "listbox", "Multiple", 3),
+      { ...ax(3, "none", "", ...ids), ignored: true },
       ...ids.map((id) =>
         ax(id, "option", id === 10 ? `${"x".repeat(98)}private-copyEnd` : String(id)),
       ),

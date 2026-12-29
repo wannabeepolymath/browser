@@ -298,7 +298,9 @@ export function observations(wc: WebContents) {
           const child = tree.get(id);
           if (!child) continue;
           const kind = child.role.value;
-          if (kind === "MenuListPopup") result.push(...choices(child));
+          // Chromium wraps listbox and optgroup children in ignored nodes.
+          if (kind === "MenuListPopup" || (kind === "none" && child.ignored))
+            result.push(...choices(child));
           else if (!child.ignored && (kind === "option" || kind === "group")) {
             const include = count < 50;
             if (kind === "option") count++;
