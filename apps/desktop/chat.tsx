@@ -86,6 +86,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const ready = status === "ready" && !chat.reading;
   const [attached, attach] = useState<string>();
   const page = attached && chat.page?.key === attached ? chat.page : undefined;
+  const canAttach = ready && !!chat.page && !page;
   const changed = attached && !page;
   const [draft, write] = useState("");
   useLayoutEffect(() => {
@@ -99,8 +100,11 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const follow = useRef(true);
   const focus = useRef(true);
   useLayoutEffect(() => {
-    if (ready && focus.current) field.current?.focus({ preventScroll: true });
-    if (ready) focus.current = false;
+    if (ready && focus.current) {
+      field.current?.focus({ preventScroll: true });
+      field.current?.setSelectionRange(draft.length, draft.length);
+      focus.current = false;
+    }
     const node = log.current;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
   });
@@ -120,8 +124,31 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
     if (attached) send("chat", "send", draft, attached);
     else send("chat", "send", draft);
   }
+  function suggestion(text: string, withPage = false) {
+    if (withPage && !canAttach) return null;
+    return (
+      <button
+        type="button"
+        className="secondary wrap-normal text-left"
+        onClick={() => {
+          write(text);
+          if (withPage) attach(chat.page?.key);
+          focus.current = true;
+        }}
+      >
+        {text}
+      </button>
+    );
+  }
   const stopped = status === "closed" || chat.message === "Stopped";
-  const idle = status === "starting" ? "Starting…" : stopped ? "Stopped" : "Ready";
+  const idle =
+    status === "starting"
+      ? "Starting…"
+      : stopped
+        ? "Stopped"
+        : folder
+          ? "Ready"
+          : "Choose a folder";
   const label = working ? "Working" : idle;
   const hint = folder ? "Start a conversation" : "Choose a folder to chat";
   const action = working || status === "starting" ? label : hint;
@@ -200,10 +227,19 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           </p>
         )}
         {ready && !items.length && (
-          <p className="subtle">
-            Codex can’t see your page unless you attach it to a message. Select text to share just
-            that part.
-          </p>
+          <>
+            <p className="subtle">
+              Codex can’t see your page unless you attach it to a message. Select text to share just
+              that part.
+            </p>
+            {!draft && (
+              <div className="flex flex-col items-start gap-2">
+                {suggestion("Summarise this page", true)}
+                {suggestion("Explain the selected text", true)}
+                {suggestion("What does this project do?")}
+              </div>
+            )}
+          </>
         )}
         {items.map((item, index) => (
           <Entry
@@ -271,7 +307,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           className="grid size-[30px] shrink-0 place-items-center subtle"
           title="Attach this page"
           aria-label="Attach this page"
-          disabled={!ready || !chat.page || !!page}
+          disabled={!canAttach}
           onClick={() => {
             attach(chat.page?.key);
             field.current?.focus();
