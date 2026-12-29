@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { mcpLauncher } from "./launcher";
 import { block, type Change, type Client, checkout, paths, update } from "./setup";
 
 export type Connections = Record<Client, { action: Change } | { error: string }>;
@@ -28,12 +29,7 @@ export function connection(
 if (import.meta.main) {
   const [, , root, target, change] = process.argv;
   if (!root) throw new Error("Missing home directory");
-  const launcher = import.meta.path.endsWith(".js")
-    ? {
-        command: join(import.meta.dir, "bun"),
-        args: ["--no-install", join(import.meta.dir, "mcp.js")],
-      }
-    : checkout;
+  const launcher = import.meta.path.endsWith(".js") ? mcpLauncher(import.meta.dir) : checkout;
   const result = {} as Connections;
   for (const client of Object.keys(paths) as Client[]) {
     const action = target === client ? (change as Change) : "Check";

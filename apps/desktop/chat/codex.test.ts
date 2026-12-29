@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { type ChatEvent, CodexChat } from "./codex";
+import { join } from "node:path";
+import { checkout } from "../../cli/setup";
+import { type ChatEvent, CodexChat, desktopLauncher } from "./codex";
 import { fakeAgent } from "./fixtures/fake";
 
 const chats: CodexChat[] = [];
@@ -11,6 +13,8 @@ afterEach(async () => {
 function session(
   script: string,
   accountRead = 'reply({account:{type:"chatgpt",planType:"plus"}})',
+  statusRead = "reply({data:[server],nextCursor:null})",
+  launcher = { command: "/fake/bun", args: ["--no-install", "/fake/mcp.js"] },
 ) {
   const { file, cwd } = fakeAgent(`
     import assert from "node:assert/strict";
@@ -25,13 +29,15 @@ function session(
     };
     const event = (method,params) => send({method,params:{threadId:"t",turnId:"u",...params}});
     const complete = (status="completed",error=null) => event("turn/completed",{turn:{id:"u",status,error}});
-    const expected = ["initialize","initialized","account/read","thread/start"];
+    const expected = ["initialize","initialized","account/read","thread/start","mcpServerStatus/list"];
+    const server={name:"browzer",runtimeStatus:"connected",tools:{tabs:{},action_run:{}}};
+    let checks=0,launch;
     const lines = createInterface({input:process.stdin});
     lines.on("line", line => {
       const msg = JSON.parse(line);
       const {method,params,id} = msg;
       const reply = result => send({id,result});
-      appendFileSync("requests", (method ?? id)+"\\n");
+      if(method!=="mcpServerStatus/list") appendFileSync("requests", (method ?? id)+"\\n");
       assert(!("jsonrpc" in msg));
       if (expected.length) assert.equal(method,expected.shift());
       switch(method) {
@@ -45,30 +51,43 @@ function session(
           ${accountRead}; return;
         case "thread/start":
           assert.deepEqual(params,{
+            config:{mcp_servers:{browzer:${JSON.stringify(launcher)}}},
             cwd:process.cwd(), ephemeral:true, sandbox:"read-only",approvalsReviewer:"user",
             approvalPolicy:{granular:{
               sandbox_approval:true,rules:false,skill_approval:false,
               request_permissions:true,mcp_elicitations:true,
             }},
           });
-          return reply({thread:{id:"t"}});
+          launch=params.config.mcp_servers.browzer; return reply({thread:{id:"t"}});
+        case "mcpServerStatus/list":
+          assert.deepEqual(params,{threadId:"t",serverName:"browzer",detail:"toolsAndAuthOnly"});
+          checks++;
+          ${statusRead}; return;
         case "turn/start":
           assert.deepEqual(params,{threadId:"t",input:[{type:"text",text:"hello"}]});
       }
       ${script}
     });`);
   const events: ChatEvent[] = [];
+  const tools: ChatEvent[] = [];
   const done = Promise.withResolvers<void>();
   const asked = Promise.withResolvers<string>();
-  const chat = new CodexChat(file, cwd, (event) => {
-    events.push(event);
-    if (event.type === "permission") asked.resolve(event.requestId);
-    if (event.type === "closed" || event.type === "turnCompleted") done.resolve();
-  });
+  const chat = new CodexChat(
+    file,
+    cwd,
+    (event) => {
+      if (event.type === "browserTools") tools.push(event);
+      else events.push(event);
+      if (event.type === "permission") asked.resolve(event.requestId);
+      if (event.type === "closed" || event.type === "turnCompleted") done.resolve();
+    },
+    launcher,
+  );
   chats.push(chat);
   return {
     chat,
     events,
+    tools,
     done: done.promise,
     asked: asked.promise,
     requests: () => readFileSync(`${cwd}/requests`, "utf8").trim().split("\n"),
@@ -309,4 +328,81 @@ test("activity details are bounded, terminal failures are distinct", async () =>
   await done;
   expect(events[0]).toMatchObject({ kind: "command", detail: "x".repeat(320), status: "declined" });
   expect(events[1]).toMatchObject({ kind: "file", detail: "p", status: "failed" });
+});
+
+test("desktop uses the Settings launcher in checkout and packaged installs", () => {
+  expect(desktopLauncher(join(import.meta.dir, ".."))).toEqual(checkout);
+  expect(desktopLauncher("/app", "/Resources")).toEqual({
+    command: "/Resources/service/bun",
+    args: ["--no-install", "/Resources/service/mcp.js"],
+  });
+});
+
+test("launcher inherits no Browzer tokens and uses the caller's argument boundaries", async () => {
+  const { file } = fakeAgent(
+    `
+    if(Object.keys(process.env).some(key=>key.startsWith("BROWZER_")))process.exit(1);
+    if(process.argv[2]!=="two words")process.exit(2);
+  `,
+    "launcher",
+  );
+  const old = process.env;
+  try {
+    process.env = { ...old, BROWZER_CONTROL_TOKEN: "fake", BROWZER_RESUME_TOKEN: "fake" };
+    const { chat, tools } = session(
+      "",
+      undefined,
+      `
+      const run=Bun.spawnSync([launch.command,...launch.args]);
+      assert.equal(run.exitCode,0);
+      reply({data:[server]});`,
+      { command: file, args: ["two words"] },
+    );
+    expect(await chat.ready).toBeTrue();
+    expect(tools).toEqual([{ type: "browserTools", status: "connected", count: 2 }]);
+  } finally {
+    process.env = old;
+  }
+});
+
+for (const [name, statusRead, status] of [
+  ["absent", 'reply({data:[{...server,name:"other"}]})', "notReported"],
+  ["failure", 'reply({data:[{...server,runtimeStatus:"failed",toolsError:null}]})', "failed"],
+  ["catalog error", 'reply({data:[{...server,toolsError:"private".repeat(100)}]})', "failed"],
+  ["unknown runtime", "reply({data:[{...server,runtimeStatus:null}]})", "failed"],
+  ["RPC error", 'send({id,error:{code:1,message:"private"}})', "failed"],
+  ["invalid response", "reply({data:[{...server,tools:null}]})", "failed"],
+  [
+    "late startup",
+    'reply({data:[checks===1?{...server,runtimeStatus:"starting"}:server]})',
+    "connected",
+  ],
+  ["still starting", 'reply({data:[{...server,runtimeStatus:"notStarted"}]})', "failed"],
+  ["unresponsive", "void 0", "failed"],
+] as const) {
+  test(`browser tools: ${name} allows a text turn`, async () => {
+    const { chat, tools, events, done } = session(
+      'reply({turn:{id:"u"}});complete()',
+      undefined,
+      statusRead,
+    );
+    await chat.send("hello");
+    await done;
+    expect(tools).toHaveLength(1);
+    const tool = tools[0];
+    expect(tool).toMatchObject({ type: "browserTools", status });
+    if (tool?.type === "browserTools" && tool.status !== "connected") {
+      expect(tool.message).toContain("without browser tools");
+      expect(tool.message).not.toContain("private");
+      expect(tool.message.length).toBeLessThan(160);
+    }
+    expect(events.at(-1)?.type).toBe("turnCompleted");
+  });
+}
+
+test("exit during the status check never advertises a live chat or tools", async () => {
+  const { chat, tools, events } = session("", undefined, "process.exit(3)");
+  expect(await chat.ready).toBeFalse();
+  expect(tools).toEqual([]);
+  expect(events.map((e) => e.type)).toEqual(["error", "closed"]);
 });

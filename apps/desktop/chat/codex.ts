@@ -1,8 +1,37 @@
+import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
+import { mcpLauncher } from "../../cli/launcher";
+import { servicePaths } from "../service-paths";
 import { type Activity, activity, itemSchema, type Permission, prompt } from "./codex-events";
 import { ChatProcess } from "./process";
 
+export type Launcher = ReturnType<typeof mcpLauncher>;
+export function desktopLauncher(root: string, resources?: string) {
+  return mcpLauncher(
+    resources
+      ? join(resources, "service")
+      : { command: servicePaths(root).bun, cli: join(root, "../cli/index.ts") },
+  );
+}
+
+type Tools =
+  | { type: "browserTools"; status: "connected"; count: number }
+  | { type: "browserTools"; status: "failed" | "notReported"; message: string };
+
+const statusPage = z.object({
+  data: z.array(
+    z.object({
+      name: z.string(),
+      runtimeStatus: z.string().nullish(),
+      tools: z.record(z.string(), z.unknown()),
+      toolsError: z.string().nullish(),
+    }),
+  ),
+});
+
 export type ChatEvent =
+  | Tools
   | { type: "textDelta"; turnId: string; itemId: string; text: string }
   | Activity
   | Permission
@@ -50,6 +79,7 @@ export class CodexChat {
     file: string,
     cwd: string,
     private readonly emit: (event: ChatEvent) => void,
+    launcher: Launcher,
   ) {
     this.rpc = new ChatProcess({
       file,
@@ -80,14 +110,14 @@ export class CodexChat {
         this.emit({ type: "closed" });
       },
     });
-    this.ready = this.start(cwd);
+    this.ready = this.start(cwd, launcher);
   }
 
   private signedOut() {
     this.emit({ type: "signedOut", message: "Sign in with Codex in your terminal." });
   }
 
-  private async start(cwd: string) {
+  private async start(cwd: string, { command, args }: Launcher) {
     try {
       await this.rpc.request("initialize", {
         clientInfo: { name: "browzer", title: "Browzer", version: "0.1.0" },
@@ -103,6 +133,8 @@ export class CodexChat {
       const response = await this.rpc.request("thread/start", {
         cwd,
         ephemeral: true,
+        // Same config shape as the 0.180.0 app-server mcp_server_status tests.
+        config: { mcp_servers: { browzer: { command, args } } },
         sandbox: "read-only",
         approvalsReviewer: "user",
         approvalPolicy: {
@@ -116,6 +148,9 @@ export class CodexChat {
         },
       });
       this.threadId = z.object({ thread: identified }).parse(response).thread.id;
+      const status = await this.browserTools(this.threadId);
+      if (this.closed) return false;
+      this.emit(status);
       return true;
     } catch {
       if (!this.closed) {
@@ -124,6 +159,52 @@ export class CodexChat {
       }
       await this.close();
       return false;
+    }
+  }
+
+  private async browserTools(threadId: string): Promise<Tools> {
+    const unavailable = (reason: string): Tools => ({
+      type: "browserTools",
+      status: "failed",
+      message: `Chat will continue without browser tools. ${reason}`,
+    });
+    // A slow MCP startup must not hold the rest of chat indefinitely.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Timed out")), 3000);
+    });
+    try {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        if (attempt) await wait(200);
+        const result = await Promise.race([
+          timeout,
+          this.rpc.request("mcpServerStatus/list", {
+            threadId,
+            serverName: "browzer",
+            detail: "toolsAndAuthOnly",
+          }),
+        ]);
+        const server = statusPage.parse(result).data.find((s) => s.name === "browzer");
+        if (!server)
+          return {
+            type: "browserTools",
+            status: "notReported",
+            message: "Codex did not report Browzer. Chat will continue without browser tools.",
+          };
+        if (server.runtimeStatus === "starting" || server.runtimeStatus === "notStarted") continue;
+        if (server.toolsError) return unavailable("Codex could not list Browzer tools.");
+        if (server.runtimeStatus !== "connected") return unavailable("Browzer did not connect.");
+        return {
+          type: "browserTools",
+          status: "connected",
+          count: Object.keys(server.tools).length,
+        };
+      }
+      return unavailable("Browzer is still starting.");
+    } catch {
+      return unavailable("Codex could not check the Browzer connection.");
+    } finally {
+      clearTimeout(timer);
     }
   }
 
