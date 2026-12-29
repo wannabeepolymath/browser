@@ -2547,3 +2547,27 @@ test("archive all and individual archive require finished tasks free of owner de
   expect(model.editTasks({ ...data, display: { live: "archived" } })).toEqual({});
   await control.close();
 });
+
+test("permission choices include taskless agents, expire without new events and preserve attribution", async () => {
+  const { control, client, refresh } = await connected();
+  const [old] = await client.agents_list();
+  if (!old) throw Error("Missing agent");
+  const active = { id: "new", name: "Reader", connected: true };
+  const until = Date.now() + 80;
+  const grace = { id: "resuming", name: "Writer", connected: false, resumeUntil: until };
+  let reads = 0;
+  client.agents_list = async () => {
+    reads++;
+    return [{ ...old, connected: false }, active, ...(Date.now() < until ? [grace] : [])];
+  };
+  await refresh();
+  const data = control.state(true).centre;
+  if (!data) throw Error("Missing snapshot");
+  expect(model.permissionAgents(data)).toEqual([active, grace]);
+  expect(model.agentName(data, old.id)).toBe(old.name);
+  expect(data.cards.some((c) => c.agent.id === active.id)).toBeFalse();
+  await Bun.sleep(130);
+  expect(reads).toBeGreaterThan(1);
+  expect(model.permissionAgents(control.state(true).centre ?? data)).toEqual([active]);
+  await control.close();
+});

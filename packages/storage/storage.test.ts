@@ -600,3 +600,66 @@ test("retention deletes only older events and paths, and events filter by task a
       .sort(),
   ).toEqual([90, 95]);
 });
+
+test("restart sweeps only unreferenced registrations, after task and grant expiry", () => {
+  const path = file();
+  const db = open(path);
+  const now = Date.now();
+  const kept = ["task", "controller", "observer", "allowed", "review", "grant", "open"];
+  const gone = ["idle", "old", "expired", "revoked", "consumed"];
+  for (const id of [...kept, ...gone]) {
+    db.agents.create({ id }, "Saved task");
+    for (const connection of [id, `${id}-resume`]) {
+      db.connections.create({ id: connection, agent: { id } });
+      if (connection !== "open") db.connections.close(connection);
+    }
+  }
+  db.tasks.create({ ...task, agent: { id: "task" }, state: "completed" });
+  db.events.append({ taskId: task.id, type: "state", state: "completed", at: now });
+  db.tasks.create({ ...task, id: "old", agent: { id: "old" }, state: "completed" });
+  db.events.append({ taskId: "old", type: "state", state: "completed", at: now - 31 * 86400000 });
+  db.sessions.create(session);
+  db.tabs.create({
+    ...tab,
+    ownership: { controller: { id: "controller" }, observers: [{ id: "observer" }], generation: 2 },
+  });
+  db.tabs.create({ ...tab, id: "human", ownership: { ...tab.ownership, controller: "human" } });
+  db.identities.create({ ...identity, allowedAgents: ["allowed"] });
+  db.approvals.create({ id: "approval", review: { ...review, agentId: "review" }, expiresAt: now });
+  db.approvals.update("approval", "denied");
+  for (const [id, expiresAt] of Object.entries({
+    grant: now + 1,
+    expired: now,
+    revoked: 0,
+    consumed: 0,
+  }))
+    db.grants.create({
+      id,
+      agentId: id,
+      operation: "identity",
+      resources: [identity.id],
+      reusable: id !== "consumed",
+      expiresAt,
+    });
+
+  db.recoverAfterRestart(now);
+  expect(db.grants.list().map((g) => g.id)).toEqual(["grant"]);
+  expect(db.tasks.get("old")).toBeNull();
+  for (const id of kept) {
+    expect(db.agents.get(id)?.id).toBe(id);
+    expect(db.connections.get(id)?.closed).toBeTrue();
+    expect(db.connections.get(`${id}-resume`)?.closed).toBeTrue();
+  }
+  for (const id of gone) {
+    expect(db.agents.get(id)).toBeNull();
+    expect(db.connections.get(id)).toBeNull();
+    expect(db.connections.get(`${id}-resume`)).toBeNull();
+  }
+  expect(db.identities.get(identity.id)?.allowedAgents).toEqual(["allowed"]);
+  using inspect = new Database(path);
+  expect(inspect.query("PRAGMA foreign_key_check").all()).toEqual([]);
+  db.recoverAfterRestart(now + 1);
+  expect(db.agents.get("open")).toBeNull();
+  expect(db.agents.get("grant")).toBeNull();
+  expect(inspect.query("PRAGMA foreign_key_check").all()).toEqual([]);
+});
