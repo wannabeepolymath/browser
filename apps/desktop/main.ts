@@ -94,7 +94,7 @@ import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } 
 import { Profile } from "./profile";
 import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
-import { prepareUpdate, updater } from "./updater";
+import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 import { desktopVersion } from "./version";
 
@@ -1807,8 +1807,8 @@ void app.whenReady().then(() => {
       : fetch,
     prepareUpdate,
     updateChanged,
-    () => control.canRestart({ allowDisconnected: true }),
-    () => control.cancelRestart(),
+    control,
+    () => hasDownloads(regular, windows),
   );
   if (updates.state.status !== "unavailable") {
     const check = () => void updates.check();

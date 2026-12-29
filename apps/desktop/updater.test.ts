@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Control } from "./control";
 import { updateMessage } from "./update-message";
-import { prepareUpdate, updater } from "./updater";
+import { hasDownloads, prepareUpdate, updater } from "./updater";
 
 const digest = `sha256:${createHash("sha256").update("dmg").digest("hex")}`;
 function fixture(
@@ -99,8 +99,8 @@ function fixture(
       if (gate.failPrepare) throw Error("synthetic");
     },
     () => snapshots.push(JSON.stringify(client.state)),
-    () => control.canRestart({ allowDisconnected: true }),
-    () => control.cancelRestart(),
+    control,
+    () => hasDownloads(regular, [{ profile: guest }]),
   );
   const owner = { control, regular, guest, service };
   return { client, calls, snapshots, store, feed: () => feed, gate, holds, installer, ...owner };

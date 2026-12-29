@@ -1,11 +1,20 @@
 import type { UpdateState } from "./updater";
 
-export function updateMessage({ status, percent, checked, configured }: UpdateState) {
+export function updateMessage({ status, percent, checked, configured, waitingFor }: UpdateState) {
   switch (status) {
     case "current":
       return `Up to date · Checked ${new Date(checked).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
     case "downloading":
       return `Downloading · ${percent}%`;
+    case "waiting":
+      if (!waitingFor) return "Preparing to restart…";
+      return {
+        agents: "Waiting for agents to finish",
+        downloads: "Waiting for downloads to finish",
+        both: "Waiting for agents and downloads to finish",
+        service: "Waiting for the agent service",
+        serviceAndDownloads: "Waiting for the agent service and downloads",
+      }[waitingFor];
     case "needsToken":
       return configured
         ? "Check the token’s access to this repository"
@@ -18,7 +27,6 @@ export function updateMessage({ status, percent, checked, configured }: UpdateSt
         verifying: "Verifying update…",
         ready: "Ready to restart",
         later: "Update on next launch",
-        waiting: "Waiting for agents to finish",
         unusable: "No usable update in the latest release",
         storage: "Couldn’t access the saved token",
         offline: "Couldn’t connect to GitHub",
