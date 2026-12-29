@@ -14,6 +14,7 @@ test("Google Translate receives one encoded page address and the app language", 
     ["zh-Hant-HK", "zh-TW"],
     ["", "en"],
     ["bad locale", "en"],
+    ["und", "en"],
   ] as const)
     expect(new URL(translationURL("http://news.example/", locale)).searchParams.get("tl")).toBe(
       language,
