@@ -36,8 +36,10 @@ export const maxResponseBytes = 16 * maxRequestBytes;
 const id = z.string().min(1).max(256);
 const capacity = z.object({ resource: z.literal("sessions"), limit: z.int().positive() });
 export type Capacity = z.infer<typeof capacity>;
+const siteOrigin = z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url);
 export const rpcError = z.object({
   code: errorCode,
+  blockedOrigin: siteOrigin.optional(),
   approvalId: id.optional(),
   capacity: capacity.optional(),
   message: z.string().min(1).max(512).optional(),
@@ -162,6 +164,16 @@ export const observedResult = z.union([
 export type ObservedResult = z.infer<typeof observedResult>;
 const empty = z.strictObject({});
 const ok = z.null();
+const actionValue = z.union([
+  ok,
+  z.string(),
+  z.strictObject({ met: z.boolean() }),
+  z.strictObject({ base64: z.string() }),
+  z.strictObject({ sourceOrigin: z.string(), targetOrigin: z.string() }),
+  tableResult,
+  observedResult,
+  snapshotResult,
+]);
 const agent = z.object({ id });
 const state = z.enum([
   "created",
@@ -201,6 +213,7 @@ const ownership = z.object({
   generation: timestamp,
 });
 const tab = z.object({ id, sessionId: id, ownership });
+const listedTab = tab.extend({ blockedOrigin: siteOrigin.optional() });
 const bySession = z.strictObject({ sessionId: id });
 const byTab = z.strictObject({ tabId: id });
 const controlledTab = byTab.extend({ generation: timestamp });
@@ -231,7 +244,7 @@ const approval = z.object({
       .extend({
         operation: z.literal("site_access"),
         request: controlledTab,
-        destination: z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url),
+        destination: siteOrigin,
         details: z.literal(""),
         actionLabel: z.literal("").default(""),
         grantableOrigin: z.null(),
@@ -447,7 +460,7 @@ export const operations = {
   session_resume: op("agent", bySession, session),
   session_close: op("agent", bySession, ok, "consequential"),
   tab_create: op("agent", bySession, tab),
-  tab_list: op("agent", bySession, tab.array(), "readOnly"),
+  tab_list: op("agent", bySession, listedTab.array(), "readOnly"),
   tab_close: op("agent", byTab, ok, "consequential"),
   diagnostics: op("agent", byTab, diagnostics, "readOnly"),
   download_export: op(
@@ -460,14 +473,8 @@ export const operations = {
     "agent",
     request,
     z.union([
-      ok,
-      z.string(),
-      z.strictObject({ met: z.boolean() }),
-      z.strictObject({ base64: z.string() }),
-      z.strictObject({ sourceOrigin: z.string(), targetOrigin: z.string() }),
-      tableResult,
-      observedResult,
-      snapshotResult,
+      actionValue,
+      z.strictObject({ actionResult: actionValue, blockedOrigin: siteOrigin }),
     ]),
     "consequential",
   ),

@@ -93,6 +93,15 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(raised.exception.message, data["message"])
                 self.assertEqual(client.approval_status(approvalId=raised.exception.approvalId), pending)
 
+    def test_shared_guidance(self):
+        self.assertIn("approval_status", str(BrowzerError("approval_required")))
+        self.assertIn("Do not retry", str(BrowzerError("permission_denied")))
+        message = "Open Browzer to use your sign-ins, then try again."
+        self.assertEqual(str(BrowzerError("mode_unavailable", message)), message)
+        blocked = {"actionResult": None, "blockedOrigin": "https://example.com"}
+        with service([welcome(1), frame(2, result=blocked)]) as (path, _), connect("reader", path) as client:
+            self.assertEqual(client.action_run(tabId="t", generation=0, action={"kind": "reload"}), blocked)
+
     def test_error_without_custom_message(self):
         data = {"code": "busy", "capacity": {"resource": "sessions", "limit": 4}}
         error = {"code": -32000, "message": "busy", "data": data}

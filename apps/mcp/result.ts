@@ -10,8 +10,10 @@ import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server"
 import sharp from "sharp";
 import { z } from "zod";
 
+export const siteHint =
+  "blockedOrigin identifies a site Browzer did not open because the owner has not allowed it. Use goto on that site to ask.";
 export const approvalAdvice =
-  "On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
+  "On shared navigation, approval_required can mean the owner must allow the site. On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
 
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
@@ -94,7 +96,8 @@ function snapshot(value: Observation) {
   };
 }
 
-export async function actionResult(value: Output<"action_run">, offset = 0) {
+type ActionValue = Exclude<Output<"action_run">, { blockedOrigin: string }>;
+export async function actionResult(value: ActionValue, offset = 0) {
   if (value === null) return reply({ result: null });
   if (typeof value === "string") {
     // Never split a surrogate pair across two JSON results.
@@ -165,7 +168,16 @@ export function snapshotActions() {
         input = request;
       }
     }
-    let value = await run(input);
+    let blockedOrigin: string | undefined;
+    async function read(request: ActionRequest) {
+      const value = await run(request);
+      if (value && typeof value === "object" && "blockedOrigin" in value) {
+        blockedOrigin = value.blockedOrigin;
+        return value.actionResult;
+      }
+      return value;
+    }
+    let value = await read(input);
     const view =
       value &&
       typeof value === "object" &&
@@ -179,7 +191,7 @@ export function snapshotActions() {
     ) {
       // The original action succeeded. Never replay it, even when this read fails.
       try {
-        const fresh = await run({ tabId, generation, action: { kind: "snapshot" } });
+        const fresh = await read({ tabId, generation, action: { kind: "snapshot" } });
         if (!fresh || typeof fresh !== "object" || !("text" in fresh))
           throw new BrowzerError("invalid_request");
         value = input.observe ? { actionResult: null, observation: fresh } : fresh;
@@ -201,6 +213,11 @@ export function snapshotActions() {
         if (complete.size > 128) complete.delete(complete.values().next().value as string);
       }
     }
+    if (blockedOrigin)
+      return reply(
+        { ...data, blockedOrigin, notice: siteHint },
+        result.content.find((item) => item.type === "image"),
+      );
     return result;
   };
 }

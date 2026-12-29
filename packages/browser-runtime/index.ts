@@ -400,6 +400,7 @@ export class AgentSession {
       id: t.id,
       sessionId: this.id,
       ownership: t.control.ownership,
+      ...(t.blockedOrigin && { blockedOrigin: t.blockedOrigin }),
     }));
   }
 
@@ -449,8 +450,9 @@ export class AgentSession {
     return (event: PageEvent) => {
       if (event.type === "navigation")
         tab.origin = /^https?:/.test(event.origin) ? event.origin : null;
-      else if (event.type === "siteBlocked") tab.blockedOrigin = event.origin;
-      else if (event.type === "chooser") {
+      else if (event.type === "siteBlocked") {
+        if (this.options.shared) tab.blockedOrigin = new URL(event.origin).origin;
+      } else if (event.type === "chooser") {
         if (tab.control.ownership.controller !== "human") return;
         if (this.options.onFileChooser)
           this.options.onFileChooser({ tabId: tab.id, ...event.request });
@@ -720,8 +722,9 @@ export class AgentSession {
     cancel?: AbortSignal,
     beforeEffect?: (info: ClickInfo) => void,
     hooks?: ObservationHooks,
+    onBlocked?: (origin: string) => void,
   ) {
-    const result = await this.#execute(agent, input, cancel, beforeEffect, hooks);
+    const result = await this.#execute(agent, input, cancel, beforeEffect, hooks, onBlocked);
     // A late abort must preserve the real outcome, especially for approved submissions.
     if (cancel?.aborted) this.options.onCancelTooLate?.(cancel);
     return result;
@@ -733,6 +736,7 @@ export class AgentSession {
     cancel?: AbortSignal,
     beforeEffect?: (info: ClickInfo) => void,
     hooks?: ObservationHooks,
+    onBlocked?: (origin: string) => void,
   ) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
@@ -757,6 +761,7 @@ export class AgentSession {
     check();
     const signal = cancel ? AbortSignal.any([cancel, tab.pending.signal]) : tab.pending.signal;
     const done = await this.#acquire(tab.queue, signal);
+    delete tab.blockedOrigin;
     const cleanup: (() => Promise<void>)[] = [];
     const defer = (dispose: () => Promise<void>) => cleanup.push(dispose);
     const snapshot = async (
@@ -996,6 +1001,7 @@ export class AgentSession {
       return observe ? await observePage() : result;
     } finally {
       for (const dispose of cleanup) await dispose().catch(() => {});
+      if (tab.blockedOrigin) onBlocked?.(tab.blockedOrigin);
       done();
     }
   }

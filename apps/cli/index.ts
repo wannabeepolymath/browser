@@ -20,11 +20,12 @@ if (["mcp", "setup"].includes(process.argv[2] ?? ""))
   process.exit(await (await import("./setup")).run());
 
 const usage = `browzer session start "<objective>"                    Service default
-browzer session start --shared "<objective>"           Owner login (not available yet)
+browzer session start --shared "<objective>"           Owner’s sign-in (unavailable in this version)
+Shared requires the Browzer app and asks the owner for each HTTPS site per session.
 browzer session start --profile <name-or-id> "<objective>"
 browzer session start --private "<objective>"          Signed out, discarded on close
 UUID-shaped names are treated as IDs. Use the profile’s actual ID.
-Add --engine headless or --engine hosted (private only).
+Private supports --engine headless or --engine hosted. Profiles require headless. Shared requires hosted.
 Flags choose logins and never grant site access or action permissions.
 Use browzer --session <id> call <operation> '<json>' within 30 seconds between commands.
 Finish with browzer session close <id>.`;
@@ -237,6 +238,17 @@ async function main() {
     const result = await execute(client);
     if (path && (command === "session_close" || command === "task_complete")) unlinkSync(path);
     if (result !== undefined) print(result);
+    if (!values.json && command === "approval_status") {
+      const { status } = result as Awaited<ReturnType<Client["approval_status"]>>;
+      console.log(
+        {
+          pending: "Check approval_status again with the same approvalId and waitMs 30000.",
+          approved: "Repeat the reviewed command once unchanged. For exports, include approvalId.",
+          denied: "Approval was not granted. Do not retry.",
+          consumed: "Already attempted. Verify the result. Do not retry.",
+        }[status],
+      );
+    }
   } finally {
     await client.close();
   }
@@ -256,7 +268,20 @@ if (import.meta.main) {
       error.message !== code
         ? error.message
         : undefined;
-    if (values.json) console.error(JSON.stringify({ error: { code, message } }));
+    const blockedOrigin = error instanceof BrowzerError ? error.blockedOrigin : undefined;
+    if (values.json) console.error(JSON.stringify({ error: { code, message, blockedOrigin } }));
+    else if (blockedOrigin)
+      console.error(
+        `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.`,
+      );
+    else if (error instanceof BrowzerError && code === "approval_required")
+      console.error(
+        `browzer: approval_required. Shared navigation may need the owner’s approval for this site. Run browzer --session <id> call approval_status '{"approvalId":"${error.approvalId}","waitMs":30000}'. If approved, repeat the reviewed action once unchanged.`,
+      );
+    else if (code === "permission_denied" && command === "action_run")
+      console.error(
+        "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",
+      );
     else
       console.error(
         `browzer: ${code === "mode_unavailable" ? "mode_unavailable: " : ""}${message ?? code}`,
