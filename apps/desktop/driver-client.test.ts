@@ -161,8 +161,31 @@ test("the dispatch callback precedes writing, refusal and blocked navigation rem
   await expect(refused).rejects.toThrow("cancelled");
   expect(sent).toHaveLength(before + 3);
   const unscoped = page.activate(0, "r");
+  const activationId = last().id;
   reply({ popup: "https://example.org/page" }, true);
   expect(await unscoped).toBeNull();
+  expect(last()).toMatchObject({ op: "closePage", pageId: `popup:${activationId}` });
+  reply();
+});
+
+test("hosted popup cleanup skips a session that has already closed", async () => {
+  const { open, session, last, reply } = await pair();
+  const page = await open();
+  const cleanup: (() => Promise<void>)[] = [];
+  const click = page.activate(0, "r", undefined, undefined, {
+    check() {},
+    defer: (dispose) => cleanup.push(dispose),
+    signal: new AbortController().signal,
+  });
+  reply({ popup: "https://example.org/page" }, true);
+  await click;
+  expect(cleanup).toHaveLength(1);
+  const close = session.close();
+  reply();
+  await close;
+  const done = cleanup[0]?.();
+  expect(last().op).toBe("closeSession");
+  await done;
 });
 
 test("only matching replies resolve calls and a broken pipe never replays input", async () => {
@@ -316,11 +339,14 @@ test("hosted popup replies reserve before opening and release on refusal or canc
       const done = click(cancel.signal);
       await Bun.sleep(0);
       expect(last().op).toBe("activate");
+      const activationId = last().id;
       reply({ popup: outcome === "blocked" ? "http://127.0.0.1/private" : url }, true);
       await Bun.sleep(0);
       if (outcome === "blocked" || outcome === "busy") {
         expect(sent.filter((m) => m.op === "openPage")).toHaveLength(1);
+        expect(last()).toMatchObject({ op: "closePage", pageId: `popup:${activationId}` });
       } else {
+        expect(last().pageId).toBe(`popup:${activationId}`);
         expect(reserved).toBeTrue();
         expect(task.tabs).toHaveLength(1);
         expect(last()).toMatchObject({
@@ -340,11 +366,13 @@ test("hosted popup replies reserve before opening and release on refusal or canc
       expect(task.tabs).toHaveLength(outcome === "opened" ? 2 : 1);
       expect(task.state).toBe("running");
     }
-    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(3);
+    // A child that has already reported "closed" needs no second close.
+    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(4);
     const full = click();
     await Bun.sleep(0);
     reply({ popup: url }, true);
     await full;
+    expect(last().op).toBe("closePage");
     expect(task.state).toBe("paused");
     expect(task.tabs).toHaveLength(2);
     expect(sent.filter((m) => m.op === "openPage")).toHaveLength(5);

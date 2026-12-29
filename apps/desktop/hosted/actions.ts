@@ -121,6 +121,7 @@ export function actions(
   wc: WebContents,
   elements: ReturnType<typeof observations>,
   allows: DestinationPolicy,
+  admit?: () => void,
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   // Overlapping actions keep independent deadlines but share the debugger's Network domain.
@@ -235,6 +236,7 @@ export function actions(
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
+      admit?.();
       await wc.loadURL(action.url);
       return;
     }
