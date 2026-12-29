@@ -1,4 +1,9 @@
-import { actionRequest, type Observation, type TaskState } from "@browzer/protocol";
+import {
+  actionRequest,
+  type Observation,
+  observationHint,
+  type TaskState,
+} from "@browzer/protocol";
 import { z } from "zod";
 
 export const errorCode = z.enum([
@@ -88,7 +93,7 @@ export function inputMessage(issues: z.core.$ZodIssue[]) {
           add(`expected one of ${issue.values.join(", ")}`);
           break;
         case "custom":
-          add("expected nonblank text");
+          add(path === "observe" ? observationHint : "expected nonblank text");
           break;
         default:
           add("invalid format");
@@ -114,6 +119,27 @@ export const tableResult = z.union([
   }),
 ]);
 export type TableResult = z.infer<typeof tableResult>;
+export const observation = z.object({
+  url: z.string(),
+  title: z.string(),
+  text: z.string(),
+  truncated: z.boolean(),
+  elements: z.array(
+    z.object({
+      ref: z.string(),
+      tag: z.string(),
+      label: z.string(),
+      testId: z.string().nullable(),
+    }),
+  ),
+}) satisfies z.ZodType<Observation>;
+
+// All actions supporting observe currently return null on success.
+export const observedResult = z.union([
+  z.strictObject({ actionResult: z.null(), observation }),
+  z.strictObject({ actionResult: z.null(), observation: z.null(), observationError: errorCode }),
+]);
+export type ObservedResult = z.infer<typeof observedResult>;
 const empty = z.strictObject({});
 const ok = z.null();
 const agent = z.object({ id });
@@ -410,7 +436,15 @@ export const operations = {
       z.object({ base64: z.string() }),
       z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
       tableResult,
-      z.custom<Observation>((v) => v !== null && typeof v === "object" && !Array.isArray(v)),
+      observedResult,
+      // Keep standalone snapshots as-is, without accepting malformed combined replies.
+      z.custom<Observation>(
+        (v) =>
+          v !== null &&
+          typeof v === "object" &&
+          !Array.isArray(v) &&
+          !("actionResult" in v || "observation" in v || "observationError" in v),
+      ),
     ]),
     "consequential",
   ),

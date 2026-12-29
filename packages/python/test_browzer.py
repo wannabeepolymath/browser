@@ -166,6 +166,30 @@ class ClientTests(unittest.TestCase):
                     getattr(client, method)(**params)
                 self.assertEqual(raised.exception.code, code)
 
+    def test_act_observation(self):
+        tab = {"id": "cart", "ownership": {"generation": 3}}
+        view = {"url": "http://127.0.0.1:8080", "title": "Cart", "text": "Saved",
+                "truncated": False, "elements": []}
+        seen = {"actionResult": None, "observation": view}
+        missed = {"actionResult": None, "observation": None, "observationError": "timeout"}
+        replies = [welcome(1), frame(2, result=seen), frame(3, result=missed)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.act(tab, "fill", ref="field", value="Ada", observe="snapshot"), seen)
+            self.assertEqual(client.act(tab, "submit", ref="send", observe="snapshot"), missed)
+        for request, action in zip(requests[1:], [
+            {"kind": "fill", "ref": "field", "value": "Ada"}, {"kind": "submit", "ref": "send"},
+        ]):
+            self.assertEqual(request["params"], {
+                "tabId": "cart", "generation": 3, "observe": "snapshot", "action": action,
+            })
+
+    def test_disconnected_submit(self):
+        for options in ({}, {"observe": "snapshot"}):
+            with service([welcome(1), b""]) as (path, _), connect("reader", path) as client:
+                with self.assertRaises(BrowzerError) as raised:
+                    client.action_run(tabId="t", generation=0, action={"kind": "submit", "ref": "r1"}, **options)
+                self.assertEqual(raised.exception.code, "outcome_unknown")
+
     def test_reconnect_rotates_token_and_restarts_ids(self):
         with service([welcome(1)], [welcome(2)], [welcome(3)]) as (path, requests):
             first = connect("reader", path)

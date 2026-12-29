@@ -155,6 +155,68 @@ describe("agent clicks", () => {
     return { s, id, page, click, observed };
   }
 
+  test("observe follows document navigation with usable new refs", async () => {
+    const { s, id } = await visit('<a href="/child" data-testid="go">Next</a>', "browse");
+    const c = client(s, id, agent);
+    const ref = (await c.observe())("go");
+    const result = await s.run(agent, {
+      tabId: id,
+      generation: 0,
+      action: { kind: "click", ref },
+      observe: "snapshot",
+    });
+    assert(result && typeof result === "object" && "observation" in result && result.observation);
+    expect(result.observation.url).toBe(`${server.url.origin}/child`);
+    const next = result.observation.elements.find((el) => el.testId === "go");
+    assert(next);
+    expect(next.ref).not.toBe(ref);
+    await expect(c.click(ref)).rejects.toMatchObject({ code: hosted ? "stale_snapshot" : "stale" });
+    await c.click(next.ref);
+  });
+
+  test("observe masks human input exactly like a standalone snapshot", async () => {
+    const { s, id } = await visit(
+      '<input autofocus data-testid="go" oninput="document.title=this.value; document.querySelector(\'p\').textContent=this.value"><p></p>',
+      "browse",
+    );
+    const { generation } = await s.takeover(id);
+    const secret = "masked-48269173";
+    await s.humanInput(id, { kind: "text", text: secret }, generation);
+    const back = await s.handback(id, generation);
+    const c = client(s, id, agent, back);
+    const standalone = (await c.run({ kind: "snapshot" })) as Observation;
+    const value = await s.run(agent, {
+      tabId: id,
+      generation: back,
+      action: { kind: "scroll", x: 0, y: 1 },
+      observe: "snapshot",
+    });
+    assert(value && typeof value === "object" && "observation" in value && value.observation);
+    expect(standalone.title).toBe("…");
+    expect(value.observation.title).toBe(standalone.title);
+    expect(value.observation.text).toContain("…");
+    expect(JSON.stringify(value)).not.toContain(secret);
+  });
+
+  test("observe stays on the opener even when a link targets a popup", async () => {
+    const { s, id } = await visit(
+      '<a href="/child" target="_blank" data-testid="go">Next</a>',
+      "browse",
+    );
+    const ref = (await client(s, id, agent).observe())("go");
+    const value = await s.run(agent, {
+      tabId: id,
+      generation: 0,
+      action: { kind: "click", ref },
+      observe: "snapshot",
+    });
+    expect(value).toMatchObject({
+      observation: { url: server.url.href, text: expect.stringContaining("Next") },
+    });
+    // Hosted windows deny popups. Playwright adopts the popup as a separate tab.
+    if (!hosted) await until(() => s.tabs.length === 2);
+  });
+
   for (const [layout, value, cells, visible] of [
     [
       "inline",
@@ -835,6 +897,52 @@ describe("transaction approval", () => {
       });
     }
   }
+
+  test("observe loads, fills and submits a form in three calls with fresh refs", async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          `<form action="/search" onsubmit="event.preventDefault();document.body.textContent='Results for '+this.q.value">
+         <input type="search" data-testid="field" name="q"><button>Search</button></form>`,
+          { headers: { "Content-Type": "text/html" } },
+        ),
+    });
+    try {
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [server.url.origin],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const { id: tabId } = await caller.tab_create({ sessionId });
+      async function run(action: Action) {
+        const result = await caller.action_run({
+          tabId,
+          generation: 0,
+          action,
+          observe: "snapshot",
+        });
+        assert(
+          result && typeof result === "object" && "observation" in result && result.observation,
+          JSON.stringify(result),
+        );
+        expect(result.actionResult).toBeNull();
+        return result.observation;
+      }
+      function field(view: Observation) {
+        const ref = view.elements.find((e) => e.testId === "field")?.ref;
+        assert(ref);
+        return ref;
+      }
+      const ref = field(await run({ kind: "goto", url: server.url.href }));
+      const next = field(await run({ kind: "fill", ref, value: "boots" }));
+      expect(next).not.toBe(ref);
+      expect((await run({ kind: "submit", ref: next })).text).toContain("Results for boots");
+    } finally {
+      await human.stop_all();
+      await server.stop(true);
+    }
+  });
 
   describe("submit contract", () => {
     let server: ReturnType<typeof Bun.serve>;

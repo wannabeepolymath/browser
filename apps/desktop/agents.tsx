@@ -171,7 +171,7 @@ function Review({
   request: Approval;
   name: string;
   card: Card | undefined;
-  viewPage: ((card: Card) => void) | undefined;
+  viewPage: (tabId: string) => void;
   act: Act;
   arming: ReturnType<typeof useArming>;
 }) {
@@ -179,6 +179,10 @@ function Review({
   const { review, expiresAt, id } = request;
   const { text, digest } = pageEvidence(review);
   const site = siteAccess(request);
+  const watch = useContext(WatchContext);
+  const { id: tabId, label } = approvalTab(card, request);
+  const host = tabId && watchLabel(tabId, "", watch?.frame);
+  const viewing = watch?.stage && !watch.narrow && watch.selected === tabId;
   const [busy, setBusy] = useState(false);
   async function decide(choice: "approve_once" | "reject") {
     if (!pending(request, Date.now()) || busy) return;
@@ -205,6 +209,15 @@ function Review({
           Agent’s stated goal · <bdi>{card.objective}</bdi>
         </p>
       )}
+      <p className={tabId ? "subtle mt-1" : "warning mt-1"}>
+        {label}
+        {host && (
+          <>
+            {" "}
+            · <bdi>{host}</bdi>
+          </>
+        )}
+      </p>
       <div className="agent-row mt-3">
         <strong className="review-action">
           {review.operation === "download_export"
@@ -252,8 +265,8 @@ function Review({
         )}
       </details>
       <div className="agent-row justify-end">
-        {viewPage && card?.tabs.length ? (
-          <button type="button" className="link mr-auto" onClick={() => viewPage(card)}>
+        {tabId && !viewing ? (
+          <button type="button" className="link mr-auto" onClick={() => viewPage(tabId)}>
             View page
           </button>
         ) : null}
@@ -1736,22 +1749,9 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       setError(typeof result === "object" && "signInError" in result ? result : args[0]);
     return result === true;
   }
-  function viewPage(card: Card) {
-    if (focused) {
-      watch?.setPanel(false);
-      return;
-    }
-    const tab = approvalTab(card.tabs);
-    if (tab) {
-      watch?.select(tab, true);
-      return;
-    }
-    setFilter("All tasks");
-    requestAnimationFrame(() => {
-      const list = document.getElementById(`task-tabs-${card.id}`);
-      list?.scrollIntoView({ block: "center" });
-      list?.querySelector("button")?.focus({ preventScroll: true });
-    });
+  function viewPage(tabId: string) {
+    select(tabId, true);
+    if (focused && watch?.narrow) watch.setPanel(false);
   }
   const reviews = data?.approvals
     .filter((a) => !focused || a.review.taskId === focused.id)
@@ -1763,7 +1763,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         request={a}
         name={agentName(data, a.review.agentId)}
         card={data.cards.find((card) => card.id === a.review.taskId)}
-        viewPage={!focused || watch?.narrow ? viewPage : undefined}
+        viewPage={viewPage}
         act={act}
       />
     ));

@@ -15,6 +15,8 @@ const task = {
 } as Card;
 const approval: Approval = {
   id: "request",
+  tabId: "tab",
+  generation: 0,
   status: "pending",
   expiresAt: 60000,
   review: {
