@@ -1,0 +1,259 @@
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { startService } from "../../apps/service";
+import type { Action, Observation } from "../../packages/protocol";
+import { type Client, connect } from "../../packages/sdk";
+import { until } from "../client";
+
+let dir: string, service: Awaited<ReturnType<typeof startService>>;
+let human: Client, agent: Client, other: Client;
+let site: ReturnType<typeof Bun.serve>;
+let swap: ReturnType<typeof Promise.withResolvers<string>>;
+const events: string[] = [];
+const posts: string[] = [];
+
+beforeAll(async () => {
+  dir = mkdtempSync(join(tmpdir(), "approval-tabs-"));
+  const socketPath = join(dir, "service.sock");
+  const controlToken = crypto.randomUUID();
+  service = await startService({ socketPath, controlToken, downloads: dir });
+  human = await connect({ socketPath, controlToken, name: "Owner" });
+  agent = await connect({ socketPath, name: "Helper" });
+  other = await connect({ socketPath, name: "Helper" });
+});
+
+beforeEach(() => {
+  events.length = posts.length = 0;
+  swap = Promise.withResolvers<string>();
+  site = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/swap") return new Response(await swap.promise);
+      if (pathname === "/file")
+        return new Response("sample", {
+          headers: { "Content-Disposition": "attachment; filename=sample.txt" },
+        });
+      if (pathname.startsWith("/event/")) {
+        events.push(pathname.slice(7));
+        return new Response(null);
+      }
+      if (req.method === "POST") {
+        posts.push(`${pathname} ${await req.text()}`);
+        return new Response("Received");
+      }
+      return new Response(
+        `<!doctype html><link rel="icon" href="data:,">
+        <script>
+          function record(name) {
+            const xhr = new XMLHttpRequest();
+            xhr.open("POST", "/event/" + name, false);
+            xhr.send();
+          }
+        </script>
+        <button data-testid="send" onclick="record('sent')">Send</button>
+        <button data-testid="delete" onclick="record('deleted')">Delete</button>
+        <a data-testid="download" href="/file" download>Download</a>
+        <table><tr><th>Item</th></tr><tr><td>Book</td></tr></table>
+        ${
+          pathname === "/form"
+            ? `<form action="/order" method="post">
+          <input data-testid="field" name="qty" value="1">
+          <button name="item" value="book">Buy now</button>
+        </form><script>
+          const original = document.querySelector("form button");
+          document.addEventListener("submit", e => record(e.submitter === original ? "original" : "replacement"));
+          fetch("/swap").then(r => r.text()).then(path => {
+            const button = original.cloneNode(true);
+            if (path) button.formAction = path;
+            original.replaceWith(button);
+            record("replaced");
+          });
+        </script>`
+            : ""
+        }`,
+        { headers: { "Content-Type": "text/html" } },
+      );
+    },
+  });
+});
+
+afterEach(async () => {
+  swap.resolve("");
+  await human.stop_all();
+  await site.stop(true);
+});
+afterAll(async () => {
+  await Promise.all([human.close(), agent.close(), other.close()]);
+  await service.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+async function open(client: Client, task?: string, path = "/") {
+  const { origin } = site.url;
+  const sessionId = task ?? (await client.session_create({ localOrigins: [origin] })).id;
+  const { id: tabId } = await client.tab_create({ sessionId });
+  const period = { tabId, generation: 0 };
+  const run = (action: Action) => client.action_run({ ...period, action });
+  await run({ kind: "goto", url: origin + path });
+  const view = (await run({ kind: "snapshot" })) as Observation;
+  function action(id: string) {
+    const ref = view.elements.find((e) => e.testId === id)?.ref;
+    assert(ref, id);
+    return { kind: id === "field" ? "submit" : "click", ref } as const;
+  }
+  async function pending(id: "send" | "delete" | "field" = "send") {
+    await expect(run(action(id))).rejects.toMatchObject({ code: "approval_required" });
+    const request = await client.approval_request({ sessionId });
+    const review = (await human.approvals_list()).find((a) => a.id === request.approvalId)?.review;
+    expect(review).toMatchObject({
+      taskId: sessionId,
+      agentId: client.agentId,
+      request: { ...period, action: action(id) },
+    });
+    expect(review?.operation).toBe(id === "field" ? "purchase" : id);
+    return request;
+  }
+  async function approve() {
+    const request = await pending();
+    await human.approval_decide({ ...request, decision: "approve_once" });
+    return request;
+  }
+  return { sessionId, period, run, action, pending, approve };
+}
+
+test("same page and label in another task or agent cannot spend an approved Send", async () => {
+  const a = await open(agent);
+  const second = await open(agent);
+  const foreign = await open(other);
+  const x = await a.approve();
+  await expect(other.approval_status(x)).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(other.action_run({ ...a.period, action: a.action("send") })).rejects.toMatchObject({
+    code: "tab_not_found",
+  });
+  for (const tab of [second, foreign]) {
+    expect(await tab.pending()).not.toEqual(x);
+    expect((await agent.approval_status(x)).status).toBe("approved");
+  }
+  expect(events).toEqual([]);
+  await a.run(a.action("send"));
+  expect(events).toEqual(["sent"]);
+  expect((await agent.approval_status(x)).status).toBe("consumed");
+});
+
+// Current single-slot behavior. A later pass decides whether to reserve X until retry.
+for (const [id, where] of [
+  ["send", "sibling"],
+  ["delete", "sibling"],
+  ["delete", "same tab"],
+] as const) {
+  test(`${id} in the ${where} needs its own review and supersedes approved Send`, async () => {
+    const a = await open(agent);
+    const target = where === "sibling" ? await open(agent, a.sessionId) : a;
+    const x = await a.approve();
+    const y = await target.pending(id);
+    expect(y).not.toEqual(x);
+    expect((await agent.approval_status(x)).status).toBe("denied");
+    await human.approval_decide({ ...y, decision: "reject" });
+    expect(await a.pending()).not.toEqual(x);
+    expect(events).toEqual([]);
+  });
+}
+
+test("a granted sibling Delete clears Send while its status still says approved", async () => {
+  const a = await open(agent);
+  const b = await open(agent, a.sessionId);
+  const grant = await human.grant_create({
+    agentId: agent.agentId,
+    operation: "delete",
+    resources: [site.url.origin],
+    expiresAt: Date.now() + 60000,
+    reusable: true,
+  });
+  try {
+    const x = await a.approve();
+    await b.run(b.action("delete"));
+    expect(events).toEqual(["deleted"]);
+    // Pin today's status mismatch until a later pass decides how grants interact with X.
+    expect((await agent.approval_status(x)).status).toBe("approved");
+    expect(await a.pending()).not.toEqual(x);
+    expect((await agent.approval_status(x)).status).toBe("denied");
+    expect(events).toEqual(["deleted"]);
+  } finally {
+    await human.grant_revoke({ grantId: grant.id });
+  }
+});
+
+test("pending review stops sibling reads, waits, clicks, export and task changes", async () => {
+  const a = await open(agent);
+  const b = await open(agent, a.sessionId);
+  const tab = { tabId: b.period.tabId };
+  await b.run(b.action("download"));
+  const download = async () => (await agent.diagnostics(tab)).downloads?.[0];
+  await until(async () => (await download())?.state === "completed");
+  const downloadId = (await download())?.downloadId;
+  assert(downloadId);
+  const request = await a.pending();
+  const blocked = { code: "approval_required", ...request };
+  const actions: Action[] = [
+    { kind: "snapshot" },
+    { kind: "text" },
+    { kind: "table" },
+    { kind: "wait", text: "Book" },
+    { kind: "wait", ms: 1 },
+    b.action("send"),
+  ];
+  for (const action of actions) await expect(b.run(action)).rejects.toMatchObject(blocked);
+  await expect(agent.tab_create({ sessionId: a.sessionId })).rejects.toMatchObject(blocked);
+  await expect(agent.tab_close(tab)).rejects.toMatchObject(blocked);
+  await expect(agent.task_complete({ taskId: a.sessionId })).rejects.toMatchObject(blocked);
+  const file = { ...b.period, downloadId };
+  await expect(agent.download_export(file)).rejects.toMatchObject(blocked);
+  expect(await agent.approval_request({ sessionId: a.sessionId })).toEqual(request);
+  expect(events).toEqual([]);
+  await human.approval_decide({ ...request, decision: "approve_once" });
+  await a.run(a.action("send"));
+  expect(events).toEqual(["sent"]);
+  for (const action of actions.slice(0, -1)) await b.run(action);
+  await expect(agent.download_export(file)).rejects.toMatchObject({ code: "approval_required" });
+  const exportReview = await agent.approval_request({ sessionId: a.sessionId });
+  expect(exportReview).not.toEqual(request);
+  await human.approval_decide({ ...exportReview, decision: "reject" });
+  await agent.tab_close(tab);
+  await agent.tab_create({ sessionId: a.sessionId });
+  await agent.task_complete({ taskId: a.sessionId });
+});
+
+for (const path of ["", "/different"]) {
+  test(`implicit submit after identical button replacement with ${path ? "changed" : "same"} destination`, async () => {
+    const a = await open(agent, undefined, "/form");
+    const x = await a.pending("field");
+    expect((await human.approvals_list())[0]?.review).toMatchObject({
+      actionLabel: "Buy now",
+      destination: `${site.url.origin}/order`,
+    });
+    await human.approval_decide({ ...x, decision: "approve_once" });
+    expect(events).toEqual([]);
+    expect(posts).toEqual([]);
+    swap.resolve(path);
+    await until(() => events.includes("replaced"));
+    if (path) {
+      expect(await a.pending("field")).not.toEqual(x);
+      expect((await human.approvals_list())[0]?.review.destination).toBe(site.url.origin + path);
+      expect((await agent.approval_status(x)).status).toBe("denied");
+      expect(events).toEqual(["replaced"]);
+      expect(posts).toEqual([]);
+    } else {
+      // Today review binds the field and transaction facts. A later pass decides node identity.
+      await a.run(a.action("field"));
+      await until(() => posts.length > 0);
+      expect(events).toEqual(["replaced", "replacement"]);
+      expect(posts).toEqual(["/order qty=1&item=book"]);
+      expect((await agent.approval_status(x)).status).toBe("consumed");
+    }
+  });
+}
