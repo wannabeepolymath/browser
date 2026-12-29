@@ -410,8 +410,10 @@ export async function createHost(
     expire(s);
     running(s);
     active(s, tabId);
+    const consequential =
+      action.kind === "click" || action.kind === "submit" || action.kind === "drag";
     const approved =
-      (action.kind === "click" || action.kind === "submit") &&
+      consequential &&
       s.review?.status === "approved" &&
       isDeepStrictEqual(s.review.review.request, input)
         ? s.review
@@ -430,8 +432,8 @@ export async function createHost(
       id,
       taskId: s.task.id,
       request,
-      // A grant can authorize a click or submission after this durable write.
-      consequential: action.kind === "click" || action.kind === "submit",
+      // A grant can authorize the action after this durable write.
+      consequential,
     });
     if (!store.actions.dispatch(id)) throw new Fault("cancelled");
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };

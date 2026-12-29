@@ -157,6 +157,7 @@ class ClientTests(unittest.TestCase):
             ("status", {}, "cancelled"),
             ("tab_create", {"sessionId": "s"}, "action_failed"),
             ("action_run", {**tab, "action": {"kind": "text"}}, "action_failed"),
+            ("action_run", {**tab, "action": {"kind": "drag", "from": "a", "to": "b"}}, "outcome_unknown"),
             ("action_run", {**tab, "action": {"kind": "click", "ref": "r1"}}, "outcome_unknown"),
         ]
         for method, params, code in cases:

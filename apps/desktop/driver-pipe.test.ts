@@ -95,6 +95,8 @@ test("bad or oversized input ends the channel once, discarding trailing messages
   const { ref, expected, ...base } = call;
   const execute = { ...base, op: "execute", action: { kind: "hover", ref } };
   expect(fromService.schema.safeParse(execute).success).toBe(true);
+  const drag = { kind: "drag", from: "card", to: "zone" };
+  expect(fromService.schema.safeParse({ ...call, ref: drag }).success).toBe(true);
   for (const bad of [
     "bad json\n",
     `${JSON.stringify(frame)}\n`,
@@ -103,6 +105,7 @@ test("bad or oversized input ends the channel once, discarding trailing messages
       { ...call, expected: null },
       { ...call, script: "private" },
       { ...execute, action: { kind: "click", ref } },
+      { ...execute, action: drag },
     ].map((x) => `${JSON.stringify(x)}\n`),
   ]) {
     const events: string[] = [];

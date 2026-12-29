@@ -9,6 +9,7 @@ import { diagnostics } from "./diagnostics";
 import {
   activateReviewed,
   checkClassification,
+  dragFacts,
   type PageDriver,
   type PageEvent,
   type SessionDriver,
@@ -194,9 +195,10 @@ function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(owner, ref, scope, submit) {
+    async inspectClick(owner, target, scope, submit) {
       check(owner);
       if (!scope) throw new Refusal("stale", "Missing click scope");
+      const ref = typeof target === "string" ? target : target.to;
       const source = await elements.get(ref, scope.signal);
       scope.defer(() => source.dispose());
       const node = submit ? await source.$("browzernode=submit") : source;
@@ -204,12 +206,44 @@ function playwrightPage(
       if (submit) scope.defer(() => node.dispose());
       scope.check();
       const stale = () => new Refusal("stale", "Observe the page again");
+      const failed = (error: unknown): never => {
+        if (error instanceof Refusal) throw error;
+        throw stale();
+      };
       const inspect = elements.inspector(node, ref, scope.signal, submit);
-      const read = (recheck = false) =>
-        inspect(recheck).catch((error) => {
-          if (error instanceof Refusal) throw error;
-          throw stale();
-        });
+      if (typeof target !== "string") {
+        const from = await elements.get(target.from, scope.signal);
+        scope.defer(() => from.dispose());
+        const origin = elements.inspector(from, target.from, scope.signal);
+        const read = async () =>
+          dragFacts(await origin().catch(failed), await inspect().catch(failed));
+        const facts = await read();
+        scope.dispatch = async (expected, before) => {
+          const latest = await read();
+          checkClassification(facts, latest);
+          if (expected && latest.details !== expected.details) return { changed: latest };
+          for (const [el, key] of [
+            [from, "dragSource"],
+            [node, "dragTarget"],
+          ] as const) {
+            const ok = await el.$(`browzernode=${key}`).catch(failed);
+            if (!ok) throw stale();
+            scope.defer(() => ok.dispose());
+          }
+          check(owner);
+          before?.();
+          try {
+            const result = await node.$("browzernode=drag");
+            if (!result) throw stale();
+            scope.defer(() => result.dispose());
+          } catch {
+            throw new Refusal("outcome_unknown", "Drag result lost");
+          }
+          return null;
+        };
+        return facts;
+      }
+      const read = (recheck = false) => inspect(recheck).catch(failed);
       const facts = await read();
       check(owner);
       const main = page.url();

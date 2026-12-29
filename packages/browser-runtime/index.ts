@@ -740,10 +740,13 @@ export class AgentSession {
         }
       }
       // The protocol groups click, hover and paste into a single union member.
-      if (action.kind !== "click" && action.kind !== "submit")
+      if (action.kind !== "click" && action.kind !== "submit" && action.kind !== "drag")
         return await page.execute(generation, action as DriverAction, check, undefined, signal);
+      if (action.kind === "drag" && action.from === action.to)
+        throw new Refusal("invalid_request", "Choose two different refs");
+      const ref = action.kind === "drag" ? action : action.ref;
       const scope = { check, defer, signal };
-      const info = await page.inspectClick(generation, action.ref, scope, action.kind === "submit");
+      const info = await page.inspectClick(generation, ref, scope, action.kind === "submit");
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
         throw new Refusal("denied", "Ambiguous activation target");
@@ -762,7 +765,7 @@ export class AgentSession {
       }
       const operation = match === "granted" && declined ? declined : match;
       if (operation === "browse") {
-        await page.activate(generation, action.ref, undefined, check, scope);
+        await page.activate(generation, ref, undefined, check, scope);
         return;
       }
       let dispatched = false;
@@ -778,7 +781,7 @@ export class AgentSession {
           this.#approvals = new Approvals();
           // Exclude sibling actions while the adapter resolves the granted target.
           this.#reserved = check;
-          await page.activate(generation, action.ref, undefined, beforeDispatch, scope);
+          await page.activate(generation, ref, undefined, beforeDispatch, scope);
         } else {
           const review = {
             taskId: this.id,
@@ -798,7 +801,7 @@ export class AgentSession {
           if (!info.link && !info.submits) this.#reserved = check;
           const result = await page.activate(
             generation,
-            action.ref,
+            ref,
             {
               details,
               destination,

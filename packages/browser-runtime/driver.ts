@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@browzer/core";
 import type { Action, Observation, TableResult } from "@browzer/protocol";
@@ -18,6 +19,24 @@ export type ClickFacts = ClickInfo & {
   details: string;
 };
 
+type TargetRef = string | Extract<Action, { kind: "drag" }>;
+
+// Classify the drop like a click and bind both ends to the same one-shot approval.
+export function dragFacts(from: ClickFacts, to: ClickFacts): ClickFacts {
+  const name = `Drag ${from.name} to ${to.name}`;
+  const digest = createHash("sha256")
+    .update(JSON.stringify([from.details, to.details]))
+    .digest("hex");
+  return {
+    ...to,
+    name,
+    nameMasked: from.nameMasked || to.nameMasked,
+    nameConsequence: to.nameConsequence ?? from.nameConsequence,
+    ambiguous: from.ambiguous || to.ambiguous,
+    details: JSON.stringify([`${name}\n${JSON.parse(to.details)[0]}`.slice(0, 4096), digest]),
+  };
+}
+
 // Reclassifying could spend a second grant. Ignore unrelated draft edits.
 export function checkClassification(original: ClickFacts, latest: ClickFacts) {
   if (!isDeepStrictEqual({ ...latest, details: original.details }, original))
@@ -37,7 +56,9 @@ type ClickScope = {
 
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
-export type DriverAction = Action & { kind: Exclude<Action["kind"], "click" | "submit" | "wait"> };
+export type DriverAction = Action & {
+  kind: Exclude<Action["kind"], "click" | "submit" | "drag" | "wait">;
+};
 type Result =
   | Observation
   | TableResult
@@ -61,13 +82,13 @@ export interface PageDriver {
   ): Promise<Result>;
   inspectClick(
     generation: number,
-    ref: string,
+    ref: TargetRef,
     scope?: ClickScope,
     submit?: boolean,
   ): Promise<ClickFacts>;
   activate(
     generation: number,
-    ref: string,
+    ref: TargetRef,
     expected?: Expected,
     beforeDispatch?: () => void,
     scope?: ClickScope,

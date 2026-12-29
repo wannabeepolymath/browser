@@ -144,7 +144,7 @@ class _Client:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self._socket.close()
             action = params.get("action") if method == "action_run" else None
-            if isinstance(action, dict) and action.get("kind") == "click":
+            if isinstance(action, dict) and action.get("kind") in ("click", "drag"):
                 code = "outcome_unknown"
             elif method in ("action_run", "tab_create"):
                 code = "action_failed"
