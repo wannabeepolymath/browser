@@ -71,6 +71,7 @@ class ClientTests(unittest.TestCase):
 
     def test_agent_surface(self):
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
+            self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
             for name in (
                 "approval_decide", "service_hold", "service_shutdown", "takeover",
                 "grant_create", "events_subscribe", "call",
@@ -201,8 +202,8 @@ class ClientTests(unittest.TestCase):
                     client.act(tab, "goto", url=url)
                 error = raised.exception
                 self.assertEqual((error.code, error.approvalId), (code, "a"))
-                hint = (' Pages on this machine require an explicit origin. If missing, start a new '
-                        f'session with localOrigins=["{origin}"].') if origin else ""
+                hint = (' For pages on this machine, start a private session with '
+                        f'localOrigins=["{origin}"].') if origin else ""
                 self.assertEqual(str(error), str(BrowzerError(**data)) + hint)
                 self.assertEqual(error.message, str(error))
         origin = "http://127.0.0.1:8080"

@@ -71,7 +71,11 @@ from urllib.parse import unquote, urlsplit
 
 _OPERATIONS = {
     "profile_list": "() -> list of profile IDs and names",
-    "session_create": "(engine?, mode?, profile?, objective?, identityId?, identity?, localOrigins?, viewport?, dialogs?) -> session with id and task",
+    "session_create": (
+        "(engine?, mode?, profile?, objective?, identityId?, identity?, localOrigins?, viewport?, dialogs?)"
+        ' -> session with id, task and engine. Private sessions default to engine="headless". '
+        'Check client.status()["hostedAvailable"] before requesting engine="hosted".'
+    ),
     "session_status": "(sessionId) -> session with task state",
     "session_list": "() -> list of live sessions",
     "session_pause": "(sessionId) -> paused session",
@@ -262,8 +266,8 @@ class _Client:
             if kind == "goto" and error.code == "permission_denied":
                 origin = _local_origin(fields.get("url", ""))
                 if origin:
-                    error.message += (" Pages on this machine require an explicit origin. "
-                                      f'If missing, start a new session with localOrigins=[{json.dumps(origin)}].')
+                    error.message += (' For pages on this machine, start a private session with '
+                                      f'localOrigins=[{json.dumps(origin)}].')
                     error.args = (error.message,)
             raise
         if reading and isinstance(result, dict):

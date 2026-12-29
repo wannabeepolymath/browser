@@ -30,6 +30,8 @@ test("offline help and every example match the agent protocol", () => {
   expect(run("operations").out).toBe(catalog.map((o) => `${o.name}  ${o.description}`).join("\n"));
   expect(run("call", "--help").out).toBe(run("operations").out);
   expect(run("--help").out).toBe([usage, ...examples].join("\n"));
+  expect(run("help")).toEqual({ code: 0, out: run("--help").out, error: "" });
+  expect(run("--json", "help")).toEqual(run("--json", "--help"));
   expect(usage).toMatch(
     /120 characters.*--local-origin.*30 seconds.*unauthorized.*browzer operations/s,
   );
@@ -37,7 +39,8 @@ test("offline help and every example match the agent protocol", () => {
   expect(usage).toMatch(/task_complete.*verified.*session close/);
   expect(examples.pop()).toBe("browzer session close SESSION");
   examples.forEach(checkExample);
-  for (const name of names) checkExample(operationHelp(name, false) ?? "");
+  for (const name of names)
+    if (name !== "session_create") checkExample(operationHelp(name, false) ?? "");
   for (const kind of actionKinds) {
     const line = operationHelp("action_run", false, kind) ?? "";
     expect(line).toContain(`"kind":"${kind}"`);
@@ -51,6 +54,12 @@ test("offline help and every example match the agent protocol", () => {
 });
 
 test("operation help works without a session or service", () => {
+  const create = run("help", "session_create").out;
+  expect(create).toMatch(/browzer session start.*save.*resume.*--session/s);
+  expect(create).not.toContain("browzer call session_create '{}'");
+  expect(JSON.parse(run("--json", "help", "session_create").out)).toEqual(
+    operations.session_create.input.toJSONSchema({ io: "input" }),
+  );
   const tab = run("help", "tab_create").out;
   expect(tab).toContain("sessionId: string (required)");
   expect(run("call", "tab_create", "--help").out).toBe(tab);
@@ -115,7 +124,7 @@ test("help shows schema limits, table calls and how to verify a click or submit"
 const verify =
   /page may still be updating.*wait with the expected text.*fresh snapshot.*before repeating/i;
 
-test("CLI prints page lines, keeps small tables and preserves JSON bytes", async () => {
+test("CLI accepts older sessions, prints page lines and preserves JSON bytes", async () => {
   const path = join(tmpdir(), `cli-${crypto.randomUUID()}.sock`);
   let result: unknown;
   const server = createServer((socket) =>
@@ -140,6 +149,15 @@ test("CLI prints page lines, keeps small tables and preserves JSON bytes", async
     return out;
   };
   try {
+    const task = { id: "s", agent: { id: "a" }, state: "running" };
+    const session = { id: "s", task, identityId: null, mode: "private" };
+    result = session;
+    expect(JSON.parse(await runCall("session_create", {}, true))).toEqual(result);
+    expect(JSON.parse(await runCall("session_status", { sessionId: "s" }, true))).toEqual(result);
+    result = [session];
+    expect(JSON.parse(await runCall("session_list", {}, true))).toEqual([
+      { ...session, engine: "headless" },
+    ]);
     const text = `${"A paragraph with spaces and %s\n".repeat(100)}Last line`;
     const element = { ref: "r", tag: "button", label: "Send", testId: null };
     const elements = [element];
@@ -176,6 +194,19 @@ test("CLI prints page lines, keeps small tables and preserves JSON bytes", async
   } finally {
     server.close();
   }
+});
+
+test("bare public operations suggest call syntax without contacting the service", () => {
+  expect(run("status")).toEqual({
+    code: 1,
+    out: "",
+    error: "browzer: invalid_request\nTry browzer call status '{}' or browzer help status.",
+  });
+  expect(JSON.parse(run("--json", "tab_create").error).hint).toContain(
+    `browzer call tab_create '{"sessionId":"SESSION"}' or browzer help tab_create`,
+  );
+  expect(run("approval_decide").error).not.toContain("browzer call");
+  expect(run("help", "unknown").error).toContain("Unknown operation.");
 });
 
 test("call diagnostics preserve the error and suggest an operation or its fields", () => {
