@@ -31,6 +31,9 @@ import {
   RotateCw,
   Search,
   Settings2,
+  ShieldCheck,
+  ShieldMinus,
+  ShieldOff,
   SquareTerminal,
   Star,
   TriangleAlert,
@@ -56,6 +59,7 @@ import { type Command, commands, type Prompt, type Signal, type State } from "./
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
+  blockingStatus,
   colours,
   findCount,
   home,
@@ -647,6 +651,9 @@ function Browser() {
   const [mode, modeSet] = useState<Signal>();
   const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
   const palette = mode === "palette";
+  const shield = useRef<HTMLElement>(null);
+  const shieldCapture = useRef(false);
+  const overlay = palette || !!still;
   const [value, write] = useState("");
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
@@ -678,10 +685,16 @@ function Browser() {
           return;
         }
         if (signal) {
+          // The shield borrows the palette's native page capture without opening its editor.
+          const forShield = signal === "palette" && shieldCapture.current;
+          shieldCapture.current = false;
+          if (forShield && !shield.current?.matches(":popover-open")) return;
+          if (!forShield) shield.current?.hidePopover();
           const url = active?.url;
           setStill(
             signal === "palette" && active ? { id: active.id, url: active.url, src: "" } : null,
           );
+          if (forShield) return;
           modeSet(signal);
           write(signal === "address" && url !== home ? (url ?? "") : "");
           highlight(signal === "palette" ? 0 : -1);
@@ -747,6 +760,10 @@ function Browser() {
   }
   const ready = Boolean(s);
   useLayoutEffect(() => {
+    // Removing an open popover (tab switch or navigation) doesn't fire beforetoggle.
+    if (still && !palette && !shield.current?.matches(":popover-open")) setStill(null);
+  });
+  useLayoutEffect(() => {
     if (!ready) return;
     // The palette mounts its own editor. Focusing before this commit can reopen the address bar.
     if (palette) address.current?.focus();
@@ -755,13 +772,13 @@ function Browser() {
     const measure = () => {
       const { x, y, right } = node.getBoundingClientRect();
       // The native web view sits above the shell. A zero top inset hides it.
-      send("bounds", Math.round(x), palette ? 0 : Math.round(y), Math.round(innerWidth - right));
+      send("bounds", Math.round(x), overlay ? 0 : Math.round(y), Math.round(innerWidth - right));
     };
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ready, palette]);
+  }, [ready, palette, overlay]);
   function dismiss() {
     if (mode === "find") send("find", "", "stop");
     setStill(null);
@@ -773,6 +790,7 @@ function Browser() {
   useEffect(() => {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (shield.current?.matches(":popover-open")) return;
         if (s?.fill) {
           send("fill", "dismiss");
           return;
@@ -813,6 +831,14 @@ function Browser() {
   const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
+  const host =
+    web(tab.url) && !tab.error && !tab.crashed && s.blocking.available
+      ? new URL(tab.url).hostname
+      : "";
+  const enabled = s.prefs.blocking;
+  const { exempt } = s.blocking;
+  const Shield = !enabled ? ShieldOff : exempt ? ShieldMinus : ShieldCheck;
+  const statusText = blockingStatus(enabled, s.blocking);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
   const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
@@ -1124,6 +1150,68 @@ function Browser() {
                 click={() => send("fill", s.fill ? "dismiss" : "open")}
               />
             )}
+            {host && !prompt && (
+              <Fragment key={tab.id + tab.url}>
+                <button
+                  type="button"
+                  className="icon relative"
+                  data-active={enabled && !exempt}
+                  title={statusText.label}
+                  aria-label={statusText.label}
+                  popoverTarget="blocking"
+                >
+                  <Shield size={16} />
+                  {statusText.badge && (
+                    <span className="absolute -right-1 bottom-0 rounded-full bg-(--accent) px-1 text-[10px] font-semibold tabular-nums text-(--paper)">
+                      {statusText.badge}
+                    </span>
+                  )}
+                </button>
+                <section
+                  ref={shield}
+                  id="blocking"
+                  popover="auto"
+                  aria-label="Ad and tracker blocking"
+                  onBeforeToggle={(e) => {
+                    if (e.newState === "open") {
+                      shieldCapture.current = true;
+                      run("palette");
+                    } else setStill(null);
+                  }}
+                  onToggle={(e) => {
+                    if (e.newState === "open")
+                      e.currentTarget.querySelector<HTMLElement>("input,button")?.focus();
+                  }}
+                >
+                  <strong className="block break-all">{host}</strong>
+                  <p className="subtle">{statusText.summary}</p>
+                  {enabled ? (
+                    <>
+                      <label className="row">
+                        Block ads and trackers on this site
+                        <input
+                          type="checkbox"
+                          checked={!exempt}
+                          aria-describedby="reload-note"
+                          onChange={() => {
+                            shield.current?.hidePopover();
+                            send("exemptSite", tab.id, host, !exempt);
+                          }}
+                        />
+                      </label>
+                      <small id="reload-note">The page reloads when you change this</small>
+                    </>
+                  ) : (
+                    <p>
+                      Blocking is turned off in{" "}
+                      <button type="button" className="underline" onClick={() => run("settings")}>
+                        Settings
+                      </button>
+                    </p>
+                  )}
+                </section>
+              </Fragment>
+            )}
             {web(tab.url) && (
               <Icon
                 label={saved ? "Remove bookmark" : "Bookmark page"}
@@ -1229,7 +1317,7 @@ function Browser() {
           }
         >
           <main ref={content}>
-            {palette && still?.src && still.id === tab.id && still.url === tab.url && (
+            {still?.src && still.id === tab.id && still.url === tab.url && (
               <img className="palette-still" alt="" src={still.src} />
             )}
             <WatchContext.Provider

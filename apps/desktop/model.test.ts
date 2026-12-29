@@ -10,6 +10,7 @@ import {
   trusted,
 } from "./contract";
 import {
+  blockingStatus,
   canExempt,
   chatWidth,
   destination,
@@ -39,6 +40,35 @@ test("the startup name pins the existing macOS Keychain account", () => {
 });
 
 const url = "https://example.com/";
+test("the shield keeps the full page count in its label and caps only the badge", () => {
+  expect(blockingStatus(true, { blocked: 0, exempt: false })).toEqual({
+    label: "Ad and tracker blocking is on. Nothing blocked on this page",
+    summary: "Nothing blocked on this page",
+    badge: "",
+  });
+  for (const blocked of [1, 99, 100]) {
+    const summary =
+      blocked === 1
+        ? "1 ad or tracker blocked on this page"
+        : `${blocked} ads and trackers blocked on this page`;
+    expect(blockingStatus(true, { blocked, exempt: false })).toEqual({
+      summary,
+      label: summary,
+      badge: blocked === 100 ? "99+" : String(blocked),
+    });
+  }
+});
+test("disabling blocking hides the badge and the global setting takes precedence", () => {
+  const site = { blocked: 1, exempt: true };
+  expect(blockingStatus(true, site)).toMatchObject({
+    label: "Ad and tracker blocking is off for this site",
+    badge: "",
+  });
+  expect(blockingStatus(false, site)).toMatchObject({
+    label: "Ad and tracker blocking is off everywhere",
+    badge: "",
+  });
+});
 test("only a saved session upgrades internal addresses, keeping its web tabs", () => {
   const tabs = new Tabs();
   tabs.open(url);

@@ -662,6 +662,27 @@ function Settings({ state: s }: { state: State }) {
         />
       </label>
       <label className="row">
+        <span>
+          <span id="blocking-label">Block ads and trackers</span>
+          {!s.blocking.available && (
+            <small role="status" className="ml-2">
+              Blocking lists could not be loaded
+            </small>
+          )}
+          <small id="blocking-description" className="block">
+            Blocks ads and trackers in your tabs using EasyList and EasyPrivacy. Agents' pages are
+            not filtered.
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          aria-labelledby="blocking-label"
+          aria-describedby="blocking-description"
+          checked={p.blocking}
+          onChange={() => send("prefs", { ...p, blocking: !p.blocking })}
+        />
+      </label>
+      <label className="row">
         Show bookmarks bar
         <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
       </label>

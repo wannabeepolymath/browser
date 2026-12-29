@@ -495,8 +495,28 @@ header .icon[data-active="true"] .lucide-star {
 .address-text:focus-within .address-display {
   visibility: hidden;
 }
-.address input:focus-visible {
+.address-text input:focus-visible {
   outline: none;
+}
+[popovertarget="blocking"] {
+  anchor-name: --shield;
+}
+#blocking {
+  position-anchor: --shield;
+  inset: auto;
+  top: calc(anchor(bottom) + 6px);
+  right: anchor(right);
+  margin: 0;
+  width: 300px;
+  padding: 14px 16px;
+  color: var(--ink);
+  border-radius: var(--panel-radius);
+}
+#blocking .subtle + * {
+  margin-top: 12px;
+  border-top: 1px solid var(--edge);
+  padding: 12px 0 2px;
+  min-height: 0;
 }
 .security {
   display: flex;
@@ -811,7 +831,7 @@ article label.row > select {
   max-width: 62%;
   width: min(204px, 55%);
 }
-article label.row > input[type="checkbox"] {
+label.row > input[type="checkbox"] {
   appearance: none;
   flex: none;
   width: 32px;
@@ -820,7 +840,7 @@ article label.row > input[type="checkbox"] {
   border-radius: 10px;
   background: color-mix(in srgb, var(--muted) 40%, var(--paper));
 }
-article label.row > input[type="checkbox"]::before {
+label.row > input[type="checkbox"]::before {
   content: "";
   display: block;
   width: 13px;
@@ -828,13 +848,13 @@ article label.row > input[type="checkbox"]::before {
   border-radius: 50%;
   background: var(--paper);
 }
-article label.row > input[type="checkbox"]:checked {
+label.row > input[type="checkbox"]:checked {
   background: var(--accent);
 }
-article label.row > input[type="checkbox"]:checked::before {
+label.row > input[type="checkbox"]:checked::before {
   translate: 13px;
 }
-article label.row > input[type="checkbox"]:focus-visible {
+label.row > input[type="checkbox"]:focus-visible {
   outline-offset: 2px;
 }
 article :where(button.warning, .lucide-trash-2) {
@@ -1204,6 +1224,7 @@ main:has(.watch-dock) {
   padding: 9px 10px 9px 15px;
 }
 .palette,
+[popover],
 .watch-dock {
   border-radius: 15px;
   background: var(--paper);
