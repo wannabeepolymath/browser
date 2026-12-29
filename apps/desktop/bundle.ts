@@ -12,7 +12,11 @@ if (import.meta.main) {
   await mkdir("dist", { recursive: true });
   await copyLists(".", "dist");
   // Darwin 24 is macOS 15, the first release with TranslationSession.
-  if (process.platform === "darwin" && Number.parseInt(release(), 10) >= 24) {
+  // A distributable always needs a fresh helper, even when cross-compiling on an older Mac.
+  if (
+    process.platform === "darwin" &&
+    (process.argv.includes("--package") || Number.parseInt(release(), 10) >= 24)
+  ) {
     const target = `${process.arch === "arm64" ? "arm64" : "x86_64"}-apple-macos15.0`;
     const contents = "dist/Translate.app/Contents";
     await mkdir(join(contents, "MacOS"), { recursive: true });

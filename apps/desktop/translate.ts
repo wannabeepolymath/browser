@@ -66,10 +66,13 @@ function renderedText(max: number) {
       !el ||
       el.closest(
         'input,textarea,select,output,script,style,noscript,[contenteditable],[role~="textbox" i],[role~="searchbox" i],[role~="combobox" i],[role~="spinbutton" i]',
-      ) ||
-      !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })
+      )
     )
       continue;
+    // A display:contents wrapper has no box, but its text can still be visible.
+    if (getComputedStyle(el).visibility !== "visible") continue;
+    while (el.parentElement && getComputedStyle(el).display === "contents") el = el.parentElement;
+    if (!el.checkVisibility({ opacityProperty: true })) continue;
     const raw = node.nodeValue ?? "";
     if (raw.length > max) return raw.slice(0, max + 1);
     const fragment = raw.replace(/\s+/g, " ");

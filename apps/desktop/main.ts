@@ -798,6 +798,8 @@ class Shell {
     if (state.view) {
       this.readers.set(t, { ready: !!state.ready });
       state.view.webContents.close();
+      // A preview promoted during translation hasn't had a readability probe yet.
+      if (state.translated && !state.ready) void this.probe(t);
       return this.paint();
     }
     const html = await wc
@@ -1162,6 +1164,14 @@ class Shell {
       this.changed();
     };
     wc.on("focus", activate);
+    wc.on("before-input-event", (event, input) => {
+      if (this.peek?.tab === t && input.type === "keyDown" && input.key === "Escape") {
+        event.preventDefault();
+        return this.finishPeek("close");
+      }
+      const usage = activity.get(wc);
+      if (usage) usage.typed = true;
+    });
     wc.on("before-mouse-event", (_, mouse) => {
       if (mouse.type === "mouseDown") activate();
     });
@@ -1189,13 +1199,6 @@ class Shell {
       },
     };
     activity.set(wc, usage);
-    wc.on("before-input-event", (event, input) => {
-      if (this.peek?.tab === t && input.type === "keyDown" && input.key === "Escape") {
-        event.preventDefault();
-        return this.finishPeek("close");
-      }
-      usage.typed = true;
-    });
     wc.audioMuted = t.muted;
     return usage;
   }

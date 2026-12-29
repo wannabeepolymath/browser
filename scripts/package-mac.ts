@@ -72,7 +72,7 @@ async function packageMac(stage: string) {
   // Resolve from the desktop workspace, which declares it: the root may not have it hoisted.
   const playwright = dirname(Bun.resolveSync("playwright-core/package.json", desktop));
 
-  await $`${bun} run bundle`.cwd(desktop);
+  await $`${bun} run bundle --package`.cwd(desktop);
   await mkdir(dir);
   await Bun.write(join(dir, "package.json"), JSON.stringify(manifest));
   await stageDesktop(join(desktop, "dist"), join(dir, "dist"));
