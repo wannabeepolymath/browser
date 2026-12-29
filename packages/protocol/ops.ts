@@ -34,6 +34,13 @@ export const maxRequestBytes = 1024 * 1024;
 export const maxResponseBytes = 16 * maxRequestBytes;
 
 const id = z.string().min(1).max(256);
+export const suggestedFile = z
+  .string()
+  .min(1)
+  .max(255)
+  .refine((s) => !/^[.\s]|[.\s]$|[\\/:\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(s))
+  .describe("One filename only, without a path. The owner chooses a folder and confirms sharing.");
+export const fileOrigin = z.url({ protocol: /^https?$/ }).refine((s) => URL.parse(s)?.origin === s);
 const capacity = z.object({ resource: z.literal("sessions"), limit: z.int().positive() });
 export type Capacity = z.infer<typeof capacity>;
 const siteOrigin = z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url);
@@ -306,6 +313,8 @@ const event = z.object({
   message: z.string().optional(),
   approvalId: id.optional(),
   requestId: id.optional(),
+  suggestedFile: suggestedFile.optional(),
+  fileOrigin: fileOrigin.optional(),
   multiple: z.boolean().optional(),
   extensions: z.array(z.string()).optional(),
   human: z.boolean().optional(),
@@ -521,7 +530,11 @@ export const operations = {
     }),
     "readOnly",
   ),
-  handoff_request: op("agent", byTab.extend({ reason: id }), ok),
+  handoff_request: op(
+    "agent",
+    byTab.extend({ reason: id, suggestedFile: suggestedFile.optional() }),
+    ok,
+  ),
   control_status: op(
     "agent",
     byTab.extend({
@@ -595,7 +608,11 @@ export const operations = {
   ),
   files_answer: op(
     "human",
-    controlledTab.extend({ requestId: id, paths: z.array(z.string().min(1)).min(1).nullable() }),
+    controlledTab.extend({
+      requestId: id,
+      fileId: id.optional(),
+      paths: z.array(z.string().min(1)).min(1).nullable(),
+    }),
     ok,
     "consequential",
   ),
@@ -750,7 +767,7 @@ export function description(name: Operation) {
     case "approval_status":
       return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. The ID may refer to another tab. While pending, only read other tabs. If approved, retry the reviewed action unchanged once before another consequential action. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. For denied, reason can be rejected, expired or cancelled. If absent, do not infer why. If expired, the owner did not answer in time.";
     case "handoff_request":
-      return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
+      return "Ask the owner to take over tabId and give a reason. For uploads, name the destination in reason and optionally pass suggestedFile (one filename, no path). The owner opens the file chooser, picks a folder and confirms the file and receiving site. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":
       return 'Read ownership for tabId or wait up to waitMs (max 30000) for a generation newer than afterGeneration. An unchanged generation means no change was observed. result.controller is "human" or an agent object {id}. You control the tab when result.controller.id matches your task.agent.id. After handback, use result.generation for a fresh action_run snapshot before any other page action.';
     default:

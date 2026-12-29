@@ -668,15 +668,22 @@ function LiveView({
       if (result.length) show({ generation, x, y, items: result });
     }
   }
-  async function answer(file: Chooser, pick: boolean) {
+  async function answer(file: Chooser, pick: "files_choose" | "files_suggested" | false) {
     if (picking) return;
     pickingFile(true);
     say("");
     const data = { tabId, generation: file.generation, requestId: file.requestId };
-    const ok = pick
-      ? await window.browzer.remote("files_choose", data)
-      : await window.browzer.remote("files_answer", { ...data, paths: null });
+    const ok =
+      pick === "files_suggested"
+        ? await window.browzer.remote("files_suggested", data)
+        : pick
+          ? await window.browzer.remote("files_choose", data)
+          : await window.browzer.remote("files_answer", { ...data, paths: null });
     if (ok) request((current) => (current === file ? null : current));
+    else if (pick === "files_suggested")
+      say(
+        "Couldn’t share the suggested file. Check the folder and file, or choose a file manually.",
+      );
     else say("Couldn’t answer the file request. Try again or reopen it on the page.");
     pickingFile(false);
     surface.current?.focus();
@@ -894,14 +901,31 @@ function LiveView({
       {file && file.generation === generation && (
         <div className="agent-row agent-notice">
           <TriangleAlert size={16} />
-          <span className="mr-auto">
-            The site can read {file.multiple ? "the files you choose." : "the file you choose."}
+          <span className="mr-auto wrap-anywhere">
+            {file.fileOrigin ?? "The site"} can read{" "}
+            {file.multiple ? "the files you choose." : "the file you choose."}
+            {file.suggestedFile && file.fileOrigin && (
+              <>
+                {" "}
+                The agent suggested <bdi>{file.suggestedFile}</bdi>. Choose its folder to review it.
+              </>
+            )}
           </span>
+          {file.suggestedFile && file.fileOrigin && (
+            <button
+              type="button"
+              className="secondary"
+              disabled={picking}
+              onClick={() => answer(file, "files_suggested")}
+            >
+              Choose folder
+            </button>
+          )}
           <button
             type="button"
             className="primary"
             disabled={picking}
-            onClick={() => answer(file, true)}
+            onClick={() => answer(file, "files_choose")}
           >
             {file.multiple ? "Choose files" : "Choose file"}
           </button>

@@ -327,16 +327,20 @@ export const query = z.union([searchTerm, historyQuery]);
 export type HistoryQuery = z.infer<typeof historyQuery>;
 export type HistoryPage = { rows: StoredVisit[]; more: boolean };
 export type Signal = "chat" | "address" | "palette" | "find" | "workspace";
+const chooser = operations.files_answer.input.omit({ paths: true, fileId: true });
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
   z.tuple([z.literal("handback"), operations.handback.input]),
   z.tuple([z.literal("release"), operations.handback.input]),
   z.tuple([z.literal("human_input"), operations.human_input.input]),
-  z.tuple([z.literal("files_choose"), operations.files_answer.input.omit({ paths: true })]),
-  z.tuple([z.literal("files_answer"), operations.files_answer.input.extend({ paths: z.null() })]),
+  z.tuple([z.literal("files_choose"), chooser]),
+  z.tuple([z.literal("files_suggested"), chooser]),
+  z.tuple([z.literal("files_answer"), chooser.extend({ paths: z.null() })]),
 ]);
 export type Remote = z.infer<typeof remote>;
 export type Chooser = {
+  suggestedFile?: string | undefined;
+  fileOrigin?: string | undefined;
   tabId: string;
   generation: number;
   requestId: string;

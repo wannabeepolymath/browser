@@ -2745,6 +2745,71 @@ describe("owner step details", () => {
     },
   );
 
+  test("suggested upload is private to the next owner chooser on that tab", async () => {
+    await start();
+    const t = await task();
+    const { tabId, taskId } = t;
+    const other = await c.tab_create({ sessionId: taskId });
+    const ask = { tabId, reason: "Attach invoice", suggestedFile: "canary-invoice.pdf" };
+    const fileOrigin = "https://billing.example";
+    const request = { id: "one", multiple: false, extensions: ["pdf"], fileOrigin };
+    const choose = async (receive: typeof t.receive) => {
+      const stream = human.events_subscribe({ taskId }, AbortSignal.timeout(3000));
+      const first = stream.next();
+      await human.status();
+      receive({ type: "chooser", request });
+      const event = (await first).value;
+      await stream.return?.();
+      return event;
+    };
+    await c.handoff_request(ask);
+    await human.takeover({ tabId: other.id });
+    if (!headless.lastPage) throw Error("Missing second page");
+    expect(await choose(headless.lastPage.receive)).not.toHaveProperty("suggestedFile");
+    const { generation } = await human.takeover({ tabId });
+    await expect(c.handoff_request(ask)).rejects.toMatchObject({ code: "not_owner" });
+    expect(await choose(t.receive)).toMatchObject({ fileOrigin, suggestedFile: ask.suggestedFile });
+    expect(await choose(t.receive)).not.toHaveProperty("suggestedFile");
+    await human.handback({ tabId, generation });
+    await c.handoff_request(ask);
+    const next = await human.takeover({ tabId });
+    await human.handback({ tabId, generation: next.generation });
+    await human.takeover({ tabId });
+    expect(await choose(t.receive)).not.toHaveProperty("suggestedFile");
+    await t.check();
+  });
+
+  test("only the owner can deliver the confirmed snapshot of a suggested upload", async () => {
+    await start();
+    const { confirmUpload } = await import("../../apps/desktop/upload");
+    const t = await task();
+    const tabId = t.tabId;
+    const suggestedFile = "canary-survey.txt";
+    writeFileSync(join(dir, suggestedFile), "sample");
+    await c.handoff_request({ tabId, reason: "Attach survey", suggestedFile });
+    const { generation } = await human.takeover({ tabId });
+    const request = { id: "survey", multiple: false, extensions: ["txt"], fileOrigin: url };
+    t.receive({ type: "chooser", request });
+    const approved = await confirmUpload(dir, suggestedFile, url, async () => true);
+    if (!approved) throw Error("Expected owner confirmation");
+    const answer = { tabId, generation, requestId: request.id, ...approved };
+    const send = spyOn(t.page, "answerFiles");
+    await expect(c.files_answer(answer)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(
+      human.files_answer({ ...answer, generation: generation - 1 }),
+    ).rejects.toMatchObject({
+      code: "stale_snapshot",
+    });
+    expect(send).not.toHaveBeenCalled();
+    await human.files_answer(answer);
+    const staged = send.mock.calls[0]?.[2]?.[0];
+    if (!staged) throw Error("Missing staged file");
+    expect(staged).toStartWith(browser.directory);
+    expect(staged).toEndWith(suggestedFile);
+    expect(readFileSync(staged, "utf8")).toBe("sample");
+    await t.check();
+  });
+
   test("private fill and owner file choice add no field values or filenames to history", async () => {
     await start();
     const t = await task();

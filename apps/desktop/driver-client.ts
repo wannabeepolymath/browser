@@ -103,8 +103,11 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     if (message.event === "navigation" || message.event === "siteBlocked")
       page({ type: message.event, origin: message.origin });
     else if (message.event === "chooser") {
-      const { requestId: id, multiple, extensions } = message;
-      page({ type: "chooser", request: { id, multiple, extensions } }, message.generation);
+      const { requestId: id, multiple, extensions, fileOrigin } = message;
+      page(
+        { type: "chooser", request: { id, multiple, extensions, fileOrigin } },
+        message.generation,
+      );
     } else page({ type: message.event });
   }
 
