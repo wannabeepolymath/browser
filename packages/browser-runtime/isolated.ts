@@ -339,14 +339,27 @@ export function isolated() {
         send(from, "dragend");
       }
     } else {
-      from.dispatchEvent(new MouseEvent("mousedown", { ...options, ...start, buttons: 1 }));
+      function send(el: EventTarget, phase: string, at: MouseEventInit) {
+        const init = { ...options, ...at, buttons: phase === "up" ? 0 : 1 };
+        // ponytail: Synthetic IDs have no active device. Native pointer capture is unsupported.
+        const pointer = {
+          ...init,
+          pointerId: 0x7fffffff,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: phase === "move" ? -1 : 0,
+        };
+        el.dispatchEvent(new PointerEvent(`pointer${phase}`, pointer));
+        el.dispatchEvent(new MouseEvent(`mouse${phase}`, init));
+      }
+      send(from, "down", start);
       for (let i = 1; i <= 8; i++) {
         const clientX = start.clientX + ((end.clientX - start.clientX) * i) / 8;
         const clientY = start.clientY + ((end.clientY - start.clientY) * i) / 8;
         const el = document.elementFromPoint(clientX, clientY) ?? document;
-        el.dispatchEvent(new MouseEvent("mousemove", { ...options, clientX, clientY, buttons: 1 }));
+        send(el, "move", { clientX, clientY });
       }
-      to.dispatchEvent(new MouseEvent("mouseup", { ...options, ...end }));
+      send(to, "up", end);
     }
     return metadata(true);
   }
