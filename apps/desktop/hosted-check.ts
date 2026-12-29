@@ -1221,6 +1221,7 @@ async function check() {
       await until(() => readdirSync(fallback).length === 0);
       assert.deepEqual(readdirSync(a.directory), []);
       assert.deepEqual(readdirSync(fallback), []);
+      let previousId: string | undefined;
       for (const href of ["'/file'", "URL.createObjectURL(new Blob(['report']))"]) {
         const done = new Promise<void>((resolve, reject) => {
           session.once("will-download", (event, item, wc) => {
@@ -1243,6 +1244,8 @@ async function check() {
         const log = await a.page.diagnostics();
         const id = log?.downloads?.at(-1)?.downloadId;
         assert(id);
+        assert.notEqual(id, previousId);
+        previousId = id;
         const file = a.page.download?.(id);
         assert(file && "directory" in file && typeof file.directory === "string");
         assert.equal(file.origin, origin);
