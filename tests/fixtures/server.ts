@@ -55,6 +55,8 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
   let confirmations = 0;
   let nextHold = 0;
   let bookingAttempts = 0;
+  let popupVisits = 0;
+  const popupRequests: string[] = [];
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -147,6 +149,66 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
           <div role="table"><div role="row"><span role="cell">One</span></div></div>
           <table><caption>Log</caption><thead><tr><td>ID<td>Notes</thead>
           <tbody>${Array.from({ length: 150 }, (_, i) => `<tr><td>${i + 1}<td>${"note ".repeat(36)}`).join("")}</tbody></table>`);
+      if (read && path.startsWith("/popup/probe/")) {
+        popupRequests.push(path);
+        return new Response("", { headers: { "Content-Type": "application/javascript" } });
+      }
+      if (read && path === "/popup" && query.has("flow")) {
+        const peer = `http://127.0.0.1:${number("port", server.port ?? 0)}`;
+        return page("Sign in", `
+          <button data-testid="open">Continue</button>
+          <button data-testid="finish">Finish</button>
+          <output id="status"></output>
+          <script>
+            const statusLine = document.getElementById("status");
+            const peer = "${peer}";
+            let child;
+            get("open").onclick = () => {
+              child = open(peer + "/popup/identity?port=" + location.port, "_blank", "width=320,height=240");
+              statusLine.textContent = child ? "Live handle" : "Refused";
+              if (child) {
+                if (location.search.includes("flow=probe")) {
+                  const outcome = request => request.then(() => "allowed", () => "blocked");
+                  const blocked = peer + "/popup/probe/forbidden";
+                  Promise.all([
+                    outcome(child.fetch(location.origin + "/popup/probe/allowed")),
+                    outcome(child.fetch(blocked, {mode:"no-cors"})),
+                    outcome(fetch(blocked, {mode:"no-cors"}))
+                  ]).then(results => statusLine.textContent += " " + results.join(" "));
+                  new child.Worker(location.origin + "/popup/probe/worker.js");
+                  child.navigator.serviceWorker.register(location.origin + "/popup/probe/sw.js")
+                    .catch(() => {});
+                  child.open(location.origin + "/popup/probe/nested");
+                }
+                const timer = setInterval(() => {
+                  if (child.closed) {
+                    clearInterval(timer);
+                    statusLine.textContent += " closed";
+                  }
+                }, 10);
+              }
+            };
+            onmessage = e => {
+              if (e.source === child && e.origin === peer) statusLine.textContent += " " + e.data;
+            };
+            get("finish").onclick = () => child.postMessage("done", peer);
+          </script>`);
+      }
+      if (read && path === "/popup/identity") {
+        popupVisits++;
+        return page("Identity", `
+          <script>
+            const parentOrigin = "http://127.0.0.1:${number("port", 0)}";
+            const safe = typeof print === "undefined" &&
+              typeof HTMLVideoElement.prototype.requestPictureInPicture === "undefined" &&
+              typeof showOpenFilePicker === "undefined" && Notification.permission === "denied";
+            document.body.append(safe ? "Protected" : "Unprotected");
+            onmessage = e => {
+              if (e.source === opener && e.origin === parentOrigin && e.data === "done") close();
+            };
+            opener?.postMessage(safe ? "Signed in" : "Unprotected", parentOrigin);
+          </script>`);
+      }
       const site = routes.find((route) => route.path === path);
       if (read && site) {
         return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());
@@ -331,6 +393,10 @@ export async function startFixtureServer(opts: { port?: number } = {}) {
   });
   return {
     url: `http://127.0.0.1:${server.port}`,
+    get popupVisits() {
+      return popupVisits;
+    },
+    popupRequests,
     get bookingAttempts() {
       return bookingAttempts;
     },

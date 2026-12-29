@@ -660,10 +660,32 @@ async function checkQuiet(wc: WebContents) {
 // controlled children, from the first navigation rather than after page load.
 function checkQuietClicks() {
   app.on("browser-window-created", (_, win) => {
-    win.webContents.on("did-start-navigation", () => {
+    const wc = win.webContents;
+    const send = wc.debugger.sendCommand.bind(wc.debugger);
+    let intercepted = false;
+    wc.debugger.sendCommand = async (method, params, session) => {
+      // A fast local response must still wait for the last setup commands.
+      if (!session && method === "Page.setInterceptFileChooserDialog" && !wc.getURL())
+        await delay(50);
+      const result = await send(method, params, session);
+      if (!session && method === "Page.setInterceptFileChooserDialog") intercepted = true;
+      return result;
+    };
+    wc.on("did-start-navigation", () => {
       assert(!win.isVisible() && !win.isFocusable() && !win.isFocused());
-      assert(win.webContents.audioMuted);
+      assert(wc.audioMuted);
       assert(win.excludedFromShownWindowsMenu);
+      assert(wc.debugger.isAttached());
+    });
+    wc.on("did-navigate", (_, url) => {
+      if (/^https?:/.test(url)) assert(intercepted, "Page committed before file interception");
+      if (url.includes("/popup?flow=probe")) {
+        wc.session.webRequest.onBeforeSendHeaders((details, done) => {
+          if (details.url.includes("/popup/probe/allowed"))
+            assert.equal(details.webContentsId, wc.id, "initial-document fetch must use opener rules");
+          done({});
+        });
+      }
     });
   });
 }

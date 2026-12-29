@@ -189,6 +189,105 @@ const agent = { id: "a" };
 let current: AgentSession;
 afterEach(async () => current?.close());
 
+for (const outcome of ["ordinary", "blocked", "approved", "pressure", "full", "changed", "failed"]) {
+  test(`hosted popup reservation during activation and after ${outcome}`, async () => {
+    const scheduler = new Scheduler({ pages: outcome === "full" ? 1 : 2 }, () =>
+      outcome === "pressure" ? 2 : 0,
+    );
+    const site = "http://127.0.0.1:8181";
+    const seen: string[] = [];
+    const url = outcome === "blocked" ? "http://127.0.0.1:9191/private" : `${site}/approved`;
+    const activation = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const available = () => {
+      const release = scheduler.pages.tryAcquire();
+      release?.();
+      return !!release;
+    };
+    const { session, endpoint } = await pipe(() => ({
+      async discardPopup(id: string) {
+        seen.push(id.startsWith("popup:") ? "discard" : "wrong-id");
+      },
+      async openPage(receive, effect, _signal, popup?: string) {
+        if (popup) seen.push(available() ? "unreserved" : "claim");
+        return {
+          async execute(_generation: number, action: { kind: string; url: string }) {
+            seen.push(`${action.kind} ${action.url}`);
+            if (outcome === "failed") throw new Refusal("denied", "No");
+            effect?.();
+          },
+          async close() {
+            seen.push("close");
+            receive({ type: "closed" });
+          },
+          async setControl() {},
+          async inspectClick() {
+            return {
+              url: site,
+              site,
+              name: "Continue",
+              nameConsequence: null,
+              destination: site,
+              details: "continue",
+              testId: null,
+              method: "",
+              ambiguous: false,
+              link: false,
+              submits: false,
+              password: false,
+              payment: false,
+              implicitWrite: false,
+            };
+          },
+          async activate(_g, _ref, _expected, _before, scope) {
+            effect?.();
+            seen.push(available() ? "spare" : "full");
+            if (scope && outcome !== "ordinary") Object.assign(scope, { popup: url });
+            activation.resolve();
+            await release.promise;
+            return null;
+          },
+        } as PageDriver;
+      },
+      async stopDiagnostics() {},
+      async close() {},
+    }));
+    current = new AgentSession(
+      () => session,
+      fail,
+      agent,
+      scheduler,
+      async (url) => url.origin === site,
+      { classifyClick: () => "browse" },
+      mkdtempSync(join(tmpdir(), "browzer-remote-")),
+      0,
+      async () => {},
+    );
+    try {
+      const tabId = await current.open();
+      const click = current.run(agent, { tabId, generation: 0, action: { kind: "click", ref: "r" } });
+      await activation.promise;
+      expect(current.tabs).toHaveLength(1);
+      expect(seen).toEqual([outcome === "full" ? "full" : "spare"]);
+      if (outcome === "changed") current.transfer(tabId, "human");
+      release.resolve();
+      await click;
+      const admitted = outcome === "approved";
+      const attempt = ["claim", `goto ${url}`];
+      const after = outcome === "ordinary" ? [] : admitted ? attempt
+        : outcome === "failed" ? [...attempt, "close"] : ["discard"];
+      expect(seen.slice(1)).toEqual(after);
+      expect(available()).toBe(!admitted && outcome !== "full");
+      expect(current.state).toBe(outcome === "full" ? "paused" : "running");
+      expect(current.tabs).toHaveLength(admitted ? 2 : 1);
+    } finally {
+      await current.close();
+      await endpoint.close();
+    }
+    expect(scheduler.pages.occupied).toBeFalse();
+  });
+}
+
 async function remote() {
   const held = Promise.withResolvers<void>();
   const both = Promise.withResolvers<void>();

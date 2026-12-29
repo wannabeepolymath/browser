@@ -846,6 +846,122 @@ describe("agent clicks", () => {
   }
 });
 
+if (hosted)
+  describe("hosted sign-in popup", () => {
+    const engine = hosted.driver;
+    let site: Awaited<ReturnType<typeof startFixtureServer>>;
+    let peer: typeof site;
+    let session: AgentSession;
+    let scheduler: Scheduler;
+
+    async function setup(allowed = true, pages = 2, flow = "login") {
+      site = await startFixtureServer();
+      peer = await startFixtureServer();
+      scheduler = new Scheduler({ pages });
+      session = await Runtime.createSession(scheduler, engine, agent, {
+        localOrigins: allowed ? [site.url, peer.url] : [site.url],
+        classifyClick: () => "browse",
+      });
+      const id = await session.open();
+      const opener = client(session, id, agent);
+      await opener.goto(`${site.url}/popup?flow=${flow}&port=${new URL(peer.url).port}`);
+      const click = async (name: string) => opener.click((await opener.observe())(name));
+      return { id, opener, click };
+    }
+
+    afterEach(async () => {
+      await session?.close();
+      await Promise.all([site?.close(), peer?.close()]);
+    });
+
+    test("the protected first document and opener exchange messages and observe self-close", async () => {
+      const { id, opener, click } = await setup();
+      const notices: string[][] = [];
+      session.onTabsChanged(() => notices.push(session.tabs.map((tab) => tab.id)));
+      await click("open");
+      const child = session.tabs[1];
+      assert(child);
+      expect(child.ownership.controller).toEqual(agent);
+      expect(session.origin(child.id)).toBe(peer.url);
+      expect(notices).toEqual([[id, child.id]]);
+      expect(peer.popupVisits).toBe(1);
+      expect(scheduler.pages.tryAcquire()).toBeUndefined();
+      expect(await client(session, child.id, agent).text()).toContain("Protected");
+      await until(async () => String(await opener.text()).includes("Live handle Signed in"));
+      await click("finish");
+      await until(() => session.tabs.length === 1);
+      await until(async () => String(await opener.text()).includes("Signed in closed"));
+      expect(notices).toEqual([[id, child.id], [id]]);
+      expect(session.state).toBe("running");
+      expect(await session.open(AbortSignal.timeout(3000))).toBeTruthy();
+    });
+
+    test("an unapproved destination gets no request and consumes no slot", async () => {
+      const { id, opener, click } = await setup(false);
+      await click("open");
+      expect(session.tabs.map((tab) => tab.id)).toEqual([id]);
+      expect(session.state).toBe("running");
+      expect(await opener.text()).not.toContain("Signed in");
+      expect(await session.open(AbortSignal.timeout(3000))).toBeTruthy();
+      expect(peer.popupVisits).toBe(0);
+    });
+
+    test("initial-document fetches obey opener policy while child workers and opens stay blocked", async () => {
+      const { opener, click } = await setup(false, 2, "probe");
+      await click("open");
+      await until(async () => String(await opener.text()).includes("allowed blocked blocked"));
+      expect(site.popupRequests).toEqual(["/popup/probe/allowed"]);
+      expect(peer.popupRequests).toEqual([]);
+      expect(peer.popupVisits).toBe(0);
+      expect(session.tabs).toHaveLength(1);
+    });
+
+    test("a full session discards the empty child and resumes after capacity returns", async () => {
+      const { opener, click } = await setup(true, 1);
+      await click("open");
+      expect(session.state).toBe("paused");
+      expect(session.tabs).toHaveLength(1);
+      scheduler.pages.resize(2);
+      session.resume();
+      await until(async () => String(await opener.text()).includes("Live handle closed"));
+      expect(peer.popupVisits).toBe(0);
+      await click("open");
+      expect(peer.popupVisits).toBe(1);
+      expect(session.tabs).toHaveLength(2);
+    });
+
+    test("closing the opener leaves a counted child with normal takeover and handback", async () => {
+      const { id, click } = await setup();
+      await click("open");
+      const child = session.tabs[1];
+      assert(child);
+      await session.closeTab(id);
+      expect(session.tabs.map((tab) => tab.id)).toEqual([child.id]);
+      const owner = await session.takeover(child.id);
+      expect(owner.settled).toBeTrue();
+      await expect(client(session, child.id, agent).text()).rejects.toBeInstanceOf(Error);
+      const generation = await session.handback(child.id, owner.generation);
+      const page = client(session, child.id, agent, generation);
+      await page.observe();
+      expect(await page.text()).toContain("Identity");
+      await session.close();
+      expect(scheduler.pages.occupied).toBeFalse();
+    });
+
+    test("an agent close updates the live handle and allows another popup", async () => {
+      const { opener, click } = await setup();
+      await click("open");
+      const child = session.tabs[1];
+      assert(child);
+      await until(async () => String(await opener.text()).includes("Live handle Signed in"));
+      await session.closeTab(child.id);
+      await until(async () => String(await opener.text()).includes("Live handle Signed in closed"));
+      await click("open");
+      expect(session.tabs).toHaveLength(2);
+      expect(peer.popupVisits).toBe(2);
+    });
+  });
+
 describe("transaction approval", () => {
   let directory: string;
   let service: Awaited<ReturnType<typeof startService>>;
@@ -989,6 +1105,8 @@ describe("transaction approval", () => {
           <script>localStorage.token = "sibling"</script>
           <a data-testid="link" target="_blank" href="/link">Link</a>
           <a data-testid="noopener" target="_blank" rel="noopener" href="/noopener">Other</a>
+          <a data-testid="related" target="_blank" rel="opener" href="/related">Related</a>
+          <button data-testid="isolated" onclick="this.textContent='Isolated '+window.open('/isolated','_blank','noopener')">Isolated</button>
           <button data-testid="plain" onclick="this.textContent=String(window.open('/plain'))">Plain</button>
           <button data-testid="sized" onclick="this.textContent=String(window.open('/sized','_blank','width=320,height=240'))">Sized</button>
           <iframe src="${req.url.replace("127.0.0.1", "localhost")}frame"></iframe>`
@@ -1011,7 +1129,7 @@ describe("transaction approval", () => {
           caller.action_run({ tabId, generation: 0, action });
         const list = () => caller.tab_list({ sessionId });
         await run(id, { kind: "goto", url: origin });
-        for (const name of ["frame", "link", "noopener", "plain", "sized"]) {
+        for (const name of ["frame", "link", "noopener", "isolated", "plain", "sized", "related"]) {
           const view = (await run(id, { kind: "snapshot" })) as Observation;
           const ref = view.elements.find((e) => e.testId === name)?.ref;
           assert(ref, name);
@@ -1030,7 +1148,11 @@ describe("transaction approval", () => {
           expect(result).toMatchObject({ observation: { url: server.url.href } });
           if (name === "plain" || name === "sized")
             expect(result).toMatchObject({
-              observation: { text: expect.stringContaining("null") },
+              observation: { text: expect.stringContaining("[object Window]") },
+            });
+          if (name === "isolated")
+            expect(result).toMatchObject({
+              observation: { text: expect.stringContaining("Isolated null") },
             });
           const tabs = await list();
           expect(tabs).toHaveLength(2);
@@ -1039,7 +1161,8 @@ describe("transaction approval", () => {
           expect(child.sessionId).toBe(sessionId);
           const snapshot = (await run(child.id, { kind: "snapshot" })) as Observation;
           expect(snapshot.url).toBe(`${origin}/${name}`);
-          expect(snapshot.text).toContain("sibling true false denied");
+          const detached = ["link", "noopener", "isolated"].includes(name);
+          expect(snapshot.text).toContain(`sibling ${detached} false denied`);
           expect(events.filter((p) => p === `/${name}`)).toHaveLength(1);
           await expect(
             run(child.id, { kind: "goto", url: "http://127.0.0.1:1/blocked" }),

@@ -316,11 +316,14 @@ test("hosted popup replies reserve before opening and release on refusal or canc
       const done = click(cancel.signal);
       await Bun.sleep(0);
       expect(last().op).toBe("activate");
+      const activationId = last().id;
       reply({ popup: outcome === "blocked" ? "http://127.0.0.1/private" : url }, true);
       await Bun.sleep(0);
       if (outcome === "blocked" || outcome === "busy") {
         expect(sent.filter((m) => m.op === "openPage")).toHaveLength(1);
+        expect(last()).toMatchObject({ op: "closePage", pageId: `popup:${activationId}` });
       } else {
+        expect(last().pageId).toBe(`popup:${activationId}`);
         expect(reserved).toBeTrue();
         expect(task.tabs).toHaveLength(1);
         expect(last()).toMatchObject({
@@ -340,11 +343,12 @@ test("hosted popup replies reserve before opening and release on refusal or canc
       expect(task.tabs).toHaveLength(outcome === "opened" ? 2 : 1);
       expect(task.state).toBe("running");
     }
-    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(3);
+    expect(sent.filter((m) => m.op === "closePage")).toHaveLength(5);
     const full = click();
     await Bun.sleep(0);
     reply({ popup: url }, true);
     await full;
+    expect(last().op).toBe("closePage");
     expect(task.state).toBe("paused");
     expect(task.tabs).toHaveLength(2);
     expect(sent.filter((m) => m.op === "openPage")).toHaveLength(5);
