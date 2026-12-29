@@ -693,7 +693,10 @@ export class AgentSession {
       read: Extract<typeof action, { kind: "snapshot" }>,
       guard?: () => void,
     ) => {
-      const result = await page.execute(generation, read, guard, undefined, guard && signal);
+      const result = await page.execute(generation, read, guard, undefined, guard && signal, {
+        agent: agent.id,
+        generation,
+      });
       guard?.();
       tab.control.observed(agent, generation);
       const owner = tab.control.ownership.controller;

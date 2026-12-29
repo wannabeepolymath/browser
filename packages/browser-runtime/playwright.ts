@@ -129,7 +129,7 @@ function playwrightPage(
       closing = true;
       return page.close();
     },
-    async execute(expected, action, allowed, acquireCapture, signal) {
+    async execute(expected, action, allowed, acquireCapture, signal, reader) {
       check(expected);
       switch (action.kind) {
         case "goto":
@@ -145,7 +145,7 @@ function playwrightPage(
           await page.reload();
           return;
         case "snapshot":
-          return elements.snapshot(action.ref);
+          return elements.snapshot(action.ref, reader);
       }
       const node = action.ref ? await elements.get(action.ref) : undefined;
       try {
@@ -179,6 +179,11 @@ function playwrightPage(
           }
         }
         if (!node) throw new Refusal("stale", "Missing target");
+        if (action.kind === "paste" || action.kind === "fill" || action.kind === "select") {
+          await elements.beforeEdit(node);
+          check(expected);
+          allowed?.();
+        }
         switch (action.kind) {
           case "paste":
             return await elements.paste(node, clipboard());

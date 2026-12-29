@@ -365,6 +365,19 @@ export function isolated() {
     return metadata(true);
   }
   function query(root: unknown, key: string): Element | null {
+    // Snapshot eligibility only. Do not add agent-filled fields to the human edit set.
+    if (key === "populated") {
+      for (const field of documentFields())
+        if (sensitive(field) && field.value) return metadata(true);
+      return metadata(false);
+    }
+    if (key === "sensitive")
+      return metadata(
+        (root instanceof HTMLInputElement ||
+          root instanceof HTMLTextAreaElement ||
+          root instanceof HTMLSelectElement) &&
+          sensitive(root),
+      );
     if (key === "tables") {
       const tables = [];
       for (const key of nodes.keys()) if (key.startsWith("xt")) nodes.delete(key);
@@ -690,5 +703,5 @@ export function describe(
     }
   }
   visit(tree);
-  return observation;
+  return { ...observation, id: crypto.randomUUID() };
 }

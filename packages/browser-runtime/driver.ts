@@ -5,7 +5,7 @@ import type { Action, Observation, TableResult } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import type { Diagnostics } from "./diagnostics";
 import type { FileRequest, HumanInput, SelectOption } from "./input";
-import type { ClickInfo } from "./page";
+import type { ClickInfo, Delta, Reader } from "./page";
 import type { FrameHandler, PreviewOptions } from "./preview";
 
 // Private service policy input. Never forward
@@ -63,6 +63,7 @@ export type DriverAction = Action & {
 };
 type Result =
   | Observation
+  | Delta
   | TableResult
   | Buffer
   | string
@@ -81,6 +82,7 @@ export interface PageDriver {
     check?: () => void,
     acquireCapture?: () => Promise<() => void>,
     signal?: AbortSignal,
+    reader?: Reader,
   ): Promise<Result>;
   inspectClick(
     generation: number,
