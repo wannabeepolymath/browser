@@ -178,6 +178,7 @@ const lines = createInterface({ input: probe.stdout });
 const pids = new Set([probe.pid]);
 const pipe = process.argv.includes("--pipe");
 const clicks = process.argv.includes("--click-contract");
+const routing = process.argv.find((arg) => arg === "--shared-host" || arg === "--request-router");
 const children = join(dir, "pids");
 const failure = Promise.withResolvers();
 let stage = "desktop probe";
@@ -224,11 +225,14 @@ try {
       ...(pipe ? ["--pipe"] : []),
       ...(clicks ? ["--click-contract"] : []),
       ...(process.argv.includes("--drafts") ? ["--drafts"] : []),
+      ...(routing ? [routing, "--use-mock-keychain", "--password-store=basic"] : []),
       "--use-fake-device-for-media-stream",
       "--disable-audio-output",
       "--no-error-dialogs",
       "--no-proxy-server",
-      "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
+      routing
+        ? "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+        : "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
       `--user-data-dir=${dir}`,
     ],
     {
@@ -252,7 +256,13 @@ try {
     try {
       const sample = JSON.parse(line);
       samples.push(sample);
-      if (!pipe && !clicks && !process.argv.includes("--driver") && child.exitCode === null) {
+      if (
+        !routing &&
+        !pipe &&
+        !clicks &&
+        !process.argv.includes("--driver") &&
+        child.exitCode === null
+      ) {
         child.stdin.write(`${sample.clipboard}\n`);
         await child.stdin.flush();
       }
@@ -318,6 +328,7 @@ try {
   } else if (
     pipe ||
     clicks ||
+    routing ||
     process.argv.includes("--drafts") ||
     process.argv.includes("--driver")
   )
