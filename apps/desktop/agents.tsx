@@ -70,7 +70,7 @@ import {
 } from "./agent-model";
 import { accessLabels, TaskForm } from "./chat";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
-import type { SavedRow } from "./saved-tasks";
+import type { SavedAction, SavedRow } from "./saved-tasks";
 import { Icon, run, send, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
@@ -2078,15 +2078,87 @@ function SavedResult({
   );
 }
 
+const weekdays = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function Schedule({ task, act }: { task: SavedRow; act: (...args: SavedAction) => void }) {
+  const [slot, set] = useState(task.schedule);
+  if (task.mode === "shared")
+    return (
+      <p className="subtle mt-1">Sign-ins need your approval, so this task can’t be scheduled.</p>
+    );
+  const time = typeof slot === "object" ? slot.time : "09:00";
+  const day = typeof slot === "object" ? slot.day : undefined;
+  const timed = day === undefined ? "daily" : "weekly";
+  const frequency = typeof slot === "object" ? timed : (slot ?? "off");
+  function choose(value: string) {
+    if (value === "off") set(undefined);
+    else if (value === "hourly") set(value);
+    else set(value === "weekly" ? { time, day: 1 } : { time });
+  }
+  const dirty = JSON.stringify(slot) !== JSON.stringify(task.schedule);
+  return (
+    <fieldset className="agent-row mt-2 min-w-0" disabled={!!task.progress}>
+      <label className="agent-row" title="Runs only while Browzer is open.">
+        Schedule
+        <select value={frequency} onChange={(e) => choose(e.target.value)}>
+          <option value="off">Off</option>
+          <option value="hourly">Every hour</option>
+          <option value="daily">Every day</option>
+          <option value="weekly">Every week</option>
+        </select>
+      </label>
+      {day !== undefined && (
+        <select
+          aria-label="Weekday"
+          value={day}
+          onChange={(e) => set({ time, day: Number(e.target.value) })}
+        >
+          {weekdays.map((name, i) => (
+            <option key={name} value={i}>
+              {name}
+            </option>
+          ))}
+        </select>
+      )}
+      {typeof slot === "object" && (
+        <input
+          type="time"
+          className="field"
+          aria-label="Local time"
+          value={time}
+          onChange={(e) => set({ time: e.target.value, day })}
+        />
+      )}
+      {dirty && (
+        <button
+          type="button"
+          className="secondary"
+          disabled={!time}
+          onClick={() => act("schedule", task.id, slot ?? null)}
+        >
+          Save schedule
+        </button>
+      )}
+      {task.next !== undefined && (
+        <span className="subtle">
+          Next run{" "}
+          {new Date(task.next).toLocaleString(undefined, {
+            dateStyle: "medium",
+            timeStyle: "short",
+          })}
+        </span>
+      )}
+    </fieldset>
+  );
+}
+
 function Saved({ tasks }: { tasks: SavedRow[] }) {
   const [editing, edit] = useState("");
   const [deleting, confirm] = useState("");
   const [error, show] = useState("");
-  async function act(action: "delete" | "deleteResult" | "run" | "stop", id: string) {
+  async function act(...args: SavedAction) {
     show("");
-    const result = await window.browzer
-      .saved(action, id)
-      .catch(() => "Couldn’t update saved tasks.");
+    const result = await window.browzer.saved(...args).catch(() => "Couldn’t update saved tasks.");
     if (result !== true) show(result);
     confirm("");
   }
@@ -2183,6 +2255,9 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
                     </>
                   )}
                 </div>
+              )}
+              {editing !== id && (
+                <Schedule key={JSON.stringify(task.schedule)} task={task} act={act} />
               )}
               {editing !== id && task.resultAt !== undefined && (
                 <SavedResult

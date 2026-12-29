@@ -31,6 +31,7 @@ test("local hours survive short and long days and a repeated clock time runs onc
     expect(nextRun({ time: "02:30" }, spring)).toBe(+new Date(2026, 2, 8, 3, 30));
     expect(nextRun({ time: "02:30" }, spring + 4 * 3600000)).toBe(+new Date(2026, 2, 9, 2, 30));
     const first = +new Date(2026, 10, 1, 1, 30);
+    expect(nextRun("hourly", first)).toBe(first + 30 * 60_000);
     expect(nextRun({ time: "01:30" }, first)).toBe(+new Date(2026, 10, 2, 1, 30));
   } finally {
     if (before === undefined) delete process.env.TZ;

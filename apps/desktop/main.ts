@@ -14,6 +14,7 @@ import {
   ipcMain,
   Menu,
   Notification,
+  powerMonitor,
   protocol,
   safeStorage,
   screen,
@@ -112,6 +113,7 @@ import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { filterRequests, ownerHandlers } from "./request-router";
+import { clock } from "./routines";
 import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
 import { servicePaths } from "./service-paths";
@@ -196,7 +198,10 @@ const control = new Control(
   () => {
     const { centre, status } = control.state(true);
     if (centre) void savedTasks.observe(status, centre.emergencyStopped, centre.cards);
-    if (centre && status === "connected") inbox.record(notify(centre));
+    if (centre && status === "connected") {
+      const cards = centre.cards.filter((card) => !savedTasks.isScheduled(card.id));
+      inbox.record(notify({ ...centre, cards }));
+    }
     refresh();
   },
   socketPath,
@@ -1955,7 +1960,9 @@ class Shell {
               message: "Clear browsing data?",
               detail:
                 "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay." +
-                (profile.privateMode ? "" : " Saved task results are removed. Saved tasks stay."),
+                (profile.privateMode
+                  ? ""
+                  : " Saved task results and schedules are removed. Saved tasks stay."),
               buttons: ["Cancel", "Clear"],
               defaultId: 0,
               cancelId: 0,
@@ -2428,14 +2435,19 @@ ipcMain.handle("savedResult", (e, ...args) => {
       : undefined,
   );
 });
+function canRunTask() {
+  const { status, centre } = control.state(true);
+  return (
+    !quitting && status === "connected" && !!centre && !centre.emergencyStopped && !centre.stale
+  );
+}
 ipcMain.handle("saved", (e, ...args) => {
   const w = sender(e);
   if (!w || quitting || args.length !== 1) return "Couldn’t update saved tasks.";
-  const { status, centre } = control.state(true);
   return savedTasks.act(args[0], {
     privateMode: w.profile.privateMode,
     agents: w.tabs.active.url === "browzer://agents/",
-    available: status === "connected" && !!centre && !centre.emergencyStopped && !centre.stale,
+    available: canRunTask(),
   });
 });
 ipcMain.handle("agent", (e, ...args) => {
@@ -2538,6 +2550,7 @@ function prepareQuit() {
   const pending = regular?.store.runs.find((r) => !r.imported);
   if (pending) regular.store.undo(pending.id);
   quitting = true;
+  savedTasks?.suspend();
   return Promise.allSettled([
     savedTasks ? savedTasks.stopAll().then(() => control.close()) : control.close(),
     ...closingChats,
@@ -2634,7 +2647,10 @@ void app.whenReady().then(() => {
         read: (id, signal) => control.task(id, signal),
       }),
     refresh,
+    { ...clock, available: canRunTask },
   );
+  powerMonitor.on("suspend", () => savedTasks.suspend());
+  powerMonitor.on("resume", () => savedTasks.resume());
   const savedRules = regular.store.get("filterRules");
   if (typeof savedRules === "string") filterRules = savedRules;
   const owner = ownerHandlers(regular.session);

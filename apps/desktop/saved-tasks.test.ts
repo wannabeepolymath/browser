@@ -22,6 +22,7 @@ function setup(
   const inputs: RunInput[] = [];
   const observations: unknown[] = [];
   const runs: ReturnType<typeof Promise.withResolvers<RunResult>>[] = [];
+  let changes = 0;
   const saved = new SavedTasks(
     db,
     (input) => {
@@ -36,7 +37,7 @@ function setup(
         observe: (task) => observations.push(task),
       };
     },
-    () => {},
+    () => changes++,
     options,
   );
   const act = (...args: unknown[]) => saved.act(args, context);
@@ -44,7 +45,7 @@ function setup(
     expect(act("save", draft)).toBe(true);
     return saved.list()[0]?.id as string;
   }
-  return { db, saved, runs, act, add, inputs, observations };
+  return { db, saved, runs, act, add, inputs, observations, changes: () => changes };
 }
 
 test("only explicit, bounded regular-profile saves can be run and edited in Agents", () => {
@@ -459,6 +460,7 @@ test("Agents offers New task even when empty and reuses the chat form's kind cho
     expect(render(true)).not.toContain("New task");
     expect(render(true)).not.toContain("View result");
     expect(render(false)).toContain("Schedule");
+    expect(render(false)).not.toMatch(/Save schedule|Weekday|Local time/);
     expect(render(true)).not.toContain("Schedule");
     expect(act("schedule", id, { time: "08:30", day: 2 })).toBe(true);
     const weekly = render(false);
@@ -499,30 +501,24 @@ test("only bounded stored results with a valid timestamp can be read", async () 
 const nine = +new Date(2026, 11, 28, 9);
 const minute = 60_000;
 function routines(start = nine - minute, db?: Map<string, unknown>) {
-  let now = start;
-  let available = true;
+  const clock = { now: start, available: true };
   const timers = new Map<() => void, number>();
   const options = {
-    now: () => now,
-    available: () => available,
+    now: () => clock.now,
+    available: () => clock.available,
     after(fire: () => void, ms: number) {
-      timers.set(fire, now + ms);
+      timers.set(fire, clock.now + ms);
       return () => timers.delete(fire);
     },
   };
   return {
     ...setup(options, db),
     timers,
-    ready(value: boolean) {
-      available = value;
-    },
-    jump(at: number) {
-      now = at;
-    },
+    clock,
     tick(at?: number) {
       expect(timers.size).toBe(1);
       for (const [fire, due] of timers) {
-        now = at ?? due;
+        clock.now = at ?? due;
         timers.delete(fire);
         fire();
         return;
@@ -532,7 +528,7 @@ function routines(start = nine - minute, db?: Map<string, unknown>) {
 }
 
 test("scheduling is opt-in, bounded and only available in regular Agents", () => {
-  const { act, saved, add, timers } = routines();
+  const { act, saved, add, timers, db } = routines();
   const id = add();
   expect(saved.list()[0]?.next).toBeUndefined();
   expect(timers.size).toBe(0);
@@ -545,24 +541,23 @@ test("scheduling is opt-in, bounded and only available in regular Agents", () =>
     {},
     { time: "24:00" },
     { time: "07:32:23" },
-    { time: "07:32", day: -1 },
-    { time: "07:32", day: 7 },
-    { time: "07:32", day: 2.5 },
     { time: "07:32", extra: true },
   ])
     expect(act("schedule", id, bad)).not.toBe(true);
+  for (const day of [-1, 7, 2.5])
+    expect(act("schedule", id, { time: "07:32", day })).not.toBe(true);
+  expect(db.get("savedTasks")).toEqual([{ ...draft, id }]);
   expect(timers.size).toBe(0);
-  for (const valid of [
-    "hourly",
-    { time: "00:00", day: 0 },
-    { time: "23:59", day: 6 },
-    { time: "09:00" },
-  ])
-    expect(act("schedule", id, valid)).toBe(true);
+  for (const day of [0, 6]) expect(act("schedule", id, { time: "23:59", day })).toBe(true);
+  expect(act("schedule", id, { time: "09:00" })).toBe(true);
   expect(timers.size).toBe(1);
   expect(saved.list()[0]?.next).toBe(nine);
   expect(act("schedule", id, null)).toBe(true);
   expect(timers.size).toBe(0);
+  db.set("savedTasks", [{ ...draft, id, schedule: { time: "25:00" } }]);
+  const restored = routines(nine, db);
+  expect(restored.saved.list()[0]?.id).toBe(id);
+  expect(restored.timers.size).toBe(0);
 });
 
 test("sign-in tasks cannot be scheduled through IPC, editing or stored schedules", () => {
@@ -575,6 +570,7 @@ test("sign-in tasks cannot be scheduled through IPC, editing or stored schedules
   expect(act("edit", id, shared)).toBe(true);
   expect(saved.list()[0]?.schedule).toBeUndefined();
   expect(act("schedule", id, "hourly")).not.toBe(true);
+  expect(saved.act(["run", id], context, true)).not.toBe(true);
   expect(timers.size).toBe(0);
   db.set("savedTasks", [{ ...shared, id, schedule: "hourly" }]);
   const reopened = routines(nine - minute, db);
@@ -597,11 +593,11 @@ test("deletion removes the earliest timer and clearing browsing data removes all
   expect([...timers.values()]).toEqual([nine + minute]);
   saved.clearResults();
   expect(timers.size).toBe(0);
-  expect(
-    routines(nine, db)
-      .saved.list()
-      .map((t) => [t.id, t.schedule]),
-  ).toEqual([[b, undefined]]);
+  const restored = routines(nine, db);
+  expect(restored.saved.list().map((t) => [t.id, t.schedule])).toEqual([[b, undefined]]);
+  restored.act("schedule", b, "hourly");
+  restored.act("delete", b);
+  expect(restored.timers.size).toBe(0);
 });
 
 test("only one simultaneous firing runs, quietly, using the stored result path", async () => {
@@ -626,7 +622,7 @@ test("only one simultaneous firing runs, quietly, using the stored result path",
 });
 
 test("a busy or unavailable runner skips a firing without queuing", async () => {
-  const { act, add, saved, runs, ready, tick } = routines();
+  const { act, add, saved, runs, clock, tick, changes } = routines();
   const a = add(),
     b = add();
   act("schedule", a, "hourly");
@@ -636,9 +632,11 @@ test("a busy or unavailable runner skips a firing without queuing", async () => 
   tick();
   expect(runs).toHaveLength(1);
   await saved.stopAll();
-  ready(false);
+  clock.available = false;
+  const before = changes();
   tick();
-  ready(true);
+  expect(changes()).toBeGreaterThan(before);
+  clock.available = true;
   tick();
   expect(runs).toHaveLength(1);
   expect(saved.list()[1]?.last).toBeUndefined();
@@ -652,6 +650,7 @@ test("a running routine skips the next scheduled firing until cleanup completes"
   act("schedule", b, { time: "09:01" });
   tick();
   expect(act("run", b)).not.toBe(true);
+  expect(act("schedule", a, null)).not.toBe(true);
   tick();
   expect(runs).toHaveLength(1);
   await saved.stopAll();
@@ -660,14 +659,15 @@ test("a running routine skips the next scheduled firing until cleanup completes"
 });
 
 test("restart, wake and clock jumps skip missed times and rearm for the future", () => {
-  const { act, add, saved, jump, db, timers } = routines();
+  const { act, add, saved, clock, db, timers } = routines();
   act("schedule", add(), "hourly");
   saved.suspend();
   expect(timers.size).toBe(0);
   act("schedule", add(), "hourly");
   expect(timers.size).toBe(0);
-  jump(nine);
+  clock.now = nine;
   saved.resume();
+  expect(timers.size).toBe(1);
   expect(saved.list()[0]?.next).toBe(nine + 3600000);
   const reopened = routines(nine + 3600000, db);
   expect(reopened.runs).toHaveLength(0);
@@ -684,4 +684,23 @@ test("restart, wake and clock jumps skip missed times and rearm for the future",
   reopened.tick(nine + 3600000 - 300);
   reopened.tick();
   expect(reopened.runs).toHaveLength(1);
+});
+
+test("a time zone change recomputes the next local slot before firing", () => {
+  const before = process.env.TZ;
+  try {
+    process.env.TZ = "America/New_York";
+    const morning = +new Date(2026, 11, 28, 9);
+    const { act, add, tick, runs, saved, changes } = routines(morning - minute * 2);
+    act("schedule", add(), { time: "09:00" });
+    process.env.TZ = "America/Chicago";
+    const scheduled = changes();
+    tick();
+    expect(changes()).toBeGreaterThan(scheduled);
+    expect(runs).toHaveLength(0);
+    expect(saved.list()[0]?.next).toBe(morning + 3600000);
+  } finally {
+    if (before === undefined) delete process.env.TZ;
+    else process.env.TZ = before;
+  }
 });
