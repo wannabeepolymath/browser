@@ -354,7 +354,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     diagnostics,
   };
   const requests: { method: string; params: unknown }[] = [];
-  let opened: string | undefined;
+  let opened: string | null | undefined;
   let refusal = "";
   let message: string | undefined;
   let approvalId: string | undefined = "review";
@@ -362,7 +362,8 @@ test("page commands remember only the current tab, preserve refs and never repla
     socket.on("data", (line) => {
       const { id, method, params } = JSON.parse(line.toString());
       requests.push({ method, params });
-      if (method === "action_run" && opened) results.tab_list = [tab, { ...tab, id: opened }];
+      if (method === "action_run" && opened !== undefined)
+        results.tab_list = opened ? [tab, { ...tab, id: opened }] : null;
       const response =
         method === "action_run" && refusal
           ? { error: { data: { code: refusal, approvalId, message } } }
@@ -512,6 +513,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     const local = "http://127.0.0.1:3000/form";
     const denied = "browzer: permission_denied. Do not retry.\n";
     const shared = "Do not retry. Shared site access must be granted for this session.";
+    expect(await use(fill, 1)).toBe(denied);
     expect(await use(["goto", url], 1)).toBe(denied);
     const call = [
       "call",
@@ -626,11 +628,16 @@ test("page commands remember only the current tab, preserve refs and never repla
       opened = crypto.randomUUID();
       const exact = `A new tab opened: ${opened}. Read it with browzer --session ${id} --tab ${opened} snapshot.\n`;
       const out = await invokeCli(path, [...short, kind, "r", ...flags], 0, { exact });
-      expect(out).toBe(flags.length ? `${JSON.stringify(observed)}\n` : compact);
+      if (flags.length) expect(JSON.parse(out)).toEqual(observed);
+      else expect(out).toBe(compact);
       expect(current()).toBe("secret\none");
       results.tab_list = before;
       opened = undefined;
     }
+    opened = null;
+    expect(await invokeCli(path, click, 0, "")).toBe(compact);
+    results.tab_list = before;
+    opened = undefined;
     const partial = {
       name: "invoice.pdf",
       state: "in_progress",

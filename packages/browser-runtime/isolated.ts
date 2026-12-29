@@ -1,4 +1,4 @@
-import type { Observation, TableResult } from "@browzer/protocol";
+import { fileAdvice, type Observation, type TableResult } from "@browzer/protocol";
 
 type Invalid = "missing" | "format" | "range" | "other";
 
@@ -527,9 +527,12 @@ export function isolated() {
       HTMLFormElement.prototype.requestSubmit.call(root.form);
       return metadata(true);
     }
+    const file = root instanceof HTMLInputElement && root.type === "file";
+    if (key === "file") return file ? root : null;
     if (key === "info")
       return metadata({
         invalid: invalid(root),
+        file,
         tag: root.localName,
         testId: root.getAttribute("data-testid"),
       });
@@ -681,12 +684,12 @@ export function formatReview(
   };
 }
 
-export type Marker = { at: number; line: number; reason: Invalid };
+export type Marker = { at: number; line: number; reason?: Invalid | undefined; file?: boolean };
 
 // Metadata can resolve out of order. Use only positions recorded by the renderer.
-export function markInvalid(view: Observation, markers: Marker[], lines?: string[]) {
-  for (const { at, line, reason } of markers.sort((a, b) => b.at - a.at)) {
-    const marker = ` invalid:${reason}`;
+export function markFields(view: Observation, markers: Marker[], lines?: string[]) {
+  for (const { at, line, reason, file } of markers.sort((a, b) => b.at - a.at)) {
+    const marker = (reason ? ` invalid:${reason}` : "") + (file ? ` ${fileAdvice()}` : "");
     view.text = view.text.slice(0, at) + marker + view.text.slice(at);
     if (lines) lines[line] += marker;
   }
