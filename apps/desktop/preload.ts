@@ -6,6 +6,7 @@ const bridge: Bridge = {
   update: (...args) => ipcRenderer.send("update", args),
   send: (...args) => ipcRenderer.send("action", args),
   agent: (...args) => ipcRenderer.invoke("agent", args),
+  saved: (...args) => ipcRenderer.invoke("saved", args),
   remote: (...args) => ipcRenderer.invoke("remote", args),
   timeline: (taskId) => ipcRenderer.invoke("timeline", taskId),
   chooseChatFolder: () => ipcRenderer.invoke("chat-folder"),

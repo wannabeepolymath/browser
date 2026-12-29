@@ -865,6 +865,10 @@ export class Control {
     return this.client.events_list({ taskId }).catch(() => null);
   }
 
+  async task(taskId: string, signal: AbortSignal) {
+    return (await this.client?.tasks_list({}, signal))?.find((t) => t.id === taskId);
+  }
+
   async stopAll() {
     // A standalone service has no desktop control token. Only one-shot stop is available.
     if (this.status === "external") await this.client?.stop_all();

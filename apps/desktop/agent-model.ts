@@ -12,6 +12,7 @@ import {
 import type { AgentAction } from "./contract";
 import type { taskDisplay } from "./model";
 import type { InboxEntry } from "./notify";
+import type { SavedRow } from "./saved-tasks";
 
 export const labels = {
   created: "Starting",
@@ -544,6 +545,7 @@ export type Centre = {
 };
 export type Status = "starting" | "connected" | "external" | "disconnected";
 export type AgentState = {
+  saved?: SavedRow[];
   status: Status;
   visible: boolean;
   running: number;
