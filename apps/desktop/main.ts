@@ -36,6 +36,7 @@ import {
   type Command,
   canCapture,
   canImport,
+  canPictureInPicture,
   captureFits,
   captureName,
   chromeURL,
@@ -45,6 +46,7 @@ import {
   loginAnswer,
   loginMessage,
   type Prompt,
+  pictureInPictureTarget,
   promptDelay,
   query,
   type Right,
@@ -357,6 +359,14 @@ function leaveSite(win: BrowserWindow) {
       cancelId: 1,
     }) === 0
   );
+}
+
+async function togglePictureInPicture(select: typeof pictureInPictureTarget) {
+  const target = select(document.pictureInPictureElement, document.querySelectorAll("video"));
+  if (!target) return false;
+  if (target === "exit") await document.exitPictureInPicture();
+  else await target.requestPictureInPicture();
+  return true;
 }
 
 // Runs in an isolated world only for an attached Send. Never stringify a Selection:
@@ -1457,6 +1467,13 @@ class Shell {
           click: () => this.run("forward"),
         },
         { label: "Reload", click: () => this.run("reload") },
+        {
+          label: "Picture in Picture",
+          visible: canPictureInPicture(wc, this.ownerPage, this.visible?.webContents, t.url),
+          click: () => {
+            if (wc === this.page) this.run("pictureInPicture");
+          },
+        },
         { label: "View Page Source", click: () => this.run("source") },
         { label: "Inspect", visible: wc === this.page, click: () => wc.inspectElement(p.x, p.y) },
       );
@@ -1702,6 +1719,22 @@ class Shell {
     switch (command) {
       case "reader":
         return void this.toggleReader(t, wc);
+      case "pictureInPicture": {
+        const { url } = t;
+        const current = () =>
+          canPictureInPicture(wc, this.ownerPage, this.visible?.webContents, url);
+        if (!current()) return;
+        const code = `(${togglePictureInPicture})(${pictureInPictureTarget})`;
+        return void wc.executeJavaScript(code, true).then(
+          (ok) => {
+            if (!ok && current())
+              this.paint(undefined, undefined, "No video to show in Picture in Picture.");
+          },
+          () => {
+            if (current()) this.paint(undefined, undefined, "Couldn’t toggle Picture in Picture.");
+          },
+        );
+      }
       case "split":
         if (!tabs.partner) return this.pair();
         tabs.split = undefined;
@@ -2586,6 +2619,7 @@ void app.whenReady().then(() => {
       process.env.BROWZER_FILL_TOUCH_ID_SMOKE ||
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
+      process.env.BROWZER_PIP_SMOKE ||
       process.env.BROWZER_IMPORT_CAPTURES ||
       process.env.BROWZER_FILTER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||

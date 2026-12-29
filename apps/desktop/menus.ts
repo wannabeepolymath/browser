@@ -46,6 +46,7 @@ export function menus(
     item("Zoom Out", "zoomOut", "CmdOrCtrl+-"),
     sep,
     { ...item("Toggle Reader", "reader", "CmdOrCtrl+Shift+R"), id: "reader", enabled: false },
+    item("Picture in Picture", "pictureInPicture", "CmdOrCtrl+Shift+P"),
     item("Toggle Agent Chat", "chat"),
     item("View Source", "source", "CmdOrCtrl+Alt+U"),
     item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),

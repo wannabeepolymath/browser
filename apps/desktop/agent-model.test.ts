@@ -2179,6 +2179,105 @@ const eventBase = { type: "state", taskId: "t", at: 1, state: "running" } as con
 const result = (events: Parameters<typeof model.taskFacts>[0]) =>
   model.taskEffects({ state: events.at(-1)?.state ?? "running", facts: model.taskFacts(events) });
 
+const visit = {
+  ...eventBase,
+  operation: "action_run",
+  kind: "goto",
+  outcome: "completed",
+} as const;
+const savedFile = { ...eventBase, operation: "download_export", outcome: "completed" } as const;
+const highlights = (events: Parameters<typeof model.taskFacts>[0]) =>
+  model.taskHighlights({
+    facts: model.taskFacts(events),
+    state: events.at(-1)?.state ?? "running",
+  });
+
+test("task summary keeps first visits across updates and counts distinct hosts past six", () => {
+  const first = model.taskFacts([
+    { ...visit, actionId: "a", host: "books.test" },
+    { ...visit, kind: "click", actionOrigin: "https://pay.test:8443" },
+    { ...visit, host: "books.test" },
+  ]);
+  const more = ["pay", "c", "d", "e", "f"].map((name) => ({ ...visit, host: `${name}.test` }));
+  const six = model.taskFacts(more, first);
+  const seven = model.taskFacts([{ ...visit, host: "g.test" }, ...more], six);
+  const sites = "books.test, pay.test, c.test, d.test, e.test, f.test";
+  const show = (facts: typeof first) => model.taskHighlights({ facts, state: "running" });
+  expect(show(first)).toEqual([["Sites", "books.test, pay.test"]]);
+  expect(show(six)).toEqual([["Sites", sites]]);
+  expect(show(seven)).toEqual([["Sites", `${sites} and 1 more`]]);
+});
+
+test("task summary names five completed exports and counts the rest", () => {
+  const files = ["a", "b", "c", "d", "e"].map((n) => ({ ...savedFile, savedName: `${n}.pdf` }));
+  const five = "a.pdf, b.pdf, c.pdf, d.pdf, e.pdf";
+  expect(highlights(files)).toEqual([["Saved files", five]]);
+  expect(highlights([...files, { ...savedFile, savedName: "f.pdf" }])).toEqual([
+    ["Saved files", `${five} and 1 more`],
+  ]);
+});
+
+test("task summary counts one review across request, decision and consumption", () => {
+  const ask = { ...eventBase, operation: "approval_request" };
+  const request = model.taskFacts([{ ...ask, approvalId: "a" }]);
+  const facts = model.taskFacts(
+    [
+      { ...eventBase, operation: "approval_approved", approvalId: "a", reviewDecision: "allowed" },
+      { ...eventBase, operation: "approval_consumed", approvalId: "a" },
+      ...(["rejected", "cancelled", "expired"] as const).flatMap((reviewDecision) => [
+        { ...ask, approvalId: reviewDecision },
+        { ...eventBase, operation: "approval_denied", approvalId: reviewDecision, reviewDecision },
+      ]),
+    ],
+    request,
+  );
+  expect(model.taskHighlights({ facts: request, state: "waiting_approval" })).toEqual([
+    ["Reviews", "1 review"],
+  ]);
+  expect(model.taskHighlights({ facts, state: "running" })).toEqual([
+    ["Reviews", "4 reviews · 1 allowed · 1 rejected · 1 expired · 1 cancelled"],
+  ]);
+});
+
+test("task summary omits empty, incomplete, failed, human and malformed entries", () => {
+  expect(highlights([])).toEqual([]);
+  expect(
+    highlights([
+      { ...visit, host: "failed.test", outcome: "timeout" },
+      { ...visit, host: "pending.test", outcome: undefined },
+      { ...visit, host: "https://example.test/private?q=secret" },
+      { ...visit, host: "example.test/private?q=secret" },
+      { ...visit, host: "owner.test", human: true },
+      { ...visit, actionOrigin: "https://owner.test", state: "human_controlled" },
+      { ...savedFile, savedName: "failed.pdf", outcome: "cancelled" },
+      { ...savedFile, savedName: "owner.pdf", human: true },
+      { ...eventBase, operation: "approval_denied", human: true, reviewDecision: "expired" },
+      { ...eventBase, operation: "task_progress", message: "Saved a file" },
+    ]),
+  ).toEqual([]);
+});
+
+test("task summary shows a completed task once and keeps agent text limited to its origin", () => {
+  const result = "Receipt at https://pay.test/private?token=secret";
+  const facts = model.taskFacts([
+    { ...visit, host: "shop.test" },
+    { ...visit, kind: "fill" },
+    { ...eventBase, operation: "approval_request", approvalId: "save" },
+    { ...eventBase, operation: "approval_approved", approvalId: "save", reviewDecision: "allowed" },
+    { ...savedFile, savedName: "invoice.pdf" },
+    { ...eventBase, state: "completed", message: result },
+  ]);
+  const card = { facts, state: "completed", result } as const;
+  expect(model.taskHighlights(card)).toEqual([
+    ["Sites", "shop.test"],
+    ["Reviews", "1 review · 1 allowed"],
+    ["Saved files", "invoice.pdf"],
+    ["Result from agent", "Receipt at https://pay.test"],
+  ]);
+  expect(model.taskEffects(card, "card").text).toBe("");
+  expect(model.taskHighlights({ state: "failed", result })).toEqual([]);
+});
+
 test("recorded activity groups completed consequences by site across updates", () => {
   const submit = {
     ...eventBase,

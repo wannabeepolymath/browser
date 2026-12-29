@@ -1156,6 +1156,61 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.BROWZER_PIP_SMOKE) {
+    const toggle = () => menu("Shift+P", "Picture in Picture");
+    const missing = page.getByText("No video to show in Picture in Picture.", { exact: true });
+    await toggle();
+    assert.equal(await page.locator("main h1").textContent(), "Browzer");
+    assert.equal(await missing.count(), 0);
+
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    const owner = await app.evaluateHandle(
+      ({ webContents }, url) => webContents.getAllWebContents().find((wc) => wc.getURL() === url),
+      url,
+    );
+    const run = (code) => owner.evaluate((wc, code) => wc.executeJavaScript(code), code);
+    // A native always-on-top window can escape a hidden BrowserWindow. Stop at the request.
+    const active = await run(`(async () => {
+      window.requests = [];
+      HTMLVideoElement.prototype.requestPictureInPicture = async function () {
+        requests.push([this.id, navigator.userActivation.isActive]);
+        throw new DOMException("Hidden smoke", "NotAllowedError");
+      };
+      const canvas = document.createElement("canvas");
+      const stream = canvas.captureStream();
+      const playing = ["small", "large"].map((id, i) => {
+        const video = document.createElement("video");
+        video.id = id;
+        video.width = 160 * (i + 1);
+        video.muted = true;
+        video.srcObject = stream;
+        document.body.append(video);
+        return video.play();
+      });
+      canvas.getContext("2d").fillRect(0, 0, 100, 80);
+      await Promise.race([Promise.all(playing), new Promise((_, reject) =>
+        setTimeout(() => reject(Error("Canvas video did not start")), 5000))]);
+      return navigator.userActivation.isActive;
+    })()`);
+    assert.equal(active, false);
+    await toggle();
+    await page.getByText("Couldn’t toggle Picture in Picture.", { exact: true }).waitFor();
+    assert.deepEqual(await run("window.requests"), [["large", true]]);
+
+    const notes = `${url}notes`;
+    await owner.evaluate((wc, notes) => wc.loadURL(notes), notes);
+    await toggle();
+    await missing.waitFor();
+    assert.equal(await run("location.href"), notes);
+    assert.equal(await run("document.pictureInPictureElement"), null);
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS internal page, no video, and Picture in Picture request with user gesture");
+    process.exit(0);
+  }
   const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
   if (timelineShots) {
     await app.evaluate(({ app }) => {
@@ -1203,6 +1258,104 @@ try {
       if (theme === "light") await log.getByText("Checking hours").waitFor();
       else assert.equal(await log.getByRole("listitem").count(), 1);
     }
+    const [fullId, sitesId, emptyId] = await app.evaluate(async ({ app }) => {
+      const client = app.control.client;
+      const [agent] = await client.agents_list();
+      const tasks = ["Save the invoice", "Check library hours", "Start research"].map(
+        (objective) => ({
+          id: crypto.randomUUID(),
+          agent,
+          objective,
+          state: "completed",
+        }),
+      );
+      const [full, sites] = tasks;
+      full.result = "Saved the December invoice.";
+      sites.state = "running";
+      const visit = { operation: "action_run", kind: "goto", outcome: "completed" };
+      const rows = [
+        [
+          { ...visit, host: "shop.example" },
+          { ...visit, kind: "click", actionOrigin: "https://billing.example" },
+          { operation: "approval_request", approvalId: "one" },
+          { operation: "approval_denied", approvalId: "one", reviewDecision: "expired" },
+          { operation: "approval_request", approvalId: "two" },
+          { operation: "approval_approved", approvalId: "two", reviewDecision: "allowed" },
+          { operation: "download_export", outcome: "completed", savedName: "December invoice.pdf" },
+          { state: "completed", message: full.result },
+        ],
+        [
+          { operation: "tab_create", tabId: crypto.randomUUID() },
+          { ...visit, host: "catalog.example" },
+          { ...visit, host: "library.example" },
+          { ...visit, host: "catalog.example" },
+        ],
+        [{ state: "completed" }],
+      ];
+      app.summaryReads = [];
+      client.tasks_list = async () => tasks;
+      client.session_list = async () => [sites];
+      client.events_list = async ({ taskId, from }) => {
+        if (from === undefined) app.summaryReads.push(taskId);
+        const start = Date.now() - (taskId === sites.id ? 30000 : 172800000);
+        return rows[tasks.findIndex((task) => task.id === taskId)].map((event, index) => ({
+          type: "state",
+          taskId,
+          state: "running",
+          at: start + index * 3000,
+          ...event,
+        }));
+      };
+      app.control.refresh();
+      return tasks.map((task) => task.id);
+    });
+    const task = (id) => page.locator(`[data-task="${id}"]`);
+    const full = task(fullId);
+    const sites = task(sitesId);
+    const summary = (card) => card.locator('dl[aria-label="Task summary"]');
+    await task(emptyId).waitFor();
+    assert.equal(await summary(task(emptyId)).count(), 0);
+    assert.deepEqual(await summary(full).locator("dd").allTextContents(), [
+      "shop.example, billing.example",
+      "2 reviews · 1 allowed · 1 expired",
+      "December invoice.pdf",
+      "Saved the December invoice.",
+    ]);
+    assert.deepEqual(await summary(sites).locator("dd").allTextContents(), [
+      "catalog.example, library.example",
+    ]);
+    const reads = () => app.evaluate(({ app }) => app.summaryReads);
+    assert.deepEqual(await reads(), []);
+    await full.getByText("Full activity log").click();
+    await full
+      .getByRole("list", { name: "Task activity" })
+      .getByText(/Task ID/)
+      .waitFor();
+    await full.getByText("Hide activity log").click();
+    assert.equal(await full.getByRole("list", { name: "Task activity" }).count(), 0);
+    assert.deepEqual(await reads(), [fullId]);
+    const win = await app.browserWindow(page);
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await cmd("agents");
+      for (const width of [1250, 760]) {
+        await win.evaluate((w, width) => w.setContentSize(width, 850), width);
+        await page.waitForFunction((w) => innerWidth === w, width);
+        for (const [name, card] of [
+          ["all", full],
+          ["sites", sites],
+        ]) {
+          await card.evaluate((node) => node.scrollIntoView({ block: "center" }));
+          assert.ok(await card.evaluate((node) => node.scrollWidth <= node.clientWidth));
+          assert.equal(await visible(), false);
+          await card.screenshot({ path: join(timelineShots, `${name}-${width}-${theme}.png`) });
+        }
+      }
+    }
+    assert.deepEqual(await reads(), [fullId]);
+    console.log("PASS retained, running and empty task summaries, one full log read");
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
