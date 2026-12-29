@@ -81,7 +81,14 @@ function fake(engine: "hosted" | "headless") {
             },
             execute: async (_, action) =>
               action.kind === "snapshot"
-                ? { url, title: "Visit", text: "Book", truncated: false, elements: [] }
+                ? {
+                    id: "sample",
+                    url,
+                    title: "Visit",
+                    text: "Book",
+                    truncated: false,
+                    elements: [],
+                  }
                 : action.kind === "text"
                   ? this.read()
                   : "Visit",
@@ -2725,6 +2732,7 @@ describe("emergency stop", () => {
 describe("observed actions", () => {
   const view = {
     url,
+    id: "new-snapshot-id",
     title: "Private confirmation",
     text: "Booked",
     truncated: false,
@@ -2761,6 +2769,24 @@ describe("observed actions", () => {
     actionResult: null,
     observation: null,
     observationError,
+  });
+
+  test("snapshot ids and content stay out of requests, approvals and events", async () => {
+    await start();
+    const { tab, action, approve } = await prepare();
+    const since = "private-snapshot-id";
+    const read = await c.action_run({ ...tab, action: { kind: "snapshot", since } });
+    expect(read).toEqual(view);
+    await approve();
+    expect(await c.action_run({ ...tab, action, observe: "snapshot", since })).toEqual({
+      actionResult: null,
+      observation: view,
+    });
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    for (const table of ["actions", "approvals", "events"])
+      expect(JSON.stringify(db.query(`SELECT * FROM ${table}`).all())).not.toMatch(
+        /since|private-snapshot-id|new-snapshot-id|Private confirmation|Booked/,
+      );
   });
 
   test("navigation, fill and approved click keep one sanitized action each", async () => {

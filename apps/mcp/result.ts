@@ -1,8 +1,8 @@
 import type { Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
 import {
   emergencyStoppedMessage,
-  observation,
   observedResult,
+  snapshotResult,
   tableResult,
 } from "@browzer/protocol";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
@@ -59,13 +59,14 @@ export const actionOutput = z.union([
   tableResult,
   z.object({ met: z.boolean() }),
   z.object({ sourceOrigin: z.string(), targetOrigin: z.string() }),
-  observation,
+  snapshotResult,
   observedResult,
   z.object({ width: z.int(), height: z.int(), reduced: z.boolean() }),
 ]);
 
 function snapshot(value: Observation) {
   const result: Observation = {
+    id: value.id,
     url: value.url.slice(0, 1024),
     title: value.title.slice(0, 512),
     elements: [],
@@ -104,7 +105,7 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
     });
   }
   if ("actionResult" in value) {
-    if (!value.observation) return reply({ result: value });
+    if (!value.observation || "lines" in value.observation) return reply({ result: value });
     const { result, ...metadata } = snapshot(value.observation);
     return reply({
       result: { actionResult: value.actionResult, observation: result },
@@ -119,6 +120,7 @@ export async function actionResult(value: Output<"action_run">, offset = 0) {
     });
   if ("sourceOrigin" in value || "met" in value || "tables" in value)
     return reply({ result: value });
+  if ("lines" in value) return reply({ result: value });
   if (!("base64" in value)) return reply(snapshot(value));
   const png = sharp(Buffer.from(value.base64, "base64"));
   const original = await png.metadata();

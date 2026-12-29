@@ -75,6 +75,7 @@ const request = z.discriminatedUnion("op", [
 ]);
 
 const snapshot = z.strictObject({
+  id,
   url: text,
   title: text,
   text,

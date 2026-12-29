@@ -64,6 +64,7 @@ test("text and snapshots retain usable data and flag truncation", async () => {
   });
   const el = { ref: "r1", label: "Example", tag: "p", testId: null };
   const page = {
+    id: "sample",
     url: "https://example.com",
     title: "Example",
     text: "Example",
@@ -117,6 +118,7 @@ test("embedded observations use exactly the standalone snapshot budget and notic
   const text = "long".repeat(5000);
   const el = { ref: "r1", tag: "button", label: "Continue", testId: null };
   const page = {
+    id: "sample",
     url: "http://127.0.0.1:8000",
     title: "Order",
     text: "Continue",

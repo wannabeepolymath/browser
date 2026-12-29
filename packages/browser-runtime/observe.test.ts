@@ -8,6 +8,7 @@ import type { PageDriver } from "./driver";
 const agent = { id: "reader" };
 const url = "http://127.0.0.1:8080";
 const snapshot: Observation = {
+  id: "sample",
   url,
   title: "Cart",
   text: "Confirm",

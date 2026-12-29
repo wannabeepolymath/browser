@@ -1,5 +1,5 @@
 import { Refusal } from "@browzer/core";
-import type { Action, Consequence, Observation } from "@browzer/protocol";
+import type { Action, Consequence, SnapshotDelta } from "@browzer/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
 import type { Aria, ReviewTarget } from "./isolated";
@@ -27,15 +27,6 @@ const stale = () => new Refusal("stale", "Observe the page again");
 
 export type Reader = { agent: string; generation: number; since?: string | undefined };
 type Baseline = { agent: string; generation: number; id: string; lines: string[] };
-export type Delta = Omit<Observation, "text" | "truncated"> & {
-  id: string;
-  truncated: false;
-  prefix: number;
-  suffix: number;
-  lines: string[];
-  refLines: number[];
-};
-
 export class Elements {
   baseline: Baseline | undefined;
   #frames = 0;
@@ -152,7 +143,7 @@ export class Elements {
     while (prefix < limit && old[prefix] === lines[prefix]) prefix++;
     while (suffix < limit - prefix && old.at(-1 - suffix) === lines.at(-1 - suffix)) suffix++;
     const { text: _, ...metadata } = observation;
-    const delta: Delta = {
+    const delta: SnapshotDelta = {
       ...metadata,
       truncated: false,
       prefix,

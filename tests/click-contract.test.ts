@@ -194,6 +194,7 @@ describe("agent clicks", () => {
     assert(value && typeof value === "object" && "observation" in value && value.observation);
     expect(standalone.title).toBe("…");
     expect(value.observation.title).toBe(standalone.title);
+    assert("text" in value.observation);
     expect(value.observation.text).toContain("…");
     expect(JSON.stringify(value)).not.toContain(secret);
   });
@@ -927,6 +928,7 @@ describe("transaction approval", () => {
           JSON.stringify(result),
         );
         expect(result.actionResult).toBeNull();
+        assert("text" in result.observation);
         return result.observation;
       }
       function field(view: Observation) {

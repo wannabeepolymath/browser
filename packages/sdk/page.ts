@@ -59,7 +59,8 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
   async function act(action: Action, options?: Observe) {
     const result = (await run(action, options)) as ObservedResult | null;
     // A failed read may already have expired every previous ref.
-    if (result) latest = result.observation ?? undefined;
+    if (result)
+      latest = result.observation && "text" in result.observation ? result.observation : undefined;
     return result;
   }
 

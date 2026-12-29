@@ -646,7 +646,7 @@ export function describe(
   remember: (ref: string, key: string, el: Observation["elements"][number]) => void,
   layout?: { lines: string[]; refLines: number[] },
 ) {
-  const observation: Observation = {
+  const observation: Omit<Observation, "id"> = {
     url: redact(url, secrets).slice(0, 2048),
     title: redact(title, secrets).slice(0, 256),
     text: "",

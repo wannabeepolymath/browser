@@ -5,6 +5,7 @@ import { BrowzerError, type Client, openSession } from ".";
 const url = "http://127.0.0.1:8080";
 const options = { objective: "Register", localOrigins: [url] };
 const snapshot: Observation = {
+  id: "sample",
   url,
   title: "Registration",
   text: "  textbox Full name [ref=a]\n  button Save [ref=b]\n  button Save draft [ref=c]",

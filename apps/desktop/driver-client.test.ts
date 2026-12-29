@@ -758,3 +758,19 @@ test("restart waits for cleanup and quit propagates a prompt cleanup error", asy
   });
   await expect(control.close()).rejects.toThrow("cleanup failed");
 });
+
+test("hosted transport carries full snapshots with opaque ids even with since", async () => {
+  const { open, reply } = await pair();
+  const page = await open();
+  const view = {
+    id: "new",
+    url: "about:blank",
+    title: "Example",
+    text: "Hello",
+    truncated: false,
+    elements: [],
+  };
+  const read = page.execute(0, { kind: "snapshot", since: "old" });
+  reply(view);
+  expect(await read).toEqual(view);
+});
