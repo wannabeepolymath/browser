@@ -2051,6 +2051,12 @@ class Shell {
       case "create":
         this.attach(this.tabs.addSpace(a[1], a[2]));
         break;
+      case "editSpace":
+        this.tabs.editSpace(a[1], a[2], a[3]);
+        break;
+      case "deleteSpace":
+        this.tabs.deleteSpace(a[1]);
+        break;
       case "inbox":
         if (this.tabs.active.url !== "browzer://agents/") return;
         inbox.edit(a);
