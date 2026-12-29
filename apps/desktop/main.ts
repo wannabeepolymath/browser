@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   app,
   autoUpdater,
@@ -1661,7 +1661,8 @@ class Shell {
         total: png.length,
       });
       for (const w of windows) if (w !== this && w.profile === profile) w.paint();
-      tell("Screenshot saved to Downloads.");
+      const folder = basename(dirname(path));
+      tell(folder ? `Screenshot saved to ${folder}.` : "Screenshot saved.");
     } catch (error) {
       tell(error === unavailable ? unavailable.message : "Couldn’t capture this page.");
     } finally {

@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { createServer } from "node:http";
 import { createServer as https } from "node:https";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -22,7 +22,8 @@ assert.doesNotMatch(
 delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "browzer-hidden-"));
 const socketPath = join(dir, "agents", "browzer.sock");
-const folder = mkdtempSync(join(dir, "downloads-"));
+const folder = join(dir, process.env.BROWZER_CAPTURE_DEFAULT ? "Downloads" : "Saved pages");
+mkdirSync(folder);
 const fixture = join(dir, "Google", "Chrome", "Default");
 mkdirSync(fixture, { recursive: true });
 const leaf = (name) => ({ type: "url", name, url: `https://example.org/${name}` });
@@ -1425,13 +1426,13 @@ try {
     });
     assert.equal(before.y, 120);
     await menu("Shift+E", "Screenshot Visible Page");
-    await status("Screenshot saved");
+    await status(`Screenshot saved to ${basename(folder)}.`);
     await cmd("palette");
     await page.locator(".palette").getByText("Copy visible screenshot").click();
     await status("Screenshot copied");
     assert.ok(await app.evaluate(async ({ app }) => (await app.copied.getType("image/png")).size));
     await menu("Alt+Shift+E", "Screenshot Full Page");
-    await status("Screenshot saved");
+    await status(`Screenshot saved to ${basename(folder)}.`);
     await menu("Alt+Shift+P", "Save Page as PDF…");
     await status("PDF saved");
     await delay(100);
