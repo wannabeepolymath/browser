@@ -4,6 +4,7 @@ import { z } from "zod";
 export const errorCode = z.enum([
   "action_failed",
   "engine_unavailable",
+  "emergency_stopped",
   "session_not_found",
   "tab_not_found",
   "not_owner",
@@ -20,6 +21,8 @@ export const errorCode = z.enum([
   "busy",
 ]);
 export type ErrorCode = z.infer<typeof errorCode>;
+export const emergencyStoppedMessage =
+  "The owner has stopped all agents. Work resumes when the owner allows it. Stop retrying and tell your user.";
 export const maxRequestBytes = 1024 * 1024;
 export const maxResponseBytes = 16 * maxRequestBytes;
 
@@ -250,6 +253,7 @@ export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id
 const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
 const status = z.object({
   healthy: z.boolean(),
+  emergencyStopped: z.boolean().default(false),
   hostedAvailable: z.boolean().default(false),
   engine,
   pid: z.int().positive(),
@@ -492,6 +496,8 @@ export const operations = {
     z.object({ sessions: timestamp }),
     "consequential",
   ),
+  emergency_stop: op("human", empty, ok, "consequential"),
+  emergency_resume: op("human", empty, ok, "consequential"),
   service_shutdown: op("human", empty, ok, "consequential"),
   status: op("anyone", empty, status, "readOnly"),
   stop_task: op("anyone", byTask, ok, "consequential"),

@@ -40,11 +40,8 @@ export function menus(
     item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
     item("History", "history", "CmdOrCtrl+Y"),
     item("Downloads", "downloads", "CmdOrCtrl+Shift+J"),
-    {
-      ...item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
-      visible: false,
-      acceleratorWorksWhenHidden: true,
-    },
+    sep,
+    item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
   ];
   const settings = item("Settings…", "settings", "CmdOrCtrl+,");
   const palette = item("Command Palette…", "palette", "CmdOrCtrl+K");

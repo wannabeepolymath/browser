@@ -10,6 +10,7 @@ import {
   type ActionRequest,
   type Agent,
   type ErrorCode,
+  emergencyStoppedMessage,
   hello,
   type Input,
   inputMessage,
@@ -210,10 +211,20 @@ export async function startService({
         if (op.role === "human" && !peer?.human) throw new Fault("unauthorized");
         if (!peer) register({ name: "anonymous" });
         if (!peer) throw new Fault("unauthorized");
+        const closing = method === "session_close" || method === "tab_close";
+        if (
+          tasks.emergencyStopped &&
+          op.role === "agent" &&
+          !op.readOnly &&
+          !closing &&
+          method !== "session_pause"
+        )
+          throw new Fault("emergency_stopped", { message: emergencyStoppedMessage });
         if (
           requests.size + subscriptions.size >= 64 &&
           method !== "stop_task" &&
-          method !== "stop_all"
+          method !== "stop_all" &&
+          method !== "emergency_stop"
         )
           throw new Fault("busy");
         const parsed = op.input.safeParse(params);
@@ -224,6 +235,9 @@ export async function startService({
           write(failure(id, fault.code, -32602, fault));
           return;
         }
+        // stopAll already closed every agent session. Acknowledge late cleanup, but
+        // still let the owner close a private sign-in opened during the stop.
+        if (tasks.emergencyStopped && closing && !peer.human) return void reply(null);
         if (method === "events_subscribe") {
           const sub = (event: ServiceEvent) => {
             if (!params.taskId || params.taskId === event.taskId)
