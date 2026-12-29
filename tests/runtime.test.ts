@@ -1480,8 +1480,12 @@ test("snapshot deltas follow a public fill and an observed click, never a privat
     return ref;
   };
   await c.fill(target(before, "name"), "Ada");
-  const filled = await read(before.id);
-  expect(filled).toMatchObject({ lines: [], truncated: false });
+  const filled = (await read(before.id)) as typeof before & {
+    prefix: number;
+    suffix: number;
+    lines: string[];
+  };
+  expect(filled).toMatchObject({ lines: [" textbox Name filled"], truncated: false });
   await expect(c.click(target(before, "toggle"))).rejects.toMatchObject({ code: "stale" });
   const change = await c.s.run(a, {
     tabId: c.id,
@@ -1506,7 +1510,12 @@ test("snapshot deltas follow a public fill and an observed click, never a privat
       .replace(/ \[ref=[^\]]+\]/g, "")
       .slice(0, -1)
       .split("\n");
-  const base = plain(before);
+  const first = plain(before);
+  const base = [
+    ...first.slice(0, filled.prefix),
+    ...filled.lines,
+    ...first.slice(first.length - filled.suffix),
+  ];
   expect([
     ...base.slice(0, delta.prefix),
     ...delta.lines,
