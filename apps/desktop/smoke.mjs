@@ -588,12 +588,35 @@ async function exerciseLogins(page, cmd) {
           value: { writeText: async (v) => (window.copied = v) },
         });
       });
+      const win = await app.browserWindow(page);
+      const resize = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
       for (const mode of ["light", "dark"]) {
         await page.getByLabel("Appearance").selectOption(mode);
         await click("Add one-time code");
-        await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await capture(`${mode}-setup`);
-        await section.getByLabel("Setup key").fill("GEZDGNBVGY3TQOJQ".repeat(2));
+        const field = section.getByLabel("Setup key");
+        for (const width of [1250, 760]) {
+          await resize(width);
+          await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+          await capture(`${mode}-setup-${width}`);
+          const [row, user, note, input, save, cancel] = await field.evaluate((el) => {
+            const row = el.closest(".row");
+            return [
+              row,
+              row.querySelector("span"),
+              row.querySelector("p"),
+              ...el.form.elements,
+            ].map((item) => item.getBoundingClientRect().toJSON());
+          });
+          assert.ok(note.top >= user.bottom && input.top >= note.bottom);
+          assert.equal(input.left, row.left);
+          assert.equal(cancel.right, row.right);
+          assert.equal(input.top, save.top);
+          assert.equal(save.top, cancel.top);
+          assert.ok(save.left > input.right && cancel.left > save.right);
+          if (width === 1250) assert.ok(note.height < input.height);
+        }
+        await resize(1250);
+        await field.fill("GEZDGNBVGY3TQOJQ".repeat(2));
         await click("Save");
         await click("Show code");
         await section.getByText("287082").waitFor();
@@ -601,6 +624,8 @@ async function exerciseLogins(page, cmd) {
         await click("Copy");
         assert.equal(await page.evaluate(() => window.copied), "287082");
         if (mode === "light") {
+          await click("Edit one-time code");
+          await click("Cancel");
           await click("Edit one-time code");
           await click("Remove code");
         }
