@@ -49,6 +49,7 @@ test("page and session forward protocol fields and keep the tab generation", asy
   await page.text();
   await page.text({ ref: "a", offset: 2 });
   await page.click("b");
+  await page.drag("b", "c");
   await page.fill("a", "Ada");
   await page.select("d", "birds");
   await page.submit("b");
@@ -71,6 +72,7 @@ test("page and session forward protocol fields and keep the tab generation", asy
     { kind: "text" },
     { kind: "text", ref: "a", offset: 2 },
     { kind: "click", ref: "b" },
+    { kind: "drag", from: "b", to: "c" },
     { kind: "fill", ref: "a", value: "Ada" },
     { kind: "select", ref: "d", value: "birds" },
     { kind: "submit", ref: "b" },

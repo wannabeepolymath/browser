@@ -313,6 +313,43 @@ export function isolated() {
       ...(more && { nextOffset }),
     };
   }
+  let dragSource: Element | undefined;
+  function center(el: Element) {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2,
+      y = r.top + r.height / 2;
+    return hit(el, [x, y]) ? { clientX: x, clientY: y } : null;
+  }
+  // ponytail: Visible main-document centers only. Untrusted DOM events never enter
+  // Chromium's native drag loop or share mouse state with other tabs.
+  function drag(from: Element, to: Element) {
+    const start = center(from),
+      end = center(to);
+    if (!start || !end) return null;
+    const options = { bubbles: true, cancelable: true, composed: true, view: window };
+    if (from instanceof HTMLElement && from.draggable) {
+      const dataTransfer = new DataTransfer();
+      const send = (el: Element, type: string) =>
+        el.dispatchEvent(
+          new DragEvent(type, { ...options, ...(el === from ? start : end), dataTransfer }),
+        );
+      if (send(from, "dragstart")) {
+        send(to, "dragenter");
+        if (!send(to, "dragover")) send(to, "drop");
+        send(from, "dragend");
+      }
+    } else {
+      from.dispatchEvent(new MouseEvent("mousedown", { ...options, ...start, buttons: 1 }));
+      for (let i = 1; i <= 8; i++) {
+        const clientX = start.clientX + ((end.clientX - start.clientX) * i) / 8;
+        const clientY = start.clientY + ((end.clientY - start.clientY) * i) / 8;
+        const el = document.elementFromPoint(clientX, clientY) ?? document;
+        el.dispatchEvent(new MouseEvent("mousemove", { ...options, clientX, clientY, buttons: 1 }));
+      }
+      to.dispatchEvent(new MouseEvent("mouseup", { ...options, ...end }));
+    }
+    return metadata(true);
+  }
   function query(root: unknown, key: string): Element | null {
     if (key === "tables") {
       const tables = [];
@@ -400,6 +437,16 @@ export function isolated() {
       return el?.isConnected ? el : null;
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key === "dragSource" || key === "dragTarget") {
+      if (window !== top || !center(root)) return null;
+      if (key === "dragSource") dragSource = root;
+      return metadata(true);
+    }
+    if (key === "drag") {
+      const from = dragSource;
+      dragSource = undefined;
+      return from ? drag(from, root) : null;
+    }
     if (key.startsWith("table:"))
       return metadata(root.matches(table) ? readTable(root, Number(key.slice(6))) : null);
     if (key === "submit") {

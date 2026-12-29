@@ -425,6 +425,84 @@ describe("transaction approval", () => {
     }
   });
 
+  test("drag delivers page-local data and stepped mouse input, with click approvals", async () => {
+    const server = await startFixtureServer();
+    try {
+      const { id: sessionId } = await caller.session_create({
+        localOrigins: [server.url],
+        engine: hosted ? "hosted" : "headless",
+      });
+      const tab = async (suffix = "") => {
+        const { id: tabId } = await caller.tab_create({ sessionId });
+        const run = (action: Action) => caller.action_run({ tabId, generation: 0, action });
+        await run({ kind: "goto", url: `${server.url}/drag${suffix}` });
+        const view = (await run({ kind: "snapshot" })) as Observation;
+        const ref = (id: string) => {
+          if (id === "unknown") return "missing";
+          const node = view.elements.find((e) => e.testId === id);
+          assert(node, id);
+          return node.ref;
+        };
+        return {
+          drag: (from: string, to: string) => run({ kind: "drag", from: ref(from), to: ref(to) }),
+          text: () => run({ kind: "text" }),
+        };
+      };
+      const sibling = await tab("?held");
+      const { drag, text } = await tab();
+      const stale = { code: "stale_snapshot" };
+      await expect(drag("unknown", "zone")).rejects.toMatchObject(stale);
+      await expect(drag("card", "unknown")).rejects.toMatchObject(stale);
+      await expect(drag("card", "card")).rejects.toMatchObject({ code: "invalid_request" });
+      for (const pair of [
+        ["card", "covered"],
+        ["covered", "zone"],
+        ["inside", "zone"],
+        ["card", "inside"],
+      ] as const)
+        await expect(drag(pair[0], pair[1])).rejects.toMatchObject(
+          hosted ? { code: "permission_denied" } : stale,
+        );
+      expect(await drag("cancel", "zone")).toBeNull();
+      expect(await drag("card", "reject")).toBeNull();
+      expect(await text()).toMatch(/start end\s*$/);
+      expect(await text()).not.toContain("zone=");
+      expect(await drag("card", "zone")).toBeNull();
+      expect(await text()).toContain("start zone=ticket-7 end");
+      expect(await drag("a", "b")).toBeNull();
+      expect(await text()).toContain("down Beta,Alpha");
+      await expect(drag("card", "hidden")).rejects.toMatchObject(stale);
+      await expect(drag("card", "archive")).rejects.toMatchObject({ code: "approval_required" });
+      const [pending] = await human.approvals_list();
+      assert(pending);
+      expect(pending.review).toMatchObject({
+        operation: "delete",
+        actionLabel: "Drag Ticket to Delete",
+      });
+      await human.approval_decide({ approvalId: pending.id, decision: "approve_once" });
+      expect(await drag("card", "archive")).toBeNull();
+      expect(await text()).toMatch(
+        /start zone=ticket-7 end down Beta,Alpha start archive=ticket-7 end\s*$/,
+      );
+      expect(await text()).not.toContain("unexpected");
+      await expect(drag("card", "zone")).rejects.toMatchObject(stale);
+      expect(await sibling.text()).toMatch(/down\s*$/);
+      const store = openStore(join(directory, "browzer.sqlite"));
+      try {
+        const attempt = store.actions
+          .list()
+          .find((a) => a.taskId === sessionId && a.request.action.kind === "drag");
+        expect(attempt?.consequential).toBe(true);
+        expect(store.approvals.get(pending.id)?.status).toBe("consumed");
+      } finally {
+        store.close();
+      }
+    } finally {
+      await human.stop_all();
+      await server.close();
+    }
+  }, 30000);
+
   test("table reads page through spans, preserve refs and omit field values", async () => {
     const server = await startFixtureServer();
     try {

@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { Writable } from "node:stream";
 import {
   actionRequest,
+  drag,
   errorCode,
   lines,
   maxRequestBytes,
@@ -39,8 +40,9 @@ const facts = expected.extend({
   payment: bool,
 });
 const action = actionRequest.shape.action.refine(
-  (a) => a.kind !== "click" && a.kind !== "submit" && a.kind !== "wait",
+  (a) => a.kind !== "drag" && a.kind !== "click" && a.kind !== "submit" && a.kind !== "wait",
 );
+const target = z.union([id, drag]);
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
@@ -49,10 +51,10 @@ const request = z.discriminatedUnion("op", [
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
   page.extend({ op: z.literal("execute"), action }),
-  page.extend({ op: z.literal("inspectClick"), ref: id, submit: bool.optional() }),
+  page.extend({ op: z.literal("inspectClick"), ref: target, submit: bool.optional() }),
   page.extend({
     op: z.literal("activate"),
-    ref: id,
+    ref: target,
     expected: expected.extend({ submit: bool.optional() }).optional(),
   }),
   page.extend({ op: z.literal("setControl"), human: bool }),

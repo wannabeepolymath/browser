@@ -83,6 +83,7 @@ function description(name: Unary) {
       return [
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
+        "drag moves from one snapshot ref to another (from, to). Both must be visible in the main viewport. Supports HTML5 drop zones and mouse-driven lists via synthetic events. No disk files, cross-tab or cross-frame drags, or pixel offsets.",
         "Use submit to submit a field’s form or activate a submit button or link without key events, and click a visible control instead if native submission is unsupported.",
         "snapshot gives element refs and marks disabled controls in result.text. It omits text box values, though the page may repeat them elsewhere.",
         "text reads visible page text without replacing snapshot refs. Without ref, it reads the main document body, excluding iframe content. If truncated, repeat with offset set to nextOffset.",

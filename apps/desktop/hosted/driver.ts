@@ -7,7 +7,7 @@ import type {
   SessionDriver,
 } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { activateReviewed, checkClassification } from "../../../packages/browser-runtime/driver.ts";
+import { activateReviewed, checkClassification, dragFacts } from "../../../packages/browser-runtime/driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -184,11 +184,13 @@ async function adapt(
       return diagnostics?.read();
     },
     close: page.destroy,
-    async inspectClick(generation, ref, _scope, submit) {
+    async inspectClick(generation, target, _scope, submit) {
       elements.discard();
       check(generation);
       return control.agent(async () => {
+        const ref = typeof target === "string" ? target : target.to;
         elements.main(ref);
+        if (typeof target !== "string") elements.main(target.from);
         const deadline = performance.now() + actionTimeout;
         const node = submit
           ? await page.driver
@@ -202,17 +204,22 @@ async function adapt(
             checkPending,
             deadline,
           );
+          const review =
+            typeof target === "string"
+              ? facts
+              : dragFacts(await page.driver.clickTarget(target.from, checkPending, deadline), facts);
           check(generation);
-          elements.retain(ref, facts.url, facts, node);
-          return policyFacts(facts);
+          elements.retain(ref, facts.url, review, node);
+          return policyFacts(review);
         } finally {
           bound?.expire();
         }
       })();
     },
-    async activate(generation, ref, expected, beforeDispatch) {
+    async activate(generation, inputRef, expected, beforeDispatch) {
       check(generation);
       return control.agent(async () => {
+        let ref = typeof inputRef === "string" ? inputRef : inputRef.to;
         const retained = elements.consume(ref);
         try {
           // An approved submit must never fall back to clicking the source field.
@@ -222,6 +229,27 @@ async function adapt(
           const deadline = performance.now() + actionTimeout;
           const target = await page.driver.clickTarget(ref, checkPending, deadline);
           check(generation);
+          if (typeof inputRef !== "string") {
+            if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
+            const { area, implicit, ...to } = target;
+            const from = await page.driver.clickTarget(inputRef.from, checkPending, deadline);
+            const latest = dragFacts(from, to);
+            checkClassification(retained.facts, latest);
+            if (expected && latest.details !== expected.details)
+              return { changed: policyFacts(latest) };
+            const query = "function(key){return !!browzer.query(this,key)}";
+            for (const [id, key] of [[inputRef.from, "dragSource"], [ref, "dragTarget"]] as const) {
+              if (!(await elements.call(elements.main(id), query, key, id, checkPending)))
+                throw new Refusal("denied", "Target unavailable");
+            }
+            const delivered = await elements.call(elements.main(ref), query, "drag", ref, () => {
+              check(generation);
+              effect?.();
+              beforeDispatch?.();
+            });
+            if (!delivered) throw new Refusal("outcome_unknown", "Drag result lost");
+            return null;
+          }
           const input = page.driver.pointer(
             ref,
             target.area,
