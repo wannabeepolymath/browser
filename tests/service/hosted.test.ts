@@ -1948,9 +1948,11 @@ test.each(["approve_once", "reject", "close", "expire"] as const)(
     const abort = AbortSignal.timeout(2500);
     const first = c.approval_status(query, abort);
     const second = c.approval_status(query, abort);
-    await expect(
-      c.action_run({ tabId, generation: 0, action: { kind: "snapshot" } }),
-    ).rejects.toMatchObject({ code: "approval_required" });
+    expect(
+      await c.action_run({ tabId, generation: 0, action: { kind: "snapshot" } }),
+    ).toMatchObject({
+      text: "Book",
+    });
     expect(await c.diagnostics({ tabId })).toEqual(log("headless"));
     if (reason === "close") await c.session_close({ sessionId });
     else if (reason !== "expire") await human.approval_decide({ approvalId, decision: reason });

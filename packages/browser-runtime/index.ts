@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { Approvals, Control, policy, Refusal, Scheduler, Slots, transition } from "@browzer/core";
 import {
+  type ActionRequest,
   type Agent,
   actionRequest,
   type Consequence,
@@ -48,7 +49,7 @@ type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
   localOrigins?: readonly string[];
   identity?: Identity & { allowedSites: readonly string[]; provisional?: boolean };
-  checkWait?: () => void;
+  checkWait?: (request: ActionRequest) => void;
   onCancelTooLate?: (signal: AbortSignal) => void;
   onApprovalConsumed?: (nameMasked: boolean, signal?: AbortSignal) => void;
   onReviewChanged?: (url: string, info: ClickInfo) => void;
@@ -391,9 +392,21 @@ export class AgentSession {
     }));
   }
 
-  #running(check?: () => void) {
+  canReadDuringReview({ tabId, action }: ActionRequest) {
+    const pending = this.pending;
+    return (
+      pending &&
+      pending.request.tabId !== tabId &&
+      (action.kind === "snapshot" ||
+        action.kind === "text" ||
+        action.kind === "table" ||
+        (action.kind === "wait" && "text" in action))
+    );
+  }
+  #running(check?: () => void, request?: ActionRequest) {
     if (
-      this.#state !== "running" ||
+      (this.#state !== "running" &&
+        !(this.#state === "waiting_approval" && request && this.canReadDuringReview(request))) ||
       this.#dispatching ||
       (this.#reserved && this.#reserved !== check)
     )
@@ -677,8 +690,8 @@ export class AgentSession {
         : "browse";
     const check = () => {
       cancel?.throwIfAborted();
-      this.#running(check);
-      if (textWait) this.options.checkWait?.();
+      this.#running(check, request);
+      if (textWait) this.options.checkWait?.(request);
       tab.control.check(agent, generation, mode);
       if (tab.needsObservation && action.kind !== "snapshot")
         throw new Refusal("stale", "Observe after handback");

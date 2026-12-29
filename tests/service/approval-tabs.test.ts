@@ -188,7 +188,38 @@ test("a granted sibling Delete clears Send while its status still says approved"
   }
 });
 
-test("pending review stops sibling reads, waits, clicks, export and task changes", async () => {
+const reads: Action[] = [
+  { kind: "snapshot" },
+  { kind: "text" },
+  { kind: "table" },
+  { kind: "wait", text: "Book" },
+];
+for (const read of reads) {
+  test(`pending review allows ${read.kind} only on another tab`, async () => {
+    const a = await open(agent);
+    const b = await open(agent, a.sessionId);
+    const session = { sessionId: a.sessionId };
+    const x = await a.pending();
+    const card = await human.approvals_list();
+    const status = await agent.approval_status(x);
+    expect(status.status).toBe("pending");
+    await expect(a.run(read)).rejects.toMatchObject({ code: "approval_required", ...x });
+    const result = await b.run(read);
+    if (read.kind === "snapshot")
+      expect(result).toMatchObject({ text: expect.stringContaining("Book") });
+    if (read.kind === "text") expect(result).toContain("Book");
+    if (read.kind === "table") expect(result).toMatchObject({ tables: [expect.anything()] });
+    if (read.kind === "wait") expect(result).toEqual({ met: true });
+    expect(await agent.tab_list(session)).toHaveLength(2);
+    expect((await agent.session_status(session)).task.state).toBe("waiting_approval");
+    expect(await agent.approval_status(x)).toEqual(status);
+    expect(await human.approvals_list()).toEqual(card);
+    await human.session_pause(session);
+    await expect(b.run(read)).rejects.toMatchObject({ code: "session_paused" });
+  });
+}
+
+test("pending review blocks sibling actions, export and task changes", async () => {
   const a = await open(agent);
   const b = await open(agent, a.sessionId);
   const tab = { tabId: b.period.tabId };
@@ -199,13 +230,22 @@ test("pending review stops sibling reads, waits, clicks, export and task changes
   assert(downloadId);
   const request = await a.pending();
   const blocked = { code: "approval_required", ...request };
+  const { ref } = b.action("send");
   const actions: Action[] = [
-    { kind: "snapshot" },
-    { kind: "text" },
-    { kind: "table" },
-    { kind: "wait", text: "Book" },
-    { kind: "wait", ms: 1 },
     b.action("send"),
+    { kind: "fill", ref, value: "1" },
+    { kind: "select", ref, value: "1" },
+    { kind: "submit", ref },
+    { kind: "drag", from: ref, to: b.action("delete").ref },
+    { kind: "hover", ref },
+    { kind: "scroll", x: 0, y: 20 },
+    { kind: "paste", ref },
+    { kind: "goto", url: site.url.origin },
+    { kind: "back" },
+    { kind: "forward" },
+    { kind: "reload" },
+    { kind: "wait", ms: 1 },
+    { kind: "screenshot" },
   ];
   for (const action of actions) await expect(b.run(action)).rejects.toMatchObject(blocked);
   await expect(agent.tab_create({ sessionId: a.sessionId })).rejects.toMatchObject(blocked);
@@ -214,11 +254,13 @@ test("pending review stops sibling reads, waits, clicks, export and task changes
   const file = { ...b.period, downloadId };
   await expect(agent.download_export(file)).rejects.toMatchObject(blocked);
   expect(await agent.approval_request({ sessionId: a.sessionId })).toEqual(request);
+  expect(await b.run({ kind: "text" })).toContain("Book");
   expect(events).toEqual([]);
   await human.approval_decide({ ...request, decision: "approve_once" });
   await a.run(a.action("send"));
   expect(events).toEqual(["sent"]);
-  for (const action of actions.slice(0, -1)) await b.run(action);
+  for (const action of reads) await b.run(action);
+  await b.run({ kind: "wait", ms: 1 });
   await expect(agent.download_export(file)).rejects.toMatchObject({ code: "approval_required" });
   const exportReview = await agent.approval_request({ sessionId: a.sessionId });
   expect(exportReview).not.toEqual(request);
