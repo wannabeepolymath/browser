@@ -62,7 +62,19 @@ export function menus(
           { role: "quit" },
         ],
       },
-      { label: "File", submenu: [...file, sep, print] },
+      {
+        label: "File",
+        submenu: [
+          ...file,
+          sep,
+          item("Screenshot Visible Page", "screenshot", "CmdOrCtrl+Shift+E"),
+          item("Screenshot Full Page", "fullScreenshot", "CmdOrCtrl+Alt+Shift+E"),
+          item("Copy Visible Screenshot", "copyScreenshot"),
+          sep,
+          item("Save Page as PDF…", "savePDF", "CmdOrCtrl+Alt+Shift+P"),
+          print,
+        ],
+      },
       {
         label: "Edit",
         submenu: [

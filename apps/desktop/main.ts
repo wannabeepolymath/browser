@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import {
   app,
   autoUpdater,
   BrowserWindow,
+  ClipboardItem,
   clipboard,
   dialog,
   type MenuItemConstructorOptions as Item,
@@ -29,8 +31,12 @@ import {
   type Action,
   action,
   agentAction,
+  type Capture,
   type Command,
+  canCapture,
   canImport,
+  captureFits,
+  captureName,
   chromeURL,
   decision,
   id,
@@ -50,6 +56,7 @@ import {
   verificationTarget,
 } from "./contract";
 import { Control } from "./control";
+import { filePath } from "./download";
 import { browserImport } from "./import";
 import { closeInOrder, handleUnload } from "./leave";
 import {
@@ -696,7 +703,7 @@ class Shell {
       }
     }
   }
-  paint(signal?: Signal, paletteStill?: string, splitMessage?: string) {
+  paint(signal?: Signal, paletteStill?: string, message?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -757,7 +764,7 @@ class Shell {
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
     if (this.tabs.split) data.split = this.tabs.split;
-    if (splitMessage) data.splitMessage = splitMessage;
+    if (message) data.message = message;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
@@ -1234,6 +1241,113 @@ class Shell {
   pair(id?: string) {
     this.paint(undefined, undefined, this.tabs.pair(this.pageWidth, id));
   }
+  capturing = false;
+  async capture(command: Capture, wc: WebContents) {
+    const { profile, win } = this;
+    const { url, title } = this.tabs.active;
+    const tell = (text: string) => this.page === wc && this.paint(undefined, undefined, text);
+    const unavailable = Error("Select a visible web page that has finished loading.");
+    if (this.capturing) return tell("A capture is already in progress.");
+    this.capturing = true;
+    try {
+      const frame = wc.mainFrame;
+      const check = () => {
+        const visible =
+          !win.isDestroyed() &&
+          (!!hidden || win.isFocused()) &&
+          this.page === wc &&
+          this.visible?.webContents === wc &&
+          this.visible.getVisible();
+        if (
+          !canCapture(url, wc.getURL(), visible, wc.isLoadingMainFrame()) ||
+          wc.mainFrame !== frame
+        )
+          throw unavailable;
+      };
+      check();
+      const name = captureName(title, profile.privateMode);
+      if (command === "savePDF") {
+        const path = hidden
+          ? join(process.env.BROWZER_CAPTURE_DIR || hidden, "page.pdf")
+          : (
+              await dialog.showSaveDialog(win, {
+                defaultPath: join(profile.folder, `${name}.pdf`),
+                filters: [{ name: "PDF", extensions: ["pdf"] }],
+                properties: ["dontAddToRecent"],
+              })
+            ).filePath;
+        if (!path) return;
+        check();
+        const pdf = await wc.printToPDF({ printBackground: true });
+        check();
+        await writeFile(path, pdf);
+        return tell("PDF saved.");
+      }
+      let png: Buffer;
+      if (command === "fullScreenshot") {
+        const cdp = wc.debugger;
+        cdp.attach();
+        try {
+          const { cssContentSize: box } = await cdp.sendCommand("Page.getLayoutMetrics");
+          if (!captureFits(box.width, box.height))
+            return tell("Full screenshots are limited to 12,000 px tall and 24 megapixels.");
+          const ratio = await wc.executeJavaScriptInIsolatedWorld(1001, [
+            { code: "devicePixelRatio" },
+          ]);
+          check();
+          // CDP clips in device-independent pixels. Preserve the CSS bounds at page zoom.
+          const zoom = wc.getZoomFactor();
+          const result = await cdp.sendCommand("Page.captureScreenshot", {
+            captureBeyondViewport: true,
+            clip: {
+              x: box.x * zoom,
+              y: box.y * zoom,
+              width: box.width * zoom,
+              height: box.height * zoom,
+              scale: 1 / ratio,
+            },
+          });
+          png = Buffer.from(result.data, "base64");
+        } finally {
+          cdp.detach();
+        }
+      } else {
+        const image = await wc.capturePage(undefined, { stayHidden: true });
+        check();
+        if (image.isEmpty()) throw Error("Empty screenshot");
+        png = image.toPNG();
+        if (command === "copyScreenshot") {
+          const blob = new Blob([new Uint8Array(png)], { type: "image/png" });
+          const item = new ClipboardItem({ "image/png": blob });
+          if (hidden) Object.assign(app, { copied: item });
+          else await clipboard.write([item]);
+          return tell("Screenshot copied.");
+        }
+      }
+      check();
+      const path = filePath(
+        profile.folder,
+        `${name}.png`,
+        (p) => existsSync(p) || [...profile.items.values()].some((d) => d.getSavePath() === p),
+      );
+      await writeFile(path, png, { flag: "wx" });
+      if (win.isDestroyed()) return;
+      profile.store.transfer({
+        id: newId(),
+        path,
+        name: basename(path),
+        state: "completed",
+        received: png.length,
+        total: png.length,
+      });
+      for (const w of windows) if (w !== this && w.profile === profile) w.paint();
+      tell("Screenshot saved to Downloads.");
+    } catch (error) {
+      tell(error === unavailable ? unavailable.message : "Couldn’t capture this page.");
+    } finally {
+      this.capturing = false;
+    }
+  }
   run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
@@ -1361,6 +1475,11 @@ class Shell {
         store.set(`zoom:${new URL(t.url).origin}`, wc.getZoomFactor());
         break;
       }
+      case "screenshot":
+      case "fullScreenshot":
+      case "copyScreenshot":
+      case "savePDF":
+        return void this.capture(command, wc);
       case "print":
         if (!hidden && web(t.url)) wc.print();
         return;
@@ -2007,8 +2126,9 @@ void app.whenReady().then(() => {
     // Squirrel closes windows before before-quit. Preserve the session while it is still intact.
     autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
   }
-  // The standalone split smoke only needs owner pages. Don't launch a second browser.
-  if (!hidden || !process.env.BROWZER_SPLIT_CAPTURES) void control.start();
+  // Standalone owner smoke runs don't need a second browser.
+  if (!hidden || !(process.env.BROWZER_SPLIT_CAPTURES || process.env.BROWZER_CAPTURE_DIR))
+    void control.start();
   popup = menus(
     (c) => {
       const w = focused();
