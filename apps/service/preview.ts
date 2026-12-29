@@ -14,6 +14,7 @@ export function previews(send: (frame: PreviewFrame) => void) {
     await stream.stop();
   }
   return {
+    has: (tabId: string) => [...streams.values()].some((s) => s.tabId === tabId),
     async add(
       browser: AgentSession,
       { tabId, width = 960, height = 640, quality = 70, priority = 0 }: Input<"preview_subscribe">,

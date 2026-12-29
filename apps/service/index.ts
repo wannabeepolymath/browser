@@ -58,6 +58,7 @@ function memorySecrets(key: string | null = null): IdentitySecrets {
 }
 
 type Options = {
+  idleNow?: () => number;
   secrets?: IdentitySecrets;
   limits?: { tasks?: number; pages?: number };
   preset?: string;
@@ -84,6 +85,7 @@ function failure(id: Id | null, code: ErrorCode, number = -32000, fault?: Fault)
 const loadPerCore = () => (os.loadavg()[0] ?? 0) / os.availableParallelism();
 
 export async function startService({
+  idleNow,
   limits,
   secrets = identityStores.memory(),
   preset = process.env.BROWZER_PRESET ?? "balanced",
@@ -112,6 +114,7 @@ export async function startService({
   // A kernel-backed SQLite lock is released even on SIGKILL, without a PID reuse race.
   const lock = new Database(join(dir, "service.lock"));
   const sockets = new Set<Socket>();
+  const viewers = new Set<ReturnType<typeof previews>>();
   const work = new Set<Promise<void>>();
   const resumes = new Map<string, { agent: Agent; timer: ReturnType<typeof setTimeout> }>();
   const listeners = new Set<(e: ServiceEvent) => void>();
@@ -144,6 +147,7 @@ export async function startService({
     const streams = previews((frame) =>
       write({ jsonrpc: "2.0", method: "preview", params: frame }),
     );
+    viewers.add(streams);
     function onClose(e: ServiceEvent) {
       if (e.type === "state" && e.operation === "tab_close" && e.tabId)
         track(streams.close(e.tabId));
@@ -334,6 +338,7 @@ export async function startService({
     );
     socket.on("error", () => socket.destroy());
     socket.once("close", () => {
+      viewers.delete(streams);
       sockets.delete(socket);
       listeners.delete(onClose);
       track(streams.close());
@@ -420,13 +425,16 @@ export async function startService({
       secrets,
       hosted,
       downloads,
+      idleNow,
+      (id) => [...viewers].some((v) => v.has(id)),
+      (agent) => [...resumes.values()].some((r) => r.agent === agent),
     );
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
       server.listen(socketPath, resolve);
     });
     chmodSync(socketPath, 0o600);
-    return { socketPath, close };
+    return { socketPath, close, sweepIdle: host.sweepIdle };
   } catch (error) {
     await shutdown();
     throw error;
