@@ -38,3 +38,37 @@ test("local hours survive short and long days and a repeated clock time runs onc
     else process.env.TZ = before;
   }
 });
+
+test("admission requires the live desktop service and a recoverable engine", async () => {
+  const { canRunTask } = await import("./routines");
+  const ready = { stale: false, emergencyStopped: false };
+  expect(canRunTask(false, true, "connected", ready)).toBeTrue();
+  for (const engine of ["stopped", "running", "starting"] as const)
+    expect(canRunTask(false, true, "connected", { ...ready, engine })).toBeTrue();
+  expect(canRunTask(true, true, "connected", ready)).toBeFalse();
+  expect(canRunTask(false, false, "connected", ready)).toBeFalse();
+  expect(canRunTask(false, true, "external", ready)).toBeFalse();
+  expect(canRunTask(false, true, "connected", { ...ready, stale: true })).toBeFalse();
+  expect(canRunTask(false, true, "connected", { ...ready, emergencyStopped: true })).toBeFalse();
+  expect(canRunTask(false, true, "connected", { ...ready, engine: "failed" })).toBeFalse();
+});
+
+test("admission closes as soon as release drops the client, before cleanup resolves", async () => {
+  const { Control } = await import("./control");
+  const control = new Control("", () => {}, "/unused");
+  const closing = Promise.withResolvers<void>();
+  Object.assign(control, {
+    status: "connected",
+    client: { close() {} },
+    endpoint: { close: () => closing.promise },
+  });
+  expect(control.canRunTask(false)).toBeTrue();
+  const pending = control.close();
+  try {
+    expect(control.state(true).status).toBe("connected");
+    expect(control.canRunTask(false)).toBeFalse();
+  } finally {
+    closing.resolve();
+    await pending;
+  }
+});

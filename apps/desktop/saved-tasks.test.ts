@@ -22,6 +22,7 @@ function setup(
   const inputs: RunInput[] = [];
   const observations: unknown[] = [];
   const runs: ReturnType<typeof Promise.withResolvers<RunResult>>[] = [];
+  const session = { id: "session" as string | undefined };
   let changes = 0;
   const saved = new SavedTasks(
     db,
@@ -33,7 +34,9 @@ function setup(
         result: done.promise,
         cancel: () => done.resolve({ outcome: "Stopped" }),
         progress: "Working",
-        sessionId: "session",
+        get sessionId() {
+          return session.id;
+        },
         observe: (task) => observations.push(task),
       };
     },
@@ -45,7 +48,7 @@ function setup(
     expect(act("save", draft)).toBe(true);
     return saved.list()[0]?.id as string;
   }
-  return { db, saved, runs, act, add, inputs, observations, changes: () => changes };
+  return { db, saved, runs, act, add, inputs, observations, session, changes: () => changes };
 }
 
 test("only explicit, bounded regular-profile saves can be run and edited in Agents", () => {
@@ -513,6 +516,7 @@ function routines(start = nine - minute, db?: Map<string, unknown>) {
   };
   return {
     ...setup(options, db),
+    options,
     timers,
     clock,
     tick(at?: number) {
@@ -679,7 +683,7 @@ test("restart, wake and clock jumps skip missed times and rearm for the future",
   expect([...reopened.timers.values()]).toEqual([nine]);
   reopened.tick(nine - 100);
   expect(reopened.runs).toHaveLength(0);
-  reopened.tick(nine + 10_000);
+  reopened.tick(nine + 5000);
   expect(reopened.runs).toHaveLength(0);
   reopened.tick(nine + 3600000 - 300);
   reopened.tick();
@@ -702,5 +706,125 @@ test("a time zone change recomputes the next local slot before firing", () => {
   } finally {
     if (before === undefined) delete process.env.TZ;
     else process.env.TZ = before;
+  }
+});
+
+for (const [frequency, schedule, days] of [
+  ["hourly", "hourly", 0],
+  ["daily", { time: "09:00" }, 1],
+  ["weekly", { time: "09:00", day: 1 }, 7],
+] as const) {
+  test(`${frequency} skips the same slot after a clock rewind, including after restart`, async () => {
+    const { act, add, runs, tick, saved, clock, db } = routines();
+    act("schedule", add(), schedule);
+    tick();
+    runs[0]?.resolve(completed);
+    await runs[0]?.promise;
+    const next = nine + (days ? days * 24 : 1) * 3600000;
+    clock.now = nine - minute;
+    saved.resume();
+    tick();
+    expect(runs).toHaveLength(1);
+    const restored = routines(nine - minute, db);
+    expect(restored.saved.list()[0]?.next).toBe(next);
+    restored.tick();
+    expect(restored.runs).toHaveLength(0);
+    const later = routines(next - minute, db);
+    later.tick();
+    expect(later.runs).toHaveLength(1);
+    await later.saved.stopAll();
+  });
+}
+
+test("a manual start at or after the slot prevents a delayed scheduled start", async () => {
+  for (const offset of [-1, 0, 100]) {
+    const { act, add, runs, tick, saved, clock } = routines();
+    const id = add();
+    act("schedule", id, "hourly");
+    clock.now = nine + offset;
+    expect(act("run", id)).toBe(true);
+    await saved.stopAll();
+    tick(nine + 300);
+    expect(runs).toHaveLength(offset < 0 ? 2 : 1);
+    await saved.stopAll();
+  }
+});
+
+test("a thrown availability check skips only this slot", async () => {
+  const { act, add, runs, options, tick, saved } = routines();
+  act("schedule", add(), "hourly");
+  act("schedule", add(), { time: "09:01" });
+  options.available = () => {
+    throw Error("disconnected");
+  };
+  tick();
+  expect(runs).toHaveLength(0);
+  options.available = () => true;
+  tick();
+  expect(runs).toHaveLength(1);
+  await saved.stopAll();
+});
+
+test("scheduled session ids arrive after dispatch and stay quiet across all outcomes", async () => {
+  for (const outcome of ["Done", "Failed", "Stopped", "Timed out"] as const) {
+    const { session, saved, act, add, tick, runs } = routines();
+    const id = add(),
+      other = add();
+    session.id = undefined;
+    act("schedule", id, "hourly");
+    tick(nine + 4999);
+    expect(runs).toHaveLength(1);
+    session.id = "delayed";
+    expect(saved.isScheduled("delayed")).toBeTrue();
+    expect(act("run", other)).not.toBe(true);
+    runs[0]?.resolve({ outcome });
+    await runs[0]?.promise;
+    expect(saved.isScheduled("delayed")).toBeTrue();
+    expect(act("run", other)).toBe(true);
+    await saved.stopAll();
+  }
+});
+
+test("the last 100 completed scheduled sessions stay quiet, oldest out", async () => {
+  const { session, act, add, tick, runs, saved, clock } = routines();
+  act("schedule", add(), "hourly");
+  for (let i = 0; i <= 100; i++) {
+    clock.now = nine + i * 3600000 - minute;
+    saved.resume();
+    session.id = String(i);
+    tick();
+    runs[i]?.resolve(completed);
+    await runs[i]?.promise;
+    if (i === 99) expect(saved.isScheduled("0")).toBeTrue();
+  }
+  expect(runs).toHaveLength(101);
+  expect(saved.isScheduled("0")).toBeFalse();
+  expect(saved.isScheduled("1")).toBeTrue();
+  expect(saved.isScheduled("100")).toBeTrue();
+});
+
+test("editing keeps the same task form during a run and lets the owner retry saving", async () => {
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { SavedList } = await import("./agents");
+    const { act, add, saved, tick } = routines();
+    const id = add();
+    act("schedule", id, "hourly");
+    const render = (editing = id) =>
+      renderToStaticMarkup(createElement(SavedList, { tasks: saved.list(), editing, edit() {} }));
+    const form = render().match(/<form.*?<\/form>/s)?.[0] ?? "";
+    expect(form).toContain(draft.instructions);
+    tick();
+    expect(render()).toContain(form);
+    expect(render()).toContain("Stop");
+    expect(render("")).not.toContain("Save changes");
+    const next = { ...draft, name: "Updated hours" };
+    expect(act("edit", id, next)).toBe("This task is already running.");
+    await saved.stopAll();
+    expect(render()).toContain(form);
+    expect(act("edit", id, next)).toBe(true);
+    expect(render("")).toContain(next.name);
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
   }
 });
