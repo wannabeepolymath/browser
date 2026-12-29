@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { action, chatSelection, promptDelay } from "../contract";
 import { defaults, preferences, Tabs } from "../model";
 import type { ChatEvent } from "./codex";
@@ -128,6 +130,37 @@ function archive() {
   }
   return { open, load, data, store, history };
 }
+
+test("history status remains visible after the old notice was dismissed and tracks other windows", async () => {
+  const { open } = archive();
+  const idle = open(),
+    setting = open(),
+    live = open();
+  await idle.host.inspect();
+  await live.act(["chat", "start", folder]);
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { Conversation } = await import("../chat");
+    const render = (chat: ChatState) =>
+      renderToStaticMarkup(
+        createElement(Conversation, {
+          chat,
+          waiting: 0,
+          close() {},
+          review() {},
+          prefs: { ...defaults, chatNoticeDismissed: true },
+        }),
+      );
+    expect(render(idle.state())).toContain("Chat history is saved on this Mac.");
+    await setting.act(["chat", "saveHistory", false]);
+    expect(render(idle.state())).toContain("This chat won’t be saved.");
+    await setting.act(["chat", "saveHistory", true]);
+    expect(idle.state().savingHistory).toBeTrue();
+    expect(render(live.state())).toContain("This chat won’t be saved.");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
 
 test("history survives restart without restoring a session, tools or attached content", async () => {
   const { open, load, data } = archive();
