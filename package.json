@@ -15,6 +15,7 @@
     "mcp": "./node_modules/.bin/bun apps/cli/index.ts mcp",
     "service": "./node_modules/.bin/bun apps/service/index.ts",
     "smoke:hosted": "./node_modules/.bin/bun apps/desktop/hosted-smoke.mjs",
+    "agent-trial": "./node_modules/.bin/bun scripts/agent-trial.ts",
     "bench": "./node_modules/.bin/bun tests/bench.ts"
   },
   "devDependencies": {
