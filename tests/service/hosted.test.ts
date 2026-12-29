@@ -813,9 +813,7 @@ test("CLI guides local navigation and keeps hints off plain stdout", async () =>
   );
   const denied = await go("http://localhost:9001/private", "--json");
   expect(JSON.parse(denied.error).hint).toEndWith("--local-origin http://localhost:9001.");
-  expect((await go("http://10.0.0.1")).error).toBe(
-    "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.\n",
-  );
+  expect((await go("http://10.0.0.1")).error).toBe("browzer: permission_denied. Do not retry.\n");
   if (!headless.lastPage) throw Error("missing tab");
   spyOn(headless.lastPage.page, "execute").mockResolvedValue(undefined);
   const read = `browzer --session ${id} call action_run '{"tabId":"${tab.id}","generation":0,"action":{"kind":"text"}}'`;

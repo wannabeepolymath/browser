@@ -678,7 +678,7 @@ test("shared navigation guidance over CLI and MCP", async () => {
     expect(JSON.parse(await run("download_export", file, true)).error).toEqual(refused);
     expect((await call(client, "download_export", file)).structuredContent).toEqual(refused);
     const plain = await run();
-    expect(plain).toMatch(/Shared site access/);
+    expect(plain).toBe("browzer: permission_denied. Do not retry.\n"); // no session, so the mode is unknown
     expect(plain).not.toContain(refused.message);
     expect(JSON.parse(await run("action_run", request, true)).error).toEqual({
       code: refused.code,

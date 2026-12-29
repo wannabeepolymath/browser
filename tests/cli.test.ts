@@ -37,6 +37,8 @@ test("offline help and every example match the agent protocol", () => {
   expect(run("--help").out).toBe([usage, ...examples].join("\n"));
   expect(run("help")).toEqual({ code: 0, out: run("--help").out, error: "" });
   expect(run("--json", "help")).toEqual(run("--json", "--help"));
+  expect(usage).toMatch(/call task_complete .*Report saved.*\n\n[^\n]*result.*120 characters/i);
+  expect(usage).toContain("Objectives are limited to 120 characters.");
   expect(usage).toMatch(
     /120 characters.*--local-origin.*30 seconds.*unauthorized.*browzer operations/s,
   );
@@ -344,6 +346,7 @@ test("page commands remember only the current tab, preserve refs and never repla
   };
   const requests: { method: string; params: unknown }[] = [];
   let refusal = "";
+  let message: string | undefined;
   let approvalId: string | undefined = "review";
   const server = createServer((socket) =>
     socket.on("data", (line) => {
@@ -351,7 +354,7 @@ test("page commands remember only the current tab, preserve refs and never repla
       requests.push({ method, params });
       const response =
         method === "action_run" && refusal
-          ? { error: { data: { code: refusal, approvalId } } }
+          ? { error: { data: { code: refusal, approvalId, message } } }
           : { result: results[method] };
       socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...response })}\n`);
     }),
@@ -468,9 +471,49 @@ test("page commands remember only the current tab, preserve refs and never repla
     requests.length = 0;
     expect(await use(["submit", "r"], 1)).toBe("browzer: stale_snapshot\n");
     expect(requests.filter((r) => r.method === "action_run")).toHaveLength(1);
+    refusal = "invalid_request";
+    approvalId = undefined;
+    const submitHint = "Use the ref of a field or submit button instead of the form itself.";
+    expect(await use(["submit", "r"], 1)).toBe(`browzer: invalid_request\n${submitHint}\n`);
+    expect(JSON.parse(await use(["submit", "r", "--json"], 1))).toEqual({
+      error: { code: "invalid_request" },
+      hint: submitHint,
+    });
+    const rawSubmit = JSON.stringify({ ...target, action: { kind: "submit", ref: "r" } });
+    expect(JSON.parse(await use(["call", "action_run", rawSubmit, "--json"], 1)).hint).toBe(
+      submitHint,
+    );
+    expect(await use(["click", "r"], 1)).toBe("browzer: invalid_request\n");
+    message = "Invalid generation.";
+    expect(await use(["submit", "r"], 1)).toBe(`browzer: ${message}\n`);
+    message = undefined;
     refusal = "permission_denied";
     const local = "http://127.0.0.1:3000/form";
-    expect(await use(["goto", url], 1)).toContain("Do not retry. Shared site access");
+    const denied = "browzer: permission_denied. Do not retry.\n";
+    const shared = "Do not retry. Shared site access must be granted for this session.";
+    expect(await use(["goto", url], 1)).toBe(denied);
+    const call = [
+      "call",
+      "action_run",
+      JSON.stringify({ ...target, action: { kind: "goto", url } }),
+    ];
+    expect(await invokeCli(path, call, 1)).toBe(denied);
+    for (const mode of ["private", "profile", "shared"]) {
+      results.session_resume = {
+        ...session,
+        mode,
+        engine: mode === "profile" ? "headless" : "hosted",
+      };
+      const message = mode === "shared" ? `browzer: permission_denied. ${shared}\n` : denied;
+      expect(await use(["click", "r"], 1)).toBe(message);
+      expect(await use(["submit", "r"], 1)).toBe(message);
+      expect(await use(call, 1)).toBe(message);
+    }
+    results.session_resume = session;
+    results.session_create = { ...session, mode: "shared", engine: "hosted" };
+    expect(await invokeCli(path, [...start, "--shared", "--url", url], 1)).toContain(shared);
+    results.session_create = session;
+    expect(await invokeCli(path, open, 1)).toBe(denied);
     expect(await invokeCli(path, [...start, "--url", local], 1)).toContain(
       "private session with --local-origin http://127.0.0.1:3000.",
     );
@@ -478,6 +521,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     expect(requests.at(-1)?.method).toBe("session_close");
     expect(await invokeCli(path, [...start, "--url", "bad"], 1)).toContain("an HTTP or HTTPS URL");
     refusal = "approval_required";
+    approvalId = "review";
     const prompt = await invokeCli(path, [...start, "--shared", "--url", url], 1);
     expect(prompt).toContain(`--session ${id} call approval_status`);
     expect(prompt).toContain(`--session ${id} goto`);

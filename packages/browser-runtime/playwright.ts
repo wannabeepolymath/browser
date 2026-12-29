@@ -300,7 +300,15 @@ export function playwrightPage(
       const source = await elements.get(ref, scope.signal);
       scope.defer(() => source.dispose());
       const node = submit ? await source.$("browzernode=submit") : source;
-      if (!node) throw new Refusal("denied", "No available submit target");
+      if (!node) {
+        const info = await source.$("browzernode=info");
+        if (info) {
+          scope.defer(() => info.dispose());
+          if (JSON.parse(String(await info.textContent())).tag === "form")
+            throw new Refusal("invalid_request", "Expected a field or submit button");
+        }
+        throw new Refusal("denied", "No available submit target");
+      }
       if (submit) scope.defer(() => node.dispose());
       scope.check();
       const stale = () => new Refusal("stale", "Observe the page again");
