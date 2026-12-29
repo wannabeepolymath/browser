@@ -324,6 +324,30 @@ describe("agent clicks", () => {
     expect(JSON.stringify(value)).not.toContain(secret);
   });
 
+  test("file controls explain owner takeover on click and refuse fill without editing", async () => {
+    const { s, id, page, readClick } = await visit(
+      '<input type="file" aria-label="One file" data-testid="go"><input aria-label="Name" data-testid="name">',
+      "browse",
+    );
+    const result = await readClick();
+    assert(result && typeof result === "object" && "observation" in result && result.observation);
+    const { observation } = result;
+    assert("text" in observation);
+    const file = observation.elements.find((el) => el.testId === "go");
+    const name = observation.elements.find((el) => el.testId === "name");
+    assert(file && name);
+    const c = client(s, id, agent);
+    await c.fill(name.ref, "Ada");
+    await expect(c.fill(file.ref, "note.txt")).rejects.toMatchObject({ code: "invalid_request" });
+    expect(
+      await page.evaluate(() => Array.from(document.querySelectorAll("input"), (e) => e.value)),
+    ).toEqual(["", "Ada"]);
+    const note =
+      "Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.";
+    expect(observation.text).toContain(`${note} [ref=${file.ref}]`);
+    expect(observation.text.split(note)).toHaveLength(2);
+  });
+
   test("observe stays on the opener even when a link targets a popup", async () => {
     const { s, id } = await visit(
       '<a href="/child" target="_blank" data-testid="go">Next</a>',

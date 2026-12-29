@@ -105,6 +105,9 @@ test("help shows schema limits, table calls and how to verify a click or submit"
   expect(session).toMatch(/localOrigins: .*at most 128 items/);
   expect(operationHelp("task_complete", false)).toMatch(/result: .*at most 120 characters/);
   expect(operationHelp("task_progress", false)).toMatch(/message: .*1–256 characters/);
+  expect(description("action_run")).toMatch(
+    /owner can choose files.*handoff_request.*control_status.*fresh snapshot.*without retrying/,
+  );
   expect(operationHelp("handoff_request", false)).toMatch(/reason: .*1–256 characters/);
   expect(operationHelp("action_run", false, "wait")).toMatch(/text: .*1–1024 characters/);
   expect(operationHelp("action_run", false, "fill")).toMatch(/ref: .*at least 1 character/);
@@ -131,7 +134,12 @@ test("help shows schema limits, table calls and how to verify a click or submit"
 const verify =
   /page may still be updating.*wait with the expected text.*fresh snapshot.*before repeating/i;
 
-async function invokeCli(path: string, commands: string[], code = 0, diagnostic?: string) {
+async function invokeCli(
+  path: string,
+  commands: string[],
+  code = 0,
+  diagnostic?: string | { exact: string },
+) {
   const child = Bun.spawn([process.execPath, cli, ...commands], {
     env: { BROWZER_SOCKET: path, BROWZER_TEST_SERVICE: "1" },
     stdout: "pipe",
@@ -142,7 +150,8 @@ async function invokeCli(path: string, commands: string[], code = 0, diagnostic?
     new Response(child.stderr).text(),
   ]);
   expect(await child.exited, error || out).toBe(code);
-  if (diagnostic === "") expect(error).toBe("");
+  if (typeof diagnostic === "object") expect(error).toBe(diagnostic.exact);
+  else if (diagnostic === "") expect(error).toBe("");
   else if (diagnostic) expect(error).toContain(diagnostic);
   if (code && commands.includes("--url") && error.includes("approval_required"))
     expect(commands.includes("--json") ? JSON.parse(out).taskId : out).toContain("task");
@@ -345,6 +354,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     diagnostics,
   };
   const requests: { method: string; params: unknown }[] = [];
+  let opened: string | undefined;
   let refusal = "";
   let message: string | undefined;
   let approvalId: string | undefined = "review";
@@ -352,6 +362,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     socket.on("data", (line) => {
       const { id, method, params } = JSON.parse(line.toString());
       requests.push({ method, params });
+      if (method === "action_run" && opened) results.tab_list = [tab, { ...tab, id: opened }];
       const response =
         method === "action_run" && refusal
           ? { error: { data: { code: refusal, approvalId, message } } }
@@ -398,8 +409,10 @@ test("page commands remember only the current tab, preserve refs and never repla
       const read = action.kind === "text" || action.kind === "snapshot";
       results.action_run = action.kind === "text" ? "Next" : read ? snapshot : observed;
       expect(await use(Object.values(action))).toBe(action.kind === "text" ? "Next\n" : compact);
-      if (action.kind === "click" || action.kind === "submit")
+      if (action.kind === "click" || action.kind === "submit") {
+        expect(requests.pop()).toEqual({ method: "tab_list", params: { sessionId: id } });
         expect(requests.pop()).toEqual({ method: "diagnostics", params: { tabId: "one" } });
+      }
       expect(requests.map((r) => r.method).join(" ")).toBe(
         "hello tab_list session_resume action_run",
       );
@@ -484,7 +497,15 @@ test("page commands remember only the current tab, preserve refs and never repla
       submitHint,
     );
     expect(await use(["click", "r"], 1)).toBe("browzer: invalid_request\n");
+    const fillHint = `Only the owner can choose files. Run browzer --session ${id} call handoff_request '{"tabId":"one","reason":"Choose FILE for DESTINATION"}', wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
+    const fill = ["fill", "r", "note.txt"];
+    expect(await use(fill, 1)).toBe(`browzer: invalid_request\n${fillHint}\n`);
+    expect(JSON.parse(await use([...fill, "--json"], 1))).toEqual({
+      error: { code: "invalid_request" },
+      hint: fillHint,
+    });
     message = "Invalid generation.";
+    expect(await use(fill, 1)).toBe(`browzer: ${message}\n`);
     expect(await use(["submit", "r"], 1)).toBe(`browzer: ${message}\n`);
     message = undefined;
     refusal = "permission_denied";
@@ -589,6 +610,26 @@ test("page commands remember only the current tab, preserve refs and never repla
     for (const value of [diagnostics, { ...diagnostics, downloads: [] }, null]) {
       results.diagnostics = value;
       expect(await invokeCli(path, click, 0, "")).toBe(compact);
+    }
+    results.diagnostics = diagnostics;
+    const note =
+      "Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.";
+    const upload = { ...element, tag: "input", label: "One file" };
+    results.action_run = {
+      ...observed,
+      observation: { ...snapshot, text: `button One file ${note} [ref=r]`, elements: [upload] },
+    };
+    expect(await use(["click", "r"])).toContain(`button One file ${fillHint} [ref=r]`);
+    results.action_run = observed;
+    const before = results.tab_list;
+    for (const [kind, ...flags] of [["click"], ["submit", "--json"]] as const) {
+      opened = crypto.randomUUID();
+      const exact = `A new tab opened: ${opened}. Read it with browzer --session ${id} --tab ${opened} snapshot.\n`;
+      const out = await invokeCli(path, [...short, kind, "r", ...flags], 0, { exact });
+      expect(out).toBe(flags.length ? `${JSON.stringify(observed)}\n` : compact);
+      expect(current()).toBe("secret\none");
+      results.tab_list = before;
+      opened = undefined;
     }
     const partial = {
       name: "invoice.pdf",

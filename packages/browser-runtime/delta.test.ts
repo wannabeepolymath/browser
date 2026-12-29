@@ -12,6 +12,7 @@ function fixture() {
     secrets: [] as string[],
     sensitive: false,
     invalid: "",
+    file: false,
   };
   const locator = (key: string) => ({
     count: async () => 1,
@@ -20,7 +21,8 @@ function fixture() {
     textContent: async () => {
       if (key.endsWith("populated")) return JSON.stringify(state.sensitive);
       if (key.endsWith("private")) return JSON.stringify(state.secrets);
-      if (key.endsWith("info")) return JSON.stringify({ tag: "input", invalid: state.invalid });
+      if (key.endsWith("info"))
+        return JSON.stringify({ tag: "input", invalid: state.invalid, file: state.file });
       return "[]";
     },
   });
@@ -49,6 +51,19 @@ function full(view: View) {
   expect(view.id).toBeString();
   return view;
 }
+
+test("file guidance and validation share a line in full and changed snapshots", async () => {
+  const { capture, state } = fixture();
+  state.invalid = "missing";
+  const before = full(await capture());
+  state.file = true;
+  const line =
+    "textbox Name invalid:missing Only the owner can choose files. Use handoff_request with the file and destination, wait for handback via control_status, then verify with a fresh snapshot without retrying the control.";
+  expect(await capture(before.id)).toMatchObject({ lines: [line], refLines: [2] });
+  const after = full(await capture());
+  expect(after.text).toContain(`${line} [ref=`);
+  expect(after.elements[0]).not.toHaveProperty("file");
+});
 
 test("fixing an invalid field replaces its marked line in the delta", async () => {
   const { capture, state } = fixture();
