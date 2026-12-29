@@ -709,3 +709,66 @@ test("agent chat leaves at least half the window for browsing", () => {
   expect(chatWidth(412.8, 1250)).toBe(413);
   expect(chatWidth(900, 901)).toBe(450);
 });
+
+test("old snapshots and ordinary workspaces keep the shared login default", () => {
+  const personal = newWindow("https://mail.example/inbox");
+  const tabs = new Tabs(restore([personal])[0]);
+  expect(tabs.current.separateLogins).toBeUndefined();
+  expect(action.parse(["create", "Reading", "Blue"])).toEqual(["create", "Reading", "Blue"]);
+  tabs.addSpace("Reading", "Blue");
+  expect(snapshot(tabs.state).spaces[1]).toEqual(tabs.current);
+  expect(tabs.current.separateLogins).toBeUndefined();
+});
+
+test("only workspace creation can opt in, with a boolean and a generated id", () => {
+  for (const mode of [true, false]) {
+    const input = ["create", " Team ", "Blue", mode];
+    expect(action.parse(input)).toEqual(["create", "Team", "Blue", mode]);
+  }
+  for (const mode of ["false", null, 1, "persist:pages"]) {
+    expect(action.safeParse(["create", "Team", "Blue", mode]).success).toBeFalse();
+  }
+  const tabs = new Tabs();
+  tabs.addSpace("Team", "Blue", true);
+  const work = tabs.current;
+  const edit = ["editSpace", work.id, "Support", "Clay"];
+  expect(action.safeParse(edit).success).toBeTrue();
+  expect(action.safeParse([...edit, false]).success).toBeFalse();
+  tabs.editSpace(work.id, "Support", "Clay");
+  const saved = snapshot(tabs.state);
+  expect(new Tabs(restore([saved])[0]).current).toMatchObject({
+    id: work.id,
+    name: "Support",
+    colour: "Clay",
+    separateLogins: true,
+  });
+  const invalid = { ...work, separateLogins: "true" };
+  expect(restore([{ ...saved, spaces: [invalid] }])).toEqual([]);
+});
+
+test("background and reopened tabs resolve their owning space, drag stays within it", () => {
+  const tabs = new Tabs();
+  const personal = tabs.active;
+  const first = tabs.addSpace("Clients", "Blue", true);
+  const work = tabs.current;
+  const second = tabs.open("https://mail.example/inbox");
+  tabs.move(second.id, personal.id);
+  expect(work.tabs).toEqual([first, second]);
+  tabs.move(second.id, first.id);
+  expect(work.tabs).toEqual([second, first]);
+  tabs.select(personal.id);
+  expect(tabs.spaceFor(second)).toBe(work);
+  expect(tabs.spaceFor(personal)).toBe(tabs.current);
+  tabs.select(second.id);
+  tabs.close(second.id);
+  tabs.select(personal.id);
+  const reopened = tabs.reopen(second.id);
+  if (!reopened) throw Error("Expected to reopen the work tab");
+  expect(tabs.spaceFor(reopened)).toBe(work);
+  tabs.close(reopened.id);
+  tabs.deleteSpace(work.id);
+  const moved = tabs.reopen(second.id);
+  if (!moved) throw Error("Expected to reopen the moved tab");
+  expect(tabs.spaceFor(moved)).toBe(tabs.spaceFor(personal));
+  expect(tabs.spaceFor(moved).separateLogins).toBeUndefined();
+});
