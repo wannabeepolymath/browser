@@ -29,6 +29,7 @@ import { sidebarTasks } from "./agent-model";
 import { applyFilterRules, type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
+import { ChatHistory } from "./chat/history";
 import { ChatHost, readerUnavailable } from "./chat/host";
 import {
   type Action,
@@ -168,6 +169,7 @@ function missingWebScheme() {
   return ["http", "https"].find((scheme) => !app.isDefaultProtocolClient(scheme));
 }
 let regular: Profile;
+let chatHistory: ChatHistory;
 let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
 function updateChanged() {
@@ -692,6 +694,7 @@ class Shell {
     if (hidden && (process.env.BROWZER_PEEK_CAPTURES || process.env.BROWZER_READER_CAPTURES))
       Object.assign(app, { readPage });
     this.chat = new ChatHost({
+      history: privateMode ? undefined : chatHistory,
       privateMode,
       now: Date.now,
       active: () => this.tabs.active,
@@ -2022,7 +2025,7 @@ class Shell {
                 "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay." +
                 (profile.privateMode
                   ? ""
-                  : " Saved task results and schedules are removed. Saved tasks stay."),
+                  : " Saved chat history, task results and schedules are removed. Saved tasks stay."),
               buttons: ["Cancel", "Clear"],
               defaultId: 0,
               cancelId: 0,
@@ -2050,11 +2053,13 @@ class Shell {
     syncRecent();
     profile.store.clear();
     if (!profile.privateMode) savedTasks.clearResults();
+    const clearedChats = profile.privateMode || chatHistory.remove();
     profile.exemptHosts.clear();
     refresh();
     await profile.clearData(
       [...windows].flatMap((w) => (w.profile === profile ? w.tabs.state.spaces : [])),
     );
+    if (!clearedChats) throw Error("Couldn’t clear chat history");
   }
   act(a: Action) {
     const { store } = this.profile;
@@ -2707,6 +2712,9 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  chatHistory = new ChatHistory(regular.store, (removed) => {
+    for (const w of windows) if (w.profile === regular) w.chat.syncHistory(removed);
+  });
   const taskRoot = app.getPath("userData");
   clearTaskFolders(taskRoot);
   savedTasks = new SavedTasks(
