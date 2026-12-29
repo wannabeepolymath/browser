@@ -75,6 +75,9 @@ class ClientTests(unittest.TestCase):
         self.assertIn('client.status()["hostedAvailable"]', browzer.__doc__)
         self.assertIn('client.session_create(engine="hosted")', browzer.__doc__)
         with service([welcome(1)]) as (path, _), connect("reader", path) as client:
+            for doc in (browzer.__doc__, client.act.__doc__):
+                self.assertIn("30 seconds", doc)
+                self.assertIn("wait_for_review=False", doc)
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
             self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Shared saves only same-origin HTTPS or blob downloads.*iframe.*viewport")
             self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
@@ -101,6 +104,98 @@ class ClientTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code, data["code"])
                 self.assertEqual(raised.exception.message, data["message"])
                 self.assertEqual(client.approval_status(approvalId=raised.exception.approvalId), pending)
+
+    @patch("time.time_ns", return_value=1_000_000_000)
+    def test_act_approved_repeats_unchanged(self, _clock):
+        tab = {"id": "survey", "ownership": {"generation": 3}}
+        error = {"data": {"code": "approval_required", "approvalId": "p"}}
+        review = {"id": "p", "status": "approved", "expiresAt": 1001}
+        view = {"id": "new", "text": "button Done [ref=r2]\n",
+                "elements": [{"tag": "button", "label": "Done", "ref": "r2"}]}
+        result = {"actionResult": None, "observation": view}
+        for kind, fields in [
+            ("click", {"ref": "send"}), ("submit", {"ref": "field"}),
+            ("drag", {"from": "a", "to": "b"}), ("goto", {"url": "https://survey.test"}),
+            ("fill", {"ref": "name", "value": "Ada"}), ("select", {"ref": "region", "value": "West"}),
+        ]:
+            replies = [welcome(1), frame(2, error=error), frame(3, result=review), frame(4, result=result)]
+            with self.subTest(kind=kind), service(replies) as (path, requests):
+                with connect("reader", path) as client:
+                    self.assertEqual(client.act(tab, kind, observe="snapshot", since="old", **fields), result)
+                    self.assertEqual(client.find(tab, name="Done"), "r2")
+                params = {"tabId": "survey", "generation": 3, "observe": "snapshot", "since": "old",
+                          "action": {"kind": kind, **fields}}
+                self.assertEqual([(r["method"], r["params"]) for r in requests[1:]], [
+                    ("action_run", params), ("approval_status", {"approvalId": "p", "waitMs": 30000}),
+                    ("action_run", params),
+                ])
+
+    def test_act_review_stops_without_live_approval(self):
+        tab = {"id": "survey", "ownership": {"generation": 3}}
+        error = {"data": {"code": "approval_required", "approvalId": "p"}}
+        expired = "The owner did not answer in time. The action was not performed. Do not retry."
+        for status, reason, expires, hint in [
+            ("denied", "rejected", 60000, "The owner refused. Do not retry."),
+            ("denied", "expired", 999, expired),
+            ("denied", "cancelled", 60000, "The request was withdrawn."),
+            ("denied", None, 60000, "Approval was not granted. Do not retry."),
+            ("consumed", None, 60000, "Already attempted. Verify the result. Do not retry."),
+            ("pending", None, 60000, "approval_status(approvalId=error.approvalId, waitMs=30000)"),
+            ("approved", None, 1000, expired),
+            ("approved", None, 999, expired),
+            ("unknown", None, 60000, "Approval was not granted. Do not retry."),
+        ]:
+            review = {"id": "p", "status": status, "expiresAt": expires}
+            if reason:
+                review["reason"] = reason
+            replies = [welcome(1), frame(2, error=error), frame(3, result=review)]
+            with self.subTest(status=status, reason=reason, expires=expires), service(replies) as (path, requests):
+                with connect("reader", path) as client, patch("time.time_ns", return_value=1_000_000_000):
+                    with self.assertRaises(BrowzerError) as raised:
+                        client.act(tab, "goto", url="http://localhost:8080")
+                exc = raised.exception
+                self.assertEqual(exc.code, "approval_required" if status == "pending" else "permission_denied")
+                self.assertEqual((exc.status, exc.approvalId, exc.reason), (status, "p", reason))
+                self.assertIn(hint, str(exc))
+                self.assertNotIn("localOrigins", str(exc))
+                self.assertEqual([r["method"] for r in requests[1:]], ["action_run", "approval_status"])
+
+    @patch("time.time_ns", return_value=1_000_000_000)
+    def test_act_repeat_error_propagates(self, _clock):
+        tab = {"id": "survey", "ownership": {"generation": 3}}
+        error = {"data": {"code": "approval_required", "approvalId": "p"}}
+        review = {"id": "p", "status": "approved", "expiresAt": 60000}
+        again = {"code": "approval_required", "approvalId": "another", "message": "Review again"}
+        replies = [welcome(1), frame(2, error=error), frame(3, result=review), frame(4, error={"data": again})]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            with self.assertRaises(BrowzerError) as raised:
+                client.act(tab, "click", ref="send")
+            self.assertEqual(vars(raised.exception), again)
+        self.assertEqual([r["method"] for r in requests[1:]], ["action_run", "approval_status", "action_run"])
+
+    def test_act_immediate_errors(self):
+        tab = {"id": "survey", "ownership": {"generation": 3}}
+        data = {"code": "approval_required", "approvalId": "p", "message": "Review needed"}
+        for kind, options, detail in [
+            ("click", {"ref": "send", "wait_for_review": False}, data),
+            ("click", {"ref": "send"}, {"code": "approval_required", "message": "No ID"}),
+            ("click", {"ref": "send"}, {**data, "approvalId": ""}),
+            ("click", {"ref": "send"}, {**data, "code": "permission_denied"}),
+            ("snapshot", {}, data), ("text", {}, data), ("table", {}, data), ("wait", {"text": "Done"}, data),
+        ]:
+            replies = [welcome(1), frame(2, error={"data": detail})]
+            with self.subTest(kind=kind, detail=detail), service(replies) as (path, requests):
+                with connect("reader", path) as client, self.assertRaises(BrowzerError) as raised:
+                    client.act(tab, kind, **options)
+                self.assertEqual(vars(raised.exception), detail)
+                self.assertEqual([r["method"] for r in requests[1:]], ["action_run"])
+                self.assertNotIn("wait_for_review", requests[1]["params"]["action"])
+
+    def test_act_no_review(self):
+        tab = {"id": "survey", "ownership": {"generation": 3}}
+        with service([welcome(1), frame(2, result=None)]) as (path, requests), connect("reader", path) as client:
+            self.assertIsNone(client.act(tab, "click", ref="next"))
+        self.assertEqual([r["method"] for r in requests[1:]], ["action_run"])
 
     def test_shared_guidance(self):
         self.assertIn("approval_status", str(BrowzerError("approval_required")))
