@@ -10,7 +10,7 @@ import sharp from "sharp";
 import { z } from "zod";
 
 export const approvalAdvice =
-  "On approval_required, this session blocks action_run (no snapshots), tab_create, tab_close, download_export and task_complete. Check approval_status with approvalId. If approved, retry the identical reviewed click with the same ref exactly once. For drag, repeat both refs unchanged exactly once. On stale_snapshot, take a new snapshot.";
+  "On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
 
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
