@@ -12,6 +12,7 @@ import type { AgentState } from "./agent-model";
 import type { ChatState } from "./chat/host";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
+import { type MemoryEntry, memoryText } from "./memory";
 import {
   colours,
   type FindResult,
@@ -184,6 +185,7 @@ export type State = WindowState & {
   blocking: { available: boolean; blocked: number; exempt: boolean };
   filterRules?: { text: string; result: string };
   prefs: Preferences;
+  memory?: MemoryEntry[];
   folder: string;
   grants: Grant[];
   recent: (Entry & { id: string })[];
@@ -238,6 +240,10 @@ export const agentAction = z.union([
 export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
+  z.tuple([z.literal("memory"), z.literal("enabled"), z.boolean()]),
+  z.tuple([z.literal("memory"), z.literal("add"), memoryText]),
+  z.tuple([z.literal("memory"), z.literal("delete"), id]),
+  z.tuple([z.literal("memory"), z.literal("clear")]),
   z.tuple([z.literal("chat"), z.enum(["stop", "close", "retry"])]),
   z.tuple([z.literal("chat"), z.literal("start"), text.startsWith("/")]),
   z.tuple([
@@ -245,6 +251,7 @@ export const action = z.union([
     z.literal("send"),
     text.refine((s) => s.trim().length > 0),
     id.optional(),
+    z.literal("skipMemory").optional(),
   ]),
   z.tuple([z.literal("chat"), z.literal("decide"), id, z.enum(["allow", "deny"])]),
   z.tuple([z.literal("command"), z.enum(commands)]),

@@ -13,6 +13,7 @@ type Dependencies = {
   spawn(file: string, launcher: Launcher, emit: (event: ChatEvent) => void, cwd: string): Client;
   active(): Tab;
   readPage(): Promise<PageContent>;
+  readMemory(): string[];
   now(): number;
   publish(state: ChatState): void;
 };
@@ -52,6 +53,8 @@ export type ChatState = {
   status: "private" | "idle" | Live | "signedOut" | "closed";
   page?: { key: string; title: string; host: string; icon: string | undefined };
   reading: boolean;
+  memoryCount: number;
+  memoryDeleted: boolean;
   sent: number;
   minimum: string;
   folder: string;
@@ -72,6 +75,8 @@ export class ChatHost {
   private readonly state: ChatState = {
     status: "idle",
     reading: false,
+    memoryCount: 0,
+    memoryDeleted: false,
     sent: 0,
     minimum: MIN_CODEX_VERSION,
     folder: "",
@@ -91,6 +96,13 @@ export class ChatHost {
   private cleanup = Promise.resolve();
 
   constructor(private readonly deps: Dependencies) {}
+
+  syncMemory(deleted: boolean) {
+    if (!this.session) return;
+    this.state.memoryCount = this.deps.readMemory().length;
+    if (deleted) this.state.memoryDeleted = true;
+    this.publish();
+  }
 
   private tab: Tab | undefined;
   syncPage(tab?: Tab) {
@@ -266,7 +278,7 @@ export class ChatHost {
         if (!ready) return this.close();
         this.state.status = "ready";
         this.syncPage(this.deps.active());
-        this.publish();
+        this.syncMemory(false);
       } catch {
         if (this.session === key) {
           void this.close();
@@ -290,7 +302,7 @@ export class ChatHost {
     }
     try {
       if (action[1] === "send" && this.state.status === "ready" && !this.state.reading) {
-        const [, , draft, key] = action;
+        const [, , draft, key, skipMemory] = action;
         const { model, effort } = chatSelection(this.state.models, prefs);
         let page: ReturnType<typeof pageBlock> | undefined;
         if (key) {
@@ -316,6 +328,13 @@ export class ChatHost {
           if (!current() || this.state.status !== "ready")
             return this.publish("The page changed. Attach it again.");
         }
+        // Read after any page capture so a change in Settings applies even during capture.
+        const entries = skipMemory ? [] : this.deps.readMemory();
+        let text = page ? `${page.block}\n\n${draft}` : draft;
+        if (entries.length) {
+          const quoted = entries.join("\n").replace(/^/gm, "> ");
+          text = `--- Owner-supplied memory (facts and preferences) ---\n${quoted}\n--- End memory ---\n\n${text}`;
+        }
         if (page && this.state.page) this.state.page.key = newId();
         this.state.sent++;
         this.state.status = "running";
@@ -326,7 +345,7 @@ export class ChatHost {
           at: this.deps.now(),
         });
         this.publish("");
-        this.sending = client.send(page ? `${page.block}\n\n${draft}` : draft, model, effort);
+        this.sending = client.send(text, model, effort);
         await this.sending;
       } else if (action[1] === "stop" && this.state.status === "running") {
         this.state.status = "stopping";
@@ -349,6 +368,8 @@ export class ChatHost {
     this.tab = undefined;
     delete this.state.page;
     this.state.reading = false;
+    this.state.memoryCount = 0;
+    this.state.memoryDeleted = false;
     this.client = undefined;
     this.sending = undefined;
     if (client) {

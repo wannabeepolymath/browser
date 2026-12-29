@@ -75,6 +75,7 @@ import {
   type PendingLogin,
   pendingLogins,
 } from "./login";
+import { changeMemory, readMemory } from "./memory";
 import { menus, translateLabel, updateRecent } from "./menus";
 import {
   canContinueHttp,
@@ -666,6 +667,7 @@ class Shell {
       now: Date.now,
       active: () => this.tabs.active,
       readPage,
+      readMemory: () => readMemory(this.profile).map((entry) => entry.text),
       discover: () =>
         discoverAgents(
           hidden
@@ -1007,6 +1009,7 @@ class Shell {
       prompt: this.pending?.prompt ?? null,
     };
     if (canImport(this)) data.fillTouchID = { enabled: store.fillTouchID, available: canAuth() };
+    if (canImport(this)) data.memory = readMemory(this.profile);
     if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
     else this.filterResult = "";
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
@@ -2001,6 +2004,11 @@ class Shell {
         refresh();
         return this.run("reload");
       }
+      case "memory":
+        if (!canImport(this) || !changeMemory(this.profile, a)) return;
+        for (const w of windows)
+          if (w.profile === this.profile) w.chat.syncMemory(a[1] === "delete" || a[1] === "clear");
+        return refresh();
       case "chat":
         if (!quitting) void this.chat.act(a, this.profile.prefs);
         return;
@@ -2161,6 +2169,8 @@ class Shell {
         }
         a[1].chatModel = this.profile.prefs.chatModel;
         a[1].chatEffort = this.profile.prefs.chatEffort;
+        // A stale preferences snapshot must never opt a profile back in.
+        a[1].chatMemory = this.profile.prefs.chatMemory;
         a[1].reader = this.profile.prefs.reader;
         // Only an acknowledged change from regular Settings can update capacity.
         a[1].agentPreset = this.profile.prefs.agentPreset;
