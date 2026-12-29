@@ -88,6 +88,13 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test("only the owner can read usage, including a live hosted task", async () => {
+  await expect(agent.agent_usage({ days: 1 })).rejects.toMatchObject({ code: "unauthorized" });
+  expect(await owner.agent_usage({ days: 7 })).toMatchObject([
+    { agentId: agent.agentId, tasks: 1, pages: 1, actions: 0 },
+  ]);
+});
+
 test("an owner can still receive preview frames without an HTTP(S) origin", async () => {
   await emit();
   navigate("file:///private/document");

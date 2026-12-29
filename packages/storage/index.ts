@@ -8,10 +8,12 @@ import type {
   Event,
   Failure,
   Grant,
+  Output,
   Permission,
   Session,
   Tab,
   Task,
+  TaskEvent,
 } from "@browzer/protocol";
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
@@ -180,6 +182,12 @@ function store(db: Database) {
   const events = db.query<{ event: string }, [string, number, number]>(
     "SELECT event FROM events WHERE taskId=? AND at>=? AND at<? ORDER BY at, id",
   );
+  // Include the last state before midnight for tasks spanning the cutoff.
+  const history = db.query<{ event: string }, [string, number, number]>(`
+    SELECT event, at, id FROM events WHERE id=(
+      SELECT id FROM events WHERE taskId=?1 AND at<?2 ORDER BY at DESC, id DESC LIMIT 1
+    ) UNION ALL
+    SELECT event, at, id FROM events WHERE taskId=?1 AND at BETWEEN ?2 AND ?3 ORDER BY at, id`);
   const addArtifact = write("INSERT INTO artifacts VALUES (?, ?, ?, ?)");
   const purgeEvents = write("DELETE FROM events WHERE at<?");
   const purgeArtifacts = db.query<{ path: string }, number>(
@@ -201,6 +209,54 @@ function store(db: Database) {
     close: () => db.close(),
     agents: {
       ...read("agents", (row: Agent & { name: string | null }) => row),
+      usage(days: 1 | 7, now = Date.now()) {
+        const start = new Date(now);
+        start.setDate(start.getDate() - days + 1);
+        const from = start.setHours(0, 0, 0, 0);
+        const totals = new Map<string, Output<"agent_usage">[number]>();
+        // ponytail: one indexed query per retained task. At tens of thousands of
+        // events per week this belongs on demand, outside the live snapshot.
+        for (const { id, agent, humanSignIn } of tasks.list()) {
+          if (humanSignIn) continue;
+          const row = totals.get(agent.id) ?? {
+            agentId: agent.id,
+            tasks: 0,
+            actions: 0,
+            pages: 0,
+            runningMs: 0,
+            approvals: 0,
+            failed: 0,
+            unknown: 0,
+          };
+          const events: TaskEvent[] = history
+            .all(id, from, now)
+            .map(({ event }) => JSON.parse(event));
+          let active = false;
+          for (const [i, e] of events.entries()) {
+            const next = events[i + 1];
+            // A restart leaves the previous run's end time unknown.
+            if (e.state === "running" && next?.operation !== "restart") {
+              const ms = (next?.at ?? now) - Math.max(e.at, from);
+              row.runningMs += ms;
+              if (ms > 0) active = true;
+            }
+            if (e.at < from) continue;
+            if (e.operation === "action_run" && !e.outcome) row.actions++;
+            else if (e.operation === "tab_create") row.pages++;
+            else if (e.operation === "approval_request") row.approvals++;
+            else if (events[i - 1]?.state === e.state) continue;
+            else if (e.state === "failed") row.failed++;
+            else if (e.state === "outcome_unknown") row.unknown++;
+            else if (e.state !== "running") continue;
+            active = true;
+          }
+          if (active) {
+            row.tasks++;
+            totals.set(agent.id, row);
+          }
+        }
+        return [...totals.values()].sort((a, b) => b.tasks - a.tasks);
+      },
       create: (agent: Agent, name?: string) => addAgent(agent.id, name ?? null),
       update: write<[id: string, name: string]>("UPDATE agents SET name=?2 WHERE id=?1"),
     },

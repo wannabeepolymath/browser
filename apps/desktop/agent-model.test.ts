@@ -44,6 +44,18 @@ test("restart checks keep admission held until cancellation on the same service"
   expect(await pending).toBeFalse();
 });
 
+test("usage only reaches the connected desktop service", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const read = () => control.act(["usage", { days: 7 }]);
+  const client = { agent_usage: async ({ days }: { days: number }) => (days === 7 ? [] : false) };
+  Object.assign(control, { status: "external", client });
+  expect(await read()).toBeFalse();
+  Object.assign(control, { status: "connected" });
+  expect(await read()).toEqual([]);
+  Object.assign(control, { client: undefined });
+  expect(await read()).toBeFalse();
+});
+
 test("takeover shortcut requires the focused window’s ready live agent preview", () => {
   const owner = {};
   const view = { owner, tabId: "tab", generation: null };
@@ -243,9 +255,13 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["replace"],
     ["restart"],
     ["refresh"],
+    ["usage", { days: 1 }],
+    ["usage", { days: 7 }],
   ])
     expect(agentAction.safeParse(good).success).toBeTrue();
   for (const bad of [
+    ["usage", { days: 30 }],
+    ["usage", { days: 1, agentId: id }],
     ["pause"],
     ["resume", 12],
     ["approve_once", "arbitrary"],

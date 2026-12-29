@@ -748,6 +748,8 @@ export class Control {
 
   async act(a: AgentAction) {
     const c = this.client;
+    if (a[0] === "usage")
+      return this.status === "connected" && c ? c.agent_usage(a[1]).catch(() => false) : false;
     try {
       if (a[0] === "restart" && this.status === "connected" && this.data.engine === "failed") {
         this.status = "starting";

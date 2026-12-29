@@ -651,6 +651,7 @@ export async function createHost(
       },
     }),
     agents_list: () => store.agents.list(),
+    agent_usage: ({ days }) => store.agents.usage(days),
     tasks_list: () =>
       store.tasks.list().map((task) => {
         const s = live.get(task.id);

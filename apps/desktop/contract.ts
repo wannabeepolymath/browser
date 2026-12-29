@@ -113,6 +113,7 @@ export const loginMessage = z.strictObject({
 });
 export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
+  z.tuple([z.literal("usage"), operations.agent_usage.input]),
   z.tuple([z.enum(["restart", "replace", "refresh"])]),
   z.tuple([
     z.literal("sign_in"),
@@ -229,7 +230,9 @@ export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
-  agent: (...args: AgentAction) => Promise<boolean | ErrorCode>;
+  agent: <A extends AgentAction>(
+    ...args: A
+  ) => Promise<A extends ["usage", unknown] ? Output<"agent_usage"> | false : boolean | ErrorCode>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;

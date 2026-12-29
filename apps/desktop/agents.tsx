@@ -69,7 +69,11 @@ const consequence = {
 function elapsed(card: Card, now: number) {
   const end = card.live ? now : card.lastAt;
   if (!end || !card.start) return "Time unavailable";
-  const seconds = Math.max(0, Math.floor((end - card.start) / 1000));
+  return duration(end - card.start);
+}
+
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
@@ -1472,6 +1476,106 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
   );
 }
 
+function Usage({ data }: { data: Centre }) {
+  const [days, setDays] = useState<1 | 7>(1);
+  const [rows, setRows] = useState<Output<"agent_usage"> | null>();
+  const names = new Map(data.agents.map((a) => [a.id, a.name || "Agent"]));
+  const live = data.cards.some((c) => c.live);
+  const tasks = data.cards.length;
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      const result = await window.browzer.agent("usage", { days }).catch(() => false);
+      if (stopped) return;
+      setRows(Array.isArray(result) ? result : null);
+      const midnight = new Date().setHours(24, 0, 0, 0);
+      timer = setTimeout(read, live ? 15000 : midnight - Date.now());
+    }
+    if (tasks) void read();
+    else setRows([]);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [days, tasks, live]);
+
+  return (
+    <section aria-label="Usage" className="mb-4">
+      <div className="agent-row task-heading">
+        <h2 className="mr-auto">Usage</h2>
+        <div className="flex rounded-lg bg-(--field) p-0.5">
+          {([1, 7] as const).map((n) => (
+            <button
+              key={n}
+              type="button"
+              className="rounded-md px-3 py-1 aria-pressed:bg-(--paper) aria-pressed:font-semibold aria-pressed:text-(--accent) aria-pressed:shadow-(--shadow)"
+              aria-pressed={days === n}
+              onClick={() => {
+                if (days !== n) setRows(undefined);
+                setDays(n);
+              }}
+            >
+              {n === 1 ? "Today" : "7 days"}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!rows?.length ? (
+        <p className="subtle" role="status">
+          {rows === null
+            ? "Couldn’t load usage."
+            : !rows
+              ? "Loading usage…"
+              : days === 1
+                ? "No agent activity today."
+                : "No agent activity in the last 7 days."}
+        </p>
+      ) : (
+        <div className="max-h-56 overflow-auto">
+          <table className="w-full text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
+            <thead className="subtle sticky top-0 bg-(--paper) text-xs [&_th]:font-medium">
+              <tr>
+                <th className="text-left">Agent</th>
+                <th>Tasks</th>
+                <th>Actions</th>
+                <th title="New tabs">Pages</th>
+                <th title="Time in the running state, summed across tasks">Run time</th>
+                <th title="Approval requests">Approvals</th>
+                <th>Failed</th>
+                <th title="Tasks with an unknown outcome">Unknown</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(
+                ({ agentId, tasks, actions, pages, runningMs, approvals, failed, unknown }) => (
+                  <tr key={agentId} className="border-t border-(--edge)">
+                    <th
+                      scope="row"
+                      className="max-w-44 text-left font-medium"
+                      title={names.get(agentId) ?? agentId}
+                    >
+                      <bdi className="block truncate">{names.get(agentId) || "Agent"}</bdi>
+                      <small className="subtle">{agentId.slice(0, 8)}</small>
+                    </th>
+                    <td>{tasks}</td>
+                    <td>{actions}</td>
+                    <td>{pages}</td>
+                    <td>{runningMs > 0 && runningMs < 1000 ? "<1s" : duration(runningMs)}</td>
+                    <td>{approvals}</td>
+                    <td>{failed}</td>
+                    <td>{unknown}</td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function Agents({ state }: { state: AgentState }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
@@ -1654,6 +1758,7 @@ export function Agents({ state }: { state: AgentState }) {
       {status === "connected" && !!data?.approvals.length && <h2>Needs you</h2>}
       {status === "connected" && reviews}
       <Inbox state={state} reveal={reveal} />
+      {status === "connected" && data && <Usage data={data} />}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
