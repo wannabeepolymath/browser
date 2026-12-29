@@ -168,8 +168,10 @@ test("CLI prints page lines, keeps small tables and preserves JSON bytes", async
     result = { actionResult: null, blockedOrigin };
     expect(await runCall("action_run", click)).toBe(Bun.inspect.table([result]));
     result = { id: "a", status: "approved", expiresAt: 1234 };
-    expect(JSON.parse(await runCall("approval_status", { approvalId: "a" }, true)).next).toMatch(
-      verify,
+    const hint = JSON.parse(await runCall("approval_status", { approvalId: "a" }, true)).next;
+    expect(hint).toMatch(verify);
+    expect(hint).toMatch(
+      /has not run yet.*repeat the reviewed command now, once and unchanged.*exports.*approvalId.*then.*page may still be updating/i,
     );
   } finally {
     server.close();
