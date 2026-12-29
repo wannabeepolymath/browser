@@ -3,6 +3,10 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Refusal } from "@browzer/core";
 
+export const exportTypes = "pdf txt csv json xml md png jpg jpeg gif webp zip docx xlsx pptx".split(
+  " ",
+);
+
 function deny(): never {
   throw new Refusal("denied", "Ineligible download");
 }
@@ -15,7 +19,7 @@ export function filename(raw: string) {
     .replace(/[:*?"<>|]/g, "_")
     .replace(/[.\s]+$/u, "");
   const ext = base.slice(base.lastIndexOf(".")).toLowerCase();
-  if (!/^\.(pdf|txt|csv|json|xml|md|png|jpg|jpeg|gif|webp|zip|docx|xlsx|pptx)$/.test(ext)) deny();
+  if (!exportTypes.includes(ext.slice(1))) deny();
   let stem = base
     .slice(0, -ext.length)
     .replace(/^[.\s]+|[.\s]+$/gu, "")

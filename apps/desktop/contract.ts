@@ -300,7 +300,14 @@ export const action = z.union([
   z.tuple([z.literal("ready")]),
 ]);
 export type Action = z.infer<typeof action>;
-export const query = z.string().max(8192);
+const searchTerm = z.string().max(8192);
+const historyQuery = z.object({
+  q: searchTerm,
+  after: storedVisit.pick({ time: true, rowid: true }).optional(),
+});
+export const query = z.union([searchTerm, historyQuery]);
+export type HistoryQuery = z.infer<typeof historyQuery>;
+export type HistoryPage = { rows: StoredVisit[]; more: boolean };
 export type Signal = "chat" | "address" | "palette" | "find" | "workspace";
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
@@ -387,6 +394,7 @@ export interface Bridge {
   >;
   timeline: (taskId: string) => Promise<ServiceEvent[] | null>;
   history: (q: string) => Promise<StoredVisit[]>;
+  historyPage: (request: HistoryQuery) => Promise<HistoryPage>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
 }
 export function trusted(

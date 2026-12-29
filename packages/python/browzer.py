@@ -60,6 +60,33 @@ review means the owner did not answer in time. A request can also be cancelled.
 If reason is absent, do not guess. On consumed or permission_denied, do not
 retry. Verify consumed actions before reporting success.
 
+Save a report from a fresh private tab with a Download link, before task_complete.
+Allowed types are pdf, txt, csv, json, xml, md, png, jpg, jpeg, gif, webp, zip,
+docx, xlsx and pptx.
+
+    from time import sleep
+    client.act(tab, "snapshot")
+    client.act(tab, "click", ref=client.find(tab, name="Download"))
+    for _ in range(120):
+        files = client.diagnostics(tabId=tab["id"]).get("downloads", [])
+        if files and files[0]["state"] == "completed":
+            break
+        sleep(0.25)
+    else:
+        raise TimeoutError("Download did not complete")
+    request = dict(tabId=tab["id"], generation=tab["ownership"]["generation"],
+                   downloadId=files[0]["downloadId"])
+    try:
+        saved = client.download_export(**request)
+    except BrowzerError as error:
+        if error.code != "approval_required":
+            raise
+        review = client.approval_status(approvalId=error.approvalId, waitMs=30000)
+        if review["status"] != "approved":
+            raise
+        saved = client.download_export(**request, approvalId=error.approvalId)
+    print(saved["path"])
+
 To continue in a second process, securely pass client.resumeToken, session["id"]
 and the socket path before disconnecting. Reconnect within 30 seconds with
 connect(..., resume_token=...). For a session paused by disconnect, resume it
@@ -90,7 +117,7 @@ _OPERATIONS = {
         ' -> session with id, task and engine. Private sessions default to engine="headless". '
         'Check client.status()["hostedAvailable"] before requesting engine="hosted". '
         'Hosted requires dialogs="dismiss" and no profile or identity. prompt() throws. '
-        'One popup tab per click. Download export requires private mode. Shared cancels downloads. No iframe clicks or fills. '
+        'One popup tab per click. Shared saves only same-origin HTTPS or blob downloads. No iframe clicks or fills. '
         'Screenshots must fit the viewport.'
     ),
     "session_status": "(sessionId) -> session with task state",
@@ -102,7 +129,7 @@ _OPERATIONS = {
     "tab_list": "(sessionId) -> list of tabs",
     "tab_close": "(tabId) -> None",
     "diagnostics": (
-        "(tabId) -> console, errors, network and downloads. In headless and private hosted sessions, "
+        "(tabId) -> console, errors, network and downloads. Shared sessions show download records only. "
         "downloads entries include name, bytes, state (in_progress, completed or cancelled) and downloadId when completed. "
         "Trust the download state even if network shows the request as aborted (net::ERR_ABORTED). "
         "Poll diagnostics while in_progress. Use downloadId for download_export only when completed."

@@ -1930,6 +1930,91 @@ test.each([
   expect(statSync(browzer).mode & 0o777).toBe(0o700);
 });
 
+test.each(["rejected", "expired", "cancelled"])(
+  "CLI never clicks when review is %s",
+  async (reason) => {
+    await start(true, false, reason === "expired" ? 100 : 60000);
+    const { id } = JSON.parse(
+      (await command(["--json", "session", "start", "--local-origin", url, "Book"])).out,
+    );
+    const run = (...args: string[]) => command(["--session", id, ...args]);
+    const tab = await run("--json", "call", "tab_create", JSON.stringify({ sessionId: id }));
+    const pending = run("click", "book");
+    if (reason !== "expired") {
+      await until(async () => (await human.approvals_list()).length === 1);
+      const [review] = await human.approvals_list();
+      if (!review) throw Error("Missing review");
+      if (reason === "rejected")
+        await human.approval_decide({ approvalId: review.id, decision: "reject" });
+      else await human.takeover({ tabId: JSON.parse(tab.out).id });
+    }
+    const { code, error } = await pending;
+    expect(code).toBe(1);
+    expect(error).toContain("Waiting for the owner's review");
+    expect(headless.clicks).toBe(0);
+    const events = await human.events_list({ taskId: id });
+    expect(events.some((e) => e.reviewDecision === reason)).toBeTrue();
+    expect(events.filter((e) => e.kind === "click" && e.outcome === "completed")).toHaveLength(0);
+  },
+);
+
+const typeRefusal =
+  "This file type cannot be exported. Allowed: pdf, txt, csv, json, xml, md, png, jpg, jpeg, gif, webp, zip, docx, xlsx, pptx.";
+
+test("CLI exports the reviewed file once and explains manual export retries", async () => {
+  await start(true, true);
+  const { id } = JSON.parse((await command(["--json", "session", "start", "Save invoice"])).out);
+  const run = (...args: string[]) => command(["--session", id, ...args]);
+  const created = await run("--json", "call", "tab_create", JSON.stringify({ sessionId: id }));
+  const { id: tabId } = JSON.parse(created.out);
+  const downloadId = crypto.randomUUID();
+  const request = { tabId, generation: 0, downloadId };
+  const file = { guid: crypto.randomUUID(), origin: url, name: "private.bin", bytes: 8 };
+  headless.files.set(downloadId, file);
+  writeFileSync(join(browser.directory, file.guid), "invoice\n");
+  expect(await run("export", downloadId)).toEqual({
+    code: 1,
+    out: "",
+    error: `browzer: ${typeRefusal}\n`,
+  });
+  expect(await human.approvals_list()).toEqual([]);
+  file.name = "invoice.pdf";
+  const manual = await run("call", "download_export", JSON.stringify(request), "--json");
+  expect(manual.code).toBe(1);
+  const {
+    error: { approvalId },
+    hint,
+  } = JSON.parse(manual.error);
+  expect(hint).toEndWith(
+    `If approved, repeat once with "approvalId":"${approvalId}" added: browzer --session ${id} call download_export '${JSON.stringify({ ...request, approvalId })}'`,
+  );
+  await human.approval_decide({ approvalId, decision: "reject" });
+  for (const decision of ["reject", "approve_once"] as const) {
+    const pending = run("--tab", tabId, "export", downloadId);
+    await until(async () => (await human.approvals_list()).length === 1);
+    const [review] = await human.approvals_list();
+    if (!review) throw Error("Missing review");
+    expect(review.review.request).toEqual(request);
+    await human.approval_decide({ approvalId: review.id, decision });
+    const { out, error, code } = await pending;
+    expect(error).toContain("Waiting for the owner's review (up to 30 seconds)…");
+    const folder = join(dir, "Browzer");
+    if (decision === "reject") {
+      expect(code).toBe(1);
+      expect(error).toContain("The owner refused. Do not retry.");
+      expect(existsSync(folder)).toBeFalse();
+    } else {
+      expect(code).toBe(0);
+      expect(out).toBe(`${join(folder, file.name)}\n${file.name} 8 bytes\n`);
+      expect(readdirSync(folder)).toEqual([file.name]);
+    }
+  }
+  const events = await human.events_list({ taskId: id });
+  expect(
+    events.filter((e) => e.operation === "download_export" && e.outcome === "completed"),
+  ).toHaveLength(1);
+});
+
 test("download export refuses missing, unsupported, empty, oversize, linked or changed files", async () => {
   const { file, path, request, send, approve, browzer } = await sample();
   const denied = { code: "permission_denied", message: "permission_denied" };
@@ -1940,7 +2025,7 @@ test("download export refuses missing, unsupported, empty, oversize, linked or c
     file.name = name;
     await expect(send()).rejects.toMatchObject({
       code: "permission_denied",
-      message: "This file type cannot be exported.",
+      message: typeRefusal,
     });
   }
   expect(await human.approvals_list()).toEqual([]);
@@ -1979,7 +2064,7 @@ test("download export does not label unexpected filename errors as type refusals
   }
 });
 
-test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs and shared sessions", async () => {
+test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs in private and shared sessions", async () => {
   const { request, send } = await sample("sales.csv", false);
   await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
   await expect(human.download_export(request)).rejects.toMatchObject({ code: "tab_not_found" });
@@ -1990,13 +2075,89 @@ test("download export requires desktop destination, owned tab and generation, an
     await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
       code: "permission_denied",
     });
-    expect(lookup).toHaveBeenCalledTimes(mode === "private" ? 1 : 0);
+    expect(lookup).toHaveBeenCalledTimes(1);
     lookup.mockRestore();
   }
   await expect(c.download_export({ ...request, generation: 1 })).rejects.toMatchObject({
     code: "stale_snapshot",
   });
 });
+
+async function sharedDownloadTab() {
+  const create = Runtime.createSession;
+  const capture = spyOn(Runtime, "createSession").mockImplementation(async (...args) => {
+    browser = await create(...args);
+    return browser;
+  });
+  const { id: sessionId } = await c
+    .session_create({ mode: "shared" })
+    .finally(() => capture.mockRestore());
+  const { id: tabId } = await c.tab_create({ sessionId });
+  return { sessionId, tabId };
+}
+
+test("shared diagnostics strip ordinary evidence even when the driver supplies it", async () => {
+  await start();
+  const { tabId } = await sharedDownloadTab();
+  const page = desktop.lastPage?.page;
+  if (!page) throw Error("Missing page");
+  const files = [
+    { name: "invoice.pdf", bytes: 8, state: "completed" as const, downloadId: crypto.randomUUID() },
+  ];
+  page.diagnostics = async () => ({ ...log("hosted"), errors: ["private"], downloads: files });
+  expect(await c.diagnostics({ tabId })).toEqual({
+    console: [],
+    errors: [],
+    network: [],
+    downloads: files,
+  });
+  page.diagnostics = async () => undefined;
+  await expect(browser.diagnostics(tabId)).rejects.toThrow(
+    "Shared sessions show download records only",
+  );
+});
+
+test.each(["retry", "publication"])(
+  "shared download export rechecks site approval at %s",
+  async (stage) => {
+    await start(true, true);
+    const { sessionId, tabId } = await sharedDownloadTab();
+    const downloadId = crypto.randomUUID();
+    const origin = "https://192.0.2.1";
+    const file = {
+      origin,
+      guid: crypto.randomUUID(),
+      name: "invoice.pdf",
+      bytes: 8,
+      directory: dir,
+    };
+    desktop.files.set(downloadId, file);
+    writeFileSync(join(dir, file.guid), "invoice\n");
+    const send = (approvalId?: string) =>
+      c.download_export({ tabId, generation: 0, downloadId, approvalId });
+    const approved = [`${origin}:8443`];
+    Object.defineProperty(browser, "allowedOrigins", { get: () => approved });
+    const denied = { code: "permission_denied" };
+    await expect(send()).rejects.toMatchObject(denied);
+    approved.push(origin);
+    await expect(send()).rejects.toMatchObject({ code: "approval_required" });
+    const { approvalId } = await c.approval_request({ sessionId });
+    await human.approval_decide({ approvalId, decision: "approve_once" });
+    const publish = downloads.publish;
+    const save = spyOn(downloads, "publish").mockImplementation(async (...args) => {
+      if (stage === "publication") approved.pop();
+      return publish(...args);
+    });
+    try {
+      if (stage === "retry") approved.pop();
+      await expect(send(approvalId)).rejects.toMatchObject(denied);
+      expect(save).toHaveBeenCalledTimes(stage === "retry" ? 0 : 1);
+      expect(existsSync(join(dir, "Browzer", file.name))).toBeFalse();
+    } finally {
+      save.mockRestore();
+    }
+  },
+);
 
 test.each(["symlink", "file", "full"])(
   "download export refuses unsafe or full Browzer folder %s",

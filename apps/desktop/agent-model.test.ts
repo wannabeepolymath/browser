@@ -2429,6 +2429,46 @@ test("recorded activity requires a complete read history before saying only page
     expect(result(rows).text).toBe("");
 });
 
+test("inbox needs a fresh connected snapshot to rule out both tasks and reviews", async () => {
+  const { control, refresh, review } = await sharedReview();
+  await refresh();
+  const state = control.state(true);
+  const data = state.centre;
+  if (!data) throw Error("Missing snapshot");
+  const target = (id: string) => model.inboxTarget(state, id);
+  data.cards = data.cards.map((card) => ({ ...card, id: "live" }));
+  expect(target("live")).toBe("open");
+  expect(target("old")).toBe("gone");
+  expect(model.inboxTarget({ ...state, status: "disconnected" }, "live")).toBe("open");
+  expect(model.inboxTarget({ ...state, status: "disconnected" }, "old")).toBe("read");
+  expect(model.inboxTarget({ ...state, centre: null }, "old")).toBe("read");
+  expect(model.inboxTarget({ ...state, centre: { ...data, stale: true } }, "old")).toBe("read");
+  expect(target(review.taskId)).toBe("open");
+  data.verifications = [{ taskId: "verify" } as model.Centre["verifications"][number]];
+  expect(target("verify")).toBe("open");
+  expect(target("old")).toBe("gone");
+  await control.close();
+});
+
+test("only finished tasks explain retention when pinning and unpinning", async () => {
+  const { control } = await connected();
+  const data = control.state(true).centre;
+  const card = data?.cards[0];
+  if (!data || !card) throw Error("Missing task");
+  const hint = "Finished tasks are kept for 30 days.";
+  expect(await centreHtml(control)).not.toContain(hint);
+  for (const state of ["completed", "failed", "cancelled", "outcome_unknown"] as const) {
+    data.cards = [{ ...card, state, live: false, tabs: [] }];
+    data.display = state === "failed" ? { [card.id]: "pinned" } : {};
+    const html = await centreHtml(control);
+    const label = state === "failed" ? "Unpin task" : "Pin task";
+    const text = state === "outcome_unknown" ? label : `${label}. ${hint}`;
+    expect(html).toContain(`title="${text}"`);
+    expect(html).toContain(`aria-label="${text}"`);
+  }
+  await control.close();
+});
+
 test("task display preserves summaries, pin order, filters and archived search", async () => {
   const { control } = await connected();
   const data = control.state(true).centre;

@@ -5,6 +5,8 @@ import type {
   Decision,
   Entry,
   Grant,
+  HistoryPage,
+  HistoryQuery,
   Right,
   StoredVisit,
   Transfer,
@@ -156,16 +158,25 @@ export class Store {
     this.historyRevision++;
   }
   search(input: string) {
-    const terms = input
+    return this.historyPage({ q: input }).rows;
+  }
+  historyPage({ q, after }: HistoryQuery): HistoryPage {
+    const terms = q
       .match(/[\p{L}\p{N}]+/gu)
       ?.slice(0, 32)
       .map((t) => `"${t}"*`)
       .join(" ");
-    return this.db
+    const where = [terms && "history MATCH ?", after && "(time, rowid) < (?, ?)"].filter(Boolean);
+    // Scan recent inserts first to reduce replacements in SQLite's top 501.
+    // Imported visits can arrive out of order, so time still determines the page.
+    const rows = this.db
       .prepare(
-        `SELECT rowid,url,title,time FROM history ${terms ? "WHERE history MATCH ?" : ""} ORDER BY time DESC, rowid DESC LIMIT 500`,
+        `SELECT * FROM (SELECT rowid,url,title,time FROM history
+         ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY rowid DESC LIMIT -1)
+         ORDER BY time DESC, rowid DESC LIMIT 501`,
       )
-      .all(...(terms ? [terms] : [])) as StoredVisit[];
+      .all(...(terms ? [terms] : []), ...(after ? [after.time, after.rowid] : [])) as StoredVisit[];
+    return { rows: rows.slice(0, 500), more: rows.length > 500 };
   }
   get bookmarks() {
     return this.db.prepare("SELECT * FROM bookmarks ORDER BY rowid DESC").all() as Bookmark[];

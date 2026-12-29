@@ -555,6 +555,17 @@ export type AgentState = {
   reveal?: { taskId: string | null; token: string };
 };
 
+export function inboxTarget({ status, centre }: AgentState, taskId: string) {
+  if (centre?.cards.some((card) => card.id === taskId)) return "open";
+  if (status !== "connected" || !centre) return "read";
+  if (
+    centre.approvals.some((a) => a.review.taskId === taskId) ||
+    centre.verifications.some((v) => v.taskId === taskId)
+  )
+    return "open";
+  return centre.stale ? "read" : "gone";
+}
+
 export const sharedLabel = "Using your sign-ins";
 export const agentName = (data: Centre, id: string) =>
   data.agents.find((a) => a.id === id)?.name || "Agent";

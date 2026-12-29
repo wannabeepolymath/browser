@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents } from "./agents";
-import type { Entry, State, StoredVisit } from "./contract";
+import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import {
   engines,
@@ -59,6 +59,55 @@ function Link({ entry }: { entry: Entry }) {
       <strong className="block truncate">{entry.title}</strong>
       <span className="block truncate subtle">{entry.url}</span>
     </button>
+  );
+}
+function focusVisit(row: HTMLDivElement | null) {
+  row?.querySelector("button")?.focus({ preventScroll: true });
+}
+function History({ q }: { q: string }) {
+  const [page, setPage] = useState<HistoryPage & { firstAdded?: number }>();
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    void window.browzer.historyPage({ q }).then(setPage);
+  }, [q]);
+  if (!page) return null;
+  const last = page.rows.at(-1);
+  const older = async (last: StoredVisit) => {
+    setLoading(true);
+    const next = await window.browzer.historyPage({
+      q,
+      after: { time: last.time, rowid: last.rowid },
+    });
+    setPage({ rows: page.rows.concat(next.rows), more: next.more, firstAdded: page.rows.length });
+    setLoading(false);
+  };
+  return (
+    <>
+      {!page.rows.length && (
+        <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
+      )}
+      {page.rows.map((v, i) => (
+        <div key={v.rowid} ref={i === page.firstAdded ? focusVisit : null} className="row">
+          <Link entry={v} />
+          <time className="subtle">{new Date(v.time).toLocaleString()}</time>
+          <Icon
+            label={`Remove visit to ${v.title}`}
+            icon={Trash2}
+            click={() => send("deleteVisit", v)}
+          />
+        </div>
+      ))}
+      {page.more && last && (
+        <button
+          type="button"
+          className="secondary mt-3"
+          disabled={loading}
+          onClick={() => older(last)}
+        >
+          Show older
+        </button>
+      )}
+    </>
   );
 }
 function ImportSection() {
@@ -1047,7 +1096,6 @@ function bytes(n: number) {
 }
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
-  const history = useHistory(q, t.url === "browzer://history/", s.historyRevision);
   if (t.error || t.crashed) {
     if (t.error === "HTTPS unavailable")
       return (
@@ -1169,24 +1217,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
         )}
       </div>
       {t.url === "browzer://settings/" && <Settings state={s} />}
-      {t.url === "browzer://history/" && (
-        <>
-          {!history.length && (
-            <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
-          )}
-          {history.map((v) => (
-            <div key={v.rowid} className="row">
-              <Link entry={v} />
-              <time className="subtle">{new Date(v.time).toLocaleString()}</time>
-              <Icon
-                label={`Remove visit to ${v.title}`}
-                icon={Trash2}
-                click={() => send("deleteVisit", v)}
-              />
-            </div>
-          ))}
-        </>
-      )}
+      {t.url === "browzer://history/" && <History key={`${s.historyRevision}:${q}`} q={q} />}
       {t.url === "browzer://bookmarks/" && (
         <>
           {!s.bookmarks.length && <p className="subtle">Press ⌘D on a page to save it here.</p>}

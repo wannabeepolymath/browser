@@ -28,7 +28,7 @@ import { agentText } from "@browzer/protocol";
 import type { Identity, Store, StoredApproval } from "@browzer/storage";
 import { destinations } from "../../packages/browser-runtime/destinations";
 
-import { filename, publish, verify } from "./download";
+import { exportTypes, filename, publish, verify } from "./download";
 import { grants } from "./grants";
 import { classifyClick } from "./policy";
 
@@ -1029,13 +1029,17 @@ export async function createHost(
       const { s, t } = tab(tabId, ctx);
       if (t.ownership.controller === "human") throw new Fault("not_owner");
       if (t.ownership.generation !== generation) throw new Fault("stale_snapshot");
-      if (s.engine === "hosted" && s.mode !== "private") throw new Fault("permission_denied");
       expire(s);
       running(s);
       const file = s.browser.download(tabId, downloadId);
       if (!downloads || !file || s.inFlight || !/^[-a-f0-9]+$/i.test(file.guid))
         throw new Fault("permission_denied");
       const { bytes, origin, guid } = file;
+      const checkOrigin = () => {
+        if (s.mode === "shared" && !s.browser.allowedOrigins.includes(origin))
+          throw new Fault("permission_denied");
+      };
+      checkOrigin();
       const directory =
         s.engine === "hosted" ? "directory" in file && file.directory : s.browser.directory;
       if (typeof directory !== "string") throw new Fault("permission_denied");
@@ -1046,7 +1050,9 @@ export async function createHost(
         name = filename(file.name);
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;
-        throw new Fault("permission_denied", { message: "This file type cannot be exported." });
+        throw new Fault("permission_denied", {
+          message: `This file type cannot be exported. Allowed: ${exportTypes.join(", ")}.`,
+        });
       }
       const review = {
         operation: "download_export" as const,
@@ -1082,6 +1088,7 @@ export async function createHost(
         event(s.task, { operation: "download_export", tabId, approvalId, outcome, savedName });
       try {
         const result = await publish(downloads, path, name, bytes, signal, () => {
+          checkOrigin();
           if (!s.browser.tabs.some((t) => t.id === tabId && t.ownership.generation === generation))
             throw new Fault("cancelled");
           if (!isDeepStrictEqual(file, s.browser.download(tabId, downloadId)))

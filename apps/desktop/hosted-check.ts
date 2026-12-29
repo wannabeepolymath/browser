@@ -1146,7 +1146,8 @@ async function check() {
       assert.equal(await run(body), "member=Sam");
       assert.equal(await run(status), "network");
       await run("console.log('private shared page message')");
-      assert.equal(await a.page.diagnostics(), undefined);
+      const empty = { console: [], errors: [], network: [], downloads: [] };
+      assert.deepEqual(await a.page.diagnostics(), empty);
       assert.equal(hits.filter((url) => url === account).length, 1);
       assert(hits.includes(`${origin}/status`));
       await checkOwner();
@@ -1209,16 +1210,52 @@ async function check() {
           event.preventDefault(); // No save dialog even on regression.
         });
       });
-      await run(`{ const link = document.createElement('a'); link.href='/file'; link.click() }`);
+      await run(
+        `{ const link = document.createElement('a'); link.href='${other}/file'; link.click() }`,
+      );
       assert(await cancelled);
       assert.equal(await run(status), "network");
       assert.equal(ownerDownloads, 0);
-      assert.equal(a.page.download, undefined);
-      assert.equal(await a.page.diagnostics(), undefined);
+      assert.deepEqual(await a.page.diagnostics(), empty);
       // Chromium may stage bytes in a temporary file before will-download.
       await until(() => readdirSync(fallback).length === 0);
       assert.deepEqual(readdirSync(a.directory), []);
       assert.deepEqual(readdirSync(fallback), []);
+      let previousId: string | undefined;
+      for (const href of ["'/file'", "URL.createObjectURL(new Blob(['report']))"]) {
+        const done = new Promise<void>((resolve, reject) => {
+          session.once("will-download", (event, item, wc) => {
+            if (event.defaultPrevented || !item.getSavePath()) {
+              event.preventDefault();
+              return reject(Error(`No private save for ${href}`));
+            }
+            assert.equal(wc, a.wc);
+            assert.equal(item.getInitiatorOrigin(), origin);
+            assert.deepEqual(item.getURLChain(), [item.getURL()]);
+            item.once("done", (_, state) =>
+              state === "completed" ? resolve() : reject(Error(state)),
+            );
+          });
+        });
+        await run(
+          `{ const a=document.createElement('a'); a.href=${href}; a.download='report.csv'; a.click() }`,
+        );
+        await done;
+        const log = await a.page.diagnostics();
+        const id = log?.downloads?.at(-1)?.downloadId;
+        assert(id);
+        assert.notEqual(id, previousId);
+        previousId = id;
+        const file = a.page.download?.(id);
+        assert(file && "directory" in file && typeof file.directory === "string");
+        assert.equal(file.origin, origin);
+        assert.equal(dirname(file.directory), a.directory);
+        assert.equal(readFileSync(join(file.directory, file.guid), "utf8"), "report");
+        assert.deepEqual(log, { ...empty, downloads: log?.downloads });
+        assert.deepEqual(await b.page.diagnostics(), empty);
+      }
+      assert.equal(ownerDownloads, 0);
+      assert.equal(await run(status), "network");
       assert.deepEqual(a.blocked, []);
       await a.close();
       assert(a.wc.isDestroyed());
