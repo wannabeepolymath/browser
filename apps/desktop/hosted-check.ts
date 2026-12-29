@@ -910,13 +910,14 @@ async function check() {
     assert(dir);
     return checkPipe(root, dir);
   }
-  if (process.argv.includes("--shared-sites")) {
+  const journey = process.argv.includes("--shared-journey");
+  if (journey || process.argv.includes("--shared-sites")) {
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { hostedDriver } = await import("./hosted/driver.ts");
     hooks.deregister();
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { ownerHandlers } = await import("./request-router.ts");
-    const { execFileSync } = await import("node:child_process");
+    const { execFileSync, spawn } = await import("node:child_process");
     const { createServer } = await import("node:https");
     const { X509Certificate } = await import("node:crypto");
     assert(dir);
@@ -948,6 +949,24 @@ async function check() {
         res.setHeader("Cache-Control", "no-store");
         res.setHeader("Access-Control-Allow-Origin", "*");
         res.setHeader("Content-Type", "text/html");
+        if (journey) {
+          if (path === "/login" && req.method === "POST") {
+            res.writeHead(303, {
+              Location: "/account",
+              "Set-Cookie": "member=Sam; Path=/; HttpOnly; Secure; SameSite=Lax",
+            });
+            return res.end();
+          }
+          if (path === "/login")
+            return res.end('<form method="post"><button>Sign in</button></form>');
+          if (path === "/logout") res.setHeader("Set-Cookie", "member=; Path=/; Max-Age=0; Secure");
+          if (path === "/account")
+            return res.end(
+              req.headers.cookie === "member=Sam"
+                ? '<h1>Signed in as Sam</h1><a href="/logout">Sign out</a>'
+                : "<h1>Guest</h1>",
+            );
+        }
         switch (path) {
           case "/redirect":
             res.writeHead(302, { Location: `${other}/hop` });
@@ -979,12 +998,12 @@ async function check() {
       assert(address && typeof address !== "string");
       return { server, origin: `https://127.0.0.1:${address.port}` };
     };
-    const { server, origin } = await start();
-    const alternate = await start();
-    const other = origin.replace("127.0.0.1", "frame.localhost");
+    const { server, origin: local } = await start();
+    // Shared sessions reject localOrigins. Chromium maps these TEST-NET addresses to loopback.
+    const origin = journey ? local.replace("127.0.0.1", "192.0.2.1") : local;
+    const other = local.replace("127.0.0.1", journey ? "192.0.2.2" : "frame.localhost");
     const third = origin.replace("127.0.0.1", "assets.localhost");
     const http = origin.replace("https:", "http:");
-    const localOrigins = [origin, other, third, alternate.origin, http];
     const owner = new BrowserWindow({
       show: false,
       focusable: false,
@@ -995,11 +1014,69 @@ async function check() {
     const human = owner.webContents;
     const { session } = human;
     assert(session.isPersistent());
-    session.setCertificateVerifyProc(({ certificate }, done) =>
-      done(new X509Certificate(certificate.data).fingerprint256 === fingerprint ? 0 : -2),
-    );
+    const pin = (partition: Electron.Session) =>
+      partition.setCertificateVerifyProc(({ certificate }, done) =>
+        done(new X509Certificate(certificate.data).fingerprint256 === fingerprint ? 0 : -2),
+      );
+    pin(session);
     const account = `${origin}/account`;
     const body = "document.body.innerText";
+    if (journey) {
+      // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+      const { driverEndpoint } = await import("./hosted/endpoint.ts");
+      // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+      const { fromService, pipeReader } = await import("./driver-pipe.ts");
+      app.on("session-created", pin);
+      try {
+        await human.loadURL(`${origin}/login`);
+        await navigate(human, "document.querySelector('button').click()");
+        assert.equal(human.getURL(), account);
+        assert.match(await human.executeJavaScript(body), /Signed in as Sam/);
+        console.log("PASS owner signed in by HTTPS form POST");
+        const disturbed = () => fail(Error("Owner tab focused or navigated"));
+        human.on("focus", disturbed);
+        human.on("did-start-navigation", disturbed);
+        const child = spawn(
+          join(import.meta.dirname, "../../node_modules/.bin/bun"),
+          [join(import.meta.dirname, "shared-journey.ts"), origin, other],
+          { stdio: ["ignore", "inherit", "inherit", "pipe"] },
+        );
+        console.log("Journey PID", child.pid);
+        const exited = once(child, "exit");
+        const pipe = child.stdio[3] as import("node:stream").Duplex;
+        const invalid = () => fail(Error("Journey driver disconnected"));
+        const endpoint = driverEndpoint(pipe, invalid, hostedDriver, session);
+        pipe.on(
+          "data",
+          pipeReader(fromService, (line) => assert.equal(line, "ready"), endpoint.receive, invalid),
+        );
+        pipe.write("test\n");
+        try {
+          assert.equal((await exited)[0], 0);
+        } finally {
+          await endpoint.close();
+        }
+        assert.equal(human.getURL(), account);
+        assert(!human.isFocused());
+        assert.match(await human.executeJavaScript(body), /Signed in as Sam/);
+        assert.match(
+          await human.executeJavaScript("fetch('/account').then(r => r.text())"),
+          /Signed in as Sam/,
+        );
+        assert(hits.includes(`${origin}/redirect`));
+        assert(!hits.some((url) => url.startsWith(other) || url.endsWith("/logout")));
+        assert.deepEqual(BrowserWindow.getAllWindows(), [owner]);
+        console.log(
+          "PASS no blocked requests reached the fixture, owner still signed in without focus or navigation",
+        );
+      } finally {
+        owner.destroy();
+        server.close();
+      }
+      return;
+    }
+    const alternate = await start();
+    const localOrigins = [origin, other, third, alternate.origin, http];
     const status = "fetch('/status').then(r => r.text())";
     const checkOwner = async () => {
       assert.equal(human.getURL(), account);

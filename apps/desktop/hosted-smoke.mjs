@@ -179,7 +179,7 @@ const pids = new Set([probe.pid]);
 const pipe = process.argv.includes("--pipe");
 const clicks = process.argv.includes("--click-contract");
 const routing = process.argv.find((arg) =>
-  ["--shared-host", "--request-router", "--shared-sites"].includes(arg),
+  ["--shared-host", "--request-router", "--shared-sites", "--shared-journey"].includes(arg),
 );
 const children = join(dir, "pids");
 const failure = Promise.withResolvers();
@@ -234,9 +234,11 @@ try {
       "--no-proxy-server",
       routing === "--shared-sites"
         ? "--host-resolver-rules=MAP frame.localhost 127.0.0.1, MAP assets.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
-        : routing
-          ? "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
-          : "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
+        : routing === "--shared-journey"
+          ? "--host-resolver-rules=MAP 192.0.2.1 127.0.0.1, MAP 192.0.2.2 127.0.0.1, MAP * ~NOTFOUND"
+          : routing
+            ? "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+            : "--host-resolver-rules=MAP 10.20.30.40 127.0.0.1",
       `--user-data-dir=${dir}`,
     ],
     {
