@@ -17,6 +17,7 @@ async function measure(
   app: ElectronApplication,
   url: string,
   profile: boolean,
+  diagnose: boolean,
   workload: () => Promise<unknown>,
 ) {
   await app.firstWindow({ timeout: 10000 });
@@ -32,9 +33,9 @@ async function measure(
   const page = find();
   assert(page);
   await page.waitForLoadState();
-  const setup = { url, profile, origin: performance.timeOrigin };
+  const setup = { url, profile, diagnose, origin: performance.timeOrigin };
   const main = await app.evaluateHandle(
-    async ({ app, webContents, BrowserWindow }, { url, profile, origin }) => {
+    async ({ app, webContents, BrowserWindow }, { url, profile, diagnose, origin }) => {
       const owner = webContents.getAllWebContents().find((w) => w.getURL() === url);
       if (!owner || BrowserWindow.getAllWindows().some((w) => w.isVisible()))
         throw Error("Not hidden");
@@ -45,6 +46,85 @@ async function measure(
       const now = () => performance.now() + offset;
       const pages: { open: number; close?: number }[] = [];
       const exits: { ms: number; type: string; reason: string }[] = [];
+      const failures: unknown[] = [];
+      if (diagnose) {
+        // Join a failed command to its own window by exception identity. Never copy
+        // command payloads, navigation URLs, arbitrary messages or renderer stacks.
+        const commands = new WeakMap<Error, object>();
+        const frames = (e: Error) =>
+          e?.stack?.match(/(?:main\.cjs|node:[\w/.-]+):\d+:\d+/g)?.slice(0, 6);
+        Object.assign(process, {
+          browzerDriverFailure(error: Error, op: string, action?: string, generation?: number) {
+            const message = [
+              "Cannot find context with specified id",
+              "Execution context was destroyed.",
+              "Inspected target navigated or closed",
+              "No frame with given id found",
+              "Observe the page again",
+              "Ownership changed",
+              "Page closed",
+              "Cancelled",
+            ].includes(error?.message)
+              ? error.message
+              : "[redacted]";
+            const name = /^(?:Error|TypeError|Refusal|AbortError|TimeoutError)$/.test(error?.name)
+              ? error.name
+              : "[redacted]";
+            failures.push({
+              ms: now(),
+              op,
+              action,
+              generation,
+              name,
+              message,
+              stack: frames(error),
+              ...commands.get(error),
+            });
+          },
+        });
+        app.on("browser-window-created", (_, win) => {
+          const window = win.id;
+          const debug = win.webContents.debugger;
+          const events: { ms: number; method: string; context?: number }[] = [];
+          debug.on("message", (_, method, data) => {
+            if (
+              /^(Page\.(frameNavigated|frameStartedNavigating|domContentEventFired|loadEventFired)|Runtime\.executionContext(sCleared|Destroyed|Created))$/.test(
+                method,
+              )
+            )
+              events.push({
+                ms: now(),
+                method,
+                context: data.context?.id ?? data.executionContextId,
+              });
+          });
+          const send = debug.sendCommand.bind(debug);
+          debug.sendCommand = (method, params, session) => {
+            const start = now();
+            const call = Error();
+            const result = send(method, params, session);
+            void result.then(
+              (reply) => {
+                if (method === "Page.createIsolatedWorld")
+                  events.push({ ms: now(), method, context: reply.executionContextId });
+              },
+              (error) => {
+                if (error && typeof error === "object")
+                  commands.set(error, {
+                    window,
+                    method,
+                    start,
+                    context: params?.contextId,
+                    args: Object.values(params ?? {}).map((v) => typeof v),
+                    caller: frames(call),
+                    events,
+                  });
+              },
+            );
+            return result;
+          };
+        });
+      }
       app.on("browser-window-created", (_, win) => {
         const page: (typeof pages)[number] = { open: now() };
         pages.push(page);
@@ -83,7 +163,16 @@ async function measure(
           const result = await session?.post("Profiler.stop");
           const stopped = now();
           session?.disconnect();
-          return { pages, exits, start, started, stop, stopped, profile: result?.profile };
+          return {
+            pages,
+            exits,
+            failures,
+            start,
+            started,
+            stop,
+            stopped,
+            profile: result?.profile,
+          };
         },
       };
     },
@@ -172,7 +261,13 @@ async function track(owned: Set<number>) {
   return rows.filter(([pid]) => owned.has(pid)).length;
 }
 
-async function run(n: number, engine: "headless" | "hosted", out: string, profile: boolean) {
+async function run(
+  n: number,
+  engine: "headless" | "hosted",
+  out: string,
+  profile: boolean,
+  diagnose: boolean,
+) {
   memoryCheck();
   const before = loadavg();
   const dir = mkdtempSync(join(tmpdir(), "bz-owner-"));
@@ -193,6 +288,7 @@ async function run(n: number, engine: "headless" | "hosted", out: string, profil
   let data = "";
   const owned = new Set<number>();
   const events: LoadEvent[] = [];
+  const openings: { name: string; start: number; end: number }[] = [];
   const errors: { name: string; ms: number; kind: string; error: string }[] = [];
   let app: ElectronApplication | undefined;
   let monitor: ReturnType<typeof setInterval> | undefined;
@@ -251,6 +347,14 @@ async function run(n: number, engine: "headless" | "hosted", out: string, profil
       return {
         ...c,
         session_create: (p, signal) => c.session_create({ ...p, engine }, signal),
+        async tab_create(p, signal) {
+          const start = performance.now();
+          try {
+            return await c.tab_create(p, signal);
+          } finally {
+            openings.push({ name, start, end: performance.now() });
+          }
+        },
         async action_run(p, signal) {
           try {
             return await c.action_run(p, signal);
@@ -262,7 +366,7 @@ async function run(n: number, engine: "headless" | "hosted", out: string, profil
       };
     };
     const record = (e: LoadEvent) => events.push(e);
-    result = await measure(desktop, fixture.url.href, profile, () => {
+    result = await measure(desktop, fixture.url.href, profile, diagnose, () => {
       // Match the original hosted-10 workload duration for the idle control.
       if (!n) return Bun.sleep(2737);
       const deadline = performance.now() + 100000;
@@ -301,7 +405,7 @@ async function run(n: number, engine: "headless" | "hosted", out: string, profil
   const after = loadavg();
   mkdirSync(out, { recursive: true });
   const file = join(out, `${engine}-${n}-${Date.now()}.json`);
-  const run = { engine, n, preset: "balanced", before, after, desktop, pids: [...owned] };
+  const run = { engine, n, preset: "balanced", before, after, desktop, pids: [...owned], openings };
   writeFileSync(file, JSON.stringify({ ...run, load, events, errors, ...result }), { flag: "wx" });
   console.log({ file, after, desktop, load });
   console.log("phase metric count p50 p95 p99 max (ms)");
@@ -314,17 +418,18 @@ async function run(n: number, engine: "headless" | "hosted", out: string, profil
 
 if (import.meta.main) {
   const {
-    values: { agents, engine, out, profile },
+    values: { agents, engine, out, profile, diagnose },
   } = parseArgs({
     options: {
       agents: { type: "string" },
       engine: { type: "string", default: "headless" },
       out: { type: "string" },
       profile: { type: "boolean", default: false },
+      diagnose: { type: "boolean", default: false },
     },
   });
   const n = Number(agents);
   assert(Number.isInteger(n) && n >= 0 && n <= 100 && out);
   assert(engine === "headless" || engine === "hosted");
-  await run(n, engine, out, profile);
+  await run(n, engine, out, profile, diagnose);
 }

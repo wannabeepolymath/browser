@@ -36,6 +36,7 @@ export function driverEndpoint(
   fail: () => void,
   create: typeof hostedDriver,
   owner?: Session,
+  diagnose?: (error: unknown, op: DriverRequest["op"], action?: string, generation?: number) => void,
 ) {
   const writer = pipeWriter(fromDesktop, output);
   const sessions = new Map<string, ReturnType<typeof hostedDriver>>();
@@ -228,6 +229,16 @@ export function driverEndpoint(
         if (!closed)
           await writer.send({ v: 1, id, dispatched, result: result ?? null } as DriverResponse);
       } catch (error) {
+        try {
+          diagnose?.(
+            error,
+            call.op,
+            call.op === "execute" ? call.action.kind : undefined,
+            "generation" in call ? call.generation : undefined,
+          );
+        } catch {
+          // A local observer cannot change the agent's reply.
+        }
         if (call.op === "activate" && page?.sessionId === call.sessionId)
           page.driver.discardClick?.();
         if (error instanceof DestinationChanged && dispatched)

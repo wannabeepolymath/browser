@@ -370,7 +370,18 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
-      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver, this.regularSession?.());
+      const probe = process as typeof process & {
+        browzerDriverFailure?: Parameters<typeof driverEndpoint>[4];
+      };
+      const endpoint = driverEndpoint(
+        child.stdin,
+        invalid,
+        hostedDriver,
+        this.regularSession?.(),
+        process.env.BROWZER_SMOKE_DIR && process.env.BROWZER_LOAD_ORIGIN
+          ? (...args) => probe.browzerDriverFailure?.(...args)
+          : undefined,
+      );
       this.endpoint = endpoint;
       child.stdin.once("error", invalid);
       child.stdin.write(`${controlToken}\n`);
