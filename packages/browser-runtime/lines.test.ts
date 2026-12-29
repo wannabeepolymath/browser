@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { type Aria, describe } from "./isolated";
+import { runInNewContext } from "node:vm";
+import { type Aria, describe, isolated } from "./isolated";
 
 function capture(tree: (Aria | string)[]) {
   const layout = { lines: [] as string[], refLines: [] as number[] };
@@ -52,4 +53,28 @@ test("truncation preserves the old budget and emits no partial marker", () => {
   expect(lines.join("\n")).toBe(view.text);
   expect(view.elements).toEqual([]);
   expect(refLines).toEqual([]);
+});
+
+test("the isolated snapshot predicate reads sensitivity without changing human masking", () => {
+  class Input {
+    type = "text";
+    value = "Ada";
+  }
+  const field = new Input();
+  const document = { querySelectorAll: () => [field], createElement: () => ({}) };
+  const { query }: ReturnType<typeof isolated> = runInNewContext(`(${isolated.toString()})()`, {
+    document,
+    HTMLInputElement: Input,
+    HTMLSelectElement: class {},
+    HTMLTextAreaElement: class {},
+  });
+  const read = (key: string) => query(field, key)?.textContent;
+  expect(read("populated")).toBe("false");
+  expect(read("sensitive")).toBe("false");
+  field.type = "password";
+  expect(read("populated")).toBe("true");
+  expect(read("sensitive")).toBe("true");
+  expect(read("private")).toBe("[]");
+  field.value = "";
+  expect(read("populated")).toBe("false");
 });

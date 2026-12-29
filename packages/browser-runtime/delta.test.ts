@@ -60,6 +60,7 @@ for (const status of ["Pending", "Done", "Done\nExtra 🌊", "Done [ref=fake]"])
     const lines = (v: typeof before) =>
       v.text.replace(` [ref=${v.elements[0]?.ref}]`, "").slice(0, -1).split("\n");
     const base = lines(before);
+    expect([change.prefix, change.suffix]).toEqual(status === "Pending" ? [4, 0] : [1, 2]);
     expect([
       ...base.slice(0, change.prefix),
       ...change.lines,
