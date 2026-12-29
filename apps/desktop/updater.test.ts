@@ -23,6 +23,7 @@ function fixture(
   const snapshots: string[] = [];
   let feed = "";
   const gate = { allowed: false, failInstall: false, failStorage: false, failPrepare: false };
+  const leave = { allowed: true as boolean | Promise<boolean>, checks: 0 };
   const holds: boolean[] = [];
   const service = { failures: 0, held: false };
   const profile = (privateMode: boolean) => ({
@@ -101,8 +102,12 @@ function fixture(
     () => snapshots.push(JSON.stringify(client.state)),
     control,
     () => hasDownloads(regular, [{ profile: guest }]),
+    async () => {
+      leave.checks++;
+      return leave.allowed;
+    },
   );
-  const owner = { control, regular, guest, service };
+  const owner = { leave, control, regular, guest, service };
   return { client, calls, snapshots, store, feed: () => feed, gate, holds, installer, ...owner };
 }
 
@@ -419,3 +424,51 @@ test("provider errors stay private and a failed handoff can retry", async () => 
   await client.check();
   expect(client.state.status).toBe("ready");
 });
+
+test("Stay releases admission and leaves the update ready to retry", async () => {
+  const { client, gate, leave, calls, holds, guest } = fixture();
+  await client.check();
+  await client.restart();
+  expect(leave.checks).toBe(0);
+  client.later();
+  gate.allowed = true;
+  guest.items.set("draft", { getState: () => "progressing", isPaused: () => true });
+  await client.restart();
+  expect(leave.checks).toBe(0);
+  client.later();
+  guest.items.clear();
+  leave.allowed = false;
+  await client.restart();
+  expect(client.state.status).toBe("ready");
+  expect(holds).toEqual([true, false, true, false, true, false]);
+  expect(calls).not.toContain("quit");
+  leave.allowed = true;
+  await client.restart();
+  expect(leave.checks).toBe(2);
+  expect(calls.at(-1)).toBe("quit");
+  expect(holds.at(-1)).toBe(true);
+});
+
+for (const restart of [false, true]) {
+  test(`Later invalidates a pending close (restart again: ${restart})`, async () => {
+    const { client, gate, leave, calls, holds } = fixture();
+    await client.check();
+    gate.allowed = true;
+    const pending = Promise.withResolvers<boolean>();
+    leave.allowed = pending.promise;
+    const first = client.restart();
+    await Bun.sleep(0);
+    expect(leave.checks).toBe(1);
+    client.later();
+    expect(holds).toEqual([true, false]);
+    if (restart) {
+      gate.allowed = false;
+      await client.restart();
+    }
+    pending.resolve(true);
+    await first;
+    expect(client.state.status).toBe(restart ? "waiting" : "later");
+    expect(calls).not.toContain("quit");
+    client.later();
+  });
+}
