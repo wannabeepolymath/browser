@@ -258,9 +258,12 @@ async function begin(client: Client, mode?: LoginMode) {
   }
   const next = `Within 30 seconds run ${example("tab_create", undefined, sessionId)}`;
   const taskId = session.task.id;
-  if (values.json) print({ id: sessionId, mode: session.mode, taskId, next });
-  else
-    console.log(`${sessionId} (${session.mode})\n${next}\nUse taskId ${taskId} for task_complete.`);
+  if (values.json)
+    print({ id: sessionId, mode: session.mode, engine: session.engine, taskId, next });
+  else {
+    const details = [session.mode, session.engine].filter(Boolean).join(", ");
+    console.log(`${sessionId} (${details})\n${next}\nUse taskId ${taskId} for task_complete.`);
+  }
 }
 
 function checkApproval(approvalId: string) {
@@ -300,7 +303,7 @@ async function main() {
         ? JSON.stringify(catalog)
         : catalog.map((o) => `${o.name}  ${o.description}`).join("\n"),
     );
-  if (group === "help" || group === "call") {
+  if ((group === "help" && command !== undefined) || group === "call") {
     if (!isOperation(command)) {
       hint = suggest(command ?? "");
       invalid();
@@ -318,10 +321,14 @@ async function main() {
     hint = undefined;
     input = parsed.data;
   }
-  if (values.help)
+  if (values.help || group === "help")
     return console.log(
       values.json ? JSON.stringify({ usage, operations: catalog, examples }) : help,
     );
+  if (isOperation(group) && operations[group].role !== "human") {
+    hint = `Try ${example(group, undefined, "")} or browzer help ${group}.`;
+    invalid();
+  }
   const starting = group === "session" && command === "start";
   const closing = group === "session" && command === "close";
   const modes = tokens.flatMap((t) =>
@@ -403,12 +410,15 @@ if (import.meta.main) {
         ? error.message
         : undefined;
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (code === "unauthorized")
+      hint =
+        "Resume tokens expire 30 seconds after disconnect. browzer call session_create does not save one. Use browzer session start for later --session commands.";
     if (code === "approval_required" && approvalId)
       hint = `The action has not run. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
     if (code === "permission_denied" && navigation?.action.kind === "goto") {
       const url = new URL(navigation.action.url);
       if (isLocal(url))
-        hint = `Pages on this machine require an explicit origin. If missing, start a new session with --local-origin ${url.origin}.`;
+        hint = `For pages on this machine, start a private session with --local-origin ${url.origin}.`;
     }
     if (values.json)
       console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin }, hint }));

@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // Pinned tools/list descriptions including the invalid-field marker explanation.
+    // session_create now names both engines and points to status for hosted availability.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "e83823546a2fb9390485a5766537c79fe377065059759d52caeb4d40090eca67",
+      "44f2c4e596d8a623eeecf89a8dd1fba23f8b83d4d24541696438bc28db8c0de0",
     );
     const annotations = {
       session_create: "add",
@@ -111,6 +111,7 @@ test("modern tools describe every public operation and its identifiers before co
     }
     const tool = (name: string) => tools.find((t) => t.name === name);
     const create = tool("session_create")?.description;
+    expect(create).toMatch(/engine=headless.*status.*hostedAvailable.*engine=hosted/);
     expect(create).toContain("Browzer app");
     expect(create).toContain("asks the owner per HTTPS site");
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
