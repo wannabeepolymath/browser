@@ -12,6 +12,7 @@ afterEach(() => mock.restore());
 for (const kind of ["scroll", "forward", "back"] as const) {
   test(`headless keeps the pending click across ${kind} until the document changes`, async () => {
     const request = { resourceType: () => "fetch" };
+    const replacement = { resourceType: () => "xhr" };
     const url = () => "http://127.0.0.1/";
     const page = Object.assign(new EventEmitter(), {
       url,
@@ -19,7 +20,10 @@ for (const kind of ["scroll", "forward", "back"] as const) {
       evaluate: async () => {},
       innerText: async () => "Ready",
       goForward: async () => null,
-      goBack: async () => ({}),
+      async goBack() {
+        page.emit("request", replacement);
+        return {};
+      },
     });
     const node = {
       ownerFrame: async () => ({ url, isDetached: () => false }),
@@ -46,9 +50,9 @@ for (const kind of ["scroll", "forward", "back"] as const) {
     await driver.execute(0, kind === "scroll" ? { kind, x: 0, y: 10 } : { kind });
     const read = driver.execute(0, { kind: "text" });
     const early = await Promise.race([read, Bun.sleep(20)]);
-    page.emit("requestfinished", request);
-    expect(early).toBe(kind === "back" ? "Ready" : undefined);
-    expect(await read).toBe("Ready");
+    page.emit("requestfinished", kind === "back" ? replacement : request);
+    expect(early).toBeUndefined();
+    expect(await Promise.race([read, Bun.sleep(200)])).toBe("Ready");
     expect(page.listenerCount("request")).toBe(0);
   });
 }

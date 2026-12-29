@@ -315,6 +315,14 @@ test("overlapping hosted click and scroll share temporary Network until both fin
   expect(during).toEqual(["Network.enable"]);
   expect(await read).toBe("ready");
   expect(network()).toEqual(["Network.enable", "Network.disable"]);
+
+  // A real navigation retires all prior waits, even if Chromium never sends loadingFailed.
+  await driver.act({ kind: "scroll", ref: "r", x: 0, y: 20 }, undefined, () => true);
+  wc.loadURL = async () => {};
+  await driver.act({ kind: "goto", url: "http://127.0.0.1/" }, undefined, () => true);
+  await Promise.race([driver.settledRead(), Bun.sleep(200)]);
+  expect(driver.settledRead()).toBeUndefined();
+  expect(moves.at(-1)).toBe("Network.disable");
 });
 
 test("private clicks, navigation and scroll borrow Network only when diagnostics have stopped", async () => {
