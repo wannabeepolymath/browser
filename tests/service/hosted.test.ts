@@ -2783,3 +2783,64 @@ describe("observed actions", () => {
     });
   }
 });
+
+test("MCP publishes observe and reports a completed action separately from its read", async () => {
+  await start();
+  const client = new Mcp(
+    { name: "forms", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, "mcp"],
+        env: { BROWZER_SOCKET: service.socketPath },
+      }),
+    );
+    const tool = (await client.listTools()).tools.find((t) => t.name === "action_run");
+    expect(tool?.inputSchema.properties?.observe).toMatchObject({ const: "snapshot" });
+    expect(tool?.description).toMatch(/observe.*fresh refs.*delayed.*wait with text/);
+    expect(tool?.description).toContain("retry only the snapshot");
+    expect(JSON.stringify(tool?.outputSchema)).toContain("observationError");
+    const create = async (name: string, args: object) => {
+      const response = await client.callTool({ name, arguments: { ...args } });
+      return (response.structuredContent as { result: { id: string } }).result.id;
+    };
+    const sessionId = await create("session_create", hosted);
+    const tabId = await create("tab_create", { sessionId });
+    const run = (action: Action) =>
+      client.callTool({
+        name: "action_run",
+        arguments: {
+          tabId,
+          generation: 0,
+          action,
+          observe: "snapshot",
+        },
+      });
+    expect((await run({ kind: "wait", ms: 1 })).structuredContent).toMatchObject({
+      code: "invalid_request",
+      message: expect.stringContaining("not reads"),
+    });
+    const action = { kind: "fill", ref: "field", value: "boots" } as const;
+    expect((await run(action)).structuredContent).toMatchObject({
+      result: { actionResult: null, observation: { title: "Visit" } },
+      truncated: false,
+    });
+    const page = desktop.lastPage?.page;
+    if (!page) throw Error("Missing hosted page");
+    const execute = page.execute;
+    page.execute = async (...args) => {
+      if (args[1].kind === "snapshot") throw Error("private");
+      return execute(...args);
+    };
+    const response = await run(action);
+    expect(response.isError).toBeFalsy();
+    expect(response.structuredContent).toEqual({
+      result: { actionResult: null, observation: null, observationError: "action_failed" },
+    });
+  } finally {
+    await client.close();
+  }
+});

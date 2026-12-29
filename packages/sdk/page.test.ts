@@ -185,3 +185,71 @@ for (const decision of ["approved", "denied", "consumed", "expired", "changed"] 
     );
   });
 }
+
+test("observed page actions replace find refs, including an exact approved retry", async () => {
+  const requests: ActionRequest[] = [];
+  const observe = { observe: "snapshot" } as const;
+  const { client } = fake({
+    async action_run(request) {
+      requests.push(request);
+      if (requests.length === 3) throw new BrowzerError("approval_required", "review");
+      if (requests.length === 5)
+        return { actionResult: null, observation: null, observationError: "timeout" };
+      return {
+        actionResult: null,
+        observation: {
+          ...snapshot,
+          elements: snapshot.elements.map((e) => ({ ...e, ref: e.ref + requests.length })),
+        },
+      };
+    },
+    async approval_status() {
+      return { id: "review", status: "approved", expiresAt: Date.now() + 60000 };
+    },
+  });
+  const page = await (await openSession(client, { waitForApproval: true })).newPage();
+  await page.goto(url, observe);
+  await page.fill(page.find({ name: "Full name" }), "Ada", observe);
+  const result = await page.submit(page.find({ name: "Save" }), observe);
+  expect(result?.observation?.elements[0]?.ref).toBe("a4");
+  expect(await page.click(page.find({ name: "Save draft" }), observe)).toEqual({
+    actionResult: null,
+    observation: null,
+    observationError: "timeout",
+  });
+  expect(() => page.find({ name: "Save draft" })).toThrow("snapshot");
+  expect(requests.map((r) => r.action)).toEqual([
+    { kind: "goto", url },
+    { kind: "fill", ref: "a1", value: "Ada" },
+    { kind: "submit", ref: "b2" },
+    { kind: "submit", ref: "b2" },
+    { kind: "click", ref: "c4" },
+  ]);
+  expect(requests[2]).toEqual(requests[3]);
+  for (const request of requests)
+    expect(request).toMatchObject({ tabId: "tab", generation: 7, ...observe });
+});
+
+test("observation stays outside movement actions", async () => {
+  const { client, calls } = fake();
+  const page = await (await openSession(client, options)).newPage();
+  const o = { observe: "snapshot" } as const;
+  await page.drag("a", "b", o);
+  await page.hover("b", o);
+  await page.select("a", "one", o);
+  await page.scroll({ x: 0, y: 30 }, o);
+  await page.back(o);
+  await page.forward(o);
+  await page.reload(o);
+  expect(calls.slice(2)).toStrictEqual(
+    [
+      { kind: "drag", from: "a", to: "b" },
+      { kind: "hover", ref: "b" },
+      { kind: "select", ref: "a", value: "one" },
+      { kind: "scroll", x: 0, y: 30 },
+      { kind: "back" },
+      { kind: "forward" },
+      { kind: "reload" },
+    ].map((action) => ({ tabId: "tab", generation: 7, action, ...o })),
+  );
+});

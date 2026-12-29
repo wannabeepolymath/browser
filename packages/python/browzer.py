@@ -93,12 +93,16 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, **fields):
-        """After handback, set tab["ownership"] = client.control_status(tabId=tab["id"])."""
+    def act(self, tab, kind, *, observe=None, **fields):
+        """Use observe="snapshot" for an immediate read after a successful action.
+        If observation is None, the action completed. Retry only the read.
+        After handback, set tab["ownership"] = client.control_status(tabId=tab["id"]).
+        """
         return self.action_run(
             tabId=tab["id"],
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
+            **({"observe": observe} if observe is not None else {}),
         )
 
     def _read(self, deadline):

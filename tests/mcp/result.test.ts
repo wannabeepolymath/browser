@@ -112,3 +112,34 @@ test("large screenshots reduce detail to stay below the image and envelope budge
   expect(Buffer.byteLength(JSON.stringify(shot))).toBeLessThan(2 * 1024 * 1024);
   expect(shot.structuredContent).toMatchObject({ result: { reduced: true } });
 });
+
+test("embedded observations use exactly the standalone snapshot budget and notices", async () => {
+  const text = "long".repeat(5000);
+  const el = { ref: "r1", tag: "button", label: "Continue", testId: null };
+  const page = {
+    url: "http://127.0.0.1:8000",
+    title: "Order",
+    text: "Continue",
+    elements: [el],
+    truncated: false,
+  };
+  for (const observation of [
+    page,
+    { ...page, truncated: true },
+    { ...page, url: text, title: text, text, elements: [el, { ...el, ref: "r2", label: text }] },
+  ]) {
+    const direct = (await actionResult(observation)).structuredContent;
+    if (!direct || typeof direct !== "object" || !("result" in direct))
+      throw Error("Missing direct result");
+    const { result, ...metadata } = direct;
+    const embedded = await actionResult({ actionResult: null, observation });
+    const expected = { result: { actionResult: null, observation: result }, ...metadata };
+    expect(embedded.structuredContent).toEqual(expected);
+    expect(embedded.content).toEqual([{ type: "text", text: JSON.stringify(expected) }]);
+    expect(JSON.stringify(embedded)).not.toContain(text);
+  }
+  const failure = { actionResult: null, observation: null, observationError: "timeout" } as const;
+  const embedded = await actionResult(failure);
+  expect(embedded.structuredContent).toEqual({ result: failure });
+  expect(embedded.isError).toBeFalsy();
+});

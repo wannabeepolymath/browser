@@ -84,6 +84,8 @@ function description(name: Unary) {
     case "action_run":
       return [
         "Run one action with tabId and generation. Await each click. A null result means the action returned. Verify navigation or delayed updates with wait, text or snapshot.",
+        'For navigation, click, submit, drag, fill, select, hover or scroll, add observe: "snapshot" beside action to get result.actionResult and result.observation with fresh refs for this tab. This immediate snapshot does not wait for delayed changes. Use wait with text for those.',
+        "If result.observation is null, the action completed. Check result.observationError and retry only the snapshot when permitted.",
         "fill sets the field value immediately, but filtering or validation may finish later. Before reading results, use wait with text for visible text to appear or add absent: true for it to disappear.",
         "drag moves between two visible main-page refs (from, to) using synthetic HTML5, pointer and mouse events. Sites that require pointer capture or trusted input may fail. Verify the result. No disk files, cross-tab or cross-frame drags, or pixel offsets.",
         "Use submit to submit a field’s form or activate a submit button or link without key events, and click a visible control instead if native submission is unsupported.",

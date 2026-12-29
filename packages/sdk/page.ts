@@ -1,4 +1,4 @@
-import type { Action, Input, Observation } from "@browzer/protocol";
+import type { Action, Input, Observation, ObservedResult } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
 type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mode" | "profile"> & {
@@ -6,6 +6,7 @@ type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mod
 };
 type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
 type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
+type Observe = { observe: "snapshot" };
 type Query = { role?: string; name?: string; text?: string };
 
 export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
@@ -30,8 +31,8 @@ export type Page = Awaited<ReturnType<Session["newPage"]>>;
 function pageFor(client: Client, tabId: string, generation: number, waitForApproval = false) {
   let latest: Observation | undefined;
 
-  async function run(action: Action) {
-    const request = { tabId, generation, action };
+  async function run(action: Action, options?: Observe) {
+    const request = { tabId, generation, action, ...(options && { observe: options.observe }) };
     try {
       return await client.action_run(request);
     } catch (error) {
@@ -54,8 +55,15 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
     }
   }
 
+  async function act(action: Action, options?: Observe) {
+    const result = (await run(action, options)) as ObservedResult | null;
+    // A failed read may already have expired every previous ref.
+    if (result) latest = result.observation ?? undefined;
+    return result;
+  }
+
   return {
-    goto: (url: string) => run({ kind: "goto", url }),
+    goto: (url: string, options?: Observe) => act({ kind: "goto", url }, options),
     async snapshot(options: Fields<"snapshot"> = {}) {
       latest = (await run({ ...options, kind: "snapshot" })) as Observation;
       return latest;
@@ -90,16 +98,19 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
       );
     },
     text: (options: Fields<"text"> = {}) => run({ ...options, kind: "text" }) as Promise<string>,
-    drag: (from: string, to: string) => run({ kind: "drag", from, to }),
-    click: (ref: string) => run({ kind: "click", ref }),
-    fill: (ref: string, value: string) => run({ kind: "fill", ref, value }),
-    select: (ref: string, value: string) => run({ kind: "select", ref, value }),
-    submit: (ref: string) => run({ kind: "submit", ref }),
-    hover: (ref: string) => run({ kind: "hover", ref }),
-    scroll: (options: Fields<"scroll">) => run({ ...options, kind: "scroll" }),
-    back: () => run({ kind: "back" }),
-    forward: () => run({ kind: "forward" }),
-    reload: () => run({ kind: "reload" }),
+    drag: (from: string, to: string, options?: Observe) => act({ kind: "drag", from, to }, options),
+    click: (ref: string, options?: Observe) => act({ kind: "click", ref }, options),
+    fill: (ref: string, value: string, options?: Observe) =>
+      act({ kind: "fill", ref, value }, options),
+    select: (ref: string, value: string, options?: Observe) =>
+      act({ kind: "select", ref, value }, options),
+    submit: (ref: string, options?: Observe) => act({ kind: "submit", ref }, options),
+    hover: (ref: string, options?: Observe) => act({ kind: "hover", ref }, options),
+    scroll: (fields: Fields<"scroll">, options?: Observe) =>
+      act({ ...fields, kind: "scroll" }, options),
+    back: (options?: Observe) => act({ kind: "back" }, options),
+    forward: (options?: Observe) => act({ kind: "forward" }, options),
+    reload: (options?: Observe) => act({ kind: "reload" }, options),
     wait: (options: Wait) => run({ ...options, kind: "wait" }) as Promise<null | { met: boolean }>,
     screenshot: (options: Fields<"screenshot"> = {}) =>
       run({ ...options, kind: "screenshot" }) as Promise<{ base64: string }>,
