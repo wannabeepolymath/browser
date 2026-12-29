@@ -38,6 +38,7 @@ import {
 import { fromService, pipeReader } from "./driver-pipe";
 import { driverEndpoint } from "./hosted/endpoint";
 import { type Preferences, taskDisplay } from "./model";
+import { canRunTask } from "./routines";
 import { servicePaths } from "./service-paths";
 import type { Store } from "./store";
 
@@ -317,6 +318,10 @@ export class Control {
     if (client !== this.client) return false;
     this.presetFailed = !applied;
     return applied;
+  }
+
+  canRunTask(quitting: boolean) {
+    return canRunTask(quitting, !!this.client, this.status, this.data);
   }
 
   state(detail: boolean): State["agents"] {
