@@ -155,6 +155,68 @@ describe("agent clicks", () => {
     return { s, id, page, click, observed };
   }
 
+  test("observe follows document navigation with usable new refs", async () => {
+    const { s, id } = await visit('<a href="/child" data-testid="go">Next</a>', "browse");
+    const c = client(s, id, agent);
+    const ref = (await c.observe())("go");
+    const result = await s.run(agent, {
+      tabId: id,
+      generation: 0,
+      action: { kind: "click", ref },
+      observe: "snapshot",
+    });
+    assert(result && typeof result === "object" && "observation" in result && result.observation);
+    expect(result.observation.url).toBe(`${server.url.origin}/child`);
+    const next = result.observation.elements.find((el) => el.testId === "go");
+    assert(next);
+    expect(next.ref).not.toBe(ref);
+    await expect(c.click(ref)).rejects.toMatchObject({ code: "stale" });
+    await c.click(next.ref);
+  });
+
+  test("observe masks human input exactly like a standalone snapshot", async () => {
+    const { s, id } = await visit(
+      '<input autofocus data-testid="go" oninput="document.title=this.value; document.querySelector(\'p\').textContent=this.value"><p></p>',
+      "browse",
+    );
+    const { generation } = await s.takeover(id);
+    const secret = "masked-48269173";
+    await s.humanInput(id, { kind: "text", text: secret }, generation);
+    const back = await s.handback(id, generation);
+    const c = client(s, id, agent, back);
+    const standalone = (await c.run({ kind: "snapshot" })) as Observation;
+    const value = await s.run(agent, {
+      tabId: id,
+      generation: back,
+      action: { kind: "scroll", x: 0, y: 1 },
+      observe: "snapshot",
+    });
+    assert(value && typeof value === "object" && "observation" in value && value.observation);
+    expect(standalone.title).toBe("…");
+    expect(value.observation.title).toBe(standalone.title);
+    expect(value.observation.text).toContain("…");
+    expect(JSON.stringify(value)).not.toContain(secret);
+  });
+
+  test("observe stays on the opener even when a link targets a popup", async () => {
+    const { s, id } = await visit(
+      '<a href="/child" target="_blank" data-testid="go">Next</a>',
+      "browse",
+    );
+    const ref = (await client(s, id, agent).observe())("go");
+    const value = await s.run(agent, {
+      tabId: id,
+      generation: 0,
+      action: { kind: "click", ref },
+      observe: "snapshot",
+    });
+    expect(value).toMatchObject({
+      observation: { url: server.url.href, text: expect.stringContaining("Next") },
+    });
+    // Hosted windows deny popups. Playwright adopts the popup as a separate tab.
+    if (!hosted) await until(() => s.tabs.length === 2);
+  });
+
   for (const [layout, value, cells, visible] of [
     [
       "inline",

@@ -8,7 +8,10 @@ import {
   type Agent,
   actionRequest,
   type Consequence,
+  type ErrorCode,
+  type ObservedResult,
   type Ownership,
+  observation,
   type Review,
   type TaskState,
 } from "@browzer/protocol";
@@ -317,6 +320,12 @@ class AgentTab {
     this.control = new Control(agent);
   }
 }
+type ObservationHooks = {
+  complete: () => void;
+  check: () => void;
+  codeOf: (error: unknown) => ErrorCode;
+};
+
 export class AgentSession {
   readonly id = crypto.randomUUID();
   #listeners = new Set<() => void>();
@@ -639,8 +648,9 @@ export class AgentSession {
     input: unknown,
     cancel?: AbortSignal,
     beforeEffect?: (info: ClickInfo) => void,
+    hooks?: ObservationHooks,
   ) {
-    const result = await this.#execute(agent, input, cancel, beforeEffect);
+    const result = await this.#execute(agent, input, cancel, beforeEffect, hooks);
     // A late abort must preserve the real outcome, especially for approved submissions.
     if (cancel?.aborted) this.options.onCancelTooLate?.(cancel);
     return result;
@@ -651,10 +661,12 @@ export class AgentSession {
     input: unknown,
     cancel?: AbortSignal,
     beforeEffect?: (info: ClickInfo) => void,
+    hooks?: ObservationHooks,
   ) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
-    const { tabId, generation, action } = parsed.data;
+    const { observe, ...request } = parsed.data;
+    const { tabId, generation, action } = request;
     const tab = this.#tab(tabId);
     const { page } = tab;
     const textWait = action.kind === "wait" && "text" in action;
@@ -676,7 +688,18 @@ export class AgentSession {
     const done = await this.#acquire(tab.queue, signal);
     const cleanup: (() => Promise<void>)[] = [];
     const defer = (dispose: () => Promise<void>) => cleanup.push(dispose);
-    try {
+    const snapshot = async (
+      read: Extract<typeof action, { kind: "snapshot" }>,
+      guard?: () => void,
+    ) => {
+      const result = await page.execute(generation, read, guard, undefined, guard && signal);
+      guard?.();
+      tab.control.observed(agent, generation);
+      const owner = tab.control.ownership.controller;
+      if (owner !== "human" && owner.id === agent.id) tab.needsObservation = false;
+      return result;
+    };
+    const execute = async () => {
       check();
       switch (action.kind) {
         case "goto":
@@ -730,13 +753,8 @@ export class AgentSession {
           const value = await page.execute(generation, read, check, undefined, signal);
           return typeof value === "string" ? value.slice(offset) : value;
         }
-        case "snapshot": {
-          const snapshot = await page.execute(generation, action);
-          tab.control.observed(agent, generation);
-          const owner = tab.control.ownership.controller;
-          if (owner !== "human" && owner.id === agent.id) tab.needsObservation = false;
-          return snapshot;
-        }
+        case "snapshot":
+          return snapshot(action);
         case "screenshot": {
           const image = await page.execute(
             generation,
@@ -768,7 +786,7 @@ export class AgentSession {
       const match = this.options.classifyClick?.(url, testId, info, !!declined) ?? "submit";
       if (
         this.#rejected?.agentId === agent.id &&
-        isDeepStrictEqual(this.#rejected.request, parsed.data)
+        isDeepStrictEqual(this.#rejected.request, request)
       ) {
         this.#rejected = undefined;
         if (match !== "granted") throw new Refusal("denied", "Action rejected");
@@ -797,7 +815,7 @@ export class AgentSession {
           const review = {
             taskId: this.id,
             agentId: agent.id,
-            request: parsed.data,
+            request,
             operation,
             destination: info.maskedDestination ?? destination,
             details,
@@ -855,6 +873,43 @@ export class AgentSession {
         if (this.#reserved === check) this.#reserved = undefined;
         if (dispatched) this.#dispatching = false;
       }
+    };
+
+    // The dispatch has a known outcome before the optional read begins. Keep the
+    // same queue slot, including while the host records completion.
+    const observePage = async (): Promise<ObservedResult> => {
+      hooks?.complete();
+      const guard = () => {
+        signal.throwIfAborted();
+        hooks?.check();
+        this.#running();
+        tab.control.check(agent, generation, "read");
+        if (policy("read", true) !== "allow") throw new Refusal("denied", "read");
+      };
+      // Some drivers cannot interrupt an in-flight snapshot. Discard late results
+      // and let the original request deadline release the queue.
+      const stopped = Promise.withResolvers<never>();
+      const abort = () => stopped.reject(signal.reason);
+      try {
+        guard();
+        signal.addEventListener("abort", abort, { once: true });
+        const read = snapshot({ kind: "snapshot" }, guard);
+        const value = await Promise.race([read, stopped.promise]);
+        return { actionResult: null, observation: observation.parse(value) };
+      } catch (error) {
+        return {
+          actionResult: null,
+          observation: null,
+          observationError:
+            hooks?.codeOf(error) ?? (signal.aborted ? "cancelled" : "action_failed"),
+        };
+      } finally {
+        signal.removeEventListener("abort", abort);
+      }
+    };
+    try {
+      const result = await execute();
+      return observe ? await observePage() : result;
     } finally {
       for (const dispose of cleanup) await dispose().catch(() => {});
       done();
