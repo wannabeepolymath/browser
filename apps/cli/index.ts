@@ -261,6 +261,8 @@ if (import.meta.main) {
     const message =
       error instanceof BrowzerError &&
       (code === "mode_unavailable" ||
+        code === "session_not_found" ||
+        code === "tab_not_found" ||
         code === "busy" ||
         code === "invalid_request" ||
         code === "emergency_stopped" ||
