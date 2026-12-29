@@ -182,7 +182,9 @@ export function actions(
       if (!target) return;
       if (!isDeepStrictEqual(target, await input.inspect()))
         throw new Refusal("stale", "Target changed");
-      return input.dispatch();
+      // The click point is for the owner's preview only; an action returns nothing.
+      await input.dispatch();
+      return;
     }
     const editing = action.kind === "fill" || action.kind === "type";
     if (editing) await send("Emulation.setFocusEmulationEnabled", { enabled: true }, session);
