@@ -323,7 +323,7 @@ export function isolated() {
   }
   // ponytail: Visible main-document centers only. Untrusted DOM events never enter
   // Chromium's native drag loop or share mouse state with other tabs.
-  function drag(from: Element, to: Element) {
+  function drag(from: Element, to: Element, watched: boolean) {
     const start = center(from),
       end = center(to);
     if (!start || !end) return null;
@@ -362,7 +362,7 @@ export function isolated() {
       }
       send(to, "up", end);
     }
-    return metadata(true);
+    return metadata(watched ? [end.clientX, end.clientY] : true);
   }
   function query(root: unknown, key: string): Element | null {
     // Snapshot eligibility only. Do not add agent-filled fields to the human edit set.
@@ -469,10 +469,10 @@ export function isolated() {
       if (key === "dragSource") dragSource = root;
       return metadata(true);
     }
-    if (key === "drag") {
+    if (key === "drag" || key === "dragPoint") {
       const from = dragSource;
       dragSource = undefined;
-      return from ? drag(from, root) : null;
+      return from ? drag(from, root, key === "dragPoint") : null;
     }
     if (key.startsWith("table:"))
       return metadata(root.matches(table) ? readTable(root, Number(key.slice(6))) : null);

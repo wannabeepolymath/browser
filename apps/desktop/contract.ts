@@ -3,6 +3,7 @@ import {
   type Output,
   operations,
   type PreviewFrame,
+  type PreviewPointer,
   type ServiceEvent,
 } from "@browzer/protocol";
 import { z } from "zod";
@@ -278,7 +279,7 @@ export function takeoverTarget(
   return !!view && view.owner === owner && view.tabId === tabId && view.generation === null;
 }
 export type PreviewUpdate =
-  PreviewFrame | Chooser | "takeover" | "paused" | "unavailable" | "released";
+  PreviewFrame | PreviewPointer | Chooser | "takeover" | "paused" | "unavailable" | "released";
 export function canImport(w?: {
   profile: { privateMode: boolean };
   tabs: { active: { url: string } };
