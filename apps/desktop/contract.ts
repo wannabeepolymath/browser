@@ -17,6 +17,7 @@ import {
   type Preferences,
   preferences,
   type Split,
+  type Tab,
   type WindowState,
   web,
 } from "./model";
@@ -112,6 +113,8 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   split?: Split;
+  peek?: Tab;
+  backdrop?: string;
   message?: string;
   paletteStill?: string;
   findResult?: FindResult;
@@ -189,6 +192,7 @@ export const action = z.union([
     z.enum(["Connect", "Repair", "Remove"]),
   ]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space", "pair", "reopen"]), id]),
+  z.tuple([z.literal("peek"), id, z.enum(["close", "tab", "split"])]),
   z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),

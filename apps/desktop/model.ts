@@ -212,7 +212,7 @@ export function canSleep(
 export type Space = Omit<z.infer<typeof workspace>, "tabs"> & { tabs: Tab[] };
 export type WindowState = { current: string; collapsed: boolean; spaces: Space[] };
 export const newId = () => crypto.randomUUID();
-function tab(url: string): Tab {
+export function tab(url: string): Tab {
   return {
     id: newId(),
     url,
@@ -319,6 +319,12 @@ export function splitLeft(width: number, ratio: number) {
   if (available < 2 * paneMin) return 0;
   return Math.max(paneMin, Math.min(available - paneMin, Math.round(available * ratio)));
 }
+export function canPeek(source: Tab, front: Tab, url: string) {
+  // Identity, not a matching URL or id. Only Shell's current owner page can offer a peek.
+  return source === front && web(source.url) && web(url);
+}
+export const peekBar = 48;
+export const peekInset = (width: number) => Math.min(64, Math.round(width * 0.06));
 export function canPair(t: Tab) {
   return t.url !== "browzer://agents/";
 }
@@ -387,6 +393,15 @@ export class Tabs {
     this.current.tabs.push(t);
     if (!background) this.select(t.id);
     return t;
+  }
+  promote(page: Tab, width: number, split: boolean) {
+    if (split && !splitLeft(width, 0.5)) return false;
+    const { tabs } = this.current;
+    tabs.splice(tabs.indexOf(this.active) + 1, 0, page);
+    this.sort();
+    if (split) this.pair(width, page.id);
+    this.select(page.id);
+    return true;
   }
   private remember(entry: Closed) {
     this.closed.unshift(entry);

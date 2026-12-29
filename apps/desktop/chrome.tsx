@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Bookmark,
   Camera,
   Check,
@@ -72,6 +73,8 @@ import {
   olderTabsLabel,
   paletteHint,
   paneMin,
+  peekBar,
+  peekInset,
   type Space,
   splitLeft,
   type Tab,
@@ -702,6 +705,47 @@ function Divider({ width, left }: { width: number; left: number }) {
   );
 }
 
+function Peek({ state, page, width }: { state: State; page: Tab; width: number }) {
+  const finish = (how: "tab" | "split" | "close") => () => send("peek", page.id, how);
+  return (
+    <div className="absolute inset-0" role="dialog" aria-label="Link preview">
+      <button
+        type="button"
+        className="absolute inset-0 bg-black/35!"
+        aria-label="Dismiss preview"
+        onClick={finish("close")}
+      />
+      <section
+        className="absolute flex flex-col overflow-hidden rounded-xl bg-(--paper) shadow-xl"
+        style={{ inset: peekInset(width) }}
+      >
+        <div className="tray border-b border-(--edge)" style={{ height: peekBar }}>
+          <AddressSecurity tab={page} />
+          <bdi className="min-w-0 flex-1 truncate" title={page.url}>
+            {new URL(page.url).host}
+          </bdi>
+          {width < 440 ? (
+            <Icon label="Open in New Tab" icon={ArrowUpRight} click={finish("tab")} />
+          ) : (
+            <button type="button" className="secondary text-nowrap" onClick={finish("tab")}>
+              Open in New Tab
+            </button>
+          )}
+          {!!splitLeft(width, 0.5) && (
+            <button type="button" className="secondary" onClick={finish("split")}>
+              Open in Split View
+            </button>
+          )}
+          <Icon label="Close preview" icon={X} click={finish("close")} />
+        </div>
+        <div className="min-h-0 flex-1 overflow-auto">
+          <Library state={state} tab={page} />
+        </div>
+      </section>
+    </div>
+  );
+}
+
 function Browser() {
   const [selected, setSelected] = useState("");
   const [frame, setFrame] = useState<WatchFrame | null>(null);
@@ -729,6 +773,7 @@ function Browser() {
   }
   const [, expire] = useState(0);
   const [s, set] = useState<State>();
+  const [backdrop, setBackdrop] = useState("");
   const [mode, modeSet] = useState<Signal>();
   const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
   const palette = mode === "palette";
@@ -750,7 +795,8 @@ function Browser() {
   }, [message]);
   const space = s?.spaces.find((w) => w.id === s.current);
   const tab = space?.tabs.find((t) => t.id === space.active);
-  const target = mode === "find" && !tab?.loading ? tab?.id : undefined;
+  const front = s?.peek ?? tab;
+  const target = mode === "find" && !front?.loading ? front?.id : undefined;
   useEffect(() => {
     if (target) send("find", needle, "start");
   }, [target, needle]);
@@ -767,6 +813,7 @@ function Browser() {
           setStill((current) => current && { ...current, src: frame });
           return;
         }
+        if (next.backdrop || !next.peek) setBackdrop(next.backdrop ?? "");
         set(next);
         if (next.message && active) setMessage({ id: active.id, text: next.message });
         if (signal === "chat") {
@@ -890,6 +937,10 @@ function Browser() {
           setPanel(false);
           return;
         }
+        if (s?.peek && !palette) {
+          dismiss();
+          return send("peek", s.peek.id, "close");
+        }
         if (!mode) run("stop");
         dismiss();
         if (palette) requestAnimationFrame(() => send("focusPage"));
@@ -900,7 +951,7 @@ function Browser() {
     window.addEventListener("keydown", onEscape, intercept);
     return () => window.removeEventListener("keydown", onEscape, intercept);
   });
-  if (!s || !space || !tab || !list) return null;
+  if (!s || !space || !tab || !front || !list) return null;
   const { visible, status, unread = 0 } = s.agents;
   const {
     waiting,
@@ -920,16 +971,16 @@ function Browser() {
   // Watching temporarily borrows the sidebar space without changing the saved layout.
   const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
-  const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
+  const secure = front.url.startsWith("https:") && !front.error && !front.crashed;
   const host =
-    web(tab.url) && !tab.error && !tab.crashed && s.blocking.available
-      ? new URL(tab.url).hostname
+    web(front.url) && !front.error && !front.crashed && s.blocking.available
+      ? new URL(front.url).hostname
       : "";
   const enabled = s.prefs.blocking;
   const { exempt } = s.blocking;
   const Shield = !enabled ? ShieldOff : exempt ? ShieldMinus : ShieldCheck;
   const statusText = blockingStatus(enabled, s.blocking);
-  const saved = s.bookmarks.some((b) => b.url === tab.url);
+  const saved = s.bookmarks.some((b) => b.url === front.url);
   const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
   const pair = s.split?.ids.includes(tab.id) ? s.split : undefined;
@@ -1235,9 +1286,9 @@ function Browser() {
             click={() => run("forward")}
           />
           <Icon
-            label={tab.loading ? "Stop" : "Reload"}
-            icon={tab.loading ? X : RotateCw}
-            click={() => run(tab.loading ? "stop" : "reload")}
+            label={front.loading ? "Stop" : "Reload"}
+            icon={front.loading ? X : RotateCw}
+            click={() => run(front.loading ? "stop" : "reload")}
           />
           {s.private && <span className="private">Private</span>}
           <div className="address">
@@ -1319,7 +1370,7 @@ function Browser() {
                           aria-describedby="reload-note"
                           onChange={() => {
                             shield.current?.hidePopover();
-                            send("exemptSite", tab.id, host, !exempt);
+                            send("exemptSite", front.id, host, !exempt);
                           }}
                         />
                       </label>
@@ -1448,7 +1499,7 @@ function Browser() {
             { "--chat-width": chat ? `min(${dockWidth}px, 50vw)` : "0px" } as React.CSSProperties
           }
         >
-          <main ref={content}>
+          <main ref={content} className={s.peek ? "relative" : undefined}>
             {still?.src && still.id === tab.id && still.url === tab.url && (
               <img className="palette-still" alt="" src={still.src} />
             )}
@@ -1459,7 +1510,12 @@ function Browser() {
                   : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
               }
             >
-              {left && pair && !overlay ? (
+              {s.peek ? (
+                <>
+                  {backdrop && <img className="palette-still object-cover" src={backdrop} alt="" />}
+                  <Peek state={s} page={s.peek} width={width} />
+                </>
+              ) : left && pair && !overlay ? (
                 <div className="panes">
                   {pair.ids.map((id, i) => {
                     const pane = space.tabs.find((t) => t.id === id);

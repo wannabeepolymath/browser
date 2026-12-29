@@ -77,6 +77,7 @@ import {
   canContinueHttp,
   canExempt,
   canPair,
+  canPeek,
   canSleep,
   destination,
   divider,
@@ -89,11 +90,14 @@ import {
   newId,
   newWindow,
   pages,
+  peekBar,
+  peekInset,
   resolve,
   restore,
   snapshot,
   type Tab,
   Tabs,
+  tab,
   tabList,
   type WindowState,
   web,
@@ -277,14 +281,7 @@ function nextGeneration(wc: WebContents) {
 
 function fillOrigin(w: Shell) {
   const wc = w.page;
-  if (
-    w.profile.privateMode ||
-    !wc ||
-    wc.isDestroyed() ||
-    w.tabs.active.crashed ||
-    w.tabs.active.error
-  )
-    return;
+  if (w.profile.privateMode || !wc || wc.isDestroyed() || w.front.crashed || w.front.error) return;
   const frame = wc.mainFrame;
   if (frame.isDestroyed() || frame.detached) return;
   return loginOrigin({
@@ -453,7 +450,7 @@ class Shell {
       this.clearFill();
       const binding = {
         windowId: this.win.id,
-        tabId: this.tabs.active.id,
+        tabId: this.front.id,
         origin,
         generation: nextGeneration(wc),
       };
@@ -475,7 +472,7 @@ class Shell {
       this.picker === picker &&
       windows.has(this) &&
       !this.pending &&
-      this.tabs.active.id === binding.tabId &&
+      this.front.id === binding.tabId &&
       this.page === wc &&
       generations.get(wc) === binding.generation &&
       fillOrigin(this) === binding.origin &&
@@ -567,20 +564,23 @@ class Shell {
     const chrome = win.webContents;
     const resources = app.isPackaged ? process.resourcesPath : undefined;
     const localBin = join(app.getPath("home"), ".local/bin");
+    // Chat attachments always read the selected owner tab, even with a peek above it.
+    const readPage = async () => {
+      const wc = this.ownerPage;
+      const { url } = this.tabs.active;
+      if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
+      const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
+        { code: `(${readChatPage.toString()})()` },
+      ]);
+      if (page.url !== url || this.ownerPage !== wc) throw Error("Page changed");
+      return page;
+    };
+    if (hidden && process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { readPage });
     this.chat = new ChatHost({
       privateMode,
       now: Date.now,
       active: () => this.tabs.active,
-      readPage: async () => {
-        const wc = this.page;
-        const { url } = this.tabs.active;
-        if (!wc || wc.isLoadingMainFrame() || wc.getURL() !== url) throw Error("Page unavailable");
-        const page = await wc.executeJavaScriptInIsolatedWorld(1001, [
-          { code: `(${readChatPage.toString()})()` },
-        ]);
-        if (page.url !== url || this.page !== wc) throw Error("Page changed");
-        return page;
-      },
+      readPage,
       discover: () =>
         discoverAgents(
           hidden
@@ -644,8 +644,59 @@ class Shell {
     for (const t of this.tabs.all) this.attach(t);
     void chrome.loadURL(chromeURL);
   }
-  get page() {
+  // Only the live view is registered. History works through attach(), but sleeping, restore,
+  // recently closed and agent chat all operate on the real workspace.
+  peek: { owner: Tab; tab: Tab; chromeFocused: boolean } | undefined;
+  get ownerPage() {
     return this.views.get(this.tabs.active.id)?.webContents;
+  }
+  get front() {
+    return this.peek?.tab ?? this.tabs.active;
+  }
+  get page() {
+    return this.views.get(this.front.id)?.webContents;
+  }
+  peekLink(source: Tab, url: string) {
+    if (!canPeek(source, this.front, url) || this.closing) return;
+    const owner = this.tabs.active;
+    const chromeFocused = this.peek?.chromeFocused ?? this.win.webContents.isFocused();
+    const page = tab(url);
+    if (this.peek) this.dropPeek();
+    else {
+      void this.ownerPage
+        ?.capturePage()
+        .then((image) => {
+          if (this.peek?.owner === owner && !image.isEmpty() && !this.win.isDestroyed())
+            this.paint(undefined, undefined, undefined, image.toDataURL());
+        })
+        .catch(() => {});
+    }
+    this.peek = { owner, tab: page, chromeFocused };
+    this.attach(page);
+    this.changed();
+  }
+  dropPeek() {
+    const current = this.peek;
+    if (!current) return;
+    const wc = this.page;
+    this.peek = undefined;
+    if (this.pending?.wc === wc) this.cancel();
+    if (this.findRequest?.wc === wc) this.findRequest = undefined;
+    this.views.delete(current.tab.id);
+    wc?.close();
+    if (current.chromeFocused && !hidden && this.win.isFocused()) {
+      this.visible = this.views.get(this.tabs.active.id);
+      this.win.webContents.focus();
+    }
+  }
+  finishPeek(how: "close" | "tab" | "split") {
+    if (!this.peek) return;
+    if (how === "close") this.dropPeek();
+    else if (this.tabs.promote(this.peek.tab, this.pageWidth, how === "split")) {
+      this.peek = undefined;
+      this.visible = undefined;
+    }
+    this.changed();
   }
   sleepTabs(now: number) {
     let changed = false;
@@ -687,18 +738,20 @@ class Shell {
     return this.win.getContentBounds().width - this.bounds.x - this.bounds.inset;
   }
   layout() {
-    const { x, y } = this.bounds;
-    const width = this.pageWidth;
-    const { panes, left } = this.tabs.layout(width);
-    const top = y + (left ? 3 : 0);
-    const height = this.win.getContentBounds().height - pageInset - top;
+    const inset = this.peek ? peekInset(this.pageWidth) : 0;
+    const { y } = this.bounds;
+    const x = this.bounds.x + inset;
+    const width = this.pageWidth - 2 * inset;
+    const { panes, left } = this.peek ? { panes: [this.front], left: 0 } : this.tabs.layout(width);
+    const top = y + (this.peek ? inset + peekBar : left ? 3 : 0);
+    const height = this.win.getContentBounds().height - pageInset - top - inset;
     const next: WebContentsView[] = [];
     let active: WebContentsView | undefined;
     for (const [index, t] of panes.entries()) {
       if (t.asleep) this.attach(t);
       const view = this.views.get(t.id);
       if (!view || internal(t.url) || t.crashed || t.error) continue;
-      if (t === this.tabs.active) active = view;
+      if (t === this.front) active = view;
       next.push(view);
       const offset = index ? left + divider : 0;
       const size = index ? width - offset : left || width;
@@ -724,7 +777,7 @@ class Shell {
       }
     }
   }
-  paint(signal?: Signal, paletteStill?: string, message?: string) {
+  paint(signal?: Signal, paletteStill?: string, message?: string, backdrop?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -752,7 +805,7 @@ class Shell {
       this.approvalList = list;
       this.approveAfter = list ? performance.now() + promptDelay : Infinity;
     }
-    const { url } = this.tabs.active;
+    const { url } = this.front;
     const data: State = {
       blocking: {
         available: !!blocker && blocker !== "unavailable",
@@ -785,6 +838,8 @@ class Shell {
     if (this.fillRow) data.fill = this.fillRow;
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
+    if (this.peek) data.peek = this.peek.tab;
+    if (backdrop) data.backdrop = backdrop;
     if (this.tabs.split) data.split = this.tabs.split;
     if (message) data.message = message;
     if (signal && !hidden) this.win.webContents.focus();
@@ -792,9 +847,10 @@ class Shell {
   }
   changed() {
     if (this.win.isDestroyed()) return;
+    if (this.peek && this.peek.owner !== this.tabs.active) this.dropPeek();
     if (this.tabs.active.asleep) this.attach(this.tabs.active);
-    if (this.picker && this.picker.binding.tabId !== this.tabs.active.id) this.clearFill("stale");
-    if (this.login && this.login.binding.tabId !== this.tabs.active.id) this.clearLogin();
+    if (this.picker && this.picker.binding.tabId !== this.front.id) this.clearFill("stale");
+    if (this.login && this.login.binding.tabId !== this.front.id) this.clearLogin();
     if (this.pending && this.pending.wc !== this.page) this.cancel();
     this.paint();
     if (!this.profile.privateMode && !quitting) save();
@@ -833,6 +889,7 @@ class Shell {
   navigate(t: Tab, url: string) {
     const wc = this.views.get(t.id)?.webContents;
     if (!wc || !destination(url)) return;
+    if (this.peek?.tab === t && !web(url)) return this.finishPeek("close");
     delete t.error;
     t.crashed = false;
     void wc.loadURL(url).catch((e) => {
@@ -882,7 +939,11 @@ class Shell {
       },
     };
     activity.set(wc, usage);
-    wc.on("before-input-event", () => {
+    wc.on("before-input-event", (event, input) => {
+      if (this.peek?.tab === t && input.type === "keyDown" && input.key === "Escape") {
+        event.preventDefault();
+        return this.finishPeek("close");
+      }
       usage.typed = true;
     });
     const { store } = this.profile;
@@ -979,12 +1040,20 @@ class Shell {
       if (this.page === wc && !postBody) {
         const known = sameOrigin(wc.getURL(), referrer.url);
         const background = disposition === "background-tab";
-        if (web(url)) {
-          if (link !== undefined && (known || (!referrer.url && link === url)))
+        const open = () => {
+          if (this.peek?.tab !== t) return this.open(url, background);
+          // Finish Electron's window-open callback before destroying its sender.
+          setImmediate(() => {
+            if (this.peek?.tab !== t) return;
+            this.dropPeek();
             this.open(url, background);
+          });
+        };
+        if (web(url)) {
+          if (link !== undefined && (known || (!referrer.url && link === url))) open();
           else if (known)
             this.ask(["popups"], (ok) => {
-              if (ok) this.open(url, background);
+              if (ok) open();
             });
         } else if (known) this.outside(url);
       }
@@ -1033,7 +1102,8 @@ class Shell {
     });
     wc.on("did-start-navigation", (e) => {
       if (e.isMainFrame && !e.isSameDocument) clearUpgrade();
-      if (e.isMainFrame && wc === this.page) {
+      if (e.isMainFrame && this.peek?.owner === t) this.finishPeek("close");
+      if (e.isMainFrame && wc === this.ownerPage) {
         this.chat.syncPage();
         this.paletteCapture = undefined;
       }
@@ -1143,13 +1213,14 @@ class Shell {
       this.paint();
     });
     wc.on("context-menu", (_, p) => {
-      if (hidden) return;
       const items: Item[] = [];
       if (web(p.linkURL))
         items.push(
           { label: "Open Link in New Tab", click: () => this.open(p.linkURL, true) },
           { label: "Copy Link", click: () => clipboard.writeText(p.linkURL) },
         );
+      if (canPeek(t, this.front, p.linkURL))
+        items.push({ label: "Peek Link", click: () => this.peekLink(t, p.linkURL) });
       if (p.mediaType === "image") {
         items.push({ label: "Copy Image", click: () => wc.copyImageAt(p.x, p.y) });
         if (web(p.srcURL))
@@ -1186,6 +1257,10 @@ class Shell {
         { label: "View Page Source", click: () => this.run("source") },
         { label: "Inspect", click: () => wc.inspectElement(p.x, p.y) },
       );
+      if (hidden) {
+        if (process.env.BROWZER_PEEK_CAPTURES) Object.assign(app, { linkItems: items });
+        return;
+      }
       Menu.buildFromTemplate(items).popup({ window: this.win });
     });
     delete t.asleep;
@@ -1206,6 +1281,7 @@ class Shell {
   async closePages(targets = this.tabs.all) {
     if (this.closing) return false;
     this.closing = true;
+    if (this.peek && targets.includes(this.peek.owner)) this.finishPeek("close");
     try {
       const closed = await closeInOrder(this, targets);
       if (!closed) {
@@ -1302,7 +1378,7 @@ class Shell {
   capturing = false;
   async capture(command: Capture, wc: WebContents) {
     const { profile, win } = this;
-    const { url, title } = this.tabs.active;
+    const { url, title } = this.front;
     const tell = (text: string) => this.page === wc && this.paint(undefined, undefined, text);
     const unavailable = Error("Select a visible web page that has finished loading.");
     if (this.capturing) return tell("A capture is already in progress.");
@@ -1409,7 +1485,7 @@ class Shell {
   run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
-    const t = tabs.active;
+    const t = this.front;
     const wc = this.page;
     if (!wc) return;
     switch (command) {
@@ -1432,11 +1508,11 @@ class Shell {
       case "new":
         return this.open();
       case "close":
-        return this.close(t.id);
+        return this.close(tabs.active.id);
       case "reopen":
         return this.reopen();
       case "pin":
-        t.pinned = !t.pinned;
+        tabs.active.pinned = !tabs.active.pinned;
         tabs.sort();
         break;
       case "mute":
@@ -1448,7 +1524,9 @@ class Shell {
       case "next": {
         const list = tabList(tabs.current).ordered;
         const next =
-          list[(list.indexOf(t) + (command === "next" ? 1 : -1) + list.length) % list.length];
+          list[
+            (list.indexOf(tabs.active) + (command === "next" ? 1 : -1) + list.length) % list.length
+          ];
         if (next) tabs.select(next.id);
         break;
       }
@@ -1618,6 +1696,9 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "peek":
+        if (this.peek?.tab.id === a[1]) this.finishPeek(a[2]);
+        return;
       case "pair":
         return this.pair(a[1]);
       case "divider":
@@ -1629,7 +1710,7 @@ class Shell {
       case "exemptSite": {
         const { exemptHosts, privateMode } = this.profile;
         const [, id, host, exempt] = a;
-        if (!canExempt(this.tabs.active, id, host) || exemptHosts.has(host) === exempt) return;
+        if (!canExempt(this.front, id, host) || exemptHosts.has(host) === exempt) return;
         if (exempt) exemptHosts.add(host);
         else exemptHosts.delete(host);
         if (!privateMode) store.set("exemptHosts", [...exemptHosts]);
@@ -1660,7 +1741,7 @@ class Shell {
         return;
       }
       case "continueHttp": {
-        const t = this.tabs.active;
+        const t = this.front;
         if (!canContinueHttp(t, a[1], a[2])) return;
         this.profile.allowedHttp.add(new URL(t.url).hostname);
         return this.navigate(t, t.url);
@@ -1882,7 +1963,7 @@ ipcMain.handle("login-answer", async (e, ...args) => {
   const { binding, pending, offer } = current;
   const active = () =>
     w.login === current &&
-    w.tabs.active.id === binding.tabId &&
+    w.front.id === binding.tabId &&
     w.page?.mainFrame.origin === binding.origin;
   if (id !== offer.id || !active()) return missing;
   try {
@@ -2218,6 +2299,7 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||
       process.env.BROWZER_CAPTURE_DIR ||
       process.env.BROWZER_RECENT_CAPTURES

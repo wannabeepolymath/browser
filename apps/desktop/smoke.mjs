@@ -186,6 +186,7 @@ startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder))
 startup.close();
 let homepageUserAgent;
 const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
+const peekShots = process.env.BROWZER_PEEK_CAPTURES;
 let trackerHits = 0;
 const server = createServer((req, res) => {
   if (req.url === "/notes" || req.url === "/reading") {
@@ -193,7 +194,7 @@ const server = createServer((req, res) => {
     const title = notes ? "Field notes" : "Reading list";
     res.setHeader("Content-Type", "text/html");
     return res.end(`<!doctype html><title>${title}</title>
-      <style>body{margin:10%;font:16px/1.6 system-ui;color:#254744;background:${notes ? "#fbf7ee" : "#f2f7f5"}}
+      <style>body{margin:${peekShots && notes ? "3%" : "10%"};font:16px/1.6 system-ui;color:#254744;background:${notes ? "#fbf7ee" : "#f2f7f5"}}
       h1{font:36px Georgia}p{padding:18px 0;border-top:1px solid #25474433}</style>
       <small>COASTAL SURVEY</small><h1>${title}</h1>
       ${(notes
@@ -208,7 +209,8 @@ const server = createServer((req, res) => {
           ]
       )
         .map((s) => `<p>${s}</p>`)
-        .join("")}`);
+        .join("")}
+      ${peekShots ? '<a href="/reading">Read more</a> &middot; <a href="/next">Next</a>' : ""}`);
   }
   if (blockingSmoke && req.url === "/blocking") {
     res.setHeader("Content-Type", "text/html");
@@ -1151,7 +1153,7 @@ try {
     rmSync(dir, { recursive: true, force: true });
     process.exit(0);
   }
-  const splitShots = process.env.BROWZER_SPLIT_CAPTURES;
+  const splitShots = process.env.BROWZER_SPLIT_CAPTURES || peekShots;
   if (splitShots) {
     const win = await app.browserWindow(page);
     const size = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
@@ -1231,6 +1233,143 @@ try {
     await send("navigate", notes);
     await page.getByTitle("Field notes").waitFor();
     await aligned(page, [notes]);
+    if (peekShots) {
+      await page.keyboard.press("Escape");
+      const owner = app.windows().find((p) => p.url() === notes);
+      const preview = page.getByRole("dialog", { name: "Link preview" });
+      const peek = async (site = owner, chrome = page) => {
+        await app.evaluate(({ app }) => {
+          app.linkItems = null;
+        });
+        await site.getByText("Read more", { exact: true }).click({ button: "right" });
+        const next = app.waitForEvent("window", {
+          timeout: 5000,
+          predicate: (p) => p.url() === reading,
+        });
+        const labels = await app.evaluate(async ({ app }) => {
+          for (let i = 0; !app.linkItems && i < 50; i++)
+            await new Promise((r) => setTimeout(r, 20));
+          app.linkItems.find((i) => i.label === "Peek Link").click();
+          return app.linkItems.map((i) => i.label);
+        });
+        assert.ok(labels.includes("Open Link in New Tab") && labels.includes("Copy Link"));
+        const p = await next;
+        p.setDefaultTimeout(5000);
+        await p.waitForURL(reading);
+        await chrome.getByRole("dialog", { name: "Link preview" }).waitFor();
+        return p;
+      };
+      const destroyed = async (p) => {
+        for (let i = 0; !p.isClosed() && i < 100; i++) await delay(25);
+        assert.ok(p.isClosed(), "Peek WebContents survived");
+      };
+      const follow = async (p) => {
+        await p.getByText("Next", { exact: true }).click();
+        await p.waitForURL(`${url}next`);
+      };
+      const first = await peek();
+      assert.equal(await page.locator(".tab").count(), 1);
+      assert.equal((await app.evaluate(({ app }) => app.readPage())).url, notes);
+      for (const width of [1250, 760]) {
+        await size(width);
+        for (const scheme of ["light", "dark"]) await shot(`peek-${width}-${scheme}`, scheme);
+      }
+      await size(1250);
+      await cmd("find");
+      await page.getByLabel("Find in page").fill("estuary");
+      await page.getByText("1 of 1").waitFor();
+      await page.getByLabel("Close find").click();
+      await cmd("zoomIn");
+      await page.getByText("110%", { exact: true }).waitFor();
+      await cmd("zoomReset");
+      await follow(first);
+      await win.evaluate((w) => {
+        const wc = w.contentView.children.at(-1).webContents;
+        wc.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+      });
+      await destroyed(first);
+      await aligned(page, [notes]);
+      const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
+      assert.equal(db.prepare("SELECT count(*) AS n FROM history WHERE url=?").get(reading).n, 1);
+      assert.ok(
+        !db.prepare("SELECT value FROM kv WHERE key='session'").get().value.includes("reading"),
+      );
+      db.close();
+      const recent = await app.evaluate(
+        ({ Menu }) => Menu.getApplicationMenu().getMenuItemById("recent").enabled,
+      );
+      assert.equal(recent, false);
+      console.log(
+        "PASS Peek Link, owner-only chat attachment, in-peek navigation, Escape, history without restore or recent",
+      );
+      await owner.getByText("Next", { exact: true }).click({ modifiers: ["ControlOrMeta"] });
+      await page.getByTitle("Local library", { exact: true }).waitFor();
+      await active(notes);
+      await send("close", await page.locator(".tab").last().getAttribute("data-tab"));
+      const second = await peek();
+      const third = await peek(second);
+      await destroyed(second);
+      await preview.getByLabel("Close preview").click();
+      await destroyed(third);
+      const fourth = await peek();
+      await preview.getByLabel("Dismiss preview").click({ position: { x: 6, y: 6 } });
+      await destroyed(fourth);
+      const fifth = await peek();
+      await owner.evaluate(() => {
+        location.hash = "anchor";
+      });
+      await destroyed(fifth);
+      const live = await peek();
+      await follow(live);
+      await live.evaluate(() => document.body.insertAdjacentHTML("beforeend", "<input>"));
+      await live.locator("input").fill("field journal");
+      await preview.getByText("Open in New Tab").click();
+      await active(`${url}next`);
+      assert.equal(await live.locator("input").inputValue(), "field journal");
+      await cmd("back");
+      await live.waitForURL(reading);
+      console.log(
+        "PASS replacement, close, backdrop, parent navigation, live promotion preserves form and history",
+      );
+      const switching = await peek(live);
+      await cmd("previous");
+      await destroyed(switching);
+      await active(`${notes}#anchor`);
+      const closing = await peek();
+      await cmd("close");
+      await destroyed(closing);
+      await active(reading);
+      const popup = await peek(live);
+      await follow(popup);
+      await popup.getByText("Another page").click();
+      await destroyed(popup);
+      await active(`${url}two`);
+      await page.getByTitle("Local library", { exact: true }).waitFor();
+      await cmd("previous");
+      await active(reading);
+      const paired = await peek(live);
+      await preview.getByText("Open in Split View").click();
+      await grip.waitFor();
+      assert.ok(!paired.isClosed());
+      const opened = app.waitForEvent("window", {
+        timeout: 5000,
+        predicate: (p) => p.url() === page.url(),
+      });
+      await cmd("private");
+      const priv = await opened;
+      priv.setDefaultTimeout(5000);
+      await priv.getByText("Private window", { exact: true }).waitFor();
+      await priv.evaluate((url) => window.browzer.send("navigate", url), notes);
+      await priv.getByTitle("Field notes").waitFor();
+      const source = app.windows().find((p) => p.url() === notes);
+      await follow(await peek(source, priv));
+      assert.deepEqual(await priv.evaluate(() => window.browzer.history("")), []);
+      console.log("PASS tab switch, tab close, split promotion and no private visits");
+      await exit();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+      process.exit(0);
+    }
     await cmd("zoomIn");
     await page.getByText("110%", { exact: true }).waitFor();
     await cmd("zoomReset");
