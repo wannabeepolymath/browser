@@ -330,6 +330,7 @@ test("answers are read individually after restart and never put on rows or sent 
   expect(result).toEqual({ at: expect.any(Number), text: answer });
   expect(restored.readResult([other], context)).toBeNull();
   expect(restored.list()[1]?.resultAt).toBe(result?.at);
+  expect(restored.list()[1]?.last?.message).toBeUndefined();
   expect(restored.list()[1]).not.toHaveProperty("result");
   expect(JSON.stringify(restored.list())).not.toContain("Saturday hours");
   expect(JSON.stringify(db.get("savedTasks"))).not.toContain("Checked hours");
@@ -461,4 +462,24 @@ test("Agents offers New task even when empty and reuses the chat form's kind cho
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("only bounded stored results with a valid timestamp can be read", async () => {
+  const { db, id } = await withResult();
+  const read = (at: number, text: string) => {
+    db.set("savedTasks", [{ ...draft, id, result: { at, text } }]);
+    const saved = new SavedTasks(
+      db,
+      () => {
+        throw Error();
+      },
+      () => {},
+    );
+    return saved.readResult([id], context);
+  };
+  const exact = answer.padEnd(20_000, "x");
+  expect(read(123, exact)?.text).toBe(exact);
+  expect(read(123, `${exact}!`)).toBeNull();
+  expect(read(-1, answer)).toBeNull();
+  expect(read(1.5, answer)).toBeNull();
 });

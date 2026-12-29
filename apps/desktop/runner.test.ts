@@ -539,6 +539,10 @@ test("research adds reporting instructions and uses the same shared approval and
 
 test("task_complete before the final answer leaves the turn open within both deadlines", async () => {
   const f = fixture();
+  f.deps.read = async () => {
+    f.calls.push("redundant read");
+    return undefined;
+  };
   const run = runTask(task, f.deps);
   await f.sent;
   f.emit(delta("Checking the library", "progress"));
@@ -548,16 +552,42 @@ test("task_complete before the final answer leaves the turn open within both dea
     expect(f.calls).not.toContain("close");
     expect([...f.timers.keys()]).toEqual([900_000, 120_000]);
     const limit = f.timers.get(120_000);
-    run.observe({ ...f.browser, ...verified });
+    run.observe({ ...f.browser, ...verified, result: "late update" });
     expect(f.timers.get(120_000)).toBe(limit);
     f.emit(delta("Saturday\n"));
     f.emit(delta("9–5"));
     f.emit(turn);
     expect(await run.result).toEqual({ ...done, answer: "Saturday\n9–5" });
     expect(f.timers.size).toBe(0);
+    expect(f.calls).not.toContain("redundant read");
     expect(f.calls).not.toContain("stop s");
   } finally {
     run.cancel();
+    await run.result;
+  }
+});
+
+test("verified completion during a pending status read releases the runner", async () => {
+  const f = fixture();
+  const reading = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<Task>();
+  f.deps.read = async () => {
+    reading.resolve();
+    return pending.promise;
+  };
+  const run = runTask(task, f.deps);
+  await f.sent;
+  f.emit(delta("Open Saturday"));
+  f.emit(turn);
+  await reading.promise;
+  run.observe({ ...f.browser, ...verified });
+  try {
+    expect(await Promise.race([run.result, Bun.sleep(100)])).toEqual({
+      ...done,
+      answer: "Open Saturday",
+    });
+  } finally {
+    pending.resolve(f.browser);
     await run.result;
   }
 });
@@ -578,6 +608,7 @@ test("a completed answer survives the final status read only if the service veri
     f.emit(turn);
     await reading.promise;
     f.emit(delta("late", "other"));
+    f.emit(turn);
     read.resolve(success ? { ...f.browser, ...verified } : f.browser);
     const result = await run.result;
     if (success) expect(result).toEqual({ ...done, answer: "Open Saturday." });
@@ -651,3 +682,24 @@ for (const reason of [
     }
   });
 }
+
+test("a late completed turn cannot save a partial answer after the grace period expires", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  run.observe({ ...f.browser, ...verified });
+  f.emit(delta("Partial answer"));
+  f.timers.get(120_000)?.();
+  f.emit(turn);
+  expect(await run.result).toEqual(done);
+});
+
+test("an empty assistant message yields no answer", async () => {
+  const f = fixture();
+  const run = runTask(task, f.deps);
+  await f.sent;
+  Object.assign(f.browser, verified);
+  f.emit(delta(" \n "));
+  f.emit(turn);
+  expect(await run.result).toEqual(done);
+});
