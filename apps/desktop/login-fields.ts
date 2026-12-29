@@ -43,7 +43,14 @@ type Form = {
   }[];
 };
 
-export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill" | "generate") {
+export const isCode = (field: { autocomplete: string }) =>
+  field.autocomplete.toLowerCase().split(/\s+/).includes("one-time-code");
+
+export function loginFields(
+  pageUrl: string,
+  form: Form,
+  mode: "capture" | "fill" | "generate" | "code",
+) {
   if (
     form.method.toLowerCase() !== "post" ||
     (form.target && form.target.toLowerCase() !== "_self")
@@ -51,6 +58,18 @@ export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill
     return;
   if (!submissionOrigin(pageUrl, form.action, form.formAction)) return;
 
+  if (mode === "code") {
+    const password = form.fields.findIndex(isCode);
+    const field = form.fields[password];
+    if (
+      field?.visible &&
+      field.editable &&
+      ["text", "tel", "number", "password"].includes(field.type) &&
+      form.fields.filter(isCode).length === 1
+    )
+      return { password };
+    return;
+  }
   if (mode === "generate") {
     const candidates: number[] = [];
     const names: number[] = [];
@@ -84,6 +103,7 @@ export function loginFields(pageUrl: string, form: Form, mode: "capture" | "fill
   let username: number | undefined;
   let password: number | undefined;
   for (const [index, field] of form.fields.entries()) {
+    if (isCode(field)) continue;
     if (field.type === "password") {
       if (password !== undefined || !field.visible || !field.editable) return;
       if (field.autocomplete.toLowerCase().split(/\s+/).includes("new-password")) return;

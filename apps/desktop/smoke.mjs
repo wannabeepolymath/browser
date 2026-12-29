@@ -552,7 +552,7 @@ async function exerciseLogins(page, cmd) {
     async function capture(name) {
       await delay(150);
       assert.equal(await visible(), false);
-      await page.screenshot({ path: join(captures, `${theme}-${name}.png`) });
+      await page.screenshot({ path: join(captures, `${theme}-${name}.png`), scale: "css" });
     }
     await submit("first");
     await button("Save").waitFor();
@@ -574,6 +574,44 @@ async function exerciseLogins(page, cmd) {
     await tray.waitFor({ state: "detached" });
     await cmd("settings");
     await page.getByRole("region", { name: "Passwords" }).getByText(username).waitFor();
+    if (process.env.BROWZER_TOTP_SMOKE) {
+      await owner("yes");
+      const section = page.getByRole("region", { name: "Passwords" });
+      const click = (name) => section.getByRole("button", { name, exact: true }).click();
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, "clipboard", {
+          value: { writeText: async (v) => (window.copied = v) },
+        });
+      });
+      for (const mode of ["light", "dark"]) {
+        await page.getByLabel("Appearance").selectOption(mode);
+        await click("Add one-time code");
+        await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await capture(`${mode}-setup`);
+        await section.getByLabel("Setup key").fill("GEZDGNBVGY3TQOJQ".repeat(2));
+        await click("Save");
+        await click("Show code");
+        await section.getByText("287082").waitFor();
+        await capture(`${mode}-code`);
+        await click("Copy");
+        assert.equal(await page.evaluate(() => window.copied), "287082");
+        if (mode === "light") {
+          await click("Edit one-time code");
+          await click("Remove code");
+        }
+      }
+      await cmd("close");
+      const field = site.locator("input[type=password]");
+      await field.evaluate((el) => (el.autocomplete = "one-time-code"));
+      await field.focus();
+      await open();
+      await picker.getByText("Fill one-time code for").waitFor();
+      assert.ok(await empty());
+      await picker.getByText(username).click();
+      await closed();
+      assert.equal(await field.inputValue(), "287082");
+      return;
+    }
     await cmd("close");
     if (theme === "light") {
       await open();

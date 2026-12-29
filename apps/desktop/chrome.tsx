@@ -442,7 +442,9 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
     <section className="tray login-row fill-row" aria-label="Saved logins">
       {Array.isArray(row) ? (
         <>
-          <span className="subtle shrink-0">Fill password for</span>
+          <span className="subtle shrink-0">
+            {row[0]?.otp ? "Fill one-time code for" : "Fill password for"}
+          </span>
           <div className="flex flex-1 gap-1 overflow-x-auto">
             {row.map(({ id, username }) => (
               <button type="button" className="secondary" key={id} onClick={() => send("fill", id)}>

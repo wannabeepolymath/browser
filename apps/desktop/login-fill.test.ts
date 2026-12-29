@@ -222,3 +222,20 @@ test("never-save leaves previously saved accounts available for explicit fill", 
   expect(await select(choice(await list(), sam.username))).toStrictEqual(sam);
   expect(await vault.neverSave(origin)).toBeTrue();
 });
+
+test("code choices require a key and expire with the binding", async () => {
+  const { fillAccounts, fillLogin } = await import("./login");
+  const { vault, first, state } = await fixture();
+  const deps = { vault, pending: pendingLogins<import("./login").FillAccounts>(() => state.now) };
+  const offer = () => fillAccounts(deps, shop, true);
+  expect(await offer()).toEqual([]);
+  await vault.setCode(first.id, { key: "Zm9vYmFy", algorithm: "SHA1", period: 30, digits: 6 });
+  const pick = async () => choice(await offer(), ada.username);
+  expect(await fillLogin(deps, await pick(), shop, () => false)).toEqual({ error: "stale" });
+  const expired = await pick();
+  state.now += 30000;
+  expect(await fillLogin(deps, expired, shop, () => true)).toEqual({ error: "not_found" });
+  expect(await fillLogin(deps, await pick(), shop, () => true)).toEqual({
+    password: (await vault.code(first.id))?.code ?? "",
+  });
+});
