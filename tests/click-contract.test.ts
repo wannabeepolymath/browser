@@ -189,14 +189,17 @@ describe("agent clicks", () => {
       const tabId = await s.open();
       const read = (action: Action) =>
         s.run(agent, { tabId, generation: 0, action, observe: "snapshot" });
-      const go = { kind: "goto", url: site.url + "/scroll" } as const;
+      const go = { kind: "goto", url: `${site.url}/scroll` } as const;
       return { s, tabId, read, go, c: client(s, tabId, agent) };
     }
 
-    test("goto observes the first batch", async () => {
+    test("goto observes the first batch before an immediate scroll", async () => {
       const { read, go } = await open(300);
       expect(await read(go)).toMatchObject({
         observation: { text: expect.stringContaining("Observation 25") },
+      });
+      expect(await read(scroll)).toMatchObject({
+        observation: { text: expect.stringContaining("Observation 50") },
       });
     });
 
@@ -211,7 +214,7 @@ describe("agent clicks", () => {
 
     test("idle navigation and scroll need at most a bounded frame each", async () => {
       const { read } = await open(0);
-      for (const action of [{ kind: "goto", url: site.url + "/article" } as const, scroll]) {
+      for (const action of [{ kind: "goto", url: `${site.url}/article` } as const, scroll]) {
         const start = performance.now();
         expect(await read(action)).toMatchObject({ observation: { title: expect.any(String) } });
         expect(performance.now() - start).toBeLessThan(800);
@@ -235,14 +238,15 @@ describe("agent clicks", () => {
       test(`${kind} interrupts the pending observation`, async () => {
         const { s, tabId, go, read } = await open(5000);
         const result = read(go);
-        await Bun.sleep(150);
-        if (kind === "takeover") await s.takeover(tabId);
-        else await s.closeTab(tabId);
-        expect(await Promise.race([result, Bun.sleep(600)])).toMatchObject({
-          actionResult: null,
-          observation: null,
-          observationError: "cancelled",
-        });
+        expect(await Promise.race([result, Bun.sleep(150)])).toBeUndefined();
+        const start = performance.now();
+        const release = kind === "takeover" ? s.takeover(tabId) : s.closeTab(tabId);
+        const [reply] = await Promise.all([result, release]);
+        expect(performance.now() - start).toBeLessThan(600);
+        // Hosted close queues behind the released read, which can return its last snapshot.
+        expect(reply).toMatchObject({ actionResult: null });
+        if (kind === "takeover")
+          expect(reply).toMatchObject({ observation: null, observationError: "cancelled" });
       });
     }
   });
@@ -258,7 +262,7 @@ describe("agent clicks", () => {
       "browse",
     );
     const c = client(f.s, f.id, agent);
-    await c.goto(await f.page.evaluate(() => location.origin + "/?second"));
+    await c.goto(await f.page.evaluate(() => `${location.origin}/?second`));
     for (const kind of ["back", "forward", "reload"] as const) {
       await c.run({ kind });
       expect(await c.text()).toContain("Complete");

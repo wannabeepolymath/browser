@@ -294,8 +294,8 @@ test("private clicks, navigation and scroll borrow Network only when diagnostics
   const driver = actions(wc, elements, async () => true);
   const facts = { destination: "https://shop.test", details: undefined };
   Object.assign(elements, { main: elements.current, consume: () => ({ facts }) });
-  elements.call = async (_, fn, __, ___, before) => {
-    if (fn.includes("scrollBy")) before?.();
+  elements.call = async (_node, _fn, _value, _ref, before) => {
+    before?.();
     return true;
   };
   const control = { human: () => false, owner: () => ({ generation: 0 }), agent: (fn: unknown) => fn };
@@ -321,6 +321,10 @@ test("private clicks, navigation and scroll borrow Network only when diagnostics
     const later = await commands(await session.openPage(() => {}));
     const borrowed = Array(3).fill(["Network.enable", "Network.disable"]).flat();
     expect({ active, stopped, later }).toEqual({ active: [], stopped: borrowed, later: borrowed });
+    wc.loadURL = async () => { throw Error("cancelled"); };
+    await expect(page.execute(0, { kind: "goto", url: "https://shop.test/" })).rejects.toThrow("cancelled");
+    expect(driver.settledRead()).toBeUndefined();
+    expect(moves.at(-1)).toBe("Network.disable");
   } finally {
     create.mockRestore();
     mock.module("electron", () => original);
