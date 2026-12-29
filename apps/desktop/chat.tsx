@@ -483,7 +483,7 @@ function Entry({ item, save }: { item: ChatState["items"][number]; save: (text: 
         </p>
         <button
           type="button"
-          className="link subtle block ml-auto mt-1 text-xs"
+          className="subtle block ml-auto mt-1 px-2 py-1 text-xs"
           onClick={() => save(item.text)}
         >
           Save as task
