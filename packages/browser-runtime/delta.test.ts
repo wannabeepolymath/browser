@@ -11,6 +11,7 @@ function fixture() {
     status: "Pending",
     secrets: [] as string[],
     sensitive: false,
+    invalid: "",
   };
   const locator = (key: string) => ({
     count: async () => 1,
@@ -19,7 +20,7 @@ function fixture() {
     textContent: async () => {
       if (key.endsWith("populated")) return JSON.stringify(state.sensitive);
       if (key.endsWith("private")) return JSON.stringify(state.secrets);
-      if (key.endsWith("info")) return JSON.stringify({ tag: "input" });
+      if (key.endsWith("info")) return JSON.stringify({ tag: "input", invalid: state.invalid });
       return "[]";
     },
   });
@@ -48,6 +49,21 @@ function full(view: View) {
   expect(view.id).toBeString();
   return view;
 }
+
+test("fixing an invalid field replaces its marked line in the delta", async () => {
+  const { capture, state } = fixture();
+  state.invalid = "missing";
+  const before = full(await capture());
+  expect(before.text).toContain("textbox Name invalid:missing [ref=");
+  expect(before.elements[0]).not.toHaveProperty("invalid");
+  state.invalid = "";
+  expect(await capture(before.id)).toMatchObject({
+    prefix: 2,
+    lines: ["textbox Name"],
+    suffix: 1,
+    refLines: [2],
+  });
+});
 
 for (const status of ["Pending", "Done", "Done\nExtra 🌊", "Done [ref=fake]"]) {
   test(`reconstruct fresh text and refs: ${status}`, async () => {

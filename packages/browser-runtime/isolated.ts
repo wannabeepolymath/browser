@@ -1,5 +1,7 @@
 import type { Observation, TableResult } from "@browzer/protocol";
 
+type Invalid = "missing" | "format" | "range" | "other";
+
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
 export function isolated() {
@@ -364,6 +366,23 @@ export function isolated() {
     }
     return metadata(true);
   }
+  function invalid(el: Element): Invalid | undefined {
+    if (
+      !(
+        el instanceof HTMLInputElement ||
+        el instanceof HTMLSelectElement ||
+        el instanceof HTMLTextAreaElement
+      )
+    )
+      return;
+    if (!el.matches(":user-invalid")) return;
+    const v = el.validity;
+    if (v.valueMissing) return "missing";
+    if (v.patternMismatch || v.typeMismatch) return "format";
+    if (v.tooLong || v.tooShort || v.rangeUnderflow || v.rangeOverflow || v.stepMismatch)
+      return "range";
+    return "other";
+  }
   function query(root: unknown, key: string): Element | null {
     // Snapshot eligibility only. Do not add agent-filled fields to the human edit set.
     if (key === "populated") {
@@ -493,6 +512,7 @@ export function isolated() {
     }
     if (key === "info")
       return metadata({
+        invalid: invalid(root),
         tag: root.localName,
         testId: root.getAttribute("data-testid"),
       });
@@ -643,12 +663,29 @@ export function formatReview(
   };
 }
 
+export type Marker = { at: number; line: number; reason: Invalid };
+
+// Metadata can resolve out of order. Use only positions recorded by the renderer.
+export function markInvalid(view: Observation, markers: Marker[], lines?: string[]) {
+  for (const { at, line, reason } of markers.sort((a, b) => b.at - a.at)) {
+    const marker = ` invalid:${reason}`;
+    view.text = view.text.slice(0, at) + marker + view.text.slice(at);
+    if (lines) lines[line] += marker;
+  }
+}
+
 export function describe(
   tree: Iterable<Aria | string>,
   url: string,
   title: string,
   secrets: string[],
-  remember: (ref: string, key: string, el: Observation["elements"][number]) => void,
+  remember: (
+    ref: string,
+    key: string,
+    el: Observation["elements"][number],
+    at: number,
+    line: number,
+  ) => void,
   layout?: { lines: string[]; refLines: number[] },
 ) {
   const observation: Omit<Observation, "id"> = {
@@ -701,7 +738,8 @@ export function describe(
       if (ref && n.ref) {
         const el: Observation["elements"][number] = { ref, label, tag: n.role, testId: null };
         observation.elements.push(el);
-        remember(ref, n.ref, el);
+        const at = observation.text.length - ending.length;
+        remember(ref, n.ref, el, at, (layout?.lines.length ?? 0) - 1);
       }
       if (n.children) visit(n.children, depth + 1);
       if (observation.truncated) return;

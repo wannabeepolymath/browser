@@ -248,3 +248,75 @@ test("later failure and cancellation remove completed batches, leaving other bro
     assert.equal(store.bookmarks.length,1)
   `);
 });
+
+test("Safari Reading List keeps escaped text, web URLs, existing edits and Undo", () => {
+  check(`
+    const file = join(root,"Safari.html")
+    const run = () => browserImport(store,root,{op:"file"},()=>{},async()=>file)
+    store.save({url:site,title:"Mine",folder:"Keep"})
+    writeFileSync(file,\`<!DOCTYPE NETSCAPE-Bookmark-file-1>
+      <DL><p><DT><H3 FOLDED>Reading List</H3><DL><p>
+      <DT><A HREF="\${site}">Changed</A>
+      <DT><A HREF="https://example.org/?a=1&amp;b=2">&lt;img src=x&gt; &#x1F4DA; &#233; 日本語</A>
+      <DT><A HREF="https://example.org/?a=1&amp;b=2">Later</A>
+      </DL><p></DL>\`)
+    const result = await run()
+    assert.deepEqual(result.file,{added:1,duplicates:2,skipped:0})
+    assert.deepEqual(store.bookmarks.map(b=>({...b})),[
+      {url:"https://example.org/?a=1&b=2",title:"<img src=x> 📚 é 日本語",folder:"Reading List"},
+      {url:site,title:"Mine",folder:"Keep"}])
+    assert.deepEqual((await run()).file,{added:0,duplicates:3,skipped:0})
+    await browserImport(store,root,{op:"undo",id:result.runs[0].id},()=>{})
+    assert.deepEqual(store.bookmarks.map(b=>b.title),["Mine"])
+  `);
+});
+
+test("Firefox toolbar and menu keep paths and count unsupported links", () => {
+  check(`
+    const file = join(root,"firefox.htm")
+    const bad = ["javascript:void(0)","file:///a","data:,a","place:sort=1","about:blank","https://u:p@test.org"]
+    writeFileSync(file,\`<dl><p><dt><h3 personal_toolbar_folder="true">Toolbar</h3><dl>
+      <dt><a href="https://feed.org" feedurl="https://feed.org/rss">Feed</a>
+      <dt><h3>Work &amp; Play</h3><dl><dt><h3>資料</h3><dl>
+      <dt><a add_date=123 href=http://example.net/>A &quot;quote&quot; &amp; &#39;B&#39;</a>
+      <dd>Notes with <a href="https://notes.org/">a link</a>
+      </dl></dl></dl><dt><h3>Menu</h3><dl><dt><a href='\${site}'></a>
+      \${bad.map(url=>'<dt><a href="'+url+'">skip</a>').join("")}</dl></dl>\`)
+    const result = await browserImport(store,root,{op:"file"},()=>{},async()=>file)
+    assert.deepEqual(result.file,{added:2,duplicates:0,skipped:6})
+    assert.deepEqual(store.bookmarks.map(b=>({...b})),[
+      {url:site,title:site,folder:"Menu"},
+      {url:"http://example.net/",title:\`A "quote" & 'B'\`,folder:"Toolbar / Work & Play / 資料"}])
+  `);
+});
+
+test("Chromium HTML at 20 MB works, oversized, empty and unrelated files leave no changes", () => {
+  check(`
+    const file = join(root,"Bookmarks.HTML")
+    const run = () => browserImport(store,root,{op:"file"},()=>{},async()=>file)
+    const limit = 20*1024*1024
+    const html = \`<DL><p><DT><H3>\${"x".repeat(85)}</H3><DL><p>
+      <!-- <A HREF="https://comment.org">Ignored</A> -->
+      <DT><A ICON="data:image/png;base64,x" HREF="\${site}">Site &#0;&#x110000;</A></DL></DL>\`
+    assert.deepEqual(await browserImport(store,root,{op:"file"},()=>{},async()=>undefined),{})
+    assert.match((await browserImport(store,root,{op:"file",path:file},()=>{},async()=>file)).error,/Choose a browser/)
+    assert.match((await run()).error,/open/)
+    writeFileSync(file,"<dl><dt><a href='about:blank'>Blank</a></dl>")
+    assert.deepEqual((await run()).file,{added:0,duplicates:0,skipped:1})
+    for (const text of ["",'<a href="https://example.org/">Page</a>',"<dl><a name=top>Top</a></dl>"]) {
+      writeFileSync(file,text)
+      assert.match((await run()).error,/No bookmarks/)
+    }
+    writeFileSync(file,html.padEnd(limit+1))
+    assert.match((await run()).error,/20 MB/)
+    assert.deepEqual(store.bookmarks,[])
+    assert.deepEqual(store.runs,[])
+    writeFileSync(file,html.padEnd(limit))
+    const abort = () => { throw new DOMException("Stop","AbortError") }
+    assert.deepEqual(await browserImport(store,root,{op:"file"},abort,async()=>file+".missing"),{})
+    assert.deepEqual(store.bookmarks,[])
+    assert.deepEqual((await run()).file,{added:1,duplicates:0,skipped:0})
+    assert.equal(store.bookmarks[0].folder,"x".repeat(80))
+    assert.equal(store.bookmarks[0].title,"Site ��")
+  `);
+});

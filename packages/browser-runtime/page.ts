@@ -2,8 +2,8 @@ import { Refusal } from "@browzer/core";
 import type { Action, Consequence, SnapshotDelta } from "@browzer/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
-import type { Aria, ReviewTarget } from "./isolated";
-import { cleanTable, describe, formatReview, isolated, redact } from "./isolated";
+import type { Aria, Marker, ReviewTarget } from "./isolated";
+import { cleanTable, describe, formatReview, isolated, markInvalid, redact } from "./isolated";
 
 export { redact } from "./isolated";
 
@@ -82,6 +82,7 @@ export class Elements {
       tree.push(...JSON.parse(String(await this.page.locator("browzernode=extras").textContent())));
     const secrets = await this.privateValues();
     const info: Promise<void>[] = [];
+    const markers: Marker[] = [];
     const lines: string[] = [],
       refLines: number[] = [];
     const observation = describe(
@@ -89,7 +90,7 @@ export class Elements {
       this.page.url(),
       await this.page.title(),
       secrets,
-      (ref, key, el) => {
+      (ref, key, el, at, line) => {
         const locator = key.startsWith("x")
           ? this.page.locator(`browzernode=${key}`)
           : this.page.getByRef(key);
@@ -100,7 +101,9 @@ export class Elements {
             .textContent({ timeout: 750 })
             .then((data) => {
               if (data) {
-                Object.assign(el, JSON.parse(data));
+                const { invalid, ...facts } = JSON.parse(data);
+                if (invalid) markers.push({ at, line, reason: invalid });
+                Object.assign(el, facts);
                 el.tag = redact(el.tag, secrets);
                 if (el.testId) el.testId = redact(el.testId, secrets).slice(0, 100);
               }
@@ -111,6 +114,7 @@ export class Elements {
       { lines, refLines },
     );
     await Promise.all(info);
+    markInvalid(observation, markers, lines);
     const eligible = reader && !scope && !observation.truncated && !secrets.length;
     const clean =
       eligible &&

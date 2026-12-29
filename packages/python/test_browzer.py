@@ -286,6 +286,127 @@ class ClientTests(unittest.TestCase):
         client.action_run.assert_called_with(tabId="cart", generation=3, observe="snapshot",
                                              since="two", action={"kind": "click", "ref": "add"})
 
+    def test_find_snapshot_labels_and_roles(self):
+        tab = {"id": "form", "ownership": {"generation": 1}}
+        elements = [
+            {"tag": tag, "label": label, "ref": ref, "testId": None}
+            for tag, label, ref in [("label", "Name", "l"), ("input", "Name", "a"),
+                                    ("button", "Save", "b"), ("button", "Save draft", "c")]
+        ]
+        view = {"id": "one", "elements": elements,
+                "text": "label Name [ref=l]\n  textbox Name [ref=a]\nbutton Save [ref=b]\nbutton Save draft [ref=c]\n"}
+        label = {**view, "id": "two", "elements": elements[:1], "text": "label Name [ref=l]\n"}
+        replies = [welcome(1), frame(2, result=view), frame(3, result=None), frame(4, result=label)]
+        with service(replies) as (path, _), connect("reader", path) as client:
+            with self.assertRaisesRegex(BrowzerError, "snapshot"):
+                client.find(tab)
+            client.act(tab, "snapshot")
+            client.act(tab, "click", ref="a")
+            self.assertEqual(client.find(tab, name="Name"), "a")
+            self.assertEqual(client.find(tab, role="label"), "l")
+            self.assertEqual(client.find(tab, role="textbox", text="ame"), "a")
+            self.assertEqual(client.find(tab, role="input"), "a")
+            self.assertEqual(client.find(tab, name="Save"), "b")
+            near = 'button "Save" [b], button "Save draft" [c]'
+            with self.assertRaises(BrowzerError) as error:
+                client.find(tab, role="button", name="save")
+            self.assertEqual(error.exception.code, "element_not_found")
+            self.assertEqual(str(error.exception),
+                             'No match for {"role":"button","name":"save"}. Near matches: ' + near)
+            with self.assertRaises(BrowzerError) as error:
+                client.find(tab, text="Save")
+            self.assertEqual(error.exception.code, "invalid_request")
+            self.assertEqual(str(error.exception), 'Ambiguous {"text":"Save"}. Near matches: ' + near)
+            with self.assertRaisesRegex(BrowzerError, r'Near matches: label "Name" \[l\]'):
+                client.find(tab, role="link")
+            client.act(tab, "snapshot")
+            self.assertEqual(client.find(tab, name="Name"), "l")
+
+    def test_delta_and_observe_refresh_refs(self):
+        tab = {"id": "form", "ownership": {"generation": 1}}
+
+        def sample(ref, status):
+            return {"id": ref, "title": "Form", "url": "https://example.test", "truncated": False,
+                    "text": f"text [ref=page]\ntext {status}\n  textbox Name [ref={ref}]\n",
+                    "elements": [{"tag": "input", "label": "Name", "ref": ref, "testId": None}]}
+
+        first, second, third = sample("a", "Pending"), sample("b", "Ready"), sample("c", "Done")
+        change = {**second, "prefix": 1, "suffix": 1, "lines": ["text Ready"], "refLines": [2]}
+        del change["text"]
+        observed = {"actionResult": None, "observation": {
+            **change, "id": "c", "elements": third["elements"], "suffix": 0,
+            "lines": ["text Done", "  textbox Name"]}}
+        missed = {"actionResult": None, "observation": None, "observationError": "timeout"}
+        blocked = {"actionResult": observed, "blockedOrigin": "https://other.test"}
+        replies = [welcome(1)] + [frame(i, result=r) for i, r in enumerate(
+            [first, change, blocked, missed, change], 2)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.act(tab, "snapshot", delta=True), first)
+            self.assertEqual(client.act(tab, "snapshot", delta=True), second)
+            self.assertEqual(client.find(tab, role="textbox"), "b")
+            result = client.act(tab, "fill", ref="b", value="Ada", observe="snapshot", delta=True)
+            self.assertEqual(result, {**blocked, "actionResult": {**observed, "observation": third}})
+            self.assertEqual(client.find(tab, role="textbox"), "c")
+            self.assertEqual(client.act(tab, "click", ref="c", observe="snapshot", delta=True), missed)
+            with self.assertRaisesRegex(BrowzerError, "snapshot"):
+                client.find(tab)
+            with self.assertRaisesRegex(BrowzerError, "invalid_request"):
+                client.act(tab, "snapshot", delta=True)
+        params = [r["params"] for r in requests[1:]]
+        self.assertEqual(params[0]["action"], {"kind": "snapshot"})
+        self.assertEqual(params[1]["action"], {"kind": "snapshot", "since": "a"})
+        self.assertEqual([p.get("since") for p in params], [None, None, "b", "c", None])
+        self.assertNotIn("since", params[4]["action"])
+
+    def test_snapshot_baselines_by_tab(self):
+        a = {"id": "a", "ownership": {"generation": 0}}
+        b = {**a, "id": "b"}
+        first = {"id": "one", "text": "text Start\n", "elements": [], "truncated": True}
+        full = {**first, "id": "two", "text": "text Done\n", "truncated": False}
+        raw = {"id": "three", "elements": [], "prefix": 1, "suffix": 0, "lines": [], "refLines": []}
+        seen = {"actionResult": None, "observation": full}
+        replies = [welcome(1)] + [frame(i, result=r) for i, r in enumerate(
+            [first, seen, full, None, first, None, first, full, raw], 2)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            client.act(a, "snapshot")
+            client.act(b, "goto", url="https://example.test", observe="snapshot", delta=True)
+            self.assertEqual(client.act(a, "snapshot", delta=True), full)
+            client.act(a, "goto", url="https://example.test")
+            client.act(a, "snapshot", delta=True)
+            client.tab_close(tabId="a")
+            client.act(a, "snapshot", delta=True)
+            client.act(b, "snapshot", delta=True)
+            self.assertEqual(client.act(b, "snapshot", since="manual", delta=True), raw)
+            with self.assertRaisesRegex(BrowzerError, "snapshot"):
+                client.find(b)
+            with self.assertRaisesRegex(BrowzerError, "Near matches: none"):
+                client.find(a)
+        with self.assertRaisesRegex(BrowzerError, "snapshot"):
+            client.find(a)
+        self.assertEqual([r["params"]["action"].get("since") for r in requests
+                          if r["method"] == "action_run"],
+                         [None, None, "one", None, None, None, "two", "manual"])
+
+    def test_stale_snapshot_no_retry_and_empty_delta(self):
+        tab = {"id": "a", "ownership": {"generation": 1}}
+        view = {"id": "one", "text": "text Loading\n", "elements": []}
+        empty = {"id": "two", "elements": [], "prefix": 0, "suffix": 0, "lines": [], "refLines": []}
+        error = {"code": -32000, "message": "stale_snapshot", "data": {"code": "stale_snapshot"}}
+        replies = [welcome(1), frame(2, result=view), frame(3, error=error), frame(4, result=empty),
+                   frame(5, result=view), b""]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            client.act(tab, "snapshot")
+            with self.assertRaisesRegex(BrowzerError, "stale_snapshot"):
+                client.act(tab, "snapshot", delta=True)
+            self.assertEqual(client.act(tab, "snapshot", delta=True)["text"], "")
+            client.act(tab, "snapshot")
+            with self.assertRaisesRegex(BrowzerError, "action_failed"):
+                client.act(tab, "snapshot")
+            with self.assertRaisesRegex(BrowzerError, "snapshot"):
+                client.find(tab)
+        self.assertEqual([r["params"]["action"].get("since") for r in requests[1:]],
+                         [None, "one", "one", None, None])
+
     def test_disconnected_submit(self):
         for options in ({}, {"observe": "snapshot"}):
             with service([welcome(1), b""]) as (path, _), connect("reader", path) as client:

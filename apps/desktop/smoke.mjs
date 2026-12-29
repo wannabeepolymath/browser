@@ -2350,6 +2350,22 @@ try {
       await page.screenshot({ path: join(process.env.BROWZER_IMPORT_CAPTURES, `${name}.png`) });
     };
     const button = (name) => section.getByRole("button", { name, exact: true });
+    writeFileSync(
+      join(dir, "bookmarks.html"),
+      `<DL><DT><H3>Reading List</H3><DL><DT><A HREF="https://example.org/one">One</A>
+       <DT><A HREF="https://example.org/one">Duplicate</A><DT><A HREF="about:blank">Skip</A>
+       <DT><A HREF="https://example.org/two">Two</A></DL></DL>`,
+    );
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await capture(`${theme}-file`);
+      await button("Import bookmarks from a file…").click();
+      await section.getByText("2 bookmarks added, 1 already there, 1 skipped").waitFor();
+      await capture(`${theme}-file-result`);
+      await button("Undo").click();
+      await button("Undo").waitFor({ state: "detached" });
+    }
     await capture("settings");
     await button("Review import").click();
     await section.getByText(/2,448 found/).waitFor();

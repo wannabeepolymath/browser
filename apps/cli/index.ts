@@ -15,7 +15,16 @@ import {
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import { version } from "../../package.json";
 import { isLocal } from "../../packages/browser-runtime/destinations";
-import { actionKinds, catalog, example, examples, operationHelp, pauseHint, suggest } from "./help";
+import {
+  actionKinds,
+  catalog,
+  example,
+  examples,
+  operationHelp,
+  pauseHint,
+  suggest,
+  verifyHint,
+} from "./help";
 import { runWithProjectBun } from "./runtime";
 
 await runWithProjectBun(import.meta.path);
@@ -77,9 +86,32 @@ const options = {
   resumeToken: process.env.BROWZER_RESUME_TOKEN,
 };
 
+function printPage(value: Output<"action_run">): boolean {
+  if (typeof value === "string") {
+    console.log(value);
+    return true;
+  }
+  if (!value) return false;
+  if ("blockedOrigin" in value && printPage(value.actionResult)) {
+    console.log(`blockedOrigin: ${value.blockedOrigin}`);
+    return true;
+  }
+  if ("observation" in value && printPage(value.observation)) {
+    console.log("actionResult: null");
+    return true;
+  }
+  if (!("text" in value)) return false;
+  const { text, elements, ...fields } = value;
+  console.log(text);
+  for (const [key, field] of Object.entries(fields)) console.log(`${key}: ${field}`);
+  for (const element of elements) console.log(`element: ${JSON.stringify(element)}`);
+  return true;
+}
+
 function print(value: unknown) {
   if (values.json) console.log(JSON.stringify(value));
   else if (value === null || value === undefined) console.log("OK");
+  else if (command === "action_run" && printPage(value as Output<"action_run">)) return;
   else console.table(Array.isArray(value) ? value : [value]);
 }
 let hint: string | undefined;
@@ -242,7 +274,7 @@ function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status
       return `${seconds} seconds remaining. Check again with ${checkApproval(id)}`;
     }
     case "approved":
-      return "Repeat the reviewed command once unchanged. For exports, include approvalId.";
+      return `Repeat the reviewed command once unchanged. For exports, include approvalId. ${verifyHint}`;
     case "consumed":
       return "Already attempted. Verify the result. Do not retry.";
     case "denied":
