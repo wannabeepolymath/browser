@@ -5,6 +5,7 @@ export const errorCode = z.enum([
   "action_failed",
   "engine_unavailable",
   "emergency_stopped",
+  "pending_verification",
   "session_not_found",
   "tab_not_found",
   "not_owner",
@@ -251,7 +252,15 @@ export const hello = z.strictObject({
 });
 export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id });
 const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
+const verification = review.pick({ agentId: true, taskId: true, operation: true }).extend({
+  id,
+  at: timestamp,
+  site: z.url({ protocol: /^https?$/ }),
+  description: review.shape.actionLabel,
+});
+export type Verification = z.infer<typeof verification>;
 const status = z.object({
+  verifications: verification.array().max(100).optional(),
   healthy: z.boolean(),
   emergencyStopped: z.boolean().default(false),
   hostedAvailable: z.boolean().default(false),
@@ -494,6 +503,12 @@ export const operations = {
     "human",
     z.strictObject({ hold: z.boolean() }),
     z.object({ sessions: timestamp }),
+    "consequential",
+  ),
+  verification_resolve: op(
+    "human",
+    z.strictObject({ id: z.uuid(), resolution: z.enum(["happened", "did_not_happen", "dismiss"]) }),
+    ok,
     "consequential",
   ),
   emergency_stop: op("human", empty, ok, "consequential"),

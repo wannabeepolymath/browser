@@ -1512,6 +1512,20 @@ describe("owner step details", () => {
     return { taskId, tabId, page, receive, run, click, review, navigate, check };
   }
 
+  test("pending verification retains only the masked purchase label", async () => {
+    await start();
+    const { click, review, taskId } = await task(`Buy for ${secret}`);
+    await review();
+    headless.loseOnClick = true;
+    await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    const payload = await human.status();
+    expect(payload.verifications).toMatchObject([{ taskId, description: "Buy for …" }]);
+    expect(JSON.stringify(payload)).not.toContain(secret);
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    for (const table of ["actions", "approvals", "events"])
+      expect(JSON.stringify(db.query(`SELECT * FROM ${table}`).all())).not.toContain(secret);
+  });
+
   test("masking provenance stays on the private driver path", async () => {
     await start();
     const t = await task(`Checkout ${secret}`);
@@ -1754,23 +1768,213 @@ describe("submit service", () => {
   }
 });
 
+async function restart() {
+  const socketPath = service.socketPath;
+  await c.close();
+  await human.close();
+  await service.close();
+  const options = { socketPath, controlToken: crypto.randomUUID() };
+  service = await startService(options);
+  human = await connect({ ...options, name: "desktop" });
+  c = await connect({ socketPath, name: "agent" });
+}
+
+describe("pending verification", () => {
+  const otherSite = "http://127.0.0.1:9001";
+  const blocked = {
+    code: "pending_verification",
+    message: `An earlier purchase on ${url} may or may not have gone through. The owner must check it before this can be tried again. Do not retry; tell your user.`,
+  };
+  const review = { code: "approval_required" };
+  async function shop(client = c, site = url) {
+    const { id: sessionId } = await client.session_create({ localOrigins: [site] });
+    const { id: tabId } = await client.tab_create({ sessionId });
+    if (!headless.lastPage) throw Error("Missing page");
+    const { page } = headless.lastPage;
+    const facts = await page.inspectClick(0, "book");
+    page.inspectClick = async (_, ref) => ({
+      ...facts,
+      site,
+      url: site,
+      destination: site,
+      link: ref === "link",
+      nameConsequence: ref === "send" ? "send" : "purchase",
+    });
+    const run = (action: Action) => client.action_run({ tabId, generation: 0, action });
+    const buy = () => run({ kind: "click", ref: "buy" });
+    return { run, buy, sessionId };
+  }
+
+  async function uncertain() {
+    const { sessionId, click } = await booking();
+    desktop.loseOnClick = true;
+    await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    const records = (await human.status()).verifications;
+    expect(records).toMatchObject([
+      {
+        id: expect.any(String),
+        taskId: sessionId,
+        agentId: c.agentId,
+        site: url,
+        operation: "purchase",
+        description: "Book visit",
+        at: expect.any(Number),
+      },
+    ]);
+    if (!records?.[0]) throw Error("Missing verification");
+    return records[0];
+  }
+
+  test("only the same site and class are blocked, across agents and grants", async () => {
+    await uncertain();
+    const { buy, run } = await shop();
+    await expect(buy()).rejects.toMatchObject(blocked);
+    expect((await c.status()).verifications).toBeUndefined();
+    const other = await connect({ socketPath: service.socketPath, name: "second" });
+    try {
+      const second = await shop(other);
+      expect((await other.status()).verifications).toBeUndefined();
+      await expect(second.buy()).rejects.toMatchObject(blocked);
+      await human.grant_create({
+        operation: "purchase",
+        agentId: other.agentId,
+        resources: [url],
+        expiresAt: Date.now() + 60000,
+        reusable: false,
+      });
+      await expect(second.buy()).rejects.toMatchObject(blocked);
+      expect(await human.grants_list()).toHaveLength(1);
+      expect(await human.approvals_list()).toEqual([]);
+      expect(headless.clicks).toBe(0);
+      await run({ kind: "goto", url: `${url}/history` });
+      expect(await run({ kind: "text" })).toBe("Visit");
+      await run({ kind: "click", ref: "link" });
+      expect(headless.clicks).toBe(1);
+      await expect(run({ kind: "click", ref: "send" })).rejects.toMatchObject(review);
+      await expect((await shop(c, otherSite)).buy()).rejects.toMatchObject(review);
+      expect((await human.approvals_list()).map((a) => a.review.operation)).toEqual([
+        "send",
+        "purchase",
+      ]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test.each(["happened", "did_not_happen", "dismiss"] as const)(
+    "only the owner can resolve after restart (%s)",
+    async (resolution) => {
+      const record = await uncertain();
+      await restart();
+      const { buy } = await shop();
+      expect((await human.status()).verifications).toEqual([record]);
+      const input = { id: record.id, resolution };
+      await expect(c.verification_resolve(input)).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(buy()).rejects.toMatchObject(blocked);
+      await expect(
+        human.verification_resolve({ ...input, id: crypto.randomUUID() }),
+      ).rejects.toMatchObject({ code: "invalid_request" });
+      await human.verification_resolve(input);
+      await expect(human.verification_resolve(input)).rejects.toMatchObject({
+        code: "invalid_request",
+      });
+      expect((await human.status()).verifications).toEqual([]);
+      const history = await human.events_list({ taskId: record.taskId });
+      expect(history.at(-1)).toMatchObject({
+        operation: "verification_resolve",
+        actionId: record.id,
+        message: {
+          happened: "The owner confirmed it went through.",
+          did_not_happen: "The owner confirmed it did not go through.",
+          dismiss: "The owner dismissed verification.",
+        }[resolution],
+      });
+      await expect(buy()).rejects.toMatchObject(review);
+      await restart();
+      expect((await human.status()).verifications).toEqual([]);
+    },
+  );
+
+  test("a purchase from a blank popup uses its web destination, never its private path", async () => {
+    await start();
+    const { buy, sessionId } = await shop();
+    const page = headless.lastPage?.page;
+    if (!page) throw Error("Missing page");
+    const facts = await page.inspectClick(0, "buy");
+    page.inspectClick = async () => ({
+      ...facts,
+      site: "null",
+      url: "about:blank",
+      destination: `${url}/private`,
+    });
+    await expect(buy()).rejects.toMatchObject(review);
+    await human.approval_decide({
+      ...(await c.approval_request({ sessionId })),
+      decision: "approve_once",
+    });
+    headless.loseOnClick = true;
+    await expect(buy()).rejects.toMatchObject({ code: "outcome_unknown" });
+    expect((await human.status()).verifications).toMatchObject([{ site: url }]);
+    await expect((await shop()).buy()).rejects.toMatchObject(blocked);
+  });
+
+  test("emergency stop wins and resuming retains the block", async () => {
+    await uncertain();
+    const { buy } = await shop();
+    await human.emergency_stop();
+    await expect(buy()).rejects.toMatchObject({ code: "emergency_stopped" });
+    await human.emergency_resume();
+    await expect((await shop()).buy()).rejects.toMatchObject(blocked);
+  });
+
+  test("a granted click rechecks before dispatch when another result is lost during preparation", async () => {
+    const { click } = await booking();
+    const { buy } = await shop();
+    await human.grant_create({
+      operation: "purchase",
+      agentId: c.agentId,
+      resources: [url],
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+    headless.prepareClick = async () => {
+      desktop.loseOnClick = true;
+      await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    };
+    await expect(buy()).rejects.toMatchObject(blocked);
+    expect(headless.clicks).toBe(0);
+  });
+
+  test("a failed durable write stops a purchase before the driver can press", async () => {
+    const { click } = await booking();
+    using db = new Database(join(dir, "browzer.sqlite"));
+    db.run(
+      "CREATE TRIGGER skip_stage BEFORE UPDATE OF verification ON actions WHEN NEW.verification IS NOT NULL BEGIN SELECT RAISE(IGNORE); END",
+    );
+    await expect(click()).rejects.toMatchObject({ code: "action_failed" });
+    expect(desktop.clicks).toBe(0);
+    expect((await human.status()).verifications).toEqual([]);
+  });
+
+  test("a confirmed purchase creates no verification, including after restart", async () => {
+    const { click } = await booking();
+    await click();
+    expect(desktop.clicks).toBe(1);
+    expect((await human.status()).verifications).toEqual([]);
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    expect(db.query("SELECT id FROM actions WHERE verification IS NOT NULL").all()).toEqual([]);
+    await restart();
+    expect((await human.status()).verifications).toEqual([]);
+    await expect((await shop()).buy()).rejects.toMatchObject(review);
+  });
+});
+
 describe("emergency stop", () => {
   const stopped = {
     code: "emergency_stopped",
     message:
       "The owner has stopped all agents. Work resumes when the owner allows it. Stop retrying and tell your user.",
   };
-
-  async function restart() {
-    const socketPath = service.socketPath;
-    await c.close();
-    await human.close();
-    await service.close();
-    const options = { socketPath, controlToken: crypto.randomUUID() };
-    service = await startService(options);
-    human = await connect({ ...options, name: "desktop" });
-    c = await connect({ socketPath, name: "agent" });
-  }
 
   async function work() {
     const { id: sessionId } = await c.session_create({ objective: "Check visit times" });

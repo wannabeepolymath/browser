@@ -61,6 +61,8 @@ const migrations = [
   "ALTER TABLE identities ADD COLUMN provisional INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE tasks ADD COLUMN humanSignIn INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE tasks ADD COLUMN objective TEXT; ALTER TABLE tasks ADD COLUMN result TEXT",
+  `ALTER TABLE actions ADD COLUMN verification TEXT;
+   CREATE INDEX verification_pending ON actions(taskId) WHERE verification IS NOT NULL`,
 ];
 
 export function migrate(db: Database) {

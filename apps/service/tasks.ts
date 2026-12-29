@@ -411,6 +411,17 @@ export async function createHost(
     event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
     throw new Fault("approval_required", { approvalId: a.id });
   }
+  function checkVerification(info: ClickInfo) {
+    const operation = classifyClick(info);
+    if (operation === "browse") return;
+    // A blank popup has an opaque origin. In that case use the checked web destination.
+    const site = info.site === "null" ? new URL(info.destination).origin : info.site;
+    if (store.verifications.blocks(site, operation))
+      throw new Fault("pending_verification", {
+        message: `An earlier ${operation} on ${site} may or may not have gone through. The owner must check it before this can be tried again. Do not retry; tell your user.`,
+      });
+    return { site, operation };
+  }
   async function run(input: ActionRequest, ctx: Context) {
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
@@ -449,7 +460,12 @@ export async function createHost(
     event(s.task, fields);
     s.inFlight++;
     try {
-      const result = await s.browser.run(s.task.agent, input, ctx.signal);
+      const result = await s.browser.run(s.task.agent, input, ctx.signal, (info) => {
+        // Another session may have lost its result while this driver prepared the click.
+        const effect = checkVerification(info);
+        if (effect)
+          store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
+      });
       if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
       const current =
         live.has(s.task.id) &&
@@ -489,7 +505,7 @@ export async function createHost(
             ? ctx.signal.reason.code
             : codeOf(error);
       store.actions.recordOutcome(id, {
-        code: error instanceof Refusal ? error.code : "closed",
+        code: code === "outcome_unknown" ? code : error instanceof Refusal ? error.code : "closed",
         message: code,
       });
       event(s.task, { ...fields, outcome: code });
@@ -500,6 +516,7 @@ export async function createHost(
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       if (action.kind === "table" && code === "invalid_request")
         throw new Fault(code, { message: "The referenced element is not a table." });
+      if (code === "pending_verification") throw error;
       throw new Fault(code);
     } finally {
       s.inFlight--;
@@ -584,8 +601,9 @@ export async function createHost(
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
           classifyClick: (url, _id, info, matchOnly) => {
-            const op = classifyClick(info);
-            if (op === "browse") return op;
+            const effect = checkVerification(info);
+            if (!effect) return "browse";
+            const { operation: op } = effect;
             const origin = grantableOrigin(url, info);
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
@@ -645,7 +663,13 @@ export async function createHost(
       else holds.delete(principal);
       return { sessions: live.size + admitting };
     },
-    status: () => ({
+    verification_resolve(input) {
+      const resolved = store.verifications.resolve(input);
+      if (!resolved) throw new Fault("invalid_request");
+      notify(resolved);
+    },
+    status: (_, { principal }) => ({
+      ...(principal.human && { verifications: store.verifications.list() }),
       healthy: true,
       emergencyStopped,
       hostedAvailable: hosted?.available ?? false,

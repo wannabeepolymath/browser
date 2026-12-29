@@ -177,7 +177,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
@@ -197,7 +197,7 @@ test("legacy profiles stay saved and old tasks keep their original classificatio
   {
     using old = new Database(path);
     old.run(
-      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; PRAGMA user_version=1",
+      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; DROP INDEX verification_pending; ALTER TABLE actions DROP COLUMN verification; PRAGMA user_version=1",
     );
   }
   const next = open(path);
@@ -285,6 +285,31 @@ test("restart separates unknown sends from safe recovery and leaves finished wor
   expect(next.actions.get(action.id)).toEqual({ ...action, dispatchedAt: 10, outcome: null });
   expect(next.tasks.get("done")?.state).toBe("completed");
   expect(next.actions.get("paid")?.outcome).toBe("completed");
+});
+
+test("restart recovers interrupted dispatches beyond the owner display limit", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  for (let i = 0; i <= 100; i++) {
+    const id = crypto.randomUUID();
+    db.actions.create({ ...action, id });
+    db.actions.dispatch(id);
+    db.verifications.stage(id, {
+      site: `https://shop${i}.test`,
+      operation: "purchase",
+      description: "Buy tea",
+    });
+    expect(db.verifications.resolve({ id, resolution: "dismiss" })).toBeUndefined();
+  }
+  expect(db.verifications.list()).toEqual([]);
+  close(db);
+  const next = open(path);
+  next.recoverAfterRestart();
+  expect(next.verifications.list()).toHaveLength(100);
+  for (let i = 0; i <= 100; i++)
+    expect(next.verifications.blocks(`https://shop${i}.test`, "purchase")).toBeTrue();
+  expect(next.verifications.blocks("https://shop0.test", "send")).toBeFalse();
 });
 
 test("restart blocks a recorded unknown payment even if another action finished", () => {

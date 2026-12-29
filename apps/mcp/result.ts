@@ -10,6 +10,7 @@ export const approvalAdvice =
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",
   emergency_stopped: emergencyStoppedMessage,
+  pending_verification: "The owner must check an earlier action. Do not retry; tell your user.",
   engine_unavailable:
     "The requested browser engine is unavailable. Ask the owner to check the Browzer control centre before restarting the service, which stops all tasks.",
   stale_snapshot: "Check control_status for the generation and take a new snapshot.",
