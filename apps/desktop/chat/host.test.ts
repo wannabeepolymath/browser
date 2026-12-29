@@ -140,7 +140,8 @@ test("history survives restart without restoring a session, tools or attached co
   await a.host.close();
   const b = open(false, load());
   await b.act(["chat", "history"]);
-  const row = b.state().history!.rows[0]!;
+  const row = b.state().history?.rows[0];
+  if (!row) throw Error("Missing saved chat");
   expect(row.title).toBe("Summarise");
   await b.act(["chat", "history", row.id]);
   expect(b.state().history?.selected?.items.map((i) => i.text)).toEqual(["Summarise", "A book"]);
@@ -175,7 +176,8 @@ test("private windows cannot read or clear history and deleted chats stay delete
   await p.act(["chat", "clearHistory"]);
   expect(p.state().history).toBeUndefined();
   await b.act(["chat", "history"]);
-  const row = b.state().history!.rows[0]!;
+  const row = b.state().history?.rows[0];
+  if (!row) throw Error("Missing saved chat");
   await a.act(["chat", "send", "Second turn"]);
   await b.act(["chat", "deleteHistory", row.id]);
   finish();
@@ -204,6 +206,35 @@ test("disabling history persists, re-enabling never backfills, and clear removes
   await a.act(["chat", "history"]);
   expect(a.state().history?.rows).toHaveLength(1);
   await a.act(["chat", "clearHistory"]);
+  expect(load().view().rows).toEqual([]);
+});
+
+test("history keeps the 20 most recent conversations and skips a malformed entry", () => {
+  const { history, load, data } = archive();
+  for (let at = 0; at <= 20; at++)
+    history.save(crypto.randomUUID(), [{ type: "user", text: String(at), at }]);
+  const { rows } = load().view();
+  expect(rows).toHaveLength(20);
+  expect(rows[0]?.title).toBe("20");
+  expect(rows.at(-1)?.title).toBe("1");
+  const saved = data.get("chatHistory") as { chats: unknown[] };
+  saved.chats[0] = { id: "broken" };
+  expect(load().view().rows).toEqual(rows.slice(1));
+});
+
+test("a failed history deletion stays visible and can be retried", () => {
+  const { history, store, load } = archive();
+  history.save(id, [{ type: "user", text: "Keep until deleted", at: 99 }]);
+  const write = store.set;
+  store.set = () => {
+    throw Error("Full disk");
+  };
+  expect(history.remove(id)).toBeFalse();
+  expect(history.error).toContain("Couldn’t update");
+  expect(history.view(id).selected).toBeDefined();
+  store.set = write;
+  expect(history.remove(id)).toBeTrue();
+  expect(history.error).toBe("");
   expect(load().view().rows).toEqual([]);
 });
 
