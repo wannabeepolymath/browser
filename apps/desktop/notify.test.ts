@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Approval, Card, Centre } from "./agent-model";
-import { type Mode, type Notice, notifications } from "./notify";
+import { action } from "./contract";
+import { createInbox, type Mode, type Notice, notifications } from "./notify";
 
 const task = {
   id: "a",
@@ -43,7 +44,7 @@ function setup() {
     },
   });
   function read(cards: Card[], approvals: Approval[] = []) {
-    update({ cards, approvals, agents: [{ id: "helper", name: "Scout" }] } as Centre);
+    return update({ cards, approvals, agents: [{ id: "helper", name: "Scout" }] } as Centre);
   }
   function check(body?: string, title = "Book seats") {
     for (const run of timers.splice(0)) run();
@@ -137,4 +138,90 @@ test("one five-second batch opens Agents, the next single alert opens its task",
   expect(shown.pop()?.title).toBe("2 agent updates");
   read([task], [approval]);
   check("Needs your approval to submit on example.com");
+});
+
+test("inbox records individual, deduplicated updates even when off or watching", () => {
+  const { read, prefs, check } = setup();
+  prefs.mode = "off";
+  expect(read([done])).toEqual([]);
+  const first = read([task], [approval]);
+  expect(first).toEqual([
+    {
+      id: expect.any(String),
+      taskId: task.id,
+      title: "Book seats",
+      at: 0,
+      read: false,
+      site: "example.com",
+      kind: "approval",
+      body: "Needs your approval to submit on example.com",
+    },
+  ]);
+  expect(read([task], [approval])).toEqual([]);
+  prefs.visible = task.id;
+  prefs.mode = "everything";
+  prefs.now = 42;
+  expect(read([{ ...task, state: "waiting_auth" }])[0]).toMatchObject({
+    kind: "sign_in",
+    body: "Needs you to sign in to example.com",
+    at: 42,
+  });
+  const ambiguous = { ...task, tabs: ["one", "two"] };
+  expect(read([{ ...ambiguous, state: "waiting_auth" }])).toEqual([]);
+  read([task]);
+  expect(read([{ ...ambiguous, state: "waiting_auth" }])[0]?.site).toBeNull();
+  read([task]);
+  const ended = { ...failed, tabs: [], currentOrigin: null };
+  expect(read([ended])[0]).toMatchObject({ kind: "failed", site: "example.com" });
+  read([ambiguous]);
+  expect(read([{ ...ended, state: "outcome_unknown" }])[0]).toMatchObject({
+    kind: "outcome_unknown",
+    site: null,
+  });
+  expect(read([done])[0]).toMatchObject({ kind: "completed", body: "Finished" });
+  check();
+});
+
+test("inbox keeps the newest 200, persists read state and removes only dismissed entries", () => {
+  const values = new Map<string, string>();
+  const store = {
+    get: (key: string) => JSON.parse(values.get(key) ?? "null"),
+    set: (key: string, value: unknown) => values.set(key, JSON.stringify(value)),
+  };
+  const inbox = createInbox(store);
+  const { read } = setup();
+  inbox.record(read([]));
+  expect(values.size).toBe(0);
+  const tasks = Array.from({ length: 200 }, (_, i) => ({ ...done, id: String(i), lastAt: i }));
+  inbox.record(read(tasks));
+  expect(inbox.entries.at(-1)?.taskId).toBe("0");
+  inbox.record(read([{ ...failed, lastAt: 201 }]));
+  expect(inbox.unread).toBe(200);
+  expect(inbox.entries.at(-1)?.taskId).toBe("1");
+  const newest = inbox.entries[0];
+  if (!newest) throw Error("Missing entry");
+  expect(newest.taskId).toBe(task.id);
+  inbox.edit(["inbox", "read", newest.id]);
+  const restored = createInbox(store);
+  expect(restored.unread).toBe(199);
+  expect(restored.entries[0]).toEqual({ ...newest, read: true });
+  restored.edit(["inbox", "dismiss", newest.id]);
+  expect(restored.entries).toEqual(inbox.entries.slice(1));
+  restored.edit(["inbox", "readAll"]);
+  expect(restored.unread).toBe(0);
+  expect(restored.entries).toHaveLength(199);
+  restored.edit(["inbox", "clear"]);
+  expect(createInbox(store).entries).toEqual([]);
+});
+
+test("inbox commands require an entry ID only for individual actions", () => {
+  for (const command of ["read", "dismiss"]) {
+    expect(action.safeParse(["inbox", command, crypto.randomUUID()]).success).toBeTrue();
+    expect(action.safeParse(["inbox", command]).success).toBeFalse();
+    expect(action.safeParse(["inbox", command, "bad"]).success).toBeFalse();
+  }
+  for (const command of ["readAll", "clear"]) {
+    expect(action.safeParse(["inbox", command]).success).toBeTrue();
+    expect(action.safeParse(["inbox", command, crypto.randomUUID()]).success).toBeFalse();
+  }
 });
