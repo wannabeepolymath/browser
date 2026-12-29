@@ -47,11 +47,14 @@ export function group(state: TaskState) {
 }
 
 type Request = Output<"approvals_list">[number];
+export type DesktopRequest = Request & {
+  review: Exclude<Request["review"], { operation: "site_access" }>;
+};
 export type Approval = Omit<Request, "review"> & {
   tabId: string;
   generation: number;
   folder?: string;
-  review: Omit<Request["review"], "request">;
+  review: Omit<DesktopRequest["review"], "request">;
 };
 export const siteDuration = 8 * 3600000;
 export function siteAccess({ review }: Approval) {

@@ -60,6 +60,7 @@ export type Review = {
   destination: string;
   details: string;
 } & (
+  | { operation: "site_access"; request: Pick<ActionRequest, "tabId" | "generation"> }
   | { operation: Consequence; request: ActionRequest }
   | {
       operation: "download_export";

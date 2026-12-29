@@ -1,0 +1,228 @@
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { Scheduler } from "@browzer/core";
+import { type Action, operations } from "@browzer/protocol";
+import { createHost } from "../../apps/service/tasks";
+import { openStore } from "../storage";
+import { type HostedDriver, Runtime } from ".";
+import type { ClickFacts, PageDriver, PageEvent } from "./driver";
+
+const agent = { id: crypto.randomUUID() };
+const ctx = { principal: { agent, human: false }, signal: new AbortController().signal };
+const other = { ...ctx, principal: { agent: { id: "other" }, human: false } };
+const origin = "https://1.1.1.1";
+const goto = (url = `${origin}/private-path?secret-query`): Action => ({ kind: "goto", url });
+const shared = { mode: "shared" } as const;
+const permission = { code: "permission_denied" };
+let host: Awaited<ReturnType<typeof createHost>>, store: ReturnType<typeof openStore>;
+const work: Promise<void>[] = [];
+afterEach(async () => {
+  await Promise.all(work.splice(0));
+  await host?.shutdown();
+  store?.close();
+});
+async function setup(enabled = true, available = true, ms = 60000) {
+  const events: unknown[] = [],
+    loads: Action[] = [],
+    allowed: string[] = [];
+  let send!: (event: PageEvent) => void;
+  const close = mock(async () => {});
+  const submit = { submits: true, method: "post", name: "Send" };
+  const facts = { ...submit, site: origin, url: origin, destination: origin } as ClickFacts;
+  const driver: HostedDriver = {
+    available,
+    async session(_, _lost, _signal, _viewport, share) {
+      return {
+        async allowOrigin(site: string) {
+          if (!share || site.endsWith(":9999")) throw Error("no acknowledgement");
+          allowed.push(site);
+        },
+        close,
+        async stopDiagnostics() {},
+        async openPage(receive) {
+          send = receive;
+          const page: Partial<PageDriver> = {
+            async execute(_, action) {
+              if (action.kind === "goto") loads.push(action);
+              return action.kind === "text" ? "sibling" : undefined;
+            },
+            inspectClick: async () => facts,
+            async activate(_, _ref, _expected, before) {
+              before?.();
+              return null;
+            },
+            async setControl() {},
+          };
+          return page as PageDriver;
+        },
+      };
+    },
+  };
+  store = openStore(":memory:");
+  store.agents.create(agent);
+  const runtime = { onDisconnect() {}, async close() {} } as unknown as Runtime;
+  const launch = spyOn(Runtime, "start").mockResolvedValue(runtime);
+  host = await createHost(
+    store,
+    "",
+    ms,
+    (e) => events.push(e),
+    () => 1,
+    (p) => work.push(p),
+    new Scheduler(),
+    { get: async () => null, set: async () => {} },
+    driver,
+    undefined,
+    { sharedForTests: enabled },
+  ).finally(() => launch.mockRestore());
+  const h = host.handlers;
+  const create = () => h.session_create(shared, ctx);
+  async function page(sessionId = "") {
+    sessionId ||= (await create()).id;
+    const { id: tabId } = await h.tab_create({ sessionId }, ctx);
+    const run = (action = goto(), generation = 0) =>
+      h.action_run({ tabId, generation, action }, ctx);
+    const ask = async (action = goto(), generation = 0) => {
+      await expect(run(action, generation)).rejects.toMatchObject({ code: "approval_required" });
+      return h.approval_request({ sessionId }, ctx);
+    };
+    return { sessionId, tabId, run, ask };
+  }
+  const approve = (id: { approvalId: string }) =>
+    h.approval_decide({ ...id, decision: "approve_once" });
+  const blocked = () => send({ type: "siteBlocked", origin });
+  return { h, create, page, facts, approve, loads, allowed, events, blocked, close };
+}
+
+test("production entry points leave shared unavailable", async () => {
+  for (const path of ["service/index.ts", "desktop/service-child.ts"])
+    expect(await Bun.file(`${import.meta.dir}/../../apps/${path}`).text()).not.toContain(
+      "sharedForTests",
+    );
+  const { create } = await setup(false);
+  await expect(create()).rejects.toMatchObject({ code: "mode_unavailable" });
+});
+test("shared requires the owner's hosted engine", async () => {
+  const { h, create } = await setup(true, false);
+  for (const options of [
+    { engine: "headless" as const },
+    { profile: "saved" },
+    { identityId: "saved" },
+    { identity: "saved" },
+    { dialogs: "accept" as const },
+    { localOrigins: ["http://localhost"] },
+  ])
+    await expect(h.session_create({ ...shared, ...options }, ctx)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  await expect(create()).rejects.toMatchObject({
+    code: "mode_unavailable",
+    details: { message: "Open Browzer to use your sign-ins, then try again." },
+  });
+  expect(store.tasks.list()).toEqual([]);
+  const headless = Object.create(Runtime.prototype);
+  const open = Runtime.createSession(new Scheduler(), headless, agent, { shared: true });
+  await expect(open).rejects.toMatchObject({ code: "invalid_request" });
+});
+test("only the assigned agent can request access, only origins enter history", async () => {
+  const { h, page, approve, blocked, loads, allowed, events } = await setup();
+  const { sessionId, tabId, run, ask } = await page();
+  blocked();
+  const sibling = await page(sessionId);
+  await expect(h.action_run({ tabId, generation: 0, action: goto() }, other)).rejects.toMatchObject(
+    { code: "tab_not_found" },
+  );
+  await expect(run(goto("http://1.1.1.1"))).rejects.toMatchObject(permission);
+  const id = await ask();
+  expect(operations.approvals_list.output.parse(h.approvals_list())[0]?.review).toMatchObject({
+    taskId: sessionId,
+    agentId: agent.id,
+    operation: "site_access",
+    destination: origin,
+    grantableOrigin: null,
+    request: { tabId, generation: 0 },
+  });
+  await expect(h.approval_status(id, other)).rejects.toMatchObject(permission);
+  expect(await sibling.run({ kind: "text" })).toBe("sibling");
+  expect([loads, allowed]).toEqual([[], []]);
+  const approval = approve(id);
+  await expect(approve(id)).rejects.toMatchObject({ code: "denied" });
+  await approval;
+  expect((await h.approval_status(id, ctx))?.status).toBe("approved");
+  expect(allowed).toEqual([origin]);
+  await expect(sibling.run()).rejects.toMatchObject(permission);
+  await expect(run(goto(`${origin}/changed`))).rejects.toMatchObject(permission);
+  await run();
+  await sibling.run(goto(`${origin}/next`));
+  expect(loads).toEqual([goto(), goto(`${origin}/next`)]);
+  await ask(goto(`${origin}:8443`));
+  const rows = [store.actions.list(), store.approvals.list(), store.events.list(sessionId), events];
+  expect(JSON.stringify(rows)).not.toMatch(/private-path|secret-query/);
+});
+test.each([true, false])("site denial is session-local, explicit=%s", async (explicit) => {
+  const { h, page } = await setup(true, true, explicit ? 60000 : 100);
+  const { ask, run } = await page();
+  const id = await ask();
+  if (explicit) await h.approval_decide({ ...id, decision: "reject" });
+  else await Bun.sleep(110);
+  expect((await h.approval_status(id, ctx))?.status).toBe("denied");
+  await expect(run()).rejects.toMatchObject(permission);
+  await (await page()).ask();
+});
+test("pause, control transfer and stop cancel without deciding", async () => {
+  const { h, page } = await setup();
+  const { ask, run, tabId, sessionId } = await page();
+  const pending = await ask();
+  h.session_pause({ sessionId }, ctx);
+  h.session_resume({ sessionId }, ctx);
+  expect(await ask()).not.toEqual(pending);
+  const { generation } = await h.takeover({ tabId });
+  await h.handback({ tabId, generation });
+  await run({ kind: "snapshot" }, 2);
+  await ask(goto(), 2);
+  await h.emergency_stop();
+  h.emergency_resume();
+  await (await page()).ask();
+});
+test("shared submits require site then action approval even with a working private grant", async () => {
+  const { h, page, facts, approve } = await setup();
+  const privateTab = await page((await h.session_create({ engine: "hosted" }, ctx)).id);
+  h.grant_create({
+    agentId: agent.id,
+    operation: "submit",
+    resources: [origin],
+    expiresAt: Date.now() + 60000,
+    reusable: true,
+  });
+  const click = { kind: "click", ref: "send" } as const;
+  await privateTab.run();
+  await privateTab.run(click);
+  const lookup = spyOn(store.grants, "lookup");
+  const { ask, run, sessionId } = await page();
+  const sibling = await page(sessionId);
+  facts.destination = `${origin}:8443`;
+  await approve(await ask(click));
+  const id = await ask(click);
+  expect(h.approvals_list()[0]?.review.operation).toBe("submit");
+  await approve(id);
+  await expect(sibling.run()).rejects.toMatchObject({ code: "approval_required" });
+  await run(click);
+  facts.destination = origin;
+  await ask(click);
+  const review = h.approvals_list()[0]?.review;
+  expect(review).toMatchObject({ operation: "submit", grantableOrigin: null });
+  expect(lookup).not.toHaveBeenCalled();
+});
+test("lost origin acknowledgement closes shared session", async () => {
+  const { page, approve, close } = await setup();
+  const id = await (await page()).ask(goto(`${origin}:9999`));
+  await expect(approve(id)).rejects.toThrow();
+  expect(close).toHaveBeenCalled();
+});
+test("an acknowledgement after cancellation cannot restore access", async () => {
+  const { page, h, approve, close } = await setup();
+  const { ask, sessionId } = await page();
+  const approval = approve(await ask());
+  h.session_pause({ sessionId }, ctx);
+  await expect(approval).rejects.toMatchObject({ code: "closed" });
+  expect(close).toHaveBeenCalled();
+});

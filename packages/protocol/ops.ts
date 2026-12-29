@@ -207,6 +207,16 @@ const approval = z.object({
   id,
   review: z.union([
     review,
+    review
+      .extend({
+        operation: z.literal("site_access"),
+        request: controlledTab,
+        destination: z.url({ protocol: /^https$/ }).refine((url) => URL.parse(url)?.origin === url),
+        details: z.literal(""),
+        actionLabel: z.literal("").default(""),
+        grantableOrigin: z.null(),
+      })
+      .strict(),
     review.extend({
       operation: z.literal("download_export"),
       request: exportRequest,

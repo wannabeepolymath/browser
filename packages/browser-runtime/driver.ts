@@ -71,6 +71,7 @@ type Result =
 
 export type PageEvent =
   | { type: "navigation"; origin: string }
+  | { type: "siteBlocked"; origin: string }
   | { type: "chooser"; request: Omit<FileRequest, "tabId"> }
   | { type: "closed" | "lost" };
 
@@ -117,6 +118,7 @@ export interface PageDriver {
 export interface SessionDriver {
   // Remote adapters cannot re-run the service's synchronous check at the effect.
   cancelEffects?(): void;
+  allowOrigin?(origin: string): Promise<void>;
   openPage(receive: (event: PageEvent) => void): Promise<PageDriver>;
   stopDiagnostics(): Promise<void>;
   saveIdentity?(): Promise<void>;
