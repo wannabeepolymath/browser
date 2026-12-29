@@ -36,6 +36,10 @@ export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
 export { DestinationChanged };
+// Private to one activation. A hosted popup never becomes an action result.
+export type HostedClickScope = NonNullable<Parameters<PageDriver["activate"]>[4]> & {
+  popup?: string;
+};
 export type HostedDriver = {
   readonly available: boolean;
   session(
@@ -503,15 +507,28 @@ export class AgentSession {
     release();
     this.#state = transition(this.#state, "running");
   }
-  async open(signal?: AbortSignal) {
+  open(signal?: AbortSignal) {
+    return this.#openPage(signal);
+  }
+  async #openPage(
+    signal?: AbortSignal,
+    child?: { url: string; check: () => void; release: () => void },
+  ) {
     this.#running();
     const stop = signal ? AbortSignal.any([signal, this.#stop.signal]) : this.#stop.signal;
-    const release = await this.#acquire(this.scheduler.pages, stop);
+    const release = child?.release ?? (await this.#acquire(this.scheduler.pages, stop));
     const tab = new AgentTab(this.agent);
     try {
       this.#running();
       stop.throwIfAborted();
       tab.page = await this.driver.openPage(this.#events(tab, release));
+      if (child) {
+        child.check();
+        await tab.page.execute(0, { kind: "goto", url: child.url }, child.check, undefined, stop);
+        child.check();
+        stop.throwIfAborted();
+        tab.closed.signal.throwIfAborted();
+      }
       this.#running();
       this.#tabs.set(tab.id, tab);
       this.#notify();
@@ -522,6 +539,23 @@ export class AgentSession {
       release();
       throw error;
     }
+  }
+  async #hostedPopup(opener: AgentTab, url: string, check: () => void, signal: AbortSignal) {
+    const destination = new URL(url);
+    if (!(await this.allows(destination, true))) return;
+    check();
+    if (this.options.shared && !this.#allowed.has(destination.origin)) {
+      if (destination.protocol === "https:") opener.blockedOrigin = destination.origin;
+      return;
+    }
+    // As with tab_create, hold new work under pressure. The opener occupies a slot.
+    if (this.scheduler.pressureHolding()) return;
+    const release = this.scheduler.pages.tryAcquire();
+    if (!release) {
+      this.#state = transition(this.#state, "paused");
+      return;
+    }
+    await this.#openPage(signal, { url, check, release });
   }
   origin(id: string) {
     return this.#tab(id).origin;
@@ -767,6 +801,7 @@ export class AgentSession {
     delete tab.blockedOrigin;
     const cleanup: (() => Promise<void>)[] = [];
     const defer = (dispose: () => Promise<void>) => cleanup.push(dispose);
+    const scope: HostedClickScope = { check, defer, signal };
     const snapshot = async (
       read: Extract<typeof action, { kind: "snapshot" }>,
       guard?: () => void,
@@ -862,7 +897,6 @@ export class AgentSession {
       if (action.kind === "drag" && action.from === action.to)
         throw new Refusal("invalid_request", "Choose two different refs");
       const ref = action.kind === "drag" ? action : action.ref;
-      const scope = { check, defer, signal };
       const info = await page.inspectClick(generation, ref, scope, action.kind === "submit");
       const { url, testId, destination, details } = info;
       if (info.ambiguous && !this.options.classifyClick)
@@ -1001,6 +1035,10 @@ export class AgentSession {
     };
     try {
       const result = await execute();
+      // A reviewed click has finished dispatching. A refused child must never
+      // turn the opener's successful action into a retryable failure.
+      if (action.kind === "click" && scope.popup)
+        await this.#hostedPopup(tab, scope.popup, check, signal).catch(() => {});
       return observe ? await observePage() : result;
     } finally {
       for (const dispose of cleanup) await dispose().catch(() => {});

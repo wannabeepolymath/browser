@@ -67,6 +67,49 @@ function restrictNavigation(event: Electron.Event<{ url: string; isMainFrame: bo
 
 export type HostedOptions = NetworkOptions & Pick<Options, "viewport">;
 
+// Install before page handlers, in the same isolated world as the resolved click ref.
+// Chromium's transient user activation alone also covers timers started by the click.
+async function watchPopups(wc: Electron.WebContents) {
+  const name = "browzerPopupClick";
+  const worldName = "browzer-observe";
+  await wc.debugger.sendCommand("Runtime.addBinding", { name, executionContextName: worldName });
+  await wc.debugger.sendCommand("Page.addScriptToEvaluateOnNewDocument", {
+    worldName,
+    source: `if (window === top) {
+      addEventListener("click", e => {
+        if (!e.isTrusted || e.button !== 0) return;
+        ${name}("click");
+        setTimeout(() => ${name}("end"), 0);
+      }, true);
+      addEventListener("submit", () => ${name}("end"), true);
+    }`,
+  });
+  type Click = { context: number; active: boolean; url?: string };
+  let current: Click | undefined;
+  wc.debugger.on("message", (_, method, data, session) => {
+    if (!current || session || method !== "Runtime.bindingCalled") return;
+    if (data.name === name && data.executionContextId === current.context)
+      current.active = data.payload === "click";
+  });
+  wc.setWindowOpenHandler(({ url, postBody, frameName }) => {
+    if (current?.active) {
+      const click = current;
+      current = undefined;
+      if (!postBody && (!frameName || frameName.toLowerCase() === "_blank") && /^https?:/.test(url))
+        click.url = url;
+    }
+    return { action: "deny" };
+  });
+  return (context: number) => {
+    const click: Click = { context, active: false };
+    current = click;
+    return () => {
+      current = undefined;
+      return click.url;
+    };
+  };
+}
+
 export function createHostedSession(directory: string, options: HostedOptions = {}, shared?: Session) {
   const partition = shared ?? session.fromPartition(crypto.randomUUID());
   if (shared) ownerHandlers(shared);
@@ -177,18 +220,21 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       const control = takeover(wc, elements);
       const chooser = watchFiles(wc, control, elements.markInput);
       const driver = actions(wc, elements, allows);
+      let capturePopup;
       try {
         await attachDebugger(wc, control.human, (error) => {
           if (closing || wc.isDestroyed()) return;
           failure = error;
           void destroy();
         }, sharedLogin);
+        capturePopup = await watchPopups(wc);
       } catch (error) {
         await destroy();
         throw error;
       }
       return {
         webContents: wc,
+        capturePopup,
         elements,
         control,
         driver,

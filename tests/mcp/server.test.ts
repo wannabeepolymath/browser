@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // session_create now names both engines and points to status for hosted availability.
+    // session_create now describes one controlled HTTP(S) popup per hosted click.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "44f2c4e596d8a623eeecf89a8dd1fba23f8b83d4d24541696438bc28db8c0de0",
+      "b9fe4e510280567377d70ac5e325adae2e9c3573f43f9fd70c2c9bb29a4d1064",
     );
     const annotations = {
       session_create: "add",
@@ -117,7 +117,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
-      /headless.*clicks and fills.*frames.*saved sign-ins.*download export.*popup tabs.*automatic dialog acceptance.*viewport/i,
+      /headless.*one HTTP\(S\) popup tab.*clicks and fills.*frames.*saved sign-ins.*download export.*automatic dialog acceptance.*viewport/i,
     );
     expect(tool("tab_create")?.description).toMatch(
       /result.id.*tabId.*result.ownership.generation/,

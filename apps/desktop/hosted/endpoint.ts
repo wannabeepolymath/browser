@@ -153,7 +153,9 @@ export function driverEndpoint(
       case "inspectClick":
         return facts(await d.inspectClick(generation, call.ref, undefined, call.submit));
       case "activate": {
-        const result = await d.activate(generation, call.ref, call.expected);
+        const scope: { popup?: string } = {};
+        const result = await d.activate(generation, call.ref, call.expected, undefined, scope);
+        if (scope.popup) return scope;
         return result && { changed: facts(result.changed) };
       }
       case "execute": {

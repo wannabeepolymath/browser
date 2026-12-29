@@ -665,7 +665,7 @@ export const approvalAdvice =
 export function description(name: Operation) {
   switch (name) {
     case "session_create":
-      return "Defaults to private, engine=headless. Private starts signed out and resets on close. Profile uses profile_list names or IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. Hosted requires dialogs=dismiss and no identity. Hosted lacks clicks and fills inside iframes, saved sign-ins from profiles, download export, popup tabs, automatic dialog acceptance and screenshots beyond the viewport.";
+      return "Defaults to private, engine=headless. Private starts signed out and resets on close. Profile uses profile_list names or IDs. Shared (hosted) asks the owner per HTTPS site each session. Modes never grant permissions. Approvals require the Browzer app. Use result.id as sessionId and result.task.id as taskId. Check status (result.hostedAvailable) before engine=hosted. Hosted requires dialogs=dismiss and no identity. One HTTP(S) popup tab per click. No clicks and fills in iframes, profile saved sign-ins, download export, automatic dialog acceptance or off-viewport screenshots.";
     case "profile_list":
       return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":

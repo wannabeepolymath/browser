@@ -652,6 +652,18 @@ async function checkQuiet(wc: WebContents) {
   assert.equal(wc.getURL(), `${url}/article`);
 }
 
+// The click contract drives the service. Check every actual window, including
+// controlled children, from the first navigation rather than after page load.
+function checkQuietClicks() {
+  app.on("browser-window-created", (_, win) => {
+    win.webContents.on("did-start-navigation", () => {
+      assert(!win.isVisible() && !win.isFocusable() && !win.isFocused());
+      assert(win.webContents.audioMuted);
+      assert(win.excludedFromShownWindowsMenu);
+    });
+  });
+}
+
 async function checkPermissions(wc: WebContents) {
   assert(app.commandLine.hasSwitch("use-fake-device-for-media-stream"));
   await wc.loadURL(`${url}/permissions`);
@@ -895,6 +907,7 @@ async function check() {
   // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
   const { createHostedSession } = await import("./hosted/windows.ts");
   if (process.argv.includes("--click-contract")) {
+    checkQuietClicks();
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { checkClicks } = await import("./hosted/pipe-cases.ts");
     hooks.deregister();
@@ -1256,6 +1269,11 @@ async function check() {
     const { session } = wc;
     assert(session.isPersistent());
     const handlers = ownerHandlers(session);
+    const ownerPopups: string[] = [];
+    wc.setWindowOpenHandler(({ url }) => {
+      ownerPopups.push(url);
+      return { action: "deny" };
+    });
     let requested = false;
     handlers.check = (page, kind) => {
       if (!page) return false;
@@ -1344,6 +1362,9 @@ async function check() {
     await assert.rejects(paste({ webContents: wc }, 1), /focused editable/);
     await left.loadURL(`${url}/popup`);
     assert(await left.executeJavaScript("window.open('/article') === null", true));
+    assert.deepEqual(ownerPopups, []);
+    assert(await wc.executeJavaScript("window.open('/article') === null", true));
+    assert.deepEqual(ownerPopups, [`${url}/article`]);
     await left.executeJavaScript("get('beforeunload').click()", true);
     await navigate(left, "get('leave').click()");
     assert.equal(left.getURL(), `${url}/article`);
