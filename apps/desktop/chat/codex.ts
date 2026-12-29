@@ -57,7 +57,8 @@ export type ChatEvent =
   | Permission
   | { type: "permissionResolved"; requestId: string }
   | { type: "turnCompleted"; turnId: string; status: "completed" | "interrupted" | "failed" }
-  | { type: "error" | "signedOut"; message: string }
+  | { type: "error"; message: string; willRetry?: boolean }
+  | { type: "signedOut"; message: string }
   | { type: "closed" };
 
 const id = z.string().min(1);
@@ -91,6 +92,7 @@ const notification = z.object({
   delta: z.string().optional(),
   turn: turn.optional(),
   error: z.object({ message: z.string() }).optional(),
+  willRetry: z.boolean().optional(),
   item: itemSchema.optional(),
 });
 
@@ -218,7 +220,9 @@ export class CodexChat {
               names: Object.keys(disabledFeatures),
             }),
           );
-        if (!features.data.some((f) => f.name === "shell_tool")) throw Error();
+        // The server silently omits unknown names. Require both command execution switches.
+        for (const name of ["shell_tool", "unified_exec"])
+          if (!features.data.some((f) => f.name === name)) throw Error();
       }
       const status = await this.browserTools(this.threadId, !!task);
       if (this.closed) return false;
@@ -385,7 +389,12 @@ export class CodexChat {
     const { item, itemId, delta } = data;
     if (method === "item/agentMessage/delta" && itemId && delta !== undefined)
       this.emit({ type: "textDelta", turnId, itemId, text: delta });
-    if (method === "error" && data.error) this.emit({ type: "error", message: data.error.message });
+    if (method === "error" && data.error)
+      this.emit({
+        type: "error",
+        message: data.error.message,
+        ...(data.willRetry && { willRetry: true }),
+      });
     if ((method === "item/started" || method === "item/completed") && item) {
       const event = activity(item, turnId, method === "item/started");
       if (!event) return;

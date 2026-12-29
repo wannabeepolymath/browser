@@ -69,7 +69,13 @@ export function ChatDock({ width, resize, close, ...context }: Props) {
   );
 }
 
-function Conversation({ chat, close, waiting, review, prefs }: Context & { chat: ChatState }) {
+export function Conversation({
+  chat,
+  close,
+  waiting,
+  review,
+  prefs,
+}: Context & { chat: ChatState }) {
   const codex = chat.agents.find((a) => a.agent === "codex");
   const claude = chat.agents.find((a) => a.agent === "claude" && a.status !== "missing");
   const setup =
@@ -85,6 +91,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           : null;
   const { status, folder, nextFolder, items, tools } = chat;
   const working = status === "running" || status === "stopping";
+  const canSave = !working && !chat.reading && !chat.permissions.length;
   const ready = status === "ready" && !chat.reading;
   const [attached, attach] = useState<string>();
   const page = attached && chat.page?.key === attached ? chat.page : undefined;
@@ -159,7 +166,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const action = working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
   const last = items.findLast((i) => i.type === "assistant");
-  if (saving !== undefined)
+  if (saving !== undefined && canSave)
     return (
       <>
         <div className="panel-heading flex items-center gap-2">
@@ -269,7 +276,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
         {items.map((item, index) => (
           <Entry
             item={item}
-            save={setSaving}
+            save={canSave ? setSaving : undefined}
             key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
           />
         ))}
@@ -450,7 +457,13 @@ function ModelControls({
   );
 }
 
-function Entry({ item, save }: { item: ChatState["items"][number]; save: (text: string) => void }) {
+function Entry({
+  item,
+  save,
+}: {
+  item: ChatState["items"][number];
+  save: ((text: string) => void) | undefined;
+}) {
   if (item.type === "activity") {
     const Graphic = item.kind === "file" ? FilePen : item.kind === "command" ? Terminal : Wrench;
     return (
@@ -481,13 +494,15 @@ function Entry({ item, save }: { item: ChatState["items"][number]; save: (text: 
           )}
           {item.text}
         </p>
-        <button
-          type="button"
-          className="subtle block ml-auto mt-1 px-2 py-1 text-xs"
-          onClick={() => save(item.text)}
-        >
-          Save as task
-        </button>
+        {save && (
+          <button
+            type="button"
+            className="subtle block ml-auto mt-1 px-2 py-1 text-xs"
+            onClick={() => save(item.text)}
+          >
+            Save as task
+          </button>
+        )}
       </div>
     );
   return (

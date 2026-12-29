@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Output } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 import type { ChatEvent, CodexChat } from "./chat/codex";
+import type { Control } from "./control";
 
 export type RunInput = {
   label: string;
@@ -31,6 +32,22 @@ export type RunDependencies = {
   deadline?: (fire: () => void, ms: number) => () => void;
 };
 
+export async function stopSession(control: Pick<Control, "act">, id: string) {
+  if ((await control.act(["stop", id])) !== true) throw Error();
+}
+
+// Only at startup, before a run can own one of these directories.
+export function clearTaskFolders(root: string) {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !entry.name.startsWith("task-")) continue;
+    try {
+      rmSync(join(root, entry.name), { recursive: true, force: true });
+    } catch {
+      // Retry inaccessible folders on the next launch.
+    }
+  }
+}
+
 function deadline(fire: () => void, ms: number) {
   const timer = setTimeout(fire, ms);
   return () => clearTimeout(timer);
@@ -40,18 +57,26 @@ export function runTask(input: RunInput, deps: RunDependencies) {
   const pending = new AbortController();
   const { signal } = pending;
   const done = Promise.withResolvers<void>();
+  const aborted = Promise.withResolvers<void>();
   let progress = "Starting…";
   let sessionId: string | undefined;
   let ended: RunResult | undefined;
   let stopping: Promise<void> | undefined;
   function stopBrowser() {
-    if (sessionId && ended?.outcome !== "Done") stopping ??= deps.stop(sessionId).catch(() => {});
+    if (sessionId && ended?.outcome !== "Done")
+      stopping ??= deps.stop(sessionId).catch(() => {
+        ended = {
+          outcome: "Failed",
+          message: "This task’s tabs may still be open. Use “Stop all agents” to close them.",
+        };
+      });
     return stopping;
   }
   function finish(result: RunResult) {
     if (ended) return;
     ended = result;
     pending.abort();
+    aborted.resolve();
     stopBrowser();
     done.resolve();
   }
@@ -134,7 +159,11 @@ export function runTask(input: RunInput, deps: RunDependencies) {
         cwd,
         (event) => {
           if (event.type === "signedOut") message = "Sign in with Codex in your terminal.";
-          if (event.type === "turnCompleted" || event.type === "closed" || event.type === "error")
+          if (
+            event.type === "turnCompleted" ||
+            event.type === "closed" ||
+            (event.type === "error" && !event.willRetry)
+          )
             done.resolve();
         },
         token,
@@ -151,7 +180,7 @@ export function runTask(input: RunInput, deps: RunDependencies) {
       await Promise.race([chat.send(prompt), done.promise]);
       await done.promise;
       if (!ended) {
-        const task = await deps.read(sessionId, signal);
+        const task = await Promise.race([deps.read(sessionId, signal), aborted.promise]);
         if (task) observe(task);
       }
     } catch {

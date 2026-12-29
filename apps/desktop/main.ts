@@ -111,7 +111,7 @@ import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { filterRequests, ownerHandlers } from "./request-router";
-import { runTask } from "./runner";
+import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
 import { servicePaths } from "./service-paths";
 import { strongPassword } from "./strong-password";
@@ -2584,11 +2584,13 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  const taskRoot = app.getPath("userData");
+  clearTaskFolders(taskRoot);
   savedTasks = new SavedTasks(
     regular.store,
     (input) =>
       runTask(input, {
-        root: app.getPath("userData"),
+        root: taskRoot,
         discover: async () => {
           const agents = await discoverAgents(
             agentPath()
@@ -2607,9 +2609,7 @@ void app.whenReady().then(() => {
             desktopLauncher(app.getAppPath(), app.isPackaged ? process.resourcesPath : undefined),
             { token, socketPath },
           ),
-        stop: async (id) => {
-          await control.act(["stop", id]);
-        },
+        stop: (id) => stopSession(control, id),
         read: (id, signal) => control.task(id, signal),
       }),
     refresh,
