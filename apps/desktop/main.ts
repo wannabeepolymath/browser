@@ -159,6 +159,7 @@ const control = new Control(
   hidden ? join(hidden, "agents", "browzer.sock") : undefined,
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
+  () => regular.session,
 );
 let mode: Mode = "needed";
 const records: Notice[] = [];

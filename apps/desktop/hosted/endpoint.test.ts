@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { AgentSession } from "../../../packages/browser-runtime";
-import type { PageDriver } from "../../../packages/browser-runtime/driver";
+import type { Session } from "electron";
+import type { PageDriver, PageEvent } from "../../../packages/browser-runtime/driver";
 import { Refusal, Scheduler } from "../../../packages/core";
 import { driverClient } from "../driver-client";
 import { fromDesktop, fromService, pipeReader } from "../driver-pipe";
@@ -13,11 +14,11 @@ import { driverEndpoint } from "./endpoint";
 const fail = () => {
   throw Error("broken pipe");
 };
-async function pipe(create: Parameters<typeof driverEndpoint>[2]) {
+async function pipe(create: Parameters<typeof driverEndpoint>[2], owner?: Session) {
   const requests = new PassThrough(),
     replies = new PassThrough();
   const client = driverClient(requests);
-  const endpoint = driverEndpoint(replies, fail, create);
+  const endpoint = driverEndpoint(replies, fail, create, owner);
   requests.on(
     "data",
     pipeReader(fromService, () => {}, endpoint.receive, fail),
@@ -337,6 +338,93 @@ test("cancelled open and page cleanup keep both ends in sync at the limit", asyn
   } finally {
     hold.resolve();
     client.close(true);
+    await endpoint.close();
+  }
+});
+
+test("only shared sessions receive the desktop session and acknowledge origin changes", async () => {
+  const owner = {} as Session;
+  const seen: unknown[] = [];
+  const held = Promise.withResolvers<void>();
+  let emit!: (e: PageEvent) => void;
+  const { session, client, endpoint } = await pipe((_, _options, partition) => {
+    seen.push(partition);
+    return {
+      async allowOrigin(origin: string) {
+        seen.push(origin);
+        await held.promise;
+      },
+      async openPage(receive) {
+        emit = receive;
+        return {} as PageDriver;
+      },
+      async stopDiagnostics() {},
+      async close() {},
+    };
+  }, owner);
+  try {
+    const shared = await client.session([], fail, undefined, undefined, true);
+    expect(seen).toEqual([undefined, owner]);
+    const origin = "https://example.org";
+    const events: PageEvent[] = [];
+    await shared.openPage((e) => events.push(e));
+    emit({ type: "siteBlocked", origin });
+    emit({ type: "navigation", origin: "https://other.example.org" });
+    expect(events).toEqual([
+      { type: "siteBlocked", origin },
+      { type: "navigation", origin: "https://other.example.org" },
+    ]);
+    if (!shared.allowOrigin) throw Error("missing shared driver");
+    expect(session.allowOrigin).toBeUndefined();
+    const update = shared.allowOrigin(origin);
+    await Bun.sleep(0);
+    expect(seen).toEqual([undefined, owner, origin]);
+    expect(Bun.peek.status(update)).toBe("pending");
+    held.resolve();
+    await update;
+  } finally {
+    held.resolve();
+    await endpoint.close();
+  }
+});
+test("shared creation cannot fall back to a dedicated partition", async () => {
+  let count = 0;
+  const { client, endpoint } = await pipe(() => {
+    count++;
+    return {
+      async openPage() {
+        return {} as PageDriver;
+      },
+      async close() {},
+      async stopDiagnostics() {},
+    };
+  });
+  try {
+    await expect(client.session([], fail, undefined, undefined, true)).rejects.toThrow();
+    expect(count).toBe(1);
+  } finally {
+    await endpoint.close();
+  }
+});
+
+test("ordinary drivers cannot acknowledge allowOrigin", async () => {
+  const output = new PassThrough();
+  const endpoint = driverEndpoint(output, fail, () => ({
+    async openPage() {
+      throw Error("unused");
+    },
+    async close() {},
+    async stopDiagnostics() {},
+  }));
+  const replies: unknown[] = [];
+  output.on("data", (line) => replies.push(JSON.parse(line)));
+  const base = { v: 1, sessionId: "private" } as const;
+  try {
+    endpoint.receive({ ...base, op: "openSession", id: "open", options: {} });
+    endpoint.receive({ ...base, op: "allowOrigin", id: "add", origin: "https://site.example" });
+    await Bun.sleep(0);
+    expect(replies[1]).toMatchObject({ id: "add", error: "permission_denied" });
+  } finally {
     await endpoint.close();
   }
 });

@@ -1,4 +1,5 @@
 import type { Action } from "@browzer/protocol";
+import type { Session, WebContents } from "electron";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type {
@@ -308,12 +309,35 @@ async function adapt(
   };
 }
 
-export function hostedDriver(directory: string, options: HostedOptions) {
-  const session = createHostedSession(directory, options);
+export function hostedDriver(directory: string, options: HostedOptions, owner?: Session) {
+  const allowed = new Set<string>();
+  const listeners = new WeakMap<WebContents, (origin: string) => void>();
+  const session = createHostedSession(
+    directory,
+    owner ? { ...options, sharedSites: { allowed, listeners } } : options,
+    owner,
+  );
   const logs = hostedDiagnostics();
+  // Ordinary diagnostics retain network paths and page-controlled messages.
+  if (owner) logs.stop();
   return {
-    openPage: async (receive: Receive, effect?: Effect) =>
-      adapt(await session.openPage(), receive, logs, effect),
+    ...(owner && {
+      async allowOrigin(origin: string) {
+        allowed.add(origin);
+      },
+    }),
+    async openPage(receive: Receive, effect?: Effect) {
+      const page = await session.openPage();
+      if (owner) {
+        const wc = page.webContents;
+        listeners.set(wc, (origin) => receive({ type: "siteBlocked", origin }));
+        // Inline documents can navigate without a network request. Bootstrap is complete.
+        wc.on("will-frame-navigate", (event) => {
+          if (URL.parse(event.url)?.protocol !== "https:") event.preventDefault();
+        });
+      }
+      return adapt(page, receive, logs, effect);
+    },
     stopDiagnostics: async () => logs.stop(),
     close: session.destroy,
   } satisfies SessionDriver;

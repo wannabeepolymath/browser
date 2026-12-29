@@ -758,3 +758,23 @@ test("restart waits for cleanup and quit propagates a prompt cleanup error", asy
   });
   await expect(control.close()).rejects.toThrow("cleanup failed");
 });
+
+test("a missing allowOrigin acknowledgement retires only its shared session", async () => {
+  const { client, last, reply, session } = await pair(25);
+  let losses = 0;
+  const opening = client.session([], () => losses++, undefined, undefined, true);
+  const { sessionId } = last();
+  reply();
+  const shared = await opening;
+  if (!shared.allowOrigin) throw Error("missing shared driver");
+  await expect(shared.allowOrigin("https://site.example")).rejects.toMatchObject({
+    code: "timeout",
+  });
+  expect(losses).toBe(1);
+  expect(last()).toMatchObject({ op: "closeSession", sessionId });
+  reply();
+  await expect(shared.openPage(() => {})).rejects.toThrow();
+  const active = session.stopDiagnostics();
+  reply();
+  await active;
+});

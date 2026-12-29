@@ -214,6 +214,7 @@ export class Control {
     private socketPath = defaultSocketPath(),
     private downloads?: string,
     private resources?: string,
+    private regularSession?: () => Electron.Session,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -292,7 +293,7 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
-      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver);
+      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver, this.regularSession?.());
       this.endpoint = endpoint;
       child.stdin.once("error", invalid);
       child.stdin.write(`${controlToken}\n`);
