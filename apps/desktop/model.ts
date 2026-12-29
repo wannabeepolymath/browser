@@ -169,6 +169,7 @@ export const workspaceName = z.string().trim().min(1).max(40);
 const workspace = z.object({
   id,
   name: workspaceName,
+  separateLogins: z.boolean().optional(),
   colour: z.enum(colours),
   tabs: z.array(savedTab).min(1),
   active: id,
@@ -381,8 +382,13 @@ export class Tabs {
   get active() {
     return this.current.tabs.find((t) => t.id === this.current.active) as Tab;
   }
-  addSpace(name: string, colour: Space["colour"]) {
+  spaceFor(t: Tab) {
+    // Peek is the only unsaved tab. It belongs to the current workspace.
+    return this.state.spaces.find((space) => space.tabs.includes(t)) ?? this.current;
+  }
+  addSpace(name: string, colour: Space["colour"], separateLogins = false) {
     const s = space(name, colour);
+    if (separateLogins) s.separateLogins = true;
     this.state.spaces.push(s);
     this.select(s.active);
     return this.active;
@@ -401,7 +407,7 @@ export class Tabs {
       batch.space = target.id;
       for (const item of batch.items) item.index += target.tabs.length;
     }
-    // Keep the active page (including any peek) and the original Tab objects alive.
+    // The shell reloads these tabs if the move crosses a login boundary.
     target.active = this.active.id;
     this.state.current = target.id;
     target.tabs = target.tabs.concat(source.tabs);

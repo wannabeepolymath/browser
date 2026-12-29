@@ -260,7 +260,7 @@ export const action = z.union([
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
-  z.tuple([z.literal("create"), workspaceName, z.enum(colours)]),
+  z.tuple([z.literal("create"), workspaceName, z.enum(colours), z.boolean().optional()]),
   z.tuple([z.literal("editSpace"), id, workspaceName, z.enum(colours)]),
   z.tuple([z.literal("deleteSpace"), id]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),

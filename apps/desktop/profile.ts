@@ -1,10 +1,19 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { app, type DownloadItem, session, shell, type WebContents } from "electron";
-import { decision, type Right, requested, sameOrigin, sameSite, type Transfer } from "./contract";
+import type { Blocker } from "./blocking";
+import {
+  decision,
+  id,
+  type Right,
+  requested,
+  sameOrigin,
+  sameSite,
+  type Transfer,
+} from "./contract";
 import { filePath } from "./download";
-import { defaults, internal, newId, pages, preferences, web } from "./model";
-import { ownerHandlers } from "./request-router";
+import { defaults, internal, newId, pages, preferences, type Space, web } from "./model";
+import { filterRequests, ownerHandlers } from "./request-router";
 import { Store } from "./store";
 export class Profile {
   readonly allowedHttp = new Set<string>();
@@ -14,22 +23,80 @@ export class Profile {
   prefs;
   folder: string;
   items = new Map<string, DownloadItem>();
+  private readonly partitions = new Set<string>();
+  private readonly sessions = new Map<string, Electron.Session>();
+  readonly clearing = new Set<Promise<void>>();
   constructor(
     readonly privateMode: boolean,
-    refresh: () => void,
-    ask: (wc: WebContents, needs: Right[], done: (allowed: boolean) => void) => void,
+    private refresh: () => void,
+    private ask: (wc: WebContents, needs: Right[], done: (allowed: boolean) => void) => void,
+    private network: {
+      activity: WeakMap<WebContents, { onBlock(): void; downloads: number }>;
+      upgrades: WeakMap<WebContents, (http: string, secure: string) => void>;
+      blocker: () => Blocker | undefined;
+    },
   ) {
     this.store = new Store(
       privateMode ? ":memory:" : join(app.getPath("userData"), "browser.sqlite"),
     );
-    this.session = session.fromPartition(privateMode ? newId() : "persist:pages");
-    const { store, session: ses } = this;
-    // Some sites mistake any Electron browser for their own desktop client.
-    ses.setUserAgent(ses.getUserAgent().replace(/ Electron\/\S+/, ""));
+    const { store } = this;
     this.prefs = preferences.safeParse(store.get("prefs")).data ?? { ...defaults };
     const hosts = store.get("exemptHosts");
     this.exemptHosts = new Set(Array.isArray(hosts) ? hosts : []);
     this.folder = String(store.get("folder") ?? app.getPath("downloads"));
+    // Closed windows and fresh starts can drop the session snapshot before a clear.
+    const saved = store.get("spacePartitions");
+    if (Array.isArray(saved))
+      for (const key of saved) if (id.safeParse(key).success) this.partitions.add(key);
+    this.session = this.configure(privateMode ? newId() : "persist:pages");
+  }
+  pageSession(space: Space) {
+    if (this.privateMode || !space.separateLogins) return this.session;
+    if (!this.partitions.has(space.id)) {
+      this.store.set("spacePartitions", [...this.partitions, space.id]);
+      this.partitions.add(space.id);
+    }
+    return this.spaceSession(space.id);
+  }
+  canUsePasswords(ses: Electron.Session) {
+    return !this.privateMode && ses === this.session;
+  }
+  private spaceSession(key: string) {
+    let ses = this.sessions.get(key);
+    if (!ses) {
+      ses = this.configure(`persist:space-${key}`);
+      this.sessions.set(key, ses);
+    }
+    return ses;
+  }
+  private async clear(ses: Electron.Session) {
+    const pending = ses.clearData();
+    this.clearing.add(pending);
+    try {
+      await pending;
+    } finally {
+      this.clearing.delete(pending);
+    }
+  }
+  async clearData() {
+    await Promise.all([
+      this.clear(this.session),
+      ...Array.from(this.partitions, (key) => this.clear(this.spaceSession(key))),
+    ]);
+  }
+  async deletePartition(space: Space) {
+    if (!this.partitions.has(space.id)) return;
+    await this.clear(this.spaceSession(space.id));
+    this.sessions.delete(space.id);
+    this.partitions.delete(space.id);
+    this.store.set("spacePartitions", [...this.partitions]);
+  }
+  private configure(name: string) {
+    const ses = session.fromPartition(name);
+    const { store, ask, refresh, network } = this;
+    // Some sites mistake any Electron browser for their own desktop client.
+    ses.setUserAgent(ses.getUserAgent().replace(/ Electron\/\S+/, ""));
+    filterRequests(this, network.activity, network.upgrades, network.blocker, ses);
     // The empty document gives each internal page a real navigation entry. Only chrome draws its controls.
     ses.protocol.handle("browzer", ({ url }) =>
       internal(url)
@@ -78,6 +145,11 @@ export class Profile {
       item.setSavePath(path);
       const id = newId();
       this.items.set(id, item);
+      const usage = network.activity.get(wc);
+      if (!this.privateMode && usage && !event.defaultPrevented) {
+        usage.downloads++;
+        item.once("done", () => usage.downloads--);
+      }
       const update = (state: string) => {
         const transfer: Transfer = {
           id,
@@ -97,6 +169,7 @@ export class Profile {
       });
       update("progressing");
     };
+    return ses;
   }
   download(id: string, op: "pause" | "resume" | "cancel" | "show") {
     if (op === "show") {
