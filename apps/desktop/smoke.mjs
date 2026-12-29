@@ -185,7 +185,8 @@ startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
 startup.close();
 let homepageUserAgent;
-const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
+const filterShots = process.env.BROWZER_FILTER_CAPTURES;
+const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE || filterShots;
 const peekShots = process.env.BROWZER_PEEK_CAPTURES;
 const readerShots = process.env.BROWZER_READER_CAPTURES;
 const photos = [];
@@ -245,7 +246,11 @@ const server = createServer((req, res) => {
     const listed = req.headers.host === new URL(tracker).host;
     if (listed) trackerHits++;
     res.setHeader("Content-Type", "application/javascript");
-    return res.end(listed ? 'window.scripts += " and tracker"' : 'window.scripts = "First party"');
+    return res.end(
+      listed
+        ? 'window.scripts = window.scripts ? "First party and tracker" : "Tracker only"'
+        : 'window.scripts = "First party"',
+    );
   }
   if (req.url === "/submit") {
     let data = "";
@@ -1849,7 +1854,9 @@ try {
     const setting = (p) => p.getByRole("checkbox", { name: "Block ads and trackers", exact: true });
     async function capture(theme, name, target = page) {
       assert.equal(await visible(), false);
-      if (shots) await target.screenshot({ path: join(shots, `${theme}-${name}.png`) });
+      if (filterShots)
+        await target.screenshot({ path: join(filterShots, `${theme}-${name}.png`), scale: "css" });
+      else if (shots) await target.screenshot({ path: join(shots, `${theme}-${name}.png`) });
     }
     async function observe(p) {
       p.setDefaultTimeout(7000);
@@ -1876,6 +1883,78 @@ try {
       }, value);
     await observe(page);
     await page.getByLabel("Address or search").blur();
+    if (filterShots) {
+      const rules =
+        "||127.0.0.1^$script\n@@||analytics.localhost^$script\n||ads.example.org^$unknown";
+      const region = page.getByRole("region", { name: "My filter rules" });
+      const field = region.getByRole("textbox");
+      const save = async (text, result) => {
+        await field.evaluate((el, value) => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(
+            el,
+            value,
+          );
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }, text);
+        await region.getByRole("button", { name: "Save" }).click();
+        await region.getByText(result).waitFor();
+      };
+      await send("filterRules", rules);
+      await send("navigate", fixture);
+      await check(page, 1, false);
+      for (const theme of ["light", "dark"]) {
+        await cmd("settings");
+        await page.getByLabel("Appearance").selectOption(theme);
+        await page.locator(`[data-theme="${theme}"]`).waitFor();
+        assert.equal(await field.inputValue(), "");
+        await region.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await capture(theme, "empty");
+        await save(rules, "2 rules saved, 1 line not understood");
+        await capture(theme, "saved");
+        await save("||ads.example.org^\n".repeat(15000), "Use 256 KB or less");
+        await capture(theme, "limit");
+        await cmd("close");
+        await region.waitFor({ state: "detached" });
+        await cmd("reload");
+        await page.getByTitle("Tracker only", { exact: true }).waitFor();
+        await cmd("settings");
+        assert.equal(await field.inputValue(), rules);
+        if (theme === "light") await save("", "0 rules saved");
+        await cmd("close");
+        await region.waitFor({ state: "detached" });
+        if (theme === "light") {
+          await cmd("reload");
+          await check(page, 1, false);
+        }
+      }
+      const opened = app.waitForEvent("window", {
+        timeout: 7000,
+        predicate: (p) => p.url() === "browzer://chrome/",
+      });
+      await cmd("private");
+      const p = await opened;
+      await observe(p);
+      await p.evaluate(() => window.browzer.send("command", "settings"));
+      await setting(p).waitFor();
+      assert.equal(await p.getByLabel("My filter rules").count(), 0);
+      await p.evaluate(() => window.browzer.send("filterRules", ""));
+      await p.evaluate((href) => window.browzer.send("navigate", href), fixture);
+      await p.getByTitle("Tracker only", { exact: true }).waitFor();
+      await exempt(p, true);
+      await check(p, 0, true);
+      await exit();
+      const restored = await launch();
+      await observe(restored);
+      await restored.evaluate((href) => window.browzer.send("navigate", href), url);
+      await restored.getByTitle("Local library", { exact: true }).waitFor();
+      await restored.evaluate((href) => window.browzer.send("navigate", href), fixture);
+      await restored.getByTitle("Tracker only", { exact: true }).waitFor();
+      await exit();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+      console.log("PASS personal filters, size limit, private tabs, site shield and restart");
+      process.exit(0);
+    }
     await send("navigate", fixture);
     await check(page, 1, false);
     assert.equal(await shield(page, counted).textContent(), "1");

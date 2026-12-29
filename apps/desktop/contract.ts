@@ -128,6 +128,7 @@ export type State = WindowState & {
   connections?: Connections | "busy" | "failed";
   notifications: Mode;
   blocking: { available: boolean; blocked: number; exempt: boolean };
+  filterRules?: { text: string; result: string };
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -210,6 +211,7 @@ export const action = z.union([
   z.tuple([z.literal("verification_open"), id]),
   z.tuple([z.literal("continueHttp"), id, z.string()]),
   z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
+  z.tuple([z.literal("filterRules"), z.string()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
   z.tuple([z.literal("agentPreset"), operations.service_preset.input.shape.preset]),
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),

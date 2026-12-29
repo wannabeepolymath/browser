@@ -74,6 +74,40 @@ export async function loadBlocker(directory: string, cache?: string): Promise<Bl
   }
 }
 
+// The cache and the original engine contain bundled rules only. Always extend a fresh
+// copy so removing a rule also removes its effect, including exceptions.
+export function applyFilterRules(
+  bundled: Blocker,
+  text: string,
+  commit: (engine: FiltersEngine) => void,
+): string {
+  if (Buffer.byteLength(text) > 256 * 1024)
+    return "Use 256 KB or less. Your rules haven’t changed.";
+  if (bundled === "unavailable") return "Couldn’t load the blocking lists. Try again later.";
+  try {
+    // Ask Ghostery to identify cosmetics too, so unsupported lines count in the result.
+    const { networkFilters, cosmeticFilters, notSupportedFilters } = parseFilters(text);
+    const rules = networkFilters.filter(
+      (rule) =>
+        !rule.isRedirect() &&
+        !rule.isRemoveParam() &&
+        !rule.isCSP() &&
+        !rule.isHtmlFilteringRule() &&
+        !rule.isGenericHide() &&
+        !rule.isSpecificHide(),
+    );
+    const skipped =
+      notSupportedFilters.length + cosmeticFilters.length + networkFilters.length - rules.length;
+    const engine = rules.length ? FiltersEngine.deserialize(bundled.serialize()) : bundled;
+    if (rules.length) engine.update({ newNetworkFilters: rules });
+    commit(engine);
+    const saved = `${rules.length} rule${rules.length === 1 ? "" : "s"} saved`;
+    return skipped ? `${saved}, ${skipped} line${skipped === 1 ? "" : "s"} not understood` : saved;
+  } catch {
+    return "Couldn’t apply your rules. Your previous rules are still in use.";
+  }
+}
+
 type BlockingRequest = {
   url: string;
   resourceType: ElectronRequestType;

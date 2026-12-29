@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FiltersEngine } from "@ghostery/adblocker";
-import { buildBlocker, loadBlocker, shouldBlock } from "./blocking";
+import { applyFilterRules, type Blocker, buildBlocker, loadBlocker, shouldBlock } from "./blocking";
 
 const ads = `||ads.example.com^
 /sponsored/banner/
@@ -123,6 +123,83 @@ test("bundled lists block ad serving and allow first-party code", async () => {
   const engine = await loadBlocker(join(import.meta.dir, "lists"));
   expect(shouldBlock(engine, { ...ad, url: "https://ad.doubleclick.net/ads.js" })).toBeTrue();
   expect(shouldBlock(engine, { ...ad, url: "https://news.example.org/app.js" })).toBeFalse();
+});
+
+test("personal rules replace one another without changing the cached lists", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "rules-"));
+  const load = () => loadBlocker(join(import.meta.dir, "lists"), join(dir, "cache"));
+  const script = { ...ad, url: "https://news.example.org/app.js" };
+  const listed = { ...ad, url: "https://ad.doubleclick.net/ads.js" };
+  try {
+    const base = await load();
+    let current = base;
+    const save = (text: string) =>
+      applyFilterRules(base, text, (next) => {
+        current = next;
+      });
+    expect(shouldBlock(current, script)).toBeFalse();
+    expect(shouldBlock(current, listed)).toBeTrue();
+    expect(save("||news.example.org/app.js$script\n@@||ad.doubleclick.net/ads.js$script")).toBe(
+      "2 rules saved",
+    );
+    expect(shouldBlock(current, script)).toBeTrue();
+    expect(shouldBlock(current, listed)).toBeFalse();
+    expect(
+      shouldBlock(current, { ...script, exemptHosts: new Set(["news.example.org"]) }),
+    ).toBeFalse();
+    expect(shouldBlock(current, { ...script, enabled: false })).toBeFalse();
+    expect(save("||other.example.org^")).toBe("1 rule saved");
+    expect(shouldBlock(current, script)).toBeFalse();
+    expect(shouldBlock(current, listed)).toBeTrue();
+    expect(shouldBlock(await load(), script)).toBeFalse();
+    expect(save("")).toBe("0 rules saved");
+    expect(current).toBe(base);
+  } finally {
+    await rm(dir, { recursive: true });
+  }
+});
+
+test("only supported network rules count as saved, ignoring comments and blank lines", () => {
+  const text = `! My rules
+
+||other.example.org^
+||ads.example.com^$unknown
+news.example.org##.banner
+||ads.example.com^$redirect=noopjs
+||ads.example.com^$removeparam=id
+||ads.example.com^$csp=script-src 'none'
+||ads.example.com^$replace=/a/b/g
+@@||ads.example.com^$generichide
+@@||ads.example.com^$specifichide`;
+  expect(applyFilterRules(blocker, text, () => {})).toBe("1 rule saved, 8 lines not understood");
+});
+
+test("the UTF-8 limit and failed builds leave the last save intact", () => {
+  let current: Blocker = blocker;
+  let saved = "";
+  const save = (text: string, base = blocker) =>
+    applyFilterRules(base, text, (next) => {
+      saved = text;
+      current = next;
+    });
+  const rules = "||other.example.org^\n||bad.example^$unknown\n! café";
+  const exact = rules + " ".repeat(256 * 1024 - Buffer.byteLength(rules));
+  expect(save(exact)).toBe("1 rule saved, 1 line not understood");
+  const previous = current;
+  expect(save(`${exact}x`)).toContain("256 KB");
+  expect(save("", "unavailable")).toContain("Couldn’t load");
+  const update = spyOn(FiltersEngine.prototype, "update").mockImplementation(() => {
+    throw Error("indexing failed");
+  });
+  try {
+    expect(save("@@||ads.example.com^")).toContain("Couldn’t apply");
+  } finally {
+    update.mockRestore();
+  }
+  expect(saved).toBe(exact);
+  expect(current).toBe(previous);
+  expect(shouldBlock(current, { ...ad, url: "https://other.example.org/app.js" })).toBeTrue();
+  expect(shouldBlock(current, ad)).toBeTrue();
 });
 
 test("only a readable cache matching both snapshots skips rebuilding", async () => {
