@@ -13,11 +13,14 @@ export function updateRecent(rows: State["recent"]) {
   });
 }
 
+export const translateLabel = "Open Page URL in Google Translate";
+
 export function menus(
   run: (command: Command) => void,
   select: (index: number) => void,
   takeover: () => void,
   reopen: (id: string) => void,
+  translate: () => void,
 ) {
   const item = (label: string, command: Command, accelerator?: string): Item => ({
     label,
@@ -46,6 +49,7 @@ export function menus(
     item("Zoom Out", "zoomOut", "CmdOrCtrl+-"),
     sep,
     { ...item("Toggle Reader", "reader", "CmdOrCtrl+Shift+R"), id: "reader", enabled: false },
+    { label: translateLabel, id: "translate", enabled: false, click: translate },
     item("Picture in Picture", "pictureInPicture", "CmdOrCtrl+Shift+P"),
     item("Toggle Agent Chat", "chat"),
     item("View Source", "source", "CmdOrCtrl+Alt+U"),
