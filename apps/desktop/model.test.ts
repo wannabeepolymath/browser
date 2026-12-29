@@ -431,6 +431,24 @@ test("only top-level HTTP reads of public hostnames try HTTPS", () => {
   expect(preferences.parse({ ...defaults, httpsFirst: false }).httpsFirst).toBeFalse();
 });
 
+test("connection and certificate failures offer HTTP, offline and DNS failures do not", () => {
+  for (const [ordinary, warning] of [
+    [-105, -102],
+    [-106, -202],
+    [-137, -118],
+    [-21, -7],
+    [-109, -107],
+    [-803, -113],
+    [-20, -100],
+    [-138, -101],
+    [-199, -200],
+    [-220, -219],
+  ] as const) {
+    expect(httpsFallback(url, url, ordinary)).toBeFalse();
+    expect(httpsFallback(url, url, warning)).toBeTrue();
+  }
+});
+
 test("only the attempted upgrade can offer HTTP, and only that warning can grant it", () => {
   const http = "http://example.com/";
   expect(httpsFallback(url, url, -102)).toBeTrue();

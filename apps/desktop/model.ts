@@ -36,7 +36,11 @@ export function httpsUpgrade(
   return u.href;
 }
 export function httpsFallback(secure: string, url: string, code?: number) {
-  if (code !== undefined) return code !== -3 && code !== -312 && url === secure;
+  if (code !== undefined) {
+    // Chromium net_error_list.h: timeouts, closed/reset/refused connections, TLS and certificates.
+    const connection = [-7, -100, -101, -102, -107, -113, -118].includes(code);
+    return url === secure && (connection || (code <= -200 && code > -220));
+  }
   const target = new URL(url);
   return target.protocol === "http:" && target.hostname === new URL(secure).hostname;
 }

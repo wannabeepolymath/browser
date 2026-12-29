@@ -194,17 +194,14 @@ const activity = new WeakMap<
   WebContents,
   { typed: boolean; media: boolean; downloads: number; silentSince: number }
 >();
-const regularHttp = new Set<string>();
-const privateHttp = new Set<string>();
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
 // Electron keeps just the last listener. Add future owner request filters here.
 function filterRequests(p: Profile) {
-  const allowed = p.privateMode ? privateHttp : regularHttp;
   p.session.webRequest.onBeforeRequest(
     { urls: ["http://*/*"], types: ["mainFrame"] },
     (request, done) => {
       const start = request.webContents && upgrades.get(request.webContents);
-      const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, allowed);
+      const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
       if (redirectURL) start(request.url, redirectURL);
       done(redirectURL ? { redirectURL } : {});
     },
@@ -468,6 +465,7 @@ class Shell {
       for (const v of this.views.values()) v.webContents.close();
       this.views.clear();
       if (privateMode) {
+        this.profile.allowedHttp.clear();
         for (const d of this.profile.items.values()) d.cancel();
         this.profile.session.removeAllListeners("will-download");
         this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
@@ -1203,7 +1201,7 @@ class Shell {
       case "continueHttp": {
         const t = this.tabs.active;
         if (!canContinueHttp(t, a[1], a[2])) return;
-        (this.profile.privateMode ? privateHttp : regularHttp).add(new URL(t.url).hostname);
+        this.profile.allowedHttp.add(new URL(t.url).hostname);
         return this.navigate(t, t.url);
       }
       case "navigate": {

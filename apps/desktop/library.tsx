@@ -666,7 +666,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <p className="max-w-md wrap-anywhere">
             Others on the network could see or change what you send to{" "}
             <bdi>{new URL(t.url).hostname}</bdi>. If you continue, Browzer will allow HTTP for this
-            site until you quit.
+            site until you {s.private ? "close this private window" : "quit"}.
           </p>
           <div className="flex gap-3">
             <button

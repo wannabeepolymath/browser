@@ -6,6 +6,7 @@ import { filePath } from "./download";
 import { defaults, internal, newId, pages, preferences, web } from "./model";
 import { Store } from "./store";
 export class Profile {
+  readonly allowedHttp = new Set<string>();
   store: Store;
   session: Electron.Session;
   prefs;

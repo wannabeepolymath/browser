@@ -938,12 +938,30 @@ try {
     const other = plain.replace("books", "other");
     await send("navigate", other);
     await loaded(other);
-    const opened = app.waitForEvent("window", { timeout: 5000 });
-    await cmd("private");
-    const incognito = await opened;
-    await incognito.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
-    await incognito.evaluate((address) => window.browzer.send("navigate", address), plain);
-    await incognito.getByText("Continue to the site").waitFor({ timeout: 7000 });
+    for (const first of [true, false]) {
+      const opened = app.waitForEvent("window", { timeout: 5000 });
+      await cmd("private");
+      const incognito = await opened;
+      incognito.setDefaultTimeout(7000);
+      await incognito.getByText("Private window", { exact: true }).waitFor();
+      const visit = (url) => incognito.evaluate((url) => window.browzer.send("navigate", url), url);
+      await visit(plain);
+      const allow = incognito.getByText("Continue to the site");
+      const library = incognito.getByTitle("Local library", { exact: true });
+      await allow.or(library).waitFor();
+      assert.ok(await allow.isVisible(), "New private windows must ask again");
+      await allow.click();
+      await library.waitFor();
+      if (first) {
+        const closed = incognito.waitForEvent("close");
+        await incognito.evaluate(() => window.browzer.send("command", "close"));
+        await closed;
+      } else {
+        await visit("http://missing.invalid/");
+        await incognito.getByText("ERR_NAME_NOT_RESOLVED").waitFor();
+        assert.equal(await allow.count(), 0);
+      }
+    }
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
