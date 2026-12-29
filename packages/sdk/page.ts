@@ -1,13 +1,21 @@
-import type { Action, Input, Observation, ObservedResult } from "@browzer/protocol";
+import type { Action, Input, Observation, ObservedResult, SnapshotDelta } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
 /** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
 type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mode" | "profile"> & {
+  /**
+   * In shared mode the owner approves each HTTPS site.
+   * Wait for approval and retry the same action once. Let it finish before starting
+   * another consequential action. While pending, other pages in this session still
+   * support snapshot, text, table and wait with text. Other actions must wait.
+   */
   waitForApproval?: boolean;
 };
 type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
 type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
-type Observe = { observe: "snapshot" };
+/** Ask for changed lines when possible. Page still returns a full observation. */
+type Incremental = { delta?: boolean };
+type Observe = { observe: "snapshot" } & Incremental;
 type Query = { role?: string; name?: string; text?: string };
 
 export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
@@ -19,7 +27,8 @@ export async function openSession(client: Client, { waitForApproval, ...options 
     taskId,
     async newPage() {
       const tab = await client.tab_create({ sessionId: id });
-      return pageFor(client, tab.id, tab.ownership.generation, waitForApproval);
+      const settings = { mode, waitForApproval: !!waitForApproval };
+      return pageFor(client, tab.id, tab.ownership.generation, settings);
     },
     progress: (message: string) => client.task_progress({ taskId, message }),
     complete: (result?: string) => client.task_complete({ taskId, result }),
@@ -29,11 +38,46 @@ export async function openSession(client: Client, { waitForApproval, ...options 
 export type Session = Awaited<ReturnType<typeof openSession>>;
 export type Page = Awaited<ReturnType<Session["newPage"]>>;
 
-function pageFor(client: Client, tabId: string, generation: number, waitForApproval = false) {
-  let latest: Observation | undefined;
+function restore(view: Observation | SnapshotDelta, previous?: Observation): Observation {
+  if ("text" in view) return view;
+  if (!previous) throw new BrowzerError("invalid_request");
+  const { prefix, suffix, lines, refLines, ...full } = view;
+  const refs = new Set(previous.elements.map((element) => element.ref));
+  const base = previous.text
+    .slice(0, -1)
+    .split("\n")
+    .map((line) =>
+      line.replace(/ \[ref=([^\]]+)\]$/, (marker, ref) => (refs.has(ref) ? "" : marker)),
+    );
+  const next = [...base.slice(0, prefix), ...lines, ...base.slice(base.length - suffix)];
+  refLines.forEach((line, index) => {
+    next[line] += ` [ref=${full.elements[index]?.ref}]`;
+  });
+  return { ...full, text: next.length ? `${next.join("\n")}\n` : "" };
+}
 
-  async function run(action: Action, options?: Observe) {
-    const request = { tabId, generation, action, ...(options && { observe: options.observe }) };
+function pageFor(client: Client, tabId: string, generation: number, options: Options) {
+  const { waitForApproval, mode } = options;
+  let latest: Observation | undefined;
+  let blockedOrigin: string | undefined;
+  const run = (action: Action) => dispatch(action).then(unpack);
+  function unpack(value: Awaited<ReturnType<Client["action_run"]>>) {
+    blockedOrigin = undefined;
+    if (value && typeof value === "object" && "blockedOrigin" in value) {
+      blockedOrigin = value.blockedOrigin;
+      return value.actionResult;
+    }
+    return value;
+  }
+
+  async function dispatch(action: Action, options?: Observe) {
+    const request = {
+      tabId,
+      generation,
+      action,
+      ...(options && { observe: options.observe }),
+      ...(options?.delta && latest && { since: latest.id }),
+    };
     try {
       return await client.action_run(request);
     } catch (error) {
@@ -46,27 +90,48 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
       )
         throw error;
       const approvalId = error.approvalId;
+      const denied = new BrowzerError("permission_denied", approvalId);
+      if (mode === "shared" && action.kind === "goto")
+        denied.message = `Access to ${new URL(action.url).origin} was not granted for this session. Do not retry.`;
       // The service bounds each long poll by the review's remaining lifetime.
       for (;;) {
         const { status, expiresAt } = await client.approval_status({ approvalId, waitMs: 30000 });
-        if (expiresAt <= Date.now()) throw new BrowzerError("permission_denied", approvalId);
+        if (expiresAt <= Date.now()) throw denied;
         if (status === "approved") return client.action_run(request);
-        if (status !== "pending") throw new BrowzerError("permission_denied", approvalId);
+        if (status !== "pending") throw denied;
       }
     }
   }
 
   async function act(action: Action, options?: Observe) {
-    const result = (await run(action, options)) as ObservedResult | null;
-    // A failed read may already have expired every previous ref.
-    if (result) latest = result.observation ?? undefined;
-    return result;
+    const previous = latest;
+    const result = unpack(await dispatch(action, options)) as ObservedResult | null;
+    const block = blockedOrigin ? { blockedOrigin } : {};
+    if (!result)
+      return blockedOrigin ? { actionResult: null, observation: undefined, blockedOrigin } : null;
+    if (!result.observation) {
+      // A failed read may already have expired every previous ref.
+      latest = undefined;
+      return { ...result, ...block };
+    }
+    latest = restore(result.observation, previous);
+    return { actionResult: null, observation: latest, ...block };
   }
 
   return {
+    /** Last successful response's blocked site. Use goto on that origin to ask the owner. */
+    get blockedOrigin() {
+      return blockedOrigin;
+    },
     goto: (url: string, options?: Observe) => act({ kind: "goto", url }, options),
-    async snapshot(options: Fields<"snapshot"> = {}) {
-      latest = (await run({ ...options, kind: "snapshot" })) as Observation;
+    async snapshot({ delta, ...options }: Omit<Fields<"snapshot">, "since"> & Incremental = {}) {
+      const previous = latest;
+      const view = await run({
+        ...options,
+        kind: "snapshot",
+        ...(delta && previous && { since: previous.id }),
+      });
+      latest = restore(view as Observation | SnapshotDelta, previous);
       return latest;
     },
     // Raw page access could bypass approval and privacy rules. Search snapshot refs only.

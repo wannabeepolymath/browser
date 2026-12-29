@@ -233,6 +233,42 @@ test("restart cancels interrupted sign-ins without reclassifying ordinary human 
   expect(db.tasks.get(task.id)).toMatchObject({ state: "human_controlled", humanSignIn: false });
 });
 
+test("only non-consequential dispatches can continue during approval and restart safely", () => {
+  const db = open();
+  db.agents.create(agent);
+  for (const state of [
+    "created",
+    "queued",
+    "running",
+    "waiting_website",
+    "waiting_approval",
+    "waiting_auth",
+    "human_controlled",
+    "paused",
+    "recovering",
+    "completed",
+    "failed",
+    "cancelled",
+    "outcome_unknown",
+  ] as const) {
+    db.tasks.create({ ...task, id: state, state });
+    db.actions.create({ ...action, id: state, taskId: state });
+    expect(db.actions.dispatch(state)).toBe(state === "running");
+    const id = `read-${state}`;
+    db.actions.create({
+      id,
+      taskId: state,
+      consequential: false,
+      request: { tabId: "receipt", generation: 0, action: { kind: "snapshot" } },
+    });
+    expect(db.actions.dispatch(id)).toBe(state === "running" || state === "waiting_approval");
+  }
+  db.recoverAfterRestart();
+  expect(db.tasks.get("waiting_approval")?.state).toBe("recovering");
+  expect(db.verifications.list()).toEqual([]);
+  expect(db.tasks.delete("waiting_approval")).toBe(true);
+});
+
 test("restart separates unknown sends from safe recovery and leaves finished work intact", () => {
   const path = file();
   const db = open(path);

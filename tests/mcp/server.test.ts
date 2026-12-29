@@ -108,6 +108,7 @@ test("modern tools describe every public operation and its identifiers before co
     const tool = (name: string) => tools.find((t) => t.name === name);
     const create = tool("session_create")?.description;
     expect(create).toContain("Browzer app");
+    expect(create).toContain("asks the owner per HTTPS site");
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
@@ -123,6 +124,12 @@ test("modern tools describe every public operation and its identifiers before co
     });
     const action = tool("action_run");
     expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
+    expect(action?.description).toMatch(
+      /other tabs.*snapshot, text, table or wait with text.*Other actions wait/,
+    );
+    expect(action?.description).toMatch(
+      /retry the reviewed action unchanged.*before starting another consequential action/,
+    );
     expect(action?.description).toMatch(/fill.*filtering.*wait.*absent: true/);
     expect(action?.description).toMatch(/disabled.*result\.text.*without replacing.*refs/);
     expect(action?.inputSchema.properties?.generation).toMatchObject({
@@ -599,3 +606,52 @@ test("MCP uses an explicitly started standalone service", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+test("shared navigation guidance over CLI and MCP", async () => {
+  const socketPath = join(tmpdir(), `rpc-${crypto.randomUUID()}`);
+  const blockedOrigin = "https://example.com";
+  const message = "Open Browzer to use your sign-ins, then try again.";
+  const approvalId = "review";
+  const request = { tabId: "t", generation: 0, action: { kind: "goto", url: blockedOrigin } };
+  let reply: object = {};
+  const server = createServer((socket) =>
+    socket.on("data", (line) => {
+      const { id, method } = JSON.parse(line.toString());
+      const hello = { result: { agentId: "a", connectionId: "c", resumeToken: "r" } };
+      const body = method === "hello" ? hello : reply;
+      socket.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...body })}\n`);
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+  const client = await modern(socketPath);
+  const run = async (name = "action_run", args: object = request) => {
+    const cmd = [process.execPath, cli, "call", name, JSON.stringify(args)];
+    const child = Bun.spawn(cmd, { env: env(socketPath), stdout: "pipe", stderr: "pipe" });
+    return new Response((await child.exited) ? child.stderr : child.stdout).text();
+  };
+  try {
+    for (const [data, expected] of [
+      [{ code: "approval_required", approvalId }, /approval_status.*review.*unchanged/],
+      [{ code: "permission_denied" }, /Do not retry/],
+      [{ code: "outcome_unknown", blockedOrigin }, /goto on that site/],
+      [{ code: "mode_unavailable", message }, /Open Browzer to use your sign-ins/],
+    ] as const) {
+      reply = { error: { data } };
+      expect(await run()).toMatch(expected);
+      const result = await call(client, "action_run", request);
+      expect(result.structuredContent).toMatchObject(data);
+      expect(rpcError.parse(result.structuredContent).message).toMatch(expected);
+    }
+    const hints = { pending: "again", approved: "unchanged", denied: "Do not", consumed: "Verify" };
+    for (const [status, advice] of Object.entries(hints)) {
+      reply = { result: { status, id: approvalId, expiresAt: Date.now() } };
+      expect(await run("approval_status", { approvalId })).toContain(advice);
+    }
+    reply = { result: { blockedOrigin, actionResult: null } };
+    const data = (await call(client, "action_run", request)).structuredContent;
+    expect(data).toEqual({ result: null, blockedOrigin, notice: expect.stringContaining("goto") });
+  } finally {
+    await client.close();
+    server.close();
+  }
+});

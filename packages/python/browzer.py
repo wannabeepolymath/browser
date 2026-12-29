@@ -11,6 +11,18 @@ Omit mode for the service default. For a saved sign-in use
 client.session_create(mode="profile", profile="Travel") with a name or ID
 from client.profile_list(). Shared login raises BrowzerError with code
 "mode_unavailable". Modes never grant site access or action permissions.
+
+When available, mode="shared" requires the Browzer app and asks the owner
+for each HTTPS site per session. On shared navigation, approval_required
+can mean the owner must allow the site. On approval_required, call
+client.approval_status(approvalId=error.approvalId, waitMs=30000).
+On denied (including expiry) or permission_denied, do not retry.
+If a frame or redirect was blocked, the reply includes blockedOrigin
+alongside actionResult, or on BrowzerError. Use goto on that site to ask.
+The approvalId may refer to another tab. While pending, poll again and use only snapshot, text,
+table or wait with text on other tabs in the session. Other actions wait.
+If approved, retry the reviewed action unchanged once before starting
+another consequential action. For an export, include approvalId.
 """
 
 import json
@@ -34,6 +46,10 @@ class BrowzerError(Exception):
 
     def __init__(self, code, message=None, **details):
         self.code = code
+        if code == "approval_required" and not message:
+            message = "Check approval_status with approvalId. If approved, retry the reviewed action once unchanged."
+        if code == "permission_denied" and not message:
+            message = "Permission was not granted. Do not retry."
         self.message = message or code
         self.__dict__.update(details)
         super().__init__(self.message)
@@ -94,15 +110,19 @@ class _Client:
         self.close()
         return _Client(self._name, self._path, self.resumeToken)
 
-    def act(self, tab, kind, *, observe=None, **fields):
+    def act(self, tab, kind, *, observe=None, since=None, **fields):
         """Use observe="snapshot" for an immediate read after a successful action.
+        Pass since=previous["id"] with snapshot or observe to request changed lines.
         If observation is None, the action completed. Retry only the read.
         After handback, set tab["ownership"] = client.control_status(tabId=tab["id"]).
         """
+        if since is not None and kind == "snapshot":
+            fields["since"] = since
         return self.action_run(
             tabId=tab["id"],
             generation=tab["ownership"]["generation"],
             action={"kind": kind, **fields},
+            **({"since": since} if since is not None and kind != "snapshot" else {}),
             **({"observe": observe} if observe is not None else {}),
         )
 

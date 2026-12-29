@@ -89,11 +89,6 @@ function login(input: Input<"session_create">, resolve: (profile: string) => str
       message:
         "profile mode requires a saved name or UUID in profile, or a UUID in identity or identityId.",
     });
-  if (!availableModes.includes(mode))
-    throw new Fault("mode_unavailable", {
-      message:
-        "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
-    });
   return { mode, identityId };
 }
 
@@ -133,6 +128,7 @@ export async function createHost(
   secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
+  { sharedForTests = false } = {},
 ) {
   const { limits } = scheduler;
   let runtime: Runtime | undefined = await Runtime.start(scheduler);
@@ -330,10 +326,12 @@ export async function createHost(
     });
     signal.throwIfAborted();
   }
-  function running(s: Live) {
+  function running(s: Live, request?: ActionRequest) {
     state(s);
-    if (s.task.state === "waiting_approval")
+    if (s.task.state === "waiting_approval") {
+      if (request && s.browser.canReadDuringReview(request)) return;
       throw new Fault("approval_required", { approvalId: s.review?.id });
+    }
     if (s.task.state !== "running") throw new Fault("session_paused");
   }
   function info(s: Live) {
@@ -346,7 +344,7 @@ export async function createHost(
     a.status = status;
     store.approvals.update(a.id, status);
     event(s.task, { operation: `approval_${status}`, approvalId: a.id });
-    if (status !== "approved") delete s.review;
+    if (status !== "approved" || a.review.operation === "site_access") delete s.review;
   }
   function transfer(s: Live, tabId: string) {
     s.browser.transfer(tabId, s.task.agent);
@@ -374,18 +372,31 @@ export async function createHost(
   }
   function expire(s: Live) {
     const a = s.review;
-    if (a && a.expiresAt <= Date.now()) reject(s, a, false);
+    if (a && a.expiresAt <= Date.now()) reject(s, a, a.review.operation === "site_access");
+  }
+  function checkReservation(s: Live, tabId: string) {
+    expire(s);
+    const a = s.review;
+    if (a?.status === "approved" && a.review.request.tabId !== tabId)
+      throw new Fault("approval_required", { approvalId: a.id });
   }
   function cancelExport(s: Live) {
     s.exporting?.abort();
-    if (s.review?.review.operation === "download_export") reject(s, s.review, false);
+    if (s.review && ["download_export", "site_access"].includes(s.review.review.operation))
+      reject(s, s.review, false);
   }
-  function pause(s: Live, human = false) {
-    cancelExport(s);
+  function pause(s: Live, human = false, disconnected = false) {
+    // A CLI call disconnects between requesting a site and checking the decision.
+    const keep =
+      disconnected && s.review?.review.operation === "site_access"
+        ? s.review.review.request.tabId
+        : undefined;
+    if (!keep) cancelExport(s);
     // Neither an agent pause nor a disconnect can replace a human pause.
     s.pausedBy = human ? "human" : (s.pausedBy ?? "agent");
     if (s.inFlight) {
-      for (const t of s.browser.tabs) if (t.ownership.controller !== "human") transfer(s, t.id);
+      for (const t of s.browser.tabs)
+        if (t.id !== keep && t.ownership.controller !== "human") transfer(s, t.id);
     }
     state(s);
   }
@@ -446,8 +457,8 @@ export async function createHost(
     event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
     throw new Fault("approval_required", { approvalId: a.id });
   }
-  function checkVerification(info: ClickInfo) {
-    const operation = classifyClick(info);
+  function checkVerification(info: ClickInfo, shared: boolean) {
+    const operation = classifyClick(info, shared);
     if (operation === "browse") return;
     // A blank popup has an opaque origin. In that case use the checked web destination.
     const site = info.site === "null" ? new URL(info.destination).origin : info.site;
@@ -457,14 +468,14 @@ export async function createHost(
       });
     return { site, operation };
   }
-  async function run(input: ActionRequest, ctx: Context) {
-    const { observe, ...reviewed } = input;
+  async function run(input: ActionRequest, ctx: Context, onBlocked: (origin: string) => void) {
+    const { observe, since: _, ...reviewed } = input;
     const { action, tabId, generation } = input;
     const { s, t } = tab(tabId, ctx);
     if (t.ownership.controller === "human") throw new Fault("not_owner");
     if (generation !== t.ownership.generation) throw new Fault("stale_snapshot");
     expire(s);
-    running(s);
+    running(s, input);
     active(s, tabId);
     const consequential =
       action.kind === "click" || action.kind === "submit" || action.kind === "drag";
@@ -477,13 +488,15 @@ export async function createHost(
     const id = uuid();
     // Keep awaited text, typed values and navigation query strings out of action history.
     const request =
-      "value" in action
-        ? { ...reviewed, action: { ...action, value: "" } }
-        : action.kind === "goto"
-          ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
-          : action.kind === "wait" && "text" in action
-            ? { ...reviewed, action: { ...action, text: "…" } }
-            : reviewed;
+      action.kind === "snapshot"
+        ? { ...reviewed, action: { kind: action.kind, ...(action.ref && { ref: action.ref }) } }
+        : "value" in action
+          ? { ...reviewed, action: { ...action, value: "" } }
+          : action.kind === "goto"
+            ? { ...reviewed, action: { ...action, url: new URL(action.url).origin } }
+            : action.kind === "wait" && "text" in action
+              ? { ...reviewed, action: { ...action, text: "…" } }
+              : reviewed;
     store.actions.create({
       id,
       taskId: s.task.id,
@@ -527,8 +540,6 @@ export async function createHost(
           if (clean) detail.controlLabel = clean;
         }
       }
-      // A new site grant can cover this click without invoking the one-shot approval hook.
-      if (approved && s.review === approved) reviewStatus(s, "consumed");
       // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
       // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
@@ -541,11 +552,12 @@ export async function createHost(
         ctx.signal,
         (info) => {
           // Another session may have lost its result while this driver prepared the click.
-          effect = checkVerification(info);
+          effect = checkVerification(info, s.mode === "shared");
           if (effect)
             store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
         },
         observe && { complete: () => complete(current()), check: checkObservation, codeOf },
+        onBlocked,
       );
       if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
       if (observe) {
@@ -575,6 +587,7 @@ export async function createHost(
         message: code,
       });
       event(s.task, { ...fields, outcome: code });
+      if (error instanceof Fault && code === "approval_required") throw error;
       const review = s.browser.pending;
       if (code === "approval_required" && review && live.has(s.task.id)) {
         requestApproval(s, review, tabId);
@@ -639,9 +652,24 @@ export async function createHost(
     });
   }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
-    const { dialogs, viewport, localOrigins, engine = "headless" } = input;
+    const { dialogs, viewport, localOrigins } = input;
     const agent = ctx.principal.agent;
     const { mode, identityId } = login(input, (profile) => resolveProfile(agent.id, profile));
+    if (!availableModes.includes(mode) && !sharedForTests)
+      throw new Fault("mode_unavailable", {
+        message:
+          "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+      });
+    const shared = mode === "shared";
+    const engine = input.engine ?? (shared ? "hosted" : "headless");
+    if (shared) {
+      if (engine !== "hosted" || localOrigins?.length || dialogs === "accept")
+        throw new Fault("invalid_request");
+      if (!hosted?.available)
+        throw new Fault("mode_unavailable", {
+          message: "Open Browzer to use your sign-ins, then try again.",
+        });
+    }
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
       if (mode === "profile")
@@ -670,31 +698,40 @@ export async function createHost(
       const browser = await owner.session(
         agent,
         {
+          shared,
+          checkSiteReview: (tabId) => checkReservation(s, tabId),
           dialogs: dialogs ?? "dismiss",
           localOrigins: localOrigins ?? [],
           ...(viewport && { viewport }),
           ...(identity && { identity: { ...identity, secrets } }),
           // Taking over a sibling tab also suspends reads across this session.
-          checkWait: () => running(s),
+          checkWait: (request) => running(s, request),
           onCancelTooLate: (signal) => late.add(signal),
           onApprovalConsumed: (nameMasked, signal) => {
             if (signal && !nameMasked) unmaskedApprovals.add(signal);
             reviewStatus(s, "consumed");
           },
           onReviewChanged: (url, info) => {
-            s.grantableOrigin = grantableOrigin(url, info);
+            s.grantableOrigin = shared ? null : grantableOrigin(url, info);
           },
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
-          classifyClick: (url, _id, info, matchOnly) => {
-            const effect = checkVerification(info);
+          classifyClick: (url, _id, info, matchOnly, request) => {
+            const effect = checkVerification(info, shared);
             if (!effect) return "browse";
+            // Check after inspection and before spending a grant or replacing a review.
+            checkReservation(s, request.tabId);
             const { operation: op } = effect;
-            const origin = grantableOrigin(url, info);
+            const origin = shared ? null : grantableOrigin(url, info);
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
-            if (!origin) return op;
-            if (!matchOnly) return permissions.use(agent.id, op, origin) ? "granted" : op;
+            // Even a newly issued grant must not skip the retry's exact facts check.
+            if (!origin || isDeepStrictEqual(s.review?.review.request, request)) return op;
+            if (!matchOnly) {
+              if (!permissions.use(agent.id, op, origin)) return op;
+              reviewStatus(s, "denied");
+              return "granted";
+            }
             // Report a match without consuming a grant that cannot authorize this action.
             if (!store.grants.lookup(agent.id, op, origin).length) return op;
             s.grantableOrigin = null;
@@ -829,7 +866,11 @@ export async function createHost(
       (ctx.principal.human
         ? [...live.values()]
         : owned(ctx.principal.agent).filter((s) => !s.humanOnly)
-      ).map((s) => ({ ...info(s), engine: s.engine })),
+      ).map((s) => ({
+        ...info(s),
+        engine: s.engine,
+        ...(ctx.principal.human && { allowedOrigins: s.browser.allowedOrigins }),
+      })),
     session_status: ({ sessionId }, ctx) => info(session(sessionId, ctx)),
     session_pause({ sessionId }, ctx) {
       const s = session(sessionId, ctx.principal.human ? undefined : ctx);
@@ -870,7 +911,18 @@ export async function createHost(
       state(s);
       await closeIfExpired(s);
     },
-    action_run: run,
+    async action_run(input, ctx) {
+      let blockedOrigin: string | undefined;
+      try {
+        const actionResult = await run(input, ctx, (origin) => {
+          blockedOrigin = origin;
+        });
+        return blockedOrigin ? { actionResult, blockedOrigin } : actionResult;
+      } catch (error) {
+        if (blockedOrigin && error instanceof Fault) error.details.blockedOrigin = blockedOrigin;
+        throw error;
+      }
+    },
     async download_export({ approvalId, ...request }, ctx) {
       const { tabId, generation, downloadId } = request;
       const { s, t } = tab(tabId, ctx);
@@ -898,6 +950,7 @@ export async function createHost(
         details: `${bytes} bytes`,
         destination: origin,
       };
+      if (!approvalId) checkReservation(s, tabId);
       const a = s.review;
       if (
         a?.id !== approvalId ||
@@ -973,7 +1026,7 @@ export async function createHost(
       for (const s of live.values()) expire(s);
       return store.approvals.pending();
     },
-    approval_decide({ approvalId, decision }) {
+    async approval_decide({ approvalId, decision }) {
       const s = [...live.values()].find((s) => s.review?.id === approvalId);
       if (!s) throw new Fault("permission_denied");
       expire(s);
@@ -981,7 +1034,8 @@ export async function createHost(
       if (a?.status !== "pending") throw new Fault("permission_denied");
       if (decision === "reject") reject(s, a);
       else {
-        s.browser.approve(a.review, a.expiresAt);
+        if (a.review.operation === "site_access") await s.browser.approveSite(a.review);
+        else s.browser.approve(a.review, a.expiresAt);
         reviewStatus(s, "approved");
         state(s);
       }
@@ -1071,7 +1125,7 @@ export async function createHost(
     releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,
     pause(agent: Agent) {
-      for (const s of owned(agent)) pause(s);
+      for (const s of owned(agent)) pause(s, false, true);
     },
     async disconnect(agent: Agent) {
       await Promise.all(

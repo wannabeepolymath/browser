@@ -60,6 +60,7 @@ export type Review = {
   destination: string;
   details: string;
 } & (
+  | { operation: "site_access"; request: Pick<ActionRequest, "tabId" | "generation"> }
   | { operation: Consequence; request: ActionRequest }
   | {
       operation: "download_export";
@@ -70,6 +71,7 @@ export type Review = {
 export type Approval = { review: Review; expiresAt: number };
 export type ElementInfo = { ref: string; tag: string; label: string; testId: string | null };
 export type Observation = {
+  id: string;
   url: string;
   title: string;
   text: string;
@@ -102,7 +104,11 @@ const hints = {
 const ref = z.string().min(1);
 export const drag = z.strictObject({ kind: z.literal("drag"), from: ref, to: ref });
 const size = z.int().min(1).max(4096);
+const since = ref
+  .optional()
+  .describe("Previous snapshot id for this tab. May return changed lines with fresh refs.");
 const request = z.strictObject({
+  since,
   tabId: ref,
   generation: z.int().nonnegative().describe(hints.generation),
   observe: z
@@ -119,7 +125,7 @@ const request = z.strictObject({
       absent: z.boolean().optional().describe(hints.absent),
       timeoutMs: z.int().min(1).max(30000).optional().describe(hints.timeoutMs),
     }),
-    z.strictObject({ kind: z.literal("snapshot"), ref: ref.optional().describe(hints.ref) }),
+    z.strictObject({ kind: z.literal("snapshot"), since, ref: ref.optional().describe(hints.ref) }),
     z.strictObject({
       kind: z.literal("table"),
       ref: ref.optional(),
@@ -154,24 +160,29 @@ const request = z.strictObject({
 });
 export const observationHint =
   "observe is only available for navigation, click, submit, drag, fill, select, hover and scroll, not reads or waits";
-export const actionRequest = request.refine(
-  ({ action, observe }) =>
-    !observe ||
-    [
-      "goto",
-      "back",
-      "forward",
-      "reload",
-      "click",
-      "submit",
-      "drag",
-      "fill",
-      "select",
-      "hover",
-      "scroll",
-    ].includes(action.kind),
-  { path: ["observe"], message: observationHint },
-);
+export const actionRequest = request
+  .refine(({ observe, since }) => since === undefined || !!observe, {
+    path: ["since"],
+    message: "Use since beside observe or inside the snapshot action.",
+  })
+  .refine(
+    ({ action, observe }) =>
+      !observe ||
+      [
+        "goto",
+        "back",
+        "forward",
+        "reload",
+        "click",
+        "submit",
+        "drag",
+        "fill",
+        "select",
+        "hover",
+        "scroll",
+      ].includes(action.kind),
+    { path: ["observe"], message: observationHint },
+  );
 export type ActionRequest = z.infer<typeof actionRequest>;
 export type Action = ActionRequest["action"];
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.

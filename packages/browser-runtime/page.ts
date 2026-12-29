@@ -1,5 +1,5 @@
 import { Refusal } from "@browzer/core";
-import type { Action, Consequence, Observation } from "@browzer/protocol";
+import type { Action, Consequence, SnapshotDelta } from "@browzer/protocol";
 import { type ElementHandle, type Locator, type Page, selectors } from "playwright-core";
 
 import type { Aria, ReviewTarget } from "./isolated";
@@ -10,7 +10,7 @@ export { redact } from "./isolated";
 export type ClickInfo = {
   site: string;
   name: string;
-  nameConsequence: Consequence | null;
+  nameConsequence: Consequence | "account" | null;
   destination: string;
   ambiguous: boolean;
   link: boolean;
@@ -25,16 +25,29 @@ export const registered = selectors.register("browzernode", isolated, { contentS
 
 const stale = () => new Refusal("stale", "Observe the page again");
 
+export type Reader = { agent: string; generation: number; since?: string | undefined };
+type Baseline = { agent: string; generation: number; id: string; lines: string[] };
 export class Elements {
+  baseline: Baseline | undefined;
+  #frames = 0;
   #refs = new Map<string, Locator>();
   constructor(private page: Page) {
     page.on("framenavigated", () => this.reset());
+    page.on("close", () => this.reset());
+    const changed = () => {
+      this.#frames++;
+      this.baseline = undefined;
+    };
+    page.on("frameattached", changed);
+    page.on("framedetached", changed);
   }
   reset() {
+    this.baseline = undefined;
     this.#refs = new Map();
   }
   #touched = false;
   async markInput(file?: ElementHandle) {
+    this.baseline = undefined;
     this.#touched = true;
     if (file) return (await file.$("browzernode=mark"))?.dispose();
     await Promise.all(this.page.frames().map((f) => f.locator("browzernode=mark").textContent()));
@@ -51,9 +64,17 @@ export class Elements {
     );
     return [...new Set(lists.flat())].sort((a, b) => b.length - a.length);
   }
-  async snapshot(scope?: string): Promise<Observation> {
+  async beforeEdit(node: ElementHandle<Element>) {
+    if (!this.baseline) return;
+    const result = await node.$("browzernode=sensitive").catch(() => null);
+    if ((await result?.textContent().catch(() => null)) !== "false") this.baseline = undefined;
+    await result?.dispose().catch(() => {});
+  }
+  async snapshot(scope?: string, reader?: Reader) {
     const root = scope ? this.#refs.get(scope) : this.page;
     if (!root || (scope && !(await this.#refs.get(scope)?.count()))) throw stale();
+    const previous = this.baseline;
+    const frames = this.#frames;
     this.reset();
     const refs = this.#refs;
     const tree = (await root.ariaSnapshotJSON({ mode: "ai" })) as Aria[];
@@ -61,6 +82,8 @@ export class Elements {
       tree.push(...JSON.parse(String(await this.page.locator("browzernode=extras").textContent())));
     const secrets = await this.privateValues();
     const info: Promise<void>[] = [];
+    const lines: string[] = [],
+      refLines: number[] = [];
     const observation = describe(
       tree,
       this.page.url(),
@@ -85,10 +108,52 @@ export class Elements {
             .catch(() => {}),
         );
       },
+      { lines, refLines },
     );
     await Promise.all(info);
+    const eligible = reader && !scope && !observation.truncated && !secrets.length;
+    const clean =
+      eligible &&
+      (
+        await Promise.all(
+          this.page.frames().map((frame) =>
+            frame
+              .locator("browzernode=populated")
+              .textContent()
+              .catch(() => null),
+          ),
+        )
+      ).every((value) => value === "false");
     if (refs !== this.#refs) throw stale();
-    return observation;
+    if (!clean || frames !== this.#frames) return observation;
+    const { agent, generation, since } = reader;
+    this.baseline = { agent, generation, id: observation.id, lines };
+    if (
+      !previous ||
+      previous.id !== since ||
+      previous.agent !== agent ||
+      previous.generation !== generation
+    )
+      return observation;
+
+    const old = previous.lines;
+    const limit = Math.min(old.length, lines.length);
+    let prefix = 0,
+      suffix = 0;
+    while (prefix < limit && old[prefix] === lines[prefix]) prefix++;
+    while (suffix < limit - prefix && old.at(-1 - suffix) === lines.at(-1 - suffix)) suffix++;
+    const { text: _, ...metadata } = observation;
+    const delta: SnapshotDelta = {
+      ...metadata,
+      truncated: false,
+      prefix,
+      suffix,
+      lines: lines.slice(prefix, lines.length - suffix),
+      refLines,
+    };
+    return Buffer.byteLength(JSON.stringify(delta)) < Buffer.byteLength(JSON.stringify(observation))
+      ? delta
+      : observation;
   }
   async table(node?: ElementHandle<Element>, offset = 0) {
     const refs = this.#refs;

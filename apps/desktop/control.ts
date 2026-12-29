@@ -213,6 +213,7 @@ export class Control {
     private socketPath = defaultSocketPath(),
     private downloads?: string,
     private resources?: string,
+    private regularSession?: () => Electron.Session,
   ) {}
 
   state(detail: boolean): AgentState {
@@ -291,7 +292,7 @@ export class Control {
         clearTimeout(timer);
         resolve(ok);
       }
-      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver);
+      const endpoint = driverEndpoint(child.stdin, invalid, hostedDriver, this.regularSession?.());
       this.endpoint = endpoint;
       child.stdin.once("error", invalid);
       child.stdin.write(`${controlToken}\n`);
@@ -452,6 +453,7 @@ export class Control {
             ? { ...old, currentOrigin: task.currentOrigin }
             : await summary(c, task, live, old);
         if (session) card.engine = session.engine;
+        card.sharedSites = session?.mode === "shared" ? (session.allowedOrigins ?? []) : undefined;
         cards.push(card);
       }
       const held: Centre["held"] = {};
@@ -727,13 +729,26 @@ export class Control {
 
   async canRestart({ allowDisconnected = false } = {}): Promise<boolean> {
     const client = this.client;
+    if (this.status === "starting") return false;
     if (!client || this.status !== "connected") return allowDisconnected;
     const { sessions } = await client.service_hold({ hold: true });
     return this.client === client && sessions === 0;
   }
 
-  async cancelRestart() {
-    if (this.status === "connected") await this.client?.service_hold({ hold: false });
+  async cancelRestart(stillCancelled = () => true) {
+    const client = this.client;
+    if (!client || this.status !== "connected") return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await delay(250);
+      // Disconnect releases this client's hold. A new restart owns its own hold.
+      if (this.client !== client || !stillCancelled()) return;
+      try {
+        await client.service_hold({ hold: false });
+        return;
+      } catch {
+        // Best effort. The service also releases the hold on socket close.
+      }
+    }
   }
 
   private async replace(c: Client) {

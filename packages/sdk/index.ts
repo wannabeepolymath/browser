@@ -26,7 +26,13 @@ export function defaultSocketPath() {
 
 export class BrowzerError extends Error {
   readonly code: ErrorCode;
+  /**
+   * On approval_required, check approval_status with this ID. It may belong to another tab.
+   * While pending, only use snapshot, text, table or wait with text on other tabs.
+   * If approved, retry the reviewed action unchanged once before another consequential action.
+   */
   readonly approvalId: string | undefined;
+  readonly blockedOrigin?: string;
   readonly capacity?: ErrorDetails["capacity"];
   constructor(code: ErrorCode, approvalId?: string) {
     super(code);

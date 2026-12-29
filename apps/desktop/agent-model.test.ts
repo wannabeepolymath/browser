@@ -1826,3 +1826,110 @@ test("a permission needs both choices and an idle form", () => {
   expect(model.permissionReady("research", "library", true)).toBeFalse();
   expect(model.permissionReady("research", "library", false)).toBeTrue();
 });
+
+async function sharedReview() {
+  const { control, client, refresh, period, ownership } = await connected();
+  const [task] = await client.tasks_list();
+  if (!task) throw Error("Missing task");
+  Object.assign(task, { state: "waiting_approval", objective: "Check my order" });
+  const review = {
+    operation: "site_access",
+    taskId: task.id,
+    agentId: task.agent.id,
+    request: period,
+    destination: "",
+    details: "",
+    actionLabel: "",
+    grantableOrigin: null,
+  };
+  const row = { id: "r", status: "pending", review, expiresAt: Date.now() + 60000 };
+  const calls: unknown[] = [];
+  const session = { id: task.id, mode: "shared", allowedOrigins: [] as string[] };
+  Object.assign(client, {
+    approvals_list: async () => [row],
+    session_list: async () => [session],
+    tab_list: async () => [
+      { id: "first", ownership },
+      { id: period.tabId, ownership },
+    ],
+    approval_decide: async (decision: unknown) => calls.push(decision),
+    grant_create: async () => calls.push("grant"),
+  });
+  return { control, refresh, session, row, review, calls };
+}
+
+test("site reviews become approval cards and notices but never standing grants", async () => {
+  const { control, refresh, row, review, calls } = await sharedReview();
+  const { notifications } = await import("./notify");
+  const noop = () => false;
+  for (const site of ["https://shop.test:8443", `https://${"orders.".repeat(26)}example.test`]) {
+    review.destination = site;
+    await refresh();
+    const data = control.state(true).centre;
+    const request = data?.approvals[0];
+    if (!data || !request) throw Error("Missing site review");
+    const html = await centreHtml(control);
+    const text = html.replace(/<[^>]*>/g, "");
+    expect(text).toContain("Survey wants to use your sign-in");
+    expect(text).toContain("Agent’s stated goal · Check my order");
+    expect(text).toContain("Tab 2 of 2");
+    expect(text).toContain(
+      `Allow Survey to open ${site} using your sign-in until this session ends? It can read what you see there. Actions that need approval will still ask.`,
+    );
+    expect(html).toContain(`<strong><bdi>${site}</bdi></strong>`);
+    expect(html).toContain(">Reject<");
+    expect(html).toContain(">Allow for this session<");
+    expect(html).not.toContain("Always allow");
+    expect(html).not.toContain("Approve once");
+    expect(html.match(/Using your sign-ins/g)).toHaveLength(1);
+    expect(html).not.toContain("Allowed sites");
+    expect(model.siteAccess(request)).toBeNull();
+    expect(
+      model.siteAccess({ ...request, review: { ...request.review, grantableOrigin: site } }),
+    ).toBeNull();
+    expect(await control.act(["always_allow", row.id])).toBeFalse();
+    const options = { watching: noop, show: noop, now: Date.now, schedule: noop };
+    expect(notifications({ ...options, mode: () => "everything" })(data)[0]?.body).toBe(
+      `Survey wants to use your sign-in on ${site}.`,
+    );
+  }
+  expect(await control.act(["reject", row.id])).toBeTrue();
+  expect(calls).toEqual([{ approvalId: row.id, decision: "reject" }]);
+  for (const status of ["approved", "denied", "pending"]) {
+    row.status = status;
+    if (status === "pending") row.expiresAt = Date.now();
+    await refresh();
+    expect(control.state(true).centre?.approvals).toEqual([]);
+    expect(await control.act(["reject", row.id])).toBeFalse();
+  }
+  await control.close();
+});
+
+test("only shared sessions label the task, sidebar and action review and list approved sites", async () => {
+  const { control, refresh, session, review } = await sharedReview();
+  const allowedOrigins = ["https://store.test:8443", "https://account.test"] as const;
+  session.allowedOrigins = [...allowedOrigins];
+  review.destination = "https://store.test/order";
+  review.details = "One book";
+  for (const mode of ["shared", "private", "profile"]) {
+    session.mode = mode;
+    const shared = mode === "shared";
+    for (const operation of ["purchase", "send", "delete", "submit"]) {
+      review.operation = operation;
+      await refresh();
+      const html = await centreHtml(control);
+      const parts = html.split(`data-task="${session.id}"`);
+      expect(parts).toHaveLength(2);
+      for (const part of parts) expect(part.includes("Using your sign-ins")).toBe(shared);
+      expect(html.includes("Stop and revoke access")).toBe(shared);
+      expect(html.includes("This closes the agent’s session and its pages.")).toBe(shared);
+      expect(allowedOrigins.map((site) => html.includes(site))).toEqual([shared, shared]);
+      if (shared)
+        expect(html.indexOf(allowedOrigins[0])).toBeLessThan(html.indexOf(allowedOrigins[1]));
+      const groups = model.sidebarTasks(control.state(true));
+      expect(groups[0]?.sharedLabel).toBe(shared ? "Using your sign-ins" : undefined);
+      expect(JSON.stringify(groups)).not.toContain("account.test");
+    }
+  }
+  await control.close();
+});

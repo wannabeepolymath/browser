@@ -20,6 +20,7 @@ const generation = actionRequest.shape.generation;
 const v = z.literal(1);
 const text = z.string();
 const bool = z.boolean();
+const origin = text.refine((s) => s.startsWith("https://") && URL.parse(s)?.origin === s);
 const session = z.strictObject({ v, id, sessionId: id });
 const page = session.extend({ pageId: id, generation });
 const expected = z.strictObject({ details: text, destination: text, method: text });
@@ -28,7 +29,7 @@ const facts = expected.extend({
   name: text,
   nameMasked: bool.optional(),
   maskedDestination: text.optional(),
-  nameConsequence: z.enum(["send", "submit", "purchase", "delete"]).nullable(),
+  nameConsequence: z.enum(["send", "submit", "purchase", "delete", "account"]).nullable(),
   // Only frame origin affects grants. The exact destination still binds the approval.
   url: text.refine((url) => url === "about:blank" || URL.parse(url)?.origin === url),
   testId: z.null(),
@@ -46,8 +47,12 @@ const target = z.union([id, drag]);
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),
-    options: operations.session_create.input.pick({ localOrigins: true, viewport: true }),
+    options: operations.session_create.input
+      .pick({ localOrigins: true, viewport: true })
+      .extend({ shared: bool.optional() })
+      .refine((o) => !o.shared || !o.localOrigins?.length),
   }),
+  session.extend({ op: z.literal("allowOrigin"), origin }),
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
   page.extend({ op: z.literal("execute"), action }),
@@ -75,6 +80,7 @@ const request = z.discriminatedUnion("op", [
 ]);
 
 const snapshot = z.strictObject({
+  id,
   url: text,
   title: text,
   text,
@@ -119,6 +125,7 @@ const response = z.union([
   }),
   z.strictObject({ v, sequence: generation, event: z.literal("sessionLost"), sessionId: id }),
   event.extend({ event: z.enum(["closed", "lost"]) }),
+  event.extend({ event: z.literal("siteBlocked"), origin }),
   event.extend({ event: z.literal("navigation"), origin: text }),
   event.extend({
     event: z.literal("chooser"),

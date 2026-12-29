@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { actionResult, failure } from "../../apps/mcp/result";
+import { actionResult, failure, snapshotActions } from "../../apps/mcp/result";
 import { sharp } from "../../apps/mcp/test-client";
 import { actionRequest, errorCode, rpcError } from "../../packages/protocol";
 import { BrowzerError } from "../../packages/sdk";
@@ -64,6 +64,7 @@ test("text and snapshots retain usable data and flag truncation", async () => {
   });
   const el = { ref: "r1", label: "Example", tag: "p", testId: null };
   const page = {
+    id: "sample",
     url: "https://example.com",
     title: "Example",
     text: "Example",
@@ -117,6 +118,7 @@ test("embedded observations use exactly the standalone snapshot budget and notic
   const text = "long".repeat(5000);
   const el = { ref: "r1", tag: "button", label: "Continue", testId: null };
   const page = {
+    id: "sample",
     url: "http://127.0.0.1:8000",
     title: "Order",
     text: "Continue",
@@ -142,4 +144,171 @@ test("embedded observations use exactly the standalone snapshot budget and notic
   const embedded = await actionResult(failure);
   expect(embedded.structuredContent).toEqual({ result: failure });
   expect(embedded.isError).toBeFalsy();
+});
+
+const tab = { tabId: "t", generation: 0 };
+const read = (since?: string) => ({
+  ...tab,
+  action: { kind: "snapshot" as const, ...(since && { since }) },
+});
+const full = {
+  id: "before",
+  title: "Shop",
+  url: "about:blank",
+  text: "Shop\nOne\nHelp\n",
+  truncated: false,
+  elements: [],
+};
+const change = {
+  id: "after",
+  title: "Shop",
+  url: "about:blank",
+  truncated: false as const,
+  elements: [],
+  prefix: 1,
+  suffix: 1,
+  lines: ["Two"],
+  refLines: [],
+};
+const click = {
+  ...tab,
+  action: { kind: "click", ref: "add" },
+  observe: "snapshot",
+  since: full.id,
+} as const;
+
+test("only complete MCP observations can be used as baselines", async () => {
+  const run = snapshotActions();
+  await run(read(), async () => ({ ...full, text: "x".repeat(6001) }));
+  await run(click, async (request) => {
+    expect(request).not.toHaveProperty("since");
+    return { actionResult: null, observation: { ...full, id: "second" } };
+  });
+  await run(read(full.id), async (request) => {
+    expect(request).toEqual(read());
+    return { ...full, id: "third" };
+  });
+  const response = await run(read("second"), async (request) => {
+    expect(request).toEqual(read("second"));
+    return change;
+  });
+  expect(response.structuredContent).toEqual({ result: change });
+  const base = full.text.trimEnd().split("\n");
+  expect([
+    ...base.slice(0, change.prefix),
+    ...change.lines,
+    ...base.slice(base.length - change.suffix),
+  ]).toEqual(["Shop", "Two", "Help"]);
+  await run(read(change.id), async (request) => {
+    expect(request).toEqual(read(change.id));
+    return full;
+  });
+  for (let i = 0; i < 128; i++) await run(read(), async () => ({ ...full, id: String(i) }));
+  await run(read(full.id), async (request) => {
+    expect(request).toEqual(read());
+    return full;
+  });
+});
+
+for (const oversized of [
+  { lines: ["x".repeat(6001)] },
+  { url: "x".repeat(1025) },
+  {
+    elements: [{ tag: "button", testId: null, ref: "next", label: "x".repeat(16000) }],
+    refLines: [1],
+  },
+]) {
+  test("oversized observations repeat only the read", async () => {
+    const run = snapshotActions();
+    await run(read(), async () => full);
+    const dispatched: unknown[] = [];
+    const response = await run(click, async (request) => {
+      dispatched.push(request);
+      if (request.observe) return { actionResult: null, observation: { ...change, ...oversized } };
+      return { ...full, id: "large", text: "y".repeat(7000) };
+    });
+    expect(dispatched).toEqual([click, read()]);
+    expect(response.structuredContent).toMatchObject({
+      truncated: true,
+      result: {
+        actionResult: null,
+        observation: { id: "large", truncated: true, text: "y".repeat(6000) },
+      },
+    });
+  });
+}
+
+test("a failed fallback preserves completion and never repeats a click", async () => {
+  const run = snapshotActions();
+  await run(read(), async () => full);
+  const response = await run(click, async (request) => {
+    if (request.observe)
+      return { actionResult: null, observation: { ...change, lines: ["x".repeat(6001)] } };
+    throw new BrowzerError("not_owner");
+  });
+  expect(response.structuredContent).toEqual({
+    result: { actionResult: null, observation: null, observationError: "not_owner" },
+  });
+});
+
+test("a standalone oversized delta re-reads the page without since", async () => {
+  const run = snapshotActions();
+  await run(read(), async () => full);
+  const calls: unknown[] = [];
+  const response = await run(read(full.id), async (request) => {
+    calls.push(request);
+    return calls.length === 1 ? { ...change, lines: ["x".repeat(6001)] } : { ...full, id: "retry" };
+  });
+  expect(calls).toEqual([read(full.id), read()]);
+  expect(response.structuredContent).toMatchObject({ result: { id: "retry", text: full.text } });
+});
+
+test("an unusable fallback is never passed through as an observation", async () => {
+  for (const invalid of [null, "text", change]) {
+    const run = snapshotActions();
+    await run(read(), async () => full);
+    const result = await run(click, async (request) =>
+      request.observe
+        ? { actionResult: null, observation: { ...change, lines: ["x".repeat(6001)] } }
+        : invalid,
+    );
+    expect(result.structuredContent).toEqual({
+      result: { actionResult: null, observation: null, observationError: "invalid_request" },
+    });
+  }
+});
+
+test("standalone fallback errors remain read failures", async () => {
+  const run = snapshotActions();
+  await run(read(), async () => full);
+  await expect(
+    run(read(full.id), async (request) => {
+      if (request.action.kind === "snapshot" && request.action.since)
+        return { ...change, lines: ["x".repeat(6001)] };
+      throw new BrowzerError("not_owner");
+    }),
+  ).rejects.toMatchObject({ code: "not_owner" });
+});
+
+test("id metadata does not displace a previously visible element", async () => {
+  const el = { tag: "button", label: "", testId: null, ref: "ref" };
+  const { id: _, ...old } = full;
+  el.label = "x".repeat(16000 - JSON.stringify(old).length - JSON.stringify(el).length - 1);
+  expect((await actionResult({ ...full, elements: [el] })).structuredContent).toMatchObject({
+    truncated: false,
+  });
+});
+
+test("a small observed delta is returned intact", async () => {
+  const run = snapshotActions();
+  await run(read(), async () => full);
+  const result = { actionResult: null, observation: change };
+  expect(
+    (
+      await run(click, async (request) => {
+        expect(request).toEqual(click);
+        return result;
+      })
+    ).structuredContent,
+  ).toEqual({ result });
 });

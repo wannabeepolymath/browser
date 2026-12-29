@@ -198,6 +198,7 @@ test("a native destination refusal always follows input, changed facts always pr
   const inspect = { ...reply, dispatched: false, result: facts };
   expect(accepts(inspect)).toBe(true);
   expect(accepts({ ...inspect, result: { ...facts, nameConsequence: null } })).toBe(true);
+  expect(accepts({ ...inspect, result: { ...facts, nameConsequence: "account" } })).toBe(true);
   expect(accepts({ ...inspect, result: { ...facts, url: "about:blank" } })).toBe(true);
   for (const extra of [
     { url: "https://example.test/?private" },
@@ -291,3 +292,37 @@ test("service releases its socket and lock on loss of the parent before or after
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);
+
+test("shared pipe messages admit canonical HTTPS origins only", () => {
+  const origin = "https://example.org:8443";
+  const session = { v: 1, id: "id", sessionId: "s" };
+  const options = (options: object) =>
+    fromService.schema.safeParse({ ...session, op: "openSession", options }).success;
+  expect(options({ shared: true, localOrigins: [] })).toBeTrue();
+  for (const extra of [
+    { shared: 1 },
+    { shared: true, localOrigins: ["http://localhost"] },
+    { partition: "persist:regular" },
+  ])
+    expect(options(extra)).toBeFalse();
+  const allow = { ...session, op: "allowOrigin", origin };
+  const blocked = { v: 1, sequence: 1, pageId: "p", event: "siteBlocked", origin };
+  expect(fromService.schema.safeParse(allow).success).toBeTrue();
+  expect(fromDesktop.schema.safeParse(blocked).success).toBeTrue();
+  const invalid = [
+    undefined,
+    "http://example.org",
+    "https://EXAMPLE.org",
+    "https://a:b@example.org",
+    `${origin}/`,
+    `${origin}?q=secret`,
+    `${origin}#hash`,
+    "file:///tmp",
+    "null",
+    " https://example.org",
+  ];
+  for (const extra of [...invalid.map((origin) => ({ origin })), { url: "x" }]) {
+    expect(fromService.schema.safeParse({ ...allow, ...extra }).success).toBeFalse();
+    expect(fromDesktop.schema.safeParse({ ...blocked, ...extra }).success).toBeFalse();
+  }
+});

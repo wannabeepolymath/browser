@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Refusal } from "@browzer/core";
-import type { Action, Observation, TableResult } from "@browzer/protocol";
+import type { Action, Observation, SnapshotDelta, TableResult } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import type { Diagnostics } from "./diagnostics";
 import type { FileRequest, HumanInput, SelectOption } from "./input";
-import type { ClickInfo } from "./page";
+import type { ClickInfo, Reader } from "./page";
 import type { FrameHandler, PreviewOptions } from "./preview";
 
 // Private service policy input. Never forward
@@ -63,6 +63,7 @@ export type DriverAction = Action & {
 };
 type Result =
   | Observation
+  | SnapshotDelta
   | TableResult
   | Buffer
   | string
@@ -71,6 +72,7 @@ type Result =
 
 export type PageEvent =
   | { type: "navigation"; origin: string }
+  | { type: "siteBlocked"; origin: string }
   | { type: "chooser"; request: Omit<FileRequest, "tabId"> }
   | { type: "closed" | "lost" };
 
@@ -81,6 +83,7 @@ export interface PageDriver {
     check?: () => void,
     acquireCapture?: () => Promise<() => void>,
     signal?: AbortSignal,
+    reader?: Reader,
   ): Promise<Result>;
   inspectClick(
     generation: number,
@@ -117,6 +120,7 @@ export interface PageDriver {
 export interface SessionDriver {
   // Remote adapters cannot re-run the service's synchronous check at the effect.
   cancelEffects?(): void;
+  allowOrigin?(origin: string): Promise<void>;
   openPage(receive: (event: PageEvent) => void): Promise<PageDriver>;
   stopDiagnostics(): Promise<void>;
   saveIdentity?(): Promise<void>;

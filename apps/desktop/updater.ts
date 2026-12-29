@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import type { AutoUpdater } from "electron";
+import type { AutoUpdater, DownloadItem } from "electron";
+import type { Control } from "./control";
 import type { Store } from "./store";
 import { github, matchesDigest, type RequestUpdate } from "./updates";
 import type { VaultCrypto } from "./vault";
@@ -34,6 +35,7 @@ export type UpdateState = {
   status: Status;
   percent: number;
   checked: number;
+  waitingFor?: "agents" | "downloads" | "both" | "service" | "serviceAndDownloads";
 };
 type Installer = EventEmitter &
   Pick<AutoUpdater, "setFeedURL" | "checkForUpdates" | "quitAndInstall">;
@@ -66,6 +68,16 @@ export async function prepareUpdate(dmg: string, zip: string) {
   }
 }
 
+type Downloads = { items: ReadonlyMap<string, Pick<DownloadItem, "getState">> };
+
+export function hasDownloads(regular: Downloads, windows: Iterable<{ profile: Downloads }>) {
+  // Pausing leaves an Electron download in the progressing state.
+  const active = ({ items }: Downloads) =>
+    [...items.values()].some((item) => item.getState() === "progressing");
+  // Regular downloads can outlive the last regular window on macOS.
+  return active(regular) || [...windows].some(({ profile }) => active(profile));
+}
+
 export function updater(
   version: string,
   hidden: boolean,
@@ -75,8 +87,9 @@ export function updater(
   request: RequestUpdate,
   prepare: typeof prepareUpdate,
   changed: () => void,
-  canRestart: () => Promise<boolean> = async () => true,
-  cancelRestart: () => Promise<void> = async () => {},
+  control: Pick<Control, "canRestart" | "cancelRestart" | "state">,
+  downloading: () => boolean,
+  closePages: () => Promise<boolean>,
 ) {
   const enabled = !!version && !hidden;
   const state: UpdateState = {
@@ -90,7 +103,9 @@ export function updater(
   function show(status: Status, percent = 0) {
     if (state.status === "waiting" && status !== "waiting") {
       clearTimeout(retry);
-      void cancelRestart().catch(() => {});
+      delete state.waitingFor;
+      const id = restartId;
+      void control.cancelRestart(() => id === restartId);
     }
     state.status = status;
     state.percent = percent;
@@ -101,7 +116,8 @@ export function updater(
   if (enabled)
     installer.on("error", () => {
       // Staging handles its own errors. Relaunch can also fail asynchronously.
-      if (state.status === "waiting") show("install");
+      if (state.status === "waiting" || state.status === "ready" || state.status === "later")
+        show("install");
     });
   async function check(replacement?: string) {
     if (!enabled || busy || state.status === "waiting") return;
@@ -216,11 +232,25 @@ export function updater(
     const id = ++restartId;
     show("waiting");
     async function attempt() {
-      const allowed = await canRestart().catch(() => false);
+      const allowed = await control.canRestart({ allowDisconnected: true }).catch(() => undefined);
       if (id !== restartId || state.status !== "waiting") return;
-      if (!allowed) retry = setTimeout(attempt, 15_000);
-      else {
+      const downloads = downloading();
+      if (!allowed || downloads) {
+        if (allowed) state.waitingFor = "downloads";
+        else if (allowed === undefined || control.state(false).status === "starting")
+          state.waitingFor = downloads ? "serviceAndDownloads" : "service";
+        else state.waitingFor = downloads ? "both" : "agents";
+        retry = setTimeout(attempt, 15_000);
+        changed();
+      } else {
+        if (state.waitingFor) {
+          delete state.waitingFor;
+          changed();
+        }
         try {
+          const closed = await closePages();
+          if (id !== restartId || state.status !== "waiting") return changed();
+          if (!closed) return show("ready");
           installer.quitAndInstall();
         } catch {
           show("install");

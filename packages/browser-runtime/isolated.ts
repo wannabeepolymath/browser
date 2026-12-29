@@ -1,4 +1,4 @@
-import type { Consequence, Observation, TableResult } from "@browzer/protocol";
+import type { Observation, TableResult } from "@browzer/protocol";
 
 // A content-script selector runs in Playwright's isolated world. Detached spans transport
 // serialized metadata via textContent without putting refs or review data into the page DOM.
@@ -365,6 +365,19 @@ export function isolated() {
     return metadata(true);
   }
   function query(root: unknown, key: string): Element | null {
+    // Snapshot eligibility only. Do not add agent-filled fields to the human edit set.
+    if (key === "populated") {
+      for (const field of documentFields())
+        if (sensitive(field) && field.value) return metadata(true);
+      return metadata(false);
+    }
+    if (key === "sensitive")
+      return metadata(
+        (root instanceof HTMLInputElement ||
+          root instanceof HTMLTextAreaElement ||
+          root instanceof HTMLSelectElement) &&
+          sensitive(root),
+      );
     if (key === "tables") {
       const tables = [];
       for (const key of nodes.keys()) if (key.startsWith("xt")) nodes.delete(key);
@@ -573,12 +586,17 @@ export type ReviewTarget = Omit<import("./page").ClickInfo, "name" | "site" | "n
   masked?: string[];
 };
 
+// Only a leading account action, never a mention inside a help title.
+const accountAction =
+  /^\s*(?:(?:sign|log)(?:\s*out|\s+off)|switch\s+accounts?|change\s+account|(?:use|add)\s+another\s+account)(?=$|[\s\p{P}])/iu;
+
 // Both engines classify the original accessible name before it leaves the driver.
-function classifyName(name: string): Consequence | null {
+function classifyName(name: string): import("./page").ClickInfo["nameConsequence"] {
   if (/\b(buy|pay|purchase|order|checkout|subscribe|book)\b/i.test(name)) return "purchase";
   if (/\b(send|post|publish|transfer)\b/i.test(name)) return "send";
   if (/\b(delete|remove)\b/i.test(name)) return "delete";
   if (/\b(confirm|submit)\b/i.test(name)) return "submit";
+  if (accountAction.test(name)) return "account";
   return null;
 }
 
@@ -631,8 +649,9 @@ export function describe(
   title: string,
   secrets: string[],
   remember: (ref: string, key: string, el: Observation["elements"][number]) => void,
+  layout?: { lines: string[]; refLines: number[] },
 ) {
-  const observation: Observation = {
+  const observation: Omit<Observation, "id"> = {
     url: redact(url, secrets).slice(0, 2048),
     title: redact(title, secrets).slice(0, 256),
     text: "",
@@ -642,6 +661,13 @@ export function describe(
   // Playwright may reuse eN across tabs, documents and snapshots. Only issue scoped keys.
   const prefix = crypto.randomUUID().slice(0, 12);
   let remaining = 16000 - JSON.stringify(observation).length;
+  // Page text can contain newlines and marker lookalikes. Record the real
+  // marker positions while rendering, before adding them to the descriptions.
+  function append(description: string, ending: string, ref?: string) {
+    layout?.lines.push(...description.split("\n"));
+    if (layout && ref) layout.refLines.push(layout.lines.length - 1);
+    observation.text += description + ending;
+  }
   function visit(nodes: Iterable<Aria | string>, depth = 0) {
     for (const item of nodes) {
       const n = typeof item === "string" ? { role: "text", text: item } : item;
@@ -662,16 +688,16 @@ export function describe(
       ]
         .filter(Boolean)
         .join(" ");
-      const line = `${description}${ref ? ` [ref=${ref}]` : ""}\n`;
+      const ending = ref ? ` [ref=${ref}]\n` : "\n";
       const label = (name || text).slice(0, 100);
-      const cost = line.length + (ref ? label.length + 180 : 0);
+      const cost = description.length + ending.length + (ref ? label.length + 180 : 0);
       if (cost > remaining) {
         observation.truncated = true;
-        observation.text += description.slice(0, remaining);
+        append(description.slice(0, remaining), "");
         return;
       }
       remaining -= cost;
-      observation.text += line;
+      append(description, ending, ref);
       if (ref && n.ref) {
         const el: Observation["elements"][number] = { ref, label, tag: n.role, testId: null };
         observation.elements.push(el);
@@ -682,5 +708,5 @@ export function describe(
     }
   }
   visit(tree);
-  return observation;
+  return { ...observation, id: crypto.randomUUID() };
 }

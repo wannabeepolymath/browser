@@ -143,7 +143,12 @@ const text = z.string().max(8192);
 export const action = z.union([
   z.tuple([z.literal("chat"), z.enum(["stop", "close", "retry"])]),
   z.tuple([z.literal("chat"), z.literal("start"), text.startsWith("/")]),
-  z.tuple([z.literal("chat"), z.literal("send"), text.refine((s) => s.trim().length > 0)]),
+  z.tuple([
+    z.literal("chat"),
+    z.literal("send"),
+    text.refine((s) => s.trim().length > 0),
+    id.optional(),
+  ]),
   z.tuple([z.literal("chat"), z.literal("decide"), id, z.enum(["allow", "deny"])]),
   z.tuple([z.literal("command"), z.enum(commands)]),
   z.tuple([z.literal("connections")]),

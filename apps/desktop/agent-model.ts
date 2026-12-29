@@ -56,7 +56,13 @@ export type Approval = Omit<Request, "review"> & {
 export const siteDuration = 8 * 3600000;
 export function siteAccess({ review }: Approval) {
   const { operation, grantableOrigin, agentId } = review;
-  if (operation === "purchase" || operation === "download_export" || !grantableOrigin) return null;
+  if (
+    operation === "site_access" ||
+    operation === "purchase" ||
+    operation === "download_export" ||
+    !grantableOrigin
+  )
+    return null;
   return { agentId, operation, resources: [grantableOrigin], reusable: true };
 }
 
@@ -290,6 +296,7 @@ export function watchSteps(events: ServiceEvent[]) {
 export type ListedTask = Output<"tasks_list">[number];
 export type Card = ListedTask & {
   live: boolean;
+  sharedSites?: string[] | undefined;
   engine?: Output<"session_list">[number]["engine"];
   tabs: string[];
   reviewTab?: { id: string; generation: number };
@@ -337,8 +344,12 @@ export type AgentState = {
   reveal?: { taskId: string | null; token: string };
 };
 
+export const sharedLabel = "Using your sign-ins";
+export const agentName = (data: Centre, id: string) =>
+  data.agents.find((a) => a.id === id)?.name || "Agent";
+
 export const taskName = (card: Card, data: Centre) =>
-  card.objective || data.agents.find((a) => a.id === card.agent.id)?.name || "Agent";
+  card.objective || agentName(data, card.agent.id);
 
 export function agentMark(status?: string) {
   switch (status) {
@@ -424,6 +435,7 @@ export function sidebarTasks(state: AgentState, now = Date.now()) {
       {
         id: card.id,
         name: taskName(card, data),
+        ...(card.sharedSites && { sharedLabel }),
         status,
         expires,
         tabs: card.tabs.map((id, i) => ({
