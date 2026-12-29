@@ -284,16 +284,20 @@ test("hosted idle clicks use the existing dispatch frame once", async () => {
   expect(frames).toBe(1);
 });
 
-test("private clicks borrow Network only when diagnostics have stopped", async () => {
+test("private clicks, navigation and scroll borrow Network only when diagnostics have stopped", async () => {
   const original = { default: require("electron") };
   mock.module("electron", () => ({ BrowserWindow: class {}, session: {} }));
   const windows = await import("./windows");
   const { hostedDriver } = await import("./driver");
   const { wc, elements, moves } = pointerFixture();
-  Object.assign(wc, { once() {}, isDestroyed: () => false });
+  Object.assign(wc, { once() {}, isDestroyed: () => false, async loadURL() {} });
   const driver = actions(wc, elements, async () => true);
   const facts = { destination: "https://shop.test", details: undefined };
-  Object.assign(elements, { main: elements.current, consume: () => ({ facts }), call: async () => true });
+  Object.assign(elements, { main: elements.current, consume: () => ({ facts }) });
+  elements.call = async (_, fn, __, ___, before) => {
+    if (fn.includes("scrollBy")) before?.();
+    return true;
+  };
   const control = { human: () => false, owner: () => ({ generation: 0 }), agent: (fn: unknown) => fn };
   const create = spyOn(windows, "createHostedSession").mockReturnValue({
     openPage: async () => ({ webContents: wc, driver, control, elements }),
@@ -305,13 +309,17 @@ test("private clicks borrow Network only when diagnostics have stopped", async (
       moves.length = 0;
       await p.activate(0, "r");
       await driver.settledRead();
+      await p.execute(0, { kind: "goto", url: "https://shop.test/" });
+      await driver.settledRead();
+      await p.execute(0, { kind: "scroll", ref: "r", x: 0, y: 100 });
+      await driver.settledRead();
       return moves.filter(m => m.startsWith("Network."));
     };
     const active = await commands(page);
     await session.stopDiagnostics();
     const stopped = await commands(page);
     const later = await commands(await session.openPage(() => {}));
-    const borrowed = ["Network.enable", "Network.disable"];
+    const borrowed = Array(3).fill(["Network.enable", "Network.disable"]).flat();
     expect({ active, stopped, later }).toEqual({ active: [], stopped: borrowed, later: borrowed });
   } finally {
     create.mockRestore();

@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { operations } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import { activateReviewed, type ClickFacts, clickResult, type DriverAction } from "./driver";
@@ -7,6 +8,30 @@ import { playwrightPage } from "./playwright";
 import { Previews } from "./preview";
 
 afterEach(() => mock.restore());
+test("failed navigation releases the request listeners immediately", async () => {
+  const page = Object.assign(new EventEmitter(), {
+    url: () => "about:blank",
+    async goto() {
+      throw Error("cancelled");
+    },
+  });
+  const noop = () => {};
+  const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
+  const { driver } = playwrightPage(
+    page as never,
+    noop as never,
+    owner,
+    new Previews(),
+    false,
+    noop,
+    noop,
+  );
+  await expect(driver.execute(0, { kind: "goto", url: "https://shop.test/" })).rejects.toThrow(
+    "cancelled",
+  );
+  expect(page.listenerCount("request")).toBe(0);
+});
+
 test("headless markers follow dispatch, never preparation or unwatched reads", async () => {
   const points: number[][] = [];
   const previews = new Previews();

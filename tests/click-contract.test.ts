@@ -248,12 +248,15 @@ describe("agent clicks", () => {
   });
 
   test("history navigation and reload wait for XHR started before load", async () => {
-    const f = await visit(`${button}<script>
+    const f = await visit(
+      `${button}<script>
       const xhr = new XMLHttpRequest();
       xhr.open('GET','/pause/300');
       xhr.onload = () => document.body.append("Complete");
       xhr.send();
-    </script>`, "browse");
+    </script>`,
+      "browse",
+    );
     const c = client(f.s, f.id, agent);
     await c.goto(await f.page.evaluate(() => location.origin + "/?second"));
     for (const kind of ["back", "forward", "reload"] as const) {
