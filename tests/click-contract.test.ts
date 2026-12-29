@@ -90,7 +90,7 @@ describe("agent clicks", () => {
   });
   afterEach(async () => {
     await session?.close();
-    await server.stop(true);
+    await server?.stop(true);
   });
   afterAll(async () => {
     await runtime?.close();
@@ -178,6 +178,90 @@ describe("agent clicks", () => {
     return { s, id, page, click, observed, readClick, started, choosers };
   }
 
+  describe("navigation and scroll settle", () => {
+    let site: Awaited<ReturnType<typeof startFixtureServer>>;
+    const scroll = { kind: "scroll", x: 0, y: 5000 } as const;
+    afterEach(() => site.close());
+    async function open(ms: number) {
+      site = await startFixtureServer({ scrollDelayMs: ms });
+      const s = await runtime.session(agent, { localOrigins: [site.url] });
+      session = s;
+      const tabId = await s.open();
+      const read = (action: Action) =>
+        s.run(agent, { tabId, generation: 0, action, observe: "snapshot" });
+      const go = { kind: "goto", url: site.url + "/scroll" } as const;
+      return { s, tabId, read, go, c: client(s, tabId, agent) };
+    }
+
+    test("goto observes the first batch", async () => {
+      const { read, go } = await open(300);
+      expect(await read(go)).toMatchObject({
+        observation: { text: expect.stringContaining("Observation 25") },
+      });
+    });
+
+    test("scroll observes the next batch", async () => {
+      const { c, go, read } = await open(300);
+      await c.run(go);
+      expect(await c.run({ kind: "wait", text: "Loaded 25 observations" })).toEqual({ met: true });
+      expect(await read(scroll)).toMatchObject({
+        observation: { text: expect.stringContaining("Observation 50") },
+      });
+    });
+
+    test("idle navigation and scroll need at most a bounded frame each", async () => {
+      const { read } = await open(0);
+      for (const action of [{ kind: "goto", url: site.url + "/article" } as const, scroll]) {
+        const start = performance.now();
+        expect(await read(action)).toMatchObject({ observation: { title: expect.any(String) } });
+        expect(performance.now() - start).toBeLessThan(800);
+      }
+    });
+
+    test("polls bypass a long request, explicit text shares the navigation budget", async () => {
+      const { c, go } = await open(5000);
+      const start = performance.now();
+      await c.run(go);
+      expect(await c.run({ kind: "wait", text: "Loaded 0 observations", timeoutMs: 500 })).toEqual({
+        met: true,
+      });
+      expect(performance.now() - start).toBeLessThan(800);
+      expect(await c.text()).toContain("Loaded 0 observations");
+      expect(performance.now() - start).toBeGreaterThan(2700);
+      expect(performance.now() - start).toBeLessThan(3800);
+    });
+
+    for (const kind of ["takeover", "tab close"]) {
+      test(`${kind} interrupts the pending observation`, async () => {
+        const { s, tabId, go, read } = await open(5000);
+        const result = read(go);
+        await Bun.sleep(150);
+        if (kind === "takeover") await s.takeover(tabId);
+        else await s.closeTab(tabId);
+        expect(await Promise.race([result, Bun.sleep(600)])).toMatchObject({
+          actionResult: null,
+          observation: null,
+          observationError: "cancelled",
+        });
+      });
+    }
+  });
+
+  test("history navigation and reload wait for XHR started before load", async () => {
+    const f = await visit(`${button}<script>
+      const xhr = new XMLHttpRequest();
+      xhr.open('GET','/pause/300');
+      xhr.onload = () => document.body.append("Complete");
+      xhr.send();
+    </script>`, "browse");
+    const c = client(f.s, f.id, agent);
+    await c.goto(await f.page.evaluate(() => location.origin + "/?second"));
+    for (const kind of ["back", "forward", "reload"] as const) {
+      await c.run({ kind });
+      expect(await c.text()).toContain("Complete");
+    }
+  });
+
   const update = (ms: number) =>
     `<button data-testid="go" onclick="fetch('/pause/${ms}').then(()=>this.textContent='Updated')">Old</button>`;
 
@@ -227,11 +311,13 @@ describe("agent clicks", () => {
   });
 
   test("settle ignores an earlier request and a click with no requests", async () => {
-    const f = await visit(
-      `<button data-testid="go">Idle</button><script>
-      fetch('/pause/1500').then(()=>document.body.textContent='Late')</script>`,
-      "browse",
-    );
+    const f = await visit('<button data-testid="go">Idle</button>', "browse");
+    // Start after the navigation observation, outside both dispatch windows.
+    await f.page.evaluate(() => {
+      void fetch("/pause/1500").then(() => {
+        document.body.textContent = "Late";
+      });
+    });
     await until(() => f.started.length === 1);
     const probe = !hosted && spyOn(f.page, "evaluate");
     try {
