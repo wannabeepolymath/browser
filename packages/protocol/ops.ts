@@ -410,6 +410,23 @@ export const operations = {
   task_complete: op("agent", byTask.extend({ result: note }), ok, "consequential"),
 
   agents_list: op("human", empty, agent.extend({ name: id.nullable() }).array(), "readOnly"),
+  agent_usage: op(
+    "human",
+    z.strictObject({ days: z.literal([1, 7]) }),
+    z.array(
+      z.object({
+        agentId: id,
+        tasks: timestamp,
+        actions: timestamp,
+        pages: timestamp,
+        runningMs: timestamp,
+        approvals: timestamp,
+        failed: timestamp,
+        unknown: timestamp,
+      }),
+    ),
+    "readOnly",
+  ),
   approvals_list: op("human", empty, approval.array(), "readOnly"),
   approval_decide: op(
     "human",

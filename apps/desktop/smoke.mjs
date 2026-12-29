@@ -982,14 +982,33 @@ try {
   const inboxShots = process.env.BROWZER_INBOX_CAPTURES;
   if (inboxShots) {
     const inbox = (p) => p.getByRole("region", { name: "Inbox" });
+    const usage = (p) => p.getByRole("region", { name: "Usage" });
     const count = (p, n) => p.locator(".agent-link").getByText(`${n} unread`).waitFor();
     async function capture(p, state) {
       for (const theme of ["light", "dark"]) {
         await p.locator(".tab").getByText("Settings", { exact: true }).click();
         await p.getByLabel("Appearance").selectOption(theme);
         await p.locator(`[data-theme="${theme}"]`).waitFor();
+        if (state === "unused") {
+          await cmd("agents");
+          await usage(p).getByText("No agent activity today.").waitFor();
+          await usage(p).screenshot({ path: join(inboxShots, `${theme}-usage-empty.png`) });
+          continue;
+        }
         await p.locator(".agent-link").click();
         await p.getByLabel("Filter tasks").waitFor({ timeout: 12000 });
+        if (state === "inbox") {
+          const section = usage(p);
+          if (theme === "dark") await section.getByRole("button", { name: "7 days" }).click();
+          const row = section.getByRole("row", { name: /Reading assistant/ });
+          await row.waitFor();
+          assert.deepEqual((await row.getByRole("cell").allTextContents()).slice(0, 3), [
+            "2",
+            "0",
+            "1",
+          ]);
+          await section.screenshot({ path: join(inboxShots, `${theme}-usage.png`) });
+        }
         assert.equal(await visible(), false);
         await p.screenshot({ path: join(inboxShots, `${theme}-${state}.png`) });
       }
@@ -998,6 +1017,8 @@ try {
     await page.getByText(/No agents connected/).waitFor({ timeout: 12000 });
     await cmd("settings");
     await page.getByLabel("Agent notifications").selectOption("off");
+    await capture(page, "unused");
+    await page.locator(".tab").getByText("Settings", { exact: true }).click();
     const agent = await connect({ name: "Reading assistant", socketPath });
     try {
       const { id } = await agent.session_create({ objective: "Check library hours" });
@@ -1033,6 +1054,7 @@ try {
     const restored = await launch();
     await count(restored, 2);
     await capture(restored, "inbox");
+    console.log("PASS Usage shows two tasks, no actions and one page after restart");
     const section = inbox(restored);
     assert.equal(await section.getByRole("listitem").count(), 3);
     const dismiss = section.getByLabel("Dismiss Check library hours");
