@@ -9,12 +9,13 @@ import {
   inputMessage,
   isOperation,
   type LoginMode,
+  type Output,
   operations,
 } from "@browzer/protocol";
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import { version } from "../../package.json";
 import { isLocal } from "../../packages/browser-runtime/destinations";
-import { actionKinds, catalog, example, examples, operationHelp, suggest } from "./help";
+import { actionKinds, catalog, example, examples, operationHelp, pauseHint, suggest } from "./help";
 import { runWithProjectBun } from "./runtime";
 
 await runWithProjectBun(import.meta.path);
@@ -41,6 +42,7 @@ Use browzer --session <id> call <operation> '<json>'.
 The resume token expires 30 seconds after a command disconnects. On unauthorized after that gap, start a new session.
 Run browzer operations to list calls, browzer help <operation> for fields, or browzer help action_run <kind>.
 action_run kinds: ${actionKinds.join(", ")}
+Use task_complete with taskId for verified success or session close to cancel unfinished work.
 
 Replace SESSION with the session id, TAB with the new tab id and 0 with ownership.generation.
 Use refs from the latest snapshot. On approval_required use the returned approvalId, then retry once only if approved.`;
@@ -223,8 +225,39 @@ async function begin(client: Client, mode?: LoginMode) {
     throw error;
   }
   const next = `Within 30 seconds run ${example("tab_create", undefined, sessionId)}`;
-  if (values.json) print({ id: sessionId, mode: session.mode, next });
-  else console.log(`${sessionId} (${session.mode})\n${next}`);
+  const taskId = session.task.id;
+  if (values.json) print({ id: sessionId, mode: session.mode, taskId, next });
+  else
+    console.log(`${sessionId} (${session.mode})\n${next}\nUse taskId ${taskId} for task_complete.`);
+}
+
+function checkApproval(approvalId: string) {
+  return example("approval_status", undefined, values.session ?? "", { approvalId });
+}
+
+function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status">) {
+  switch (status) {
+    case "pending": {
+      const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
+      return `${seconds} seconds remaining. Check again with ${checkApproval(id)}`;
+    }
+    case "approved":
+      return "Repeat the reviewed command once unchanged. For exports, include approvalId.";
+    case "consumed":
+      return "Already attempted. Verify the result. Do not retry.";
+    case "denied":
+      if (reason === "rejected") return "The owner refused. Do not retry.";
+      if (reason === "expired") return "Nobody answered in time. The action was not performed.";
+      if (reason === "cancelled") return "The request was withdrawn.";
+      return "Approval was not granted. Do not retry.";
+  }
+}
+
+function truncated(value: unknown): boolean {
+  if (!value || typeof value !== "object") return false;
+  if ("observation" in value) return truncated(value.observation);
+  if ("actionResult" in value) return truncated(value.actionResult);
+  return "truncated" in value && value.truncated === true;
 }
 
 async function main() {
@@ -294,25 +327,28 @@ async function main() {
       sessionId &&
       (command === "tab_create" || (navigation && result === null))
     ) {
-      const tab = result as Awaited<ReturnType<Client["tab_create"]>>;
+      const tab = result as Output<"tab_create">;
       const next = navigation
-        ? example("action_run", "text", sessionId, navigation.tabId, navigation.generation)
-        : example("action_run", "goto", sessionId, tab.id, tab.ownership.generation);
+        ? example("action_run", "text", sessionId, navigation)
+        : example("action_run", "goto", sessionId, { tabId: tab.id, ...tab.ownership });
       if (values.json) return print(navigation ? { result, next } : { ...tab, next });
       console.error(next);
     }
-    if (result !== undefined) print(result);
-    if (!values.json && command === "approval_status") {
-      const { status } = result as Awaited<ReturnType<Client["approval_status"]>>;
-      console.log(
-        {
-          pending: "Check approval_status again with the same approvalId and waitMs 30000.",
-          approved: "Repeat the reviewed command once unchanged. For exports, include approvalId.",
-          denied: "Approval was not granted. Do not retry.",
-          consumed: "Already attempted. Verify the result. Do not retry.",
-        }[status],
-      );
+    if (group === "call" && result && typeof result === "object") {
+      let next: string | undefined;
+      if (command === "approval_status") next = approvalHint(result as Output<"approval_status">);
+      if (command === "session_status" && "task" in result && result.task.state === "paused")
+        next = pauseHint;
+      if (command === "action_run" && truncated(result))
+        next =
+          'Use action_run with {"kind":"text"} to read the page text or include ref to read a specific element.';
+      if (next) {
+        if (values.json) return print({ ...result, next });
+        print(result);
+        return command === "approval_status" ? console.log(next) : console.error(next);
+      }
     }
+    if (result !== undefined) print(result);
   } finally {
     await client.close();
   }
@@ -335,6 +371,8 @@ if (import.meta.main) {
         ? error.message
         : undefined;
     const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (code === "approval_required" && approvalId)
+      hint = `The action has not run. While review is pending, calls on the reviewed tab and opening new tabs are blocked. You can read other tabs. Run ${checkApproval(approvalId)}. If approved, repeat the reviewed action once unchanged.`;
     if (code === "permission_denied" && navigation?.action.kind === "goto") {
       const url = new URL(navigation.action.url);
       if (isLocal(url))
@@ -344,13 +382,9 @@ if (import.meta.main) {
       console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin }, hint }));
     else if (blockedOrigin)
       console.error(
-        `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.`,
+        `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.${hint ? ` ${hint}` : ""}`,
       );
-    else if (error instanceof BrowzerError && code === "approval_required")
-      console.error(
-        `browzer: approval_required. Shared navigation may need the owner’s approval for this site. Run browzer --session <id> call approval_status '{"approvalId":"${error.approvalId}","waitMs":30000}'. If approved, repeat the reviewed action once unchanged.`,
-      );
-    else if (code === "permission_denied" && hint) console.error(`browzer: ${code}. ${hint}`);
+    else if (hint && code !== "invalid_request") console.error(`browzer: ${code}. ${hint}`);
     else if (code === "permission_denied" && command === "action_run")
       console.error(
         "browzer: permission_denied. Do not retry. Shared site access must be granted for this session.",

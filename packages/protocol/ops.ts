@@ -496,7 +496,9 @@ export const operations = {
   approval_status: op(
     "agent",
     byApproval.extend({ waitMs }),
-    approval.pick({ id: true, status: true, expiresAt: true }),
+    approval.pick({ id: true, status: true, expiresAt: true }).extend({
+      reason: event.shape.reviewDecision.unwrap().exclude(["allowed"]).optional(),
+    }),
     "readOnly",
   ),
   handoff_request: op("agent", byTab.extend({ reason: id }), ok),
@@ -699,7 +701,7 @@ export function description(name: Operation) {
     case "approval_request":
       return "Recover result.approvalId for a pending decision using sessionId if the original response was lost. Pass approvalId to approval_status.";
     case "approval_status":
-      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. The ID may refer to another tab. While pending, only read other tabs. If approved, retry the reviewed action unchanged once before another consequential action. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. Denied can include expiry and gives no reason.";
+      return "Check approvalId from approval_required. While pending, call again with waitMs 30000 or poll every two seconds. expiresAt is Unix time in milliseconds. The ID may refer to another tab. While pending, only read other tabs. If approved, retry the reviewed action unchanged once before another consequential action. Stop on denied or consumed. Consumed means one attempt started, so verify success on the page or in the export result. For denied, reason can be rejected, expired or cancelled. If absent, do not infer why.";
     case "handoff_request":
       return "Ask the owner to take over tabId and give a reason. Call control_status with tabId, afterGeneration set to your last generation and waitMs 30000. During takeover, repeat with the owner’s generation for up to two minutes. If nobody takes over or the same blocker remains after handback, explain what is needed and stop.";
     case "control_status":

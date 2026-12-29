@@ -31,6 +31,7 @@ test("offline help and every example match the agent protocol", () => {
     /120 characters.*--local-origin.*30 seconds.*unauthorized.*browzer operations/s,
   );
   expect(usage).toContain(actionKinds.join(", "));
+  expect(usage).toMatch(/task_complete.*verified.*session close/);
   expect(examples.pop()).toBe("browzer session close SESSION");
   examples.forEach(checkExample);
   for (const name of names) checkExample(operationHelp(name, false) ?? "");
@@ -58,6 +59,17 @@ test("operation help works without a session or service", () => {
   const go = run("help", "action_run", "goto").out;
   expect(go).toContain("url: string (required)");
   expect(go).not.toContain("click");
+  expect(go).not.toContain("CSS pixels");
+  expect(run("help", "session_status").out).toMatch(/disconnect.*resume.*owner/i);
+  expect(operationHelp("action_run", false, "snapshot")).toMatch(/truncated.*since.*full/i);
+  expect(operationHelp("action_run", false, "select")).toMatch(/label.*value attribute/i);
+  expect(operationHelp("action_run", false, "scroll")).toMatch(
+    /CSS pixels.*right.*down.*"x":0,"y":600/s,
+  );
+  for (const kind of ["click", "fill", "select", "submit"])
+    expect(operationHelp("action_run", false, kind)).toContain(
+      'null on success. Add "observe":"snapshot"',
+    );
   expect(JSON.parse(run("--json", "help", "action_run").out)).toEqual(
     operations.action_run.input.toJSONSchema({ io: "input" }),
   );

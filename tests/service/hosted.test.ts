@@ -665,6 +665,7 @@ test("login CLI opens only an already granted profile by UUID", async () => {
   const opened = await command(args, c.resumeToken);
   expect(opened.code).toBe(0);
   expect(opened.out).toMatch(/\(profile\)\nWithin 30 seconds/);
+  expect(opened.out).toContain(`taskId ${opened.out.split(" ")[0]} for task_complete`);
   expect(await human.session_list()).toMatchObject([{ identityId: profile, mode: "profile" }]);
   expect((await command(["session", "close", opened.out.split(" ")[0] ?? ""])).code).toBe(0);
 });
@@ -681,7 +682,8 @@ test("login CLI rotates a private token between processes, respects owner pause 
     "Look",
   ]);
   expect(opened.code).toBe(0);
-  const { id, mode, next } = JSON.parse(opened.out);
+  const { id, mode, next, taskId } = JSON.parse(opened.out);
+  expect(taskId).toBe(id);
   expect(mode).toBe("private");
   expect(next).toContain(`--session ${id} call tab_create`);
   expect(await human.session_list()).toMatchObject([{ id, engine: "hosted" }]);
@@ -720,6 +722,7 @@ test("login CLI rotates a private token between processes, respects owner pause 
   ]);
   expect(inspect.code).toBe(0);
   expect(JSON.parse(inspect.out).task.state).toBe("paused");
+  expect(JSON.parse(inspect.out).next).toMatch(/disconnect.*resume.*owner/i);
   expect((await command(args)).error).toContain("permission_denied");
   await human.session_resume(session);
   const tabId = JSON.parse(tab.out).id;
@@ -738,6 +741,9 @@ test("CLI guides local navigation and keeps hints off plain stdout", async () =>
   const { id } = JSON.parse((await command(["--json", "session", "start", "Read", ...local])).out);
   expect(headless.origins).toEqual([url, "http://localhost:5173"]);
   const call = (...args: string[]) => command(["--session", id, "call", ...args]);
+  const session = JSON.stringify({ sessionId: id });
+  expect((await call("session_status", session)).error).toMatch(/disconnect.*resume.*owner/i);
+  expect((await call("tab_list", session)).error).toBe("");
   const tab = JSON.parse(
     (await call("tab_create", JSON.stringify({ sessionId: id }), "--json")).out,
   );
@@ -764,6 +770,12 @@ test("CLI guides local navigation and keeps hints off plain stdout", async () =>
   expect(await go(url)).toEqual({ code: 0, out: "OK\n", error: `${read}\n` });
   expect(JSON.parse((await go(url, "--json")).out)).toEqual({ result: null, next: read });
   expect((await call("action_run", read.split("'")[1] ?? "")).error).toBe("");
+  const click = { tabId: tab.id, generation: 0, action: { kind: "click", ref: "book" } };
+  const review = JSON.parse((await call("action_run", JSON.stringify(click), "--json")).error);
+  expect(review.hint).toContain(
+    `--session ${id} call approval_status '{"approvalId":"${review.error.approvalId}","waitMs":30000}'`,
+  );
+  expect((await call("tab_create", session)).error).toContain(review.hint);
   expect((await command(["session", "close", id])).out).toBe("OK\n");
 });
 
@@ -1528,21 +1540,25 @@ test("booking approval is consumed when preparation finds the target unavailable
 });
 
 test("booking approval is consumed after a successful click", async () => {
-  const { click, status } = await booking();
+  const { click, status, approval } = await booking();
+  expect(await c.approval_status(approval)).not.toHaveProperty("reason");
   await click();
   expect(await status()).toBe("consumed");
+  expect(await c.approval_status(approval)).not.toHaveProperty("reason");
   expect(desktop.clicks).toBe(1);
 });
 
 for (const reason of ["expired", "rejected"]) {
   test(`booking approval ${reason} before retry cannot authorize a press`, async () => {
-    const { click, status, expiresAt } = await booking(
+    const { click, status, expiresAt, approval } = await booking(
       reason === "rejected" ? "reject" : "approve_once",
     );
     const clock = spyOn(Date, "now");
     try {
       if (reason === "expired") clock.mockReturnValue(expiresAt + 1);
       expect(await status()).toBe("denied");
+      if (reason === "expired")
+        expect(await c.approval_status(approval)).not.toHaveProperty("reason");
       await expect(click()).rejects.toMatchObject({
         code: reason === "expired" ? "approval_required" : "permission_denied",
       });
@@ -2117,6 +2133,9 @@ test.each(["approve_once", "reject", "close", "expire"] as const)(
     const expected = {
       ...original,
       status: reason === "approve_once" ? "approved" : "denied",
+      ...(reason !== "approve_once" && {
+        reason: ({ reject: "rejected", close: "cancelled", expire: "expired" } as const)[reason],
+      }),
     } as const;
     expect(await first).toEqual(expected);
     expect(await second).toEqual(expected);
@@ -2167,14 +2186,18 @@ test("approval wait limits, isolation, timeout, cancellation and control changes
 });
 
 test("approval wait ignores a newer pending review in the same session", async () => {
-  const { approvalId, tabId } = await pendingClick();
+  const { approvalId, tabId, sessionId } = await pendingClick();
   await human.approval_decide({ approvalId, decision: "reject" });
   await expect(
     c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "new" } }),
   ).rejects.toMatchObject({ code: "approval_required" });
   const old = await c.approval_status({ approvalId, waitMs: 30000 }, AbortSignal.timeout(1000));
-  expect(old.status).toBe("denied");
+  expect(old).toMatchObject({ status: "denied", reason: "rejected" });
   expect(await human.approvals_list()).toHaveLength(1);
+  const next = await c.approval_request({ sessionId });
+  await human.takeover({ tabId });
+  expect((await c.approval_status(next)).reason).toBe("cancelled");
+  expect(await c.approval_status({ approvalId })).toEqual(old);
 });
 
 describe("owner step details", () => {

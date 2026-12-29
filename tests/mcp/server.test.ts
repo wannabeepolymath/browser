@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // CLI and MCP now share the descriptions returned by tools/list at c6ddb0e.
+    // Pinned tools/list descriptions including the optional approval_status reason.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "c36d8644c38b9a24f1c24ef0087764e35fb546385567f31954910ed74c1df1f1",
+      "d844a861b15053649b8508c47a34808ae5103698226f4a2b4949972087e31869",
     );
     const annotations = {
       session_create: "add",
@@ -645,7 +645,13 @@ test("shared navigation guidance over CLI and MCP", async () => {
       { code: "approval_required", approvalId, blockedOrigin },
     ]) {
       reply = { error: { data } };
-      expect(await run("action_run", request, true)).toBe(`${JSON.stringify({ error: data })}\n`);
+      const output = JSON.parse(await run("action_run", request, true));
+      if (data.code === "approval_required")
+        expect(output.hint).toMatch(
+          /has not run.*reviewed tab.*new tabs.*other tabs.*browzer call approval_status.*review.*30000/i,
+        );
+      else expect(output).not.toHaveProperty("hint");
+      expect(output.error).toEqual(data);
     }
     for (const [data, expected] of [
       [{ code: "approval_required", approvalId }, /approval_status.*review.*unchanged/],
@@ -661,9 +667,38 @@ test("shared navigation guidance over CLI and MCP", async () => {
     }
     const hints = { pending: "again", approved: "unchanged", denied: "Do not", consumed: "Verify" };
     for (const [status, advice] of Object.entries(hints)) {
-      reply = { result: { status, id: approvalId, expiresAt: Date.now() } };
+      reply = { result: { status, id: approvalId, expiresAt: Date.now() + 15000 } };
       expect(await run("approval_status", { approvalId })).toContain(advice);
+      const result = JSON.parse(await run("approval_status", { approvalId }, true));
+      if (status === "pending")
+        expect(result.next).toMatch(/1[0-5] seconds.*again.*approval_status/);
+      else expect(result.next ?? "").not.toContain("seconds");
     }
+    for (const [reason, words] of Object.entries({
+      rejected: /owner refused.*Do not retry/i,
+      expired: /nobody answered.*not performed/i,
+      cancelled: /withdrawn/,
+    })) {
+      reply = { result: { status: "denied", reason, id: approvalId, expiresAt: Date.now() } };
+      expect(await run("approval_status", { approvalId })).toMatch(words);
+      expect(JSON.parse(await run("approval_status", { approvalId }, true)).next).toMatch(words);
+    }
+    const snapshot = { id: "s", url: "", title: "", text: "Book", truncated: true, elements: [] };
+    for (const result of [
+      snapshot,
+      { actionResult: null, observation: snapshot },
+      { actionResult: snapshot, blockedOrigin },
+      { ...snapshot, truncated: false },
+    ]) {
+      reply = { result };
+      const parsed = JSON.parse(await run("action_run", request, true));
+      if ("actionResult" in result || result.truncated) expect(parsed.next).toMatch(/text.*ref/);
+      else expect(parsed).toEqual(result);
+    }
+    const task = { id: "t", agent: { id: "a" }, state: "running" };
+    reply = { result: { id: "t", task, mode: "private", identityId: null } };
+    const live = await run("session_status", { sessionId: "t" }, true);
+    expect(JSON.parse(live)).not.toHaveProperty("next");
     reply = { result: { blockedOrigin, actionResult: null } };
     const data = (await call(client, "action_run", request)).structuredContent;
     expect(data).toEqual({ result: null, blockedOrigin, notice: expect.stringContaining("goto") });
@@ -671,4 +706,4 @@ test("shared navigation guidance over CLI and MCP", async () => {
     await client.close();
     server.close();
   }
-});
+}, 20000);
