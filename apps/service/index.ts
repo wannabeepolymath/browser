@@ -89,7 +89,7 @@ export async function startService({
   preset = process.env.BROWZER_PRESET ?? "balanced",
   // ponytail: background jobs can keep load high indefinitely. Measure foreground
   // latency before using this signal to limit parallel work in the other presets.
-  sampleLoad = preset === "battery-saver" ? loadPerCore : undefined,
+  sampleLoad,
   socketPath = process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock"),
   controlToken,
   graceMs = 30000,
@@ -98,7 +98,10 @@ export async function startService({
   downloads,
 }: Options = {}) {
   checkServiceRuntime(Bun.version);
-  const scheduler = new Scheduler({ ...limits, preset }, sampleLoad);
+  const scheduler = new Scheduler(
+    { ...limits, preset },
+    sampleLoad ?? ((current) => (current === "battery-saver" ? loadPerCore() : 0)),
+  );
   const dir = dirname(socketPath);
   const previous = dir === join(homedir(), ".browzer") ? join(homedir(), ".pool") : undefined;
   if (previous) moveData(previous, dir);

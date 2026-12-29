@@ -150,6 +150,39 @@ test("full pools stay independent and a repeated release cannot create capacity"
   for (const release of [replacement, ...pages, ...shots]) release?.();
 });
 
+test("resizing keeps holders and drains only as many waiters as fit", async () => {
+  const slots = new Slots(3);
+  const signal = new AbortController().signal;
+  const holders = await Promise.all([
+    slots.acquire(signal),
+    slots.acquire(signal),
+    slots.acquire(signal),
+  ]);
+  const order: string[] = [];
+  const wait = async (name: string, human = false) => {
+    const release = await slots.acquire(signal, human);
+    order.push(name);
+    return release;
+  };
+  const first = wait("first");
+  const second = wait("second");
+  const human = wait("owner", true);
+  expect(() => slots.resize(0)).toThrow(RangeError);
+  slots.resize(1);
+  holders[0]?.();
+  holders[1]?.();
+  await Bun.sleep(0);
+  expect(order).toEqual([]);
+  expect(slots.tryAcquire()).toBeUndefined();
+  slots.resize(3);
+  await Bun.sleep(0);
+  expect(order).toEqual(["owner", "first"]);
+  expect(slots.tryAcquire()).toBeUndefined();
+  holders[2]?.();
+  for (const release of await Promise.all([first, second, human])) release();
+  expect(slots.occupied).toBeFalse();
+});
+
 test("humans get priority but after three admissions the oldest ordinary waiter goes next", async () => {
   const slots = new Slots(1);
   const { signal } = new AbortController();

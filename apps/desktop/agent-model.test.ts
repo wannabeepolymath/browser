@@ -70,6 +70,32 @@ test("restart checks keep admission held until cancellation on the same service"
   expect(await pending).toBeFalse();
 });
 
+test("only the current desktop service can acknowledge a capacity change", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const calls: string[] = [];
+  const client = {
+    async service_preset({ preset }: { preset: string }) {
+      calls.push(preset);
+      if (preset === "performance") throw Error();
+    },
+  };
+  expect(action.safeParse(["agentPreset", "battery-saver"]).success).toBeTrue();
+  expect(action.safeParse(["agentPreset", "turbo"]).success).toBeFalse();
+  Object.assign(control, { status: "external", client });
+  expect(await control.setPreset("balanced")).toBeFalse();
+  expect(calls).toEqual([]);
+  Object.assign(control, { status: "connected" });
+  expect(await control.setPreset("performance")).toBeFalse();
+  expect(control.state(false).presetFailed).toBeTrue();
+  expect(await control.setPreset("battery-saver")).toBeTrue();
+  expect(control.state(false).presetFailed).toBeFalsy();
+  const pending = control.setPreset("balanced");
+  Object.assign(control, { client: undefined });
+  expect(await pending).toBeFalse();
+  expect(await control.setPreset("balanced")).toBeFalse();
+  expect(calls).toEqual(["performance", "battery-saver", "balanced"]);
+});
+
 test("usage only reaches the connected desktop service", async () => {
   const control = new Control("", () => {}, "/unused");
   const read = () => control.act(["usage", { days: 7 }]);

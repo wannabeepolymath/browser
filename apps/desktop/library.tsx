@@ -709,6 +709,33 @@ function Settings({ state: s }: { state: State }) {
           </select>
         </label>
       )}
+      {!s.private && (
+        <div className="row flex-wrap">
+          <div>
+            <label htmlFor="agent-capacity">Agent capacity</label>
+            <small className="block">
+              {s.agents.status === "external"
+                ? "A separate service controls these limits."
+                : s.agents.status !== "connected"
+                  ? "Available when the agent service connects."
+                  : "Limits apply across all agents. Current work continues."}
+            </small>
+            {s.agents.presetFailed && (
+              <small role="alert">Couldn’t change capacity. Try again.</small>
+            )}
+          </div>
+          <select
+            id="agent-capacity"
+            disabled={s.agents.status !== "connected"}
+            value={p.agentPreset}
+            onChange={(e) => send("agentPreset", e.target.value as typeof p.agentPreset)}
+          >
+            <option value="battery-saver">Battery saver · 2 sessions, 8 pages</option>
+            <option value="balanced">Balanced · 5 sessions, 20 pages</option>
+            <option value="performance">Performance · 8 sessions, 32 pages</option>
+          </select>
+        </div>
+      )}
       {!s.private && <ImportSection />}
       {!s.private && <PasswordSection />}
       <h2>Site permissions</h2>

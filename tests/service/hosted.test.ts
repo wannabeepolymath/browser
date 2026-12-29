@@ -1274,6 +1274,71 @@ test("battery-saver pressure samples one-minute load per available core by defau
   }
 });
 
+test("only the owner can resize live sessions and pages without interrupting work", async () => {
+  await start(true, false, 60000, { sampleLoad: () => 0 });
+  const low = { preset: "battery-saver" } as const;
+  await expect(c.service_preset(low)).rejects.toMatchObject({ code: "unauthorized" });
+  for (const input of [{ preset: "turbo" }, {}, { ...low, tasks: 50 }])
+    await expect(human.service_preset(input as never)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+  const { id: sessionId } = await c.session_create(hosted);
+  const page = () => c.tab_create({ sessionId });
+  const { id: tabId } = await page();
+  const other = await c.session_create();
+  const sessions = [];
+  for (let i = 2; i < 5; i++) sessions.push(await c.session_create());
+  for (let i = 1; i < 20; i++) await page();
+  const full = async (limit: number) => {
+    await expect(c.session_create()).rejects.toMatchObject({
+      code: "busy",
+      capacity: { resource: "sessions", limit },
+    });
+    await expect(page()).rejects.toMatchObject({ code: "busy" });
+  };
+  await full(5);
+  expect(await human.service_preset(low)).toBeNull();
+  expect(await c.status()).toMatchObject({
+    ...low,
+    limits: { tasks: 2, pages: 8, screenshots: 2 },
+    counts: { sessions: 5, tabs: 20 },
+  });
+  await full(2);
+  expect((await c.session_list()).map((s) => s.task.state)).toEqual(Array(5).fill("running"));
+  expect(await c.action_run({ tabId, generation: 0, action: { kind: "text" } })).toBe("Visit");
+  await human.service_preset({ preset: "performance" });
+  expect(await c.status()).toMatchObject({
+    preset: "performance",
+    limits: { tasks: 8, pages: 32 },
+  });
+  for (let i = 5; i < 8; i++) sessions.push(await c.session_create());
+  for (let i = 20; i < 32; i++) await page();
+  await full(8);
+  await human.service_preset(low);
+  for (const s of sessions) await c.session_close({ sessionId: s.id });
+  for (const t of (await c.tab_list({ sessionId })).slice(8)) await c.tab_close({ tabId: t.id });
+  await full(2);
+  await c.session_close({ sessionId: other.id });
+  await c.tab_close({ tabId });
+  await c.session_create();
+  await page();
+  await full(2);
+});
+
+test("live preset changes switch Mac load sampling on and off", async () => {
+  const load = spyOn(os, "loadavg").mockReturnValue([2 * os.availableParallelism(), 0, 0]);
+  try {
+    await start();
+    await human.service_preset({ preset: "battery-saver" });
+    expect((await c.status()).pressureHolding).toBeTrue();
+    await human.service_preset({ preset: "balanced" });
+    expect((await c.status()).pressureHolding).toBeFalse();
+    expect(load).toHaveBeenCalledTimes(1);
+  } finally {
+    load.mockRestore();
+  }
+});
+
 test("explicit admission limits override each preset resource independently", async () => {
   await start(true, false, 60000, { preset: "performance", limits: { tasks: 1, pages: 2 } });
   expect(await c.status()).toMatchObject({

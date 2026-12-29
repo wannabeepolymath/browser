@@ -583,6 +583,12 @@ export const operations = {
   identity_list: op("human", empty, identity.array(), "readOnly"),
   identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
 
+  service_preset: op(
+    "human",
+    z.strictObject({ preset: status.shape.preset.unwrap() }),
+    ok,
+    "consequential",
+  ),
   service_hold: op(
     "human",
     z.strictObject({ hold: z.boolean() }),

@@ -15,23 +15,33 @@ export class Slots {
   #humans: Waiter[] = [];
   #ordinary: Waiter[] = [];
   #humanStreak = 0;
-  private readonly capacity: number;
-  constructor(private available: number) {
-    if (!Number.isSafeInteger(available) || available < 1)
+  #used = 0;
+  #capacity = 0;
+  constructor(capacity: number) {
+    this.resize(capacity);
+  }
+  resize(capacity: number) {
+    if (!Number.isSafeInteger(capacity) || capacity < 1)
       throw new RangeError("Slot capacity must be a positive safe integer");
-    this.capacity = available;
+    this.#capacity = capacity;
+    this.#drain();
   }
   get occupied() {
-    return this.available < this.capacity;
+    return this.#used > 0;
   }
   tryAcquire() {
-    if (!this.available) return;
-    this.available--;
+    if (this.#used >= this.#capacity) return;
+    this.#used++;
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.available++;
+      this.#used--;
+      this.#drain();
+    };
+  }
+  #drain() {
+    while (this.#used < this.#capacity && (this.#humans.length || this.#ordinary.length)) {
       // Let at most three humans pass the oldest ordinary waiter.
       if (this.#humans.length && this.#humanStreak < 3) {
         if (this.#ordinary.length) this.#humanStreak++;
@@ -40,7 +50,7 @@ export class Slots {
         this.#humanStreak = 0;
         this.#ordinary.shift()?.();
       }
-    };
+    }
   }
   async acquire(signal: AbortSignal, human = false) {
     signal.throwIfAborted();
@@ -68,7 +78,10 @@ export class Scheduler {
   readonly tasks: Slots;
   readonly pages: Slots;
   readonly screenshots: Slots;
-  readonly preset: keyof typeof presets;
+  #preset: keyof typeof presets;
+  get preset() {
+    return this.#preset;
+  }
   readonly limits;
   #high = false;
   constructor(
@@ -83,11 +96,11 @@ export class Scheduler {
       pages?: number;
       screenshots?: number;
     } = {},
-    private sampleLoad: () => number = () => 0,
+    private sampleLoad: (preset: keyof typeof presets) => number = () => 0,
   ) {
     if (!Object.hasOwn(presets, preset))
       throw new UnknownPreset("BROWZER_PRESET must be battery-saver, balanced or performance.");
-    this.preset = preset as keyof typeof presets;
+    this.#preset = preset as keyof typeof presets;
     tasks ??= presets[this.preset].tasks;
     pages ??= presets[this.preset].pages;
     this.limits = { tasks, pages, screenshots };
@@ -96,8 +109,16 @@ export class Scheduler {
     this.screenshots = new Slots(screenshots);
   }
 
+  setPreset(preset: keyof typeof presets) {
+    this.#preset = preset;
+    // The service holds a reference to these limits for status and busy replies.
+    Object.assign(this.limits, presets[preset]);
+    this.tasks.resize(this.limits.tasks);
+    this.pages.resize(this.limits.pages);
+  }
+
   pressureHolding() {
-    const load = this.sampleLoad();
+    const load = this.sampleLoad(this.preset);
     // Allow a short backlog, then wait for demand to fall to one job per core.
     this.#high = this.#high ? load > 1 : load >= 1.5;
     return this.#high;

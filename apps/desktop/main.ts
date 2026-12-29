@@ -174,6 +174,7 @@ const control = new Control(
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
   () => regular.session,
+  () => regular.prefs.agentPreset,
 );
 let mode: Mode = "needed";
 const records: Notice[] = [];
@@ -1582,7 +1583,18 @@ class Shell {
         regular.store.set("notifications", a[1]);
         mode = a[1];
         return refresh();
+      case "agentPreset":
+        if (!canImport(this)) return;
+        return void control.setPreset(a[1]).then((applied) => {
+          if (applied) {
+            regular.prefs.agentPreset = a[1];
+            regular.store.set("prefs", regular.prefs);
+          }
+          refresh();
+        });
       case "prefs":
+        // Only an acknowledged change from regular Settings can update capacity.
+        a[1].agentPreset = this.profile.prefs.agentPreset;
         // A stale settings window cannot bring back a retired suggestion.
         a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
         this.profile.prefs = a[1];
