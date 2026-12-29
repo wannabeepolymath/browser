@@ -491,6 +491,11 @@ export function isolated() {
       return el?.isConnected ? el : null;
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
+    if (key === "center") {
+      const at = center(root);
+      return at && metadata([at.clientX, at.clientY]);
+    }
+    if (key === "hoverPoint") return hit(root);
     if (key === "filled") {
       if (isField(root)) agentFilled.set(root, root.value);
       return null;
@@ -547,9 +552,10 @@ export function isolated() {
     if (key === "same") return root === reviewed ? root : null;
     if (key === "hit") return root === reviewed ? hit(root) : null;
     if (key.startsWith("frame:")) return hit(root, JSON.parse(key.slice(6)));
-    if (key === "playwright" || key === "submitReview") {
+    if (key === "playwright" || key === "submitReview" || key === "watchHover") {
       point = undefined;
       window.addEventListener("pointermove", moved, { capture: true, once: true });
+      if (key === "watchHover") return null;
     }
     if ((key === "recheck" || key === "submitRecheck") && root !== reviewed) return null;
     // Image maps have no layout box and skip the normal hit test.

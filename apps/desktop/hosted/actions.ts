@@ -10,6 +10,8 @@ import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 import type { observations } from "./observe";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { pointerFor } from "./preview.ts";
 
 export type HostedAction =
   | Extract<Action, { kind: "goto" | "back" | "forward" | "reload" | "fill" | "select" | "scroll" }>
@@ -206,9 +208,16 @@ export function actions(
         session,
       );
       await send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode }, session);
-      return settled(node);
+      await settled(node);
+    } else if (wc.isLoading()) {
+      await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
     }
-    if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
+    const notify = action.kind !== "scroll" && pointerFor(wc);
+    if (notify) {
+      const query = "function(key){return browzer.query(this,key)?.textContent ?? null}";
+      const point = await elements.call(node, query, "center", ref).catch(() => null);
+      if (point) notify(...(JSON.parse(point) as [number, number]));
+    }
   }
 
   async function settled(node: ReturnType<typeof elements.current>) {
@@ -312,6 +321,7 @@ export function actions(
         await bounded(
           send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y }, session),
         );
+        if (kind === "hover") pointerFor(wc)?.(point.x, point.y);
       },
       async inspect() {
         const target = await bounded(readTarget(ref));
