@@ -1,7 +1,9 @@
 import type { ActionRequest, Capacity, ErrorCode, Observation, Output } from "@browzer/protocol";
 import {
+  approvalAdvice,
   emergencyStoppedMessage,
   observedResult,
+  siteHint,
   snapshotResult,
   tableResult,
 } from "@browzer/protocol";
@@ -9,11 +11,6 @@ import { BrowzerError } from "@browzer/sdk";
 import type { CallToolResult, ImageContent } from "@modelcontextprotocol/server";
 import sharp from "sharp";
 import { z } from "zod";
-
-export const siteHint =
-  "blockedOrigin identifies a site Browzer did not open because the owner has not allowed it. Use goto on that site to ask.";
-export const approvalAdvice =
-  "On shared navigation, approval_required can mean the owner must allow the site. On approval_required, leave the reviewed tab in this session alone (no snapshots). On other tabs, use only snapshot, text, table or wait with text. Other actions wait. Check approval_status with approvalId. If approved, retry the reviewed action unchanged with the same ref exactly once before starting another consequential action. Keep both refs for drag. On stale_snapshot, take a new snapshot.";
 
 const advice: Record<ErrorCode, string> = {
   action_failed: "Check the page and diagnostics before retrying.",

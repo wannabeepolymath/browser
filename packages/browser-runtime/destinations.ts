@@ -27,12 +27,14 @@ const local = (name: string) =>
   name === "::1" ||
   (isIP(name) === 4 && name.startsWith("127."));
 
+export const isLocal = (url: URL) => local(host(url));
+
 export function destinations(origins: readonly string[] = [], sites?: readonly string[]) {
   const development = new Set(
     origins.map((origin) => {
       const url = new URL(origin);
       if (
-        !local(host(url)) ||
+        !isLocal(url) ||
         !/^https?:$/.test(url.protocol) ||
         url.origin !== origin.replace(/\/$/, "")
       )
