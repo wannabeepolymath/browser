@@ -268,8 +268,9 @@ if (import.meta.main) {
       error.message !== code
         ? error.message
         : undefined;
-    const blockedOrigin = error instanceof BrowzerError ? error.blockedOrigin : undefined;
-    if (values.json) console.error(JSON.stringify({ error: { code, message, blockedOrigin } }));
+    const { approvalId, blockedOrigin } = error instanceof BrowzerError ? error : {};
+    if (values.json)
+      console.error(JSON.stringify({ error: { code, message, approvalId, blockedOrigin } }));
     else if (blockedOrigin)
       console.error(
         `browzer: ${code}. Browzer did not open ${blockedOrigin}. Use goto on that site to ask the owner.`,

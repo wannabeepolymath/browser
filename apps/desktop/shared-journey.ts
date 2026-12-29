@@ -121,8 +121,8 @@ try {
     call("action_run", { tabId: tab.id, generation: tab.ownership.generation, action }, failure);
   console.log("PASS CLI offers and starts shared, default stays private");
   const go = { kind: "goto", url: account };
-  assert.equal((await action(go, true)).code, "approval_required");
-  const { approvalId } = await call("approval_request", { sessionId });
+  const { code, approvalId } = await action(go, true);
+  assert.equal(code, "approval_required");
   assert.equal(await review(sessionId, origin), approvalId);
   assert.equal((await call("approval_status", { approvalId })).status, "pending");
   console.log("PASS CLI approval_required survives reconnect, owner card and notification match");
@@ -135,8 +135,9 @@ try {
   assert.equal(redirect.blockedOrigin, other);
   console.log("PASS redirect stopped with blockedOrigin");
   const second = { kind: "goto", url: `${other}/hop` };
-  assert.equal((await action(second, true)).code, "approval_required");
-  const denied = await review(sessionId, other);
+  const { code: secondCode, approvalId: denied } = await action(second, true);
+  assert.equal(secondCode, "approval_required");
+  assert.equal(await review(sessionId, other), denied);
   assert.equal(await control.act(["reject", denied]), true);
   assert.match(
     await call("approval_status", { approvalId: denied }, false, false),

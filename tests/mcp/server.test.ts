@@ -624,12 +624,25 @@ test("shared navigation guidance over CLI and MCP", async () => {
   );
   await new Promise<void>((resolve) => server.listen(socketPath, resolve));
   const client = await modern(socketPath);
-  const run = async (name = "action_run", args: object = request) => {
+  const run = async (name = "action_run", args: object = request, json = false) => {
     const cmd = [process.execPath, cli, "call", name, JSON.stringify(args)];
+    if (json) cmd.push("--json");
     const child = Bun.spawn(cmd, { env: env(socketPath), stdout: "pipe", stderr: "pipe" });
     return new Response((await child.exited) ? child.stderr : child.stdout).text();
   };
   try {
+    for (const data of [
+      { code: "mode_unavailable" },
+      { code: "mode_unavailable", message },
+      { code: "invalid_request" },
+      { code: "invalid_request", message: "Choose one login mode." },
+      { code: "outcome_unknown", blockedOrigin },
+      { code: "approval_required", approvalId },
+      { code: "approval_required", approvalId, blockedOrigin },
+    ]) {
+      reply = { error: { data } };
+      expect(await run("action_run", request, true)).toBe(`${JSON.stringify({ error: data })}\n`);
+    }
     for (const [data, expected] of [
       [{ code: "approval_required", approvalId }, /approval_status.*review.*unchanged/],
       [{ code: "permission_denied" }, /Do not retry/],
