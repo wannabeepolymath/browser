@@ -326,6 +326,7 @@ class AgentTab {
   pending = new AbortController();
   readonly closed = new AbortController();
   needsObservation = false;
+  readingMetadata = false;
   releasing = false;
   origin: string | null = null;
   blockedOrigin?: string;
@@ -410,6 +411,65 @@ export class AgentSession {
       ownership: t.control.ownership,
       ...(t.blockedOrigin && { blockedOrigin: t.blockedOrigin }),
     }));
+  }
+
+  async listTabs() {
+    const readable = (tab: AgentTab, generation: number) => {
+      const owner = tab.control.ownership;
+      return (
+        owner.controller !== "human" &&
+        owner.controller.id === this.agent.id &&
+        owner.generation === generation &&
+        !tab.needsObservation &&
+        !tab.blockedOrigin &&
+        !this.#stop.signal.aborted &&
+        (this.#state === "running" ||
+          (this.#state === "waiting_approval" && this.pending?.request.tabId !== tab.id))
+      );
+    };
+    const results = new Map<
+      string,
+      { generation: number; origin: string | null; url: string; title: string }
+    >();
+    await Promise.all(
+      [...this.#tabs.values()].map(async (tab) => {
+        const { generation } = tab.control.ownership;
+        if (!tab.page.metadata || tab.readingMetadata || !readable(tab, generation)) return;
+        const { origin } = tab;
+        const read = async () => {
+          // Keep at most one outstanding request even if the renderer never answers.
+          tab.readingMetadata = true;
+          try {
+            if (
+              origin &&
+              ((this.options.shared && !this.#allowed.has(origin)) ||
+                !(await this.allows(new URL(origin), true)))
+            )
+              return;
+            if (tab.origin !== origin || !readable(tab, generation)) return;
+            const data = await tab.page.metadata?.(generation);
+            if (
+              !data ||
+              (origin ? URL.parse(data.url)?.origin !== origin : data.url !== "about:blank")
+            )
+              return;
+            return { generation, origin, url: data.url, title: data.title };
+          } finally {
+            tab.readingMetadata = false;
+          }
+        };
+        const data = await bounded(read(), 500).catch(() => null);
+        if (data) results.set(tab.id, data);
+      }),
+    );
+    // A takeover can arrive while a different tab is still responding.
+    return this.tabs.map((row) => {
+      const data = results.get(row.id);
+      const tab = this.#tab(row.id);
+      return data && data.origin === tab.origin && readable(tab, data.generation)
+        ? { ...row, url: data.url, title: data.title }
+        : row;
+    });
   }
 
   canReadDuringReview({ tabId, action }: ActionRequest) {

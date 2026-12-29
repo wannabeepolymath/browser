@@ -13,7 +13,7 @@ import { DestinationChanged } from "../../../packages/browser-runtime/destinatio
 import { Refusal } from "../../../packages/core/index.ts";
 import type { DriverRequest, DriverResponse } from "../driver-pipe";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { fromDesktop, pipeWriter } from "../driver-pipe.ts";
+import { fromDesktop, metadataPrefix, pipeWriter } from "../driver-pipe.ts";
 import type { hostedDriver, HostedPageDriver } from "./driver";
 
 type Call = Exclude<DriverRequest, { op: "cancel" | "ack" }>;
@@ -84,7 +84,7 @@ export function driverEndpoint(
           call.options.shared ? owner : undefined,
         ),
       );
-      return;
+      return sessionId.startsWith(metadataPrefix) ? "metadata" : undefined;
     }
     const session = sessions.get(sessionId);
     if (!session) throw new Refusal("closed", "Session closed");
@@ -146,6 +146,12 @@ export function driverEndpoint(
     }
     if (!page || page.sessionId !== sessionId) throw new Refusal("closed", "Missing page");
     const d = page.driver;
+    if (call.op === "metadata") {
+      check(false);
+      const value = await d.metadata?.(generation);
+      check(false);
+      return value;
+    }
     page.check = check;
     check(false);
     switch (call.op) {
@@ -318,12 +324,13 @@ export function driverEndpoint(
         emit({ v: 1, id, dispatched, error: code });
       } finally {
         opening.delete(id);
-        if (page) delete page.check;
+        if (page && call.op !== "metadata") delete page.check;
         pending.delete(id);
         cancelled.delete(id);
       }
     }
-    if (page) page.tail = page.tail.then(perform).catch(fail);
+    // An unresponsive metadata read must not delay input, takeover or close.
+    if (page && call.op !== "metadata") page.tail = page.tail.then(perform).catch(fail);
     else void perform().catch(fail);
   }
   return {

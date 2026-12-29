@@ -272,11 +272,14 @@ export async function createHost(
   function checkClose(s: Live, ctx: Context) {
     if (!ctx.principal.human && humanControlled(s.browser.tabs)) throw new Fault("not_owner");
   }
+  function suspension(s: Live, tabs = s.browser.tabs) {
+    return s.pausedBy ? "paused" : humanControlled(tabs) ? "human_controlled" : undefined;
+  }
   function state(s: Live) {
     if (!live.has(s.task.id)) return;
     const tabs = sync(s);
     const current = s.browser.state;
-    const next = s.pausedBy ? "paused" : humanControlled(tabs) ? "human_controlled" : current;
+    const next = suspension(s, tabs) ?? current;
     if (s.task.state === next) return;
     if (
       next === "waiting_approval" ||
@@ -1014,8 +1017,13 @@ export async function createHost(
       }
       return tab(id, ctx).t;
     },
-    tab_list: ({ sessionId }, ctx) =>
-      session(sessionId, ctx.principal.human ? undefined : ctx).browser.tabs,
+    async tab_list({ sessionId, details }, ctx) {
+      const s = session(sessionId, ctx.principal.human ? undefined : ctx);
+      const hidden = () => emergencyStopped || suspension(s);
+      if (!details || ctx.principal.human || hidden()) return s.browser.tabs;
+      const tabs = await s.browser.listTabs();
+      return hidden() ? s.browser.tabs : tabs;
+    },
     async tab_close({ tabId }, ctx) {
       const { s } = tab(tabId, ctx.principal.human ? undefined : ctx);
       checkClose(s, ctx);

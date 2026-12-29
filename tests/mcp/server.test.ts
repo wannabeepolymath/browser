@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // action_run now describes padding-box offsets for canvas clicks.
+    // tab_list describes the optional URL and title.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "2527797f1b50fa8f8b9e8ad8d0787e5d6c3223c85fbde1d2477227e4b60b6617",
+      "9be2a21c035430e6ac74aebc049781e573076d40de99c52cd75c60808da90e28",
     );
     const annotations = {
       session_create: "add",
@@ -283,6 +283,41 @@ describe("MCP over stdio", () => {
     }
     return { task, tabId, sessionId, generation, run, raw, snapshot };
   }
+
+  test("tab_list identifies both loopback pages and excludes another session", async () => {
+    const { sessionId, tabId, snapshot } = await page(c, "/");
+    const ref = (await snapshot())("link-form");
+    const second = await ok(c, "tab_create", { sessionId });
+    const url = `${site.url}/drag`;
+    await ok(c, "action_run", { tabId: second.id, generation: 0, action: { kind: "goto", url } });
+    await page(c, "/shop");
+    expect(await ok(c, "tab_list", { sessionId })).toMatchObject([
+      { id: tabId, url: `${site.url}/`, title: "Browser test sites" },
+      { id: second.id, url, title: "Board" },
+    ]);
+    // Listing must not replace the caller's snapshot refs.
+    expect(await ok(c, "action_run", { tabId, generation: 0, action: { kind: "text", ref } })).toBe(
+      "form",
+    );
+  });
+
+  test("tab_list redacts human input from the title and URL just like a snapshot", async () => {
+    const { sessionId, tabId } = await page(c, "/quiet?note=muted");
+    const { generation } = await human.takeover({ tabId });
+    await human.human_input({ tabId, generation, input: { kind: "text", text: "muted" } });
+    const back = await human.handback({ tabId, generation });
+    const view = await ok(c, "action_run", {
+      tabId,
+      generation: back.generation,
+      action: { kind: "snapshot" },
+    });
+    const details = {
+      url: `${site.url}/quiet?note=…`,
+      title: "Check focus, dialogs and … playback.",
+    };
+    expect(view).toMatchObject(details);
+    expect(await ok(c, "tab_list", { sessionId })).toMatchObject([details]);
+  });
 
   test("text continues through a long page and a cut snapshot explains how to narrow it", async () => {
     const text = Array.from({ length: 5000 }, (_, i) => `row-${i}`).join(" ");

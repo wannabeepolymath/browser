@@ -166,9 +166,17 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
   const dir = mkdtempSync(join(tmpdir(), "cli-"));
   const path = join(dir, "cli.sock");
   let result: unknown;
+  const listings: unknown[] = [];
   const server = createServer((socket) =>
     socket.on("data", (line) => {
-      const { id, method } = JSON.parse(line.toString());
+      const { id, method, params } = JSON.parse(line.toString());
+      if (method === "tab_list") {
+        listings.push(params);
+        if (listings.length === 1 && params.details)
+          return socket.write(
+            `${JSON.stringify({ jsonrpc: "2.0", id, error: { data: { code: "invalid_request" } } })}\n`,
+          );
+      }
       const hello = { agentId: "a", connectionId: "c", resumeToken: "r" };
       socket.write(
         `${JSON.stringify({ jsonrpc: "2.0", id, result: method === "hello" ? hello : result })}\n`,
@@ -190,6 +198,16 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     expect(JSON.parse(await runCall("session_list", {}, true))).toEqual([
       { ...session, engine: "headless" },
     ]);
+    const by = { sessionId: "s" };
+    const ownership = { controller: task.agent, generation: 0, observers: [] };
+    const listed = { id: "t", ...by, ownership };
+    result = [listed];
+    expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
+    expect(listings).toEqual([{ ...by, details: true }, by]);
+    result = [{ ...listed, url: "http://localhost:8000/cart", title: "Cart" }];
+    expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
+    expect(await runCall("tab_list", by)).toContain("http://localhost:8000/cart");
+    expect(await runCall("tab_list", by)).toContain("Cart");
     for (const engine of ["hosted", "headless"]) {
       result = { ...session, id: crypto.randomUUID(), engine };
       const start = ["session", "start", "Read the survey"];
@@ -562,6 +580,7 @@ test("page commands remember only the current tab, preserve refs and never repla
         "hello tab_list session_resume action_run",
       );
       expect(requests[0]?.params).toMatchObject({ resumeToken: "secret" });
+      expect(requests[1]?.params).toEqual({ sessionId: id });
       expect(requests.at(-1)?.params).toEqual({
         ...target,
         action,
@@ -934,6 +953,12 @@ test("register on the local form in nine commands with one approved submit", asy
     expect(count).toBe(9);
     expect(existsSync(`${socketPath}.${id}.resume`)).toBeFalse();
     const next = await command(start);
+    const by = { sessionId: next.id };
+    const list = () => command(["--session", next.id, "call", "tab_list", JSON.stringify(by)]);
+    expect(await list()).toMatchObject([{ id: next.tabId, url: `${url}/form` }]);
+    await owner.session_pause(by);
+    expect((await list())[0]).not.toHaveProperty("url");
+    await owner.session_resume(by);
     const stale = await command(["--session", next.id, "click", "unknown"], 1);
     expect(stale.error.code).toBe("stale_snapshot");
     const scroll = (args: string[]) => invokeCli(socketPath, ["--session", next.id, ...args]);

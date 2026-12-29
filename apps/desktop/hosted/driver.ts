@@ -2,6 +2,8 @@ import type { Action } from "@browzer/protocol";
 import type { Session, WebContents } from "electron";
 import type { HostedClickScope } from "../../../packages/browser-runtime";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { pageMetadata } from "../../../packages/browser-runtime/isolated.ts";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type {
   PageDriver,
@@ -132,6 +134,14 @@ async function adapt(
   if (wc.isDestroyed() || page.failure) throw new Refusal("closed", "Page closed");
   return {
     ...(diagnostics && { download: diagnostics.download }),
+    async metadata(generation) {
+      // This read can finish during a later generation's click inspection.
+      const current = () => !wc.isDestroyed() && !control.human() && control.owner().generation === generation;
+      if (!current()) return;
+      const url = wc.getURL();
+      const secrets = await elements.secrets();
+      if (current() && url === wc.getURL()) return pageMetadata(url, wc.getTitle(), secrets);
+    },
     pauseDiagnostics: (generation) => {
       page.transfers?.controlChanged(true);
       diagnostics?.pause(generation);

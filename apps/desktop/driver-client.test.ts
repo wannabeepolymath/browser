@@ -51,6 +51,12 @@ async function pair(lifecycleMs?: number) {
   };
 }
 
+test("a legacy session acknowledgement leaves metadata unavailable", async () => {
+  const { open, last } = await pair();
+  expect((await open()).metadata).toBeUndefined();
+  expect(last().op).toBe("openPage");
+});
+
 test("only current completed evidence unlocks its matching private source", async () => {
   const { open, last, send, reply } = await pair();
   const page = await open();
