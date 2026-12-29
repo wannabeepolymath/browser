@@ -29,6 +29,7 @@ import type { Identity, Store, StoredApproval } from "@browzer/storage";
 import { destinations } from "../../packages/browser-runtime/destinations";
 import { canvasAdvice } from "../../packages/browser-runtime/driver";
 
+import { stageUpload } from "../desktop/upload";
 import { exportTypes, filename, publish, verify } from "./download";
 import { grants } from "./grants";
 import { classifyClick } from "./policy";
@@ -102,6 +103,7 @@ type Live = {
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
+  suggestions: Map<string, { generation: number; name: string }>;
   statusWaits: Set<() => void>;
   task: Task;
   review?: StoredApproval;
@@ -209,7 +211,7 @@ export async function createHost(
   }
   discardDrafts();
 
-  function event(task: Task, fields: Partial<TaskEvent> = {}) {
+  function event(task: Task, fields: Partial<TaskEvent> = {}, liveOnly?: Partial<TaskEvent>) {
     const e: TaskEvent = {
       type: "state",
       taskId: task.id,
@@ -218,7 +220,7 @@ export async function createHost(
       ...fields,
     };
     store.events.append(e);
-    notify(e);
+    notify(liveOnly ? { ...e, ...liveOnly } : e);
   }
   function change(task: Task, state: TaskState, message?: string) {
     if (task.state === state) return;
@@ -245,6 +247,7 @@ export async function createHost(
     for (const tabId of s.generations.keys()) {
       if (!current.has(tabId)) {
         s.activity.delete(tabId);
+        s.suggestions.delete(tabId);
         if (store.tabs.delete(tabId)) event(s.task, { operation: "tab_close", tabId });
       }
     }
@@ -394,6 +397,7 @@ export async function createHost(
   }
   function transferred(s: Live, tabId: string, operation: string) {
     if (s.review?.review.request.tabId === tabId) reviewStatus(s, "denied");
+    if (operation === "handback") s.suggestions.delete(tabId);
     event(s.task, { operation, tabId });
     state(s);
     return tab(tabId).t.ownership;
@@ -594,6 +598,7 @@ export async function createHost(
     });
     if (!store.actions.dispatch(id)) throw new Fault("cancelled");
     const fields = { operation: "action_run", actionId: id, tabId, kind: action.kind };
+    s.suggestions.delete(tabId);
     event(s.task, fields);
     s.inFlight++;
     let effect: ReturnType<typeof checkVerification>;
@@ -826,8 +831,20 @@ export async function createHost(
           onReviewChanged: (url, info) => {
             s.grantableOrigin = shared ? null : grantableOrigin(url, info);
           },
-          onFileChooser: ({ tabId, id, multiple, extensions }) =>
-            event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
+          onFileChooser: ({ tabId, id, multiple, extensions, fileOrigin }) => {
+            const suggestion = s.suggestions.get(tabId);
+            s.suggestions.delete(tabId);
+            const generation = s.generations.get(tabId);
+            if (generation === undefined) return;
+            event(
+              task,
+              { operation: "file_chooser", tabId, requestId: id, multiple, extensions },
+              {
+                fileOrigin,
+                suggestedFile: suggestion?.generation === generation ? suggestion.name : undefined,
+              },
+            );
+          },
           classifyClick: (url, _id, info, matchOnly, request) => {
             const effect = checkVerification(info, shared);
             if (!effect) return "browse";
@@ -871,6 +888,7 @@ export async function createHost(
           engine,
           grantableOrigin: null,
           generations: new Map(),
+          suggestions: new Map(),
           statusWaits: new Set(),
           activity: new Set(),
           inFlight: 0,
@@ -1136,8 +1154,17 @@ export async function createHost(
       if (s.generations.has(tabId)) active(s, tabId);
       return result;
     },
-    files_answer: ({ tabId, requestId, paths, generation }) =>
-      tab(tabId).s.browser.answerFiles(tabId, requestId, paths, generation),
+    async files_answer({ tabId, requestId, paths, generation, fileId }, ctx) {
+      const { s, t } = tab(tabId);
+      if (fileId) {
+        if (t.ownership.controller !== "human" || generation !== t.ownership.generation)
+          throw new Fault("stale_snapshot");
+        if (paths?.length !== 1 || !paths[0]) throw new Fault("invalid_request");
+        paths = [await stageUpload(paths[0], fileId, s.browser.directory, ctx.signal)];
+        ctx.signal.throwIfAborted();
+      }
+      return s.browser.answerFiles(tabId, requestId, paths, generation);
+    },
     approval_request({ sessionId }, ctx) {
       const s = session(sessionId, ctx);
       expire(s);
@@ -1193,8 +1220,13 @@ export async function createHost(
       return ownership;
     },
     control_status: controlStatus,
-    handoff_request({ tabId, reason }, ctx) {
-      event(tab(tabId, ctx).s.task, { operation: "handoff_request", tabId, message: reason });
+    handoff_request({ tabId, reason, suggestedFile }, ctx) {
+      const { s, t } = tab(tabId, ctx);
+      if (suggestedFile && t.ownership.controller === "human") throw new Fault("not_owner");
+      if (suggestedFile)
+        s.suggestions.set(tabId, { name: suggestedFile, generation: t.ownership.generation + 1 });
+      else s.suggestions.delete(tabId);
+      event(s.task, { operation: "handoff_request", tabId, message: reason });
     },
     task_progress({ taskId, message }, ctx) {
       event(session(taskId, ctx).task, { operation: "task_progress", message });

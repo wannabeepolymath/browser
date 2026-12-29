@@ -136,7 +136,7 @@ _OPERATIONS = {
     "action_run": "(tabId, generation, action, since?, observe?) -> action result, see act",
     "approval_request": "(sessionId) -> pending approvalId",
     "approval_status": "(approvalId, waitMs?) -> id, status, expiresAt and optional reason",
-    "handoff_request": "(tabId, reason) -> None",
+    "handoff_request": "(tabId, reason, suggestedFile?) -> None. For uploads give the destination in reason and one filename without a path. The owner chooses a folder and confirms sharing.",
     "control_status": "(tabId, afterGeneration?, waitMs?) -> ownership with controller and generation",
     "task_progress": "(taskId, message) -> None",
     "task_complete": "(taskId, result?) -> None, records verified success and closes the session",

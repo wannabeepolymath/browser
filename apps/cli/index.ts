@@ -124,7 +124,8 @@ const options = {
 function fileHint() {
   const command = callCommand("handoff_request", values.session ?? "", {
     tabId: lastAction?.tabId ?? "TAB",
-    reason: "Choose <file path> for <name of this control>",
+    reason: "Attach the file to <destination>",
+    suggestedFile: "<filename>",
   });
   return fileAdvice(`Run ${command}`);
 }

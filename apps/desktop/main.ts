@@ -122,6 +122,7 @@ import { strongPassword } from "./strong-password";
 import { canTranslate, translationURL } from "./translate";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
+import { confirmUpload } from "./upload";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 import { desktopVersion } from "./version";
 
@@ -2560,18 +2561,41 @@ ipcMain.handle("remote", (e, ...args) => {
   const request = remote.safeParse(args[0]);
   return (
     request.success &&
-    control.remote(w, request.data, async ({ multiple, extensions }) => {
-      const result = await dialog.showOpenDialog(w.win, {
-        properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
-        filters: extensions.length
-          ? [
-              { name: "Suggested files", extensions },
-              { name: "All files", extensions: ["*"] },
-            ]
-          : [],
-      });
-      return result.canceled ? null : result.filePaths;
-    })
+    control.remote(
+      w,
+      request.data,
+      async ({ multiple, extensions, suggestedFile, fileOrigin }, suggested) => {
+        if (suggested) {
+          if (!suggestedFile || !fileOrigin) return null;
+          const result = await dialog.showOpenDialog(w.win, {
+            message: `Choose the folder containing “${suggestedFile}”. You’ll confirm before sharing.`,
+            properties: ["openDirectory", "noResolveAliases"],
+          });
+          const folder = result.filePaths[0];
+          if (result.canceled || !folder) return null;
+          return confirmUpload(folder, suggestedFile, fileOrigin, async (options) => {
+            const { response } = await dialog.showMessageBox(w.win, options);
+            return (
+              response === 1 &&
+              !quitting &&
+              sender(e) === w &&
+              w.tabs.active.url === "browzer://agents/"
+            );
+          });
+        }
+        const result = await dialog.showOpenDialog(w.win, {
+          ...(fileOrigin && { message: `Choose files to share with ${fileOrigin}` }),
+          properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
+          filters: extensions.length
+            ? [
+                { name: "Suggested files", extensions },
+                { name: "All files", extensions: ["*"] },
+              ]
+            : [],
+        });
+        return result.canceled ? null : result.filePaths;
+      },
+    )
   );
 });
 ipcMain.on("thumbnails", (e, enabled) => {

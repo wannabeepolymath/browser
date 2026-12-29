@@ -499,6 +499,8 @@ export class Control {
               requestId: e.requestId,
               multiple: !!e.multiple,
               extensions: e.extensions ?? [],
+              suggestedFile: e.suggestedFile,
+              fileOrigin: e.fileOrigin,
             };
             view.send(view.file);
           }
@@ -751,7 +753,10 @@ export class Control {
   async remote(
     owner: object,
     [method, data]: Remote,
-    pick?: (request: Chooser) => Promise<string[] | null>,
+    pick?: (
+      request: Chooser,
+      suggested: boolean,
+    ) => Promise<string[] | { paths: string[]; fileId: string } | null>,
   ): ReturnType<Bridge["remote"]> {
     const c = this.client;
     const view = this.preview.current;
@@ -786,16 +791,20 @@ export class Control {
         return true;
       }
       if (view.checking) return false;
-      if (method === "files_answer" || method === "files_choose") {
+      if (method === "files_answer" || method === "files_choose" || method === "files_suggested") {
         if (view.picking) return false;
         view.picking = true;
         try {
           const file = view.file;
-          let paths: string[] | null = null;
-          if (method === "files_choose") {
+          let answer: { paths: string[] | null; fileId?: string } = { paths: null };
+          if (method !== "files_answer") {
             if (!pick || file?.requestId !== data.requestId || file.generation !== data.generation)
               return false;
-            paths = await pick(file);
+            const suggested = method === "files_suggested";
+            if (suggested && (!file.suggestedFile || !file.fileOrigin)) return false;
+            const result = await pick(file, suggested);
+            if (suggested && Array.isArray(result)) return false;
+            answer = result && !Array.isArray(result) ? result : { paths: result };
             if (
               this.preview.current !== view ||
               view.file !== file ||
@@ -804,7 +813,7 @@ export class Control {
             )
               return false;
           }
-          await c.files_answer({ ...data, paths });
+          await c.files_answer({ ...data, ...answer });
           if (view.file?.requestId === data.requestId) delete view.file;
           return true;
         } finally {
@@ -854,6 +863,7 @@ export class Control {
           stale &&
           method !== "files_answer" &&
           method !== "files_choose" &&
+          method !== "files_suggested" &&
           !(method === "human_input" && data.input.kind === "options")
         )
           this.preview.revoke(data.tabId);

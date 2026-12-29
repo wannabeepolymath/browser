@@ -1,12 +1,13 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { Refusal } from "@browzer/core";
-import type { Ownership } from "@browzer/protocol";
+import { fileOrigin, type Ownership } from "@browzer/protocol";
 import {
   type Browser,
   type CDPSession,
   type ElementHandle,
   type FileChooser,
+  type Frame,
   type Page,
   type Request,
   type Response,
@@ -123,7 +124,7 @@ export function playwrightPage(
     return watch;
   }
   let closing = false;
-  let pending: { id: string; chooser: FileChooser } | undefined;
+  let pending: { id: string; chooser: FileChooser; frame?: Frame; url?: string } | undefined;
   function check(expected: number) {
     if (ownership(driver)?.generation !== expected) throw new Refusal("stale", "Ownership changed");
   }
@@ -142,19 +143,34 @@ export function playwrightPage(
       .element()
       .getAttribute("accept")
       .catch(() => null);
-    if (pending?.id !== id || page.isClosed()) return;
+    const frame = await chooser
+      .element()
+      .ownerFrame()
+      .catch(() => null);
+    if (pending?.id !== id || page.isClosed() || frame?.isDetached()) return;
+    if (frame) {
+      pending.frame = frame;
+      pending.url = frame.url();
+    }
+    const origin = fileOrigin.safeParse(URL.parse(pending.url ?? "")?.origin).data;
     const extensions = (accept ?? "")
       .split(",")
       .map((s) => s.trim())
       .filter((s) => /^\.[a-z0-9]+$/i.test(s))
       .map((s) => s.slice(1));
-    receive({ type: "chooser", request: { id, multiple: chooser.isMultiple(), extensions } });
+    receive({
+      type: "chooser",
+      request: { id, multiple: chooser.isMultiple(), extensions, fileOrigin: origin },
+    });
   });
   function navigated() {
     const url = new URL(page.url());
     receive({ type: "navigation", origin: /^https?:$/.test(url.protocol) ? url.origin : "null" });
   }
   navigated();
+  page.on("framedetached", () => {
+    pending = undefined;
+  });
   page.on("framenavigated", (frame) => {
     pending = undefined;
     if (frame === page.mainFrame()) navigated();
@@ -205,10 +221,22 @@ export function playwrightPage(
       if (input.kind === "up") buttons.delete(input.button ?? "left");
       return result ?? undefined;
     },
-    async answerFiles(expected, requestId, paths) {
+    async answerFiles(expected, requestId, paths, signal) {
       check(expected);
       if (pending?.id !== requestId) throw new Refusal("stale", "File chooser expired");
-      const { chooser } = pending;
+      const { chooser, frame, url } = pending;
+      if (paths && frame) {
+        const owner = await chooser.element().ownerFrame();
+        check(expected);
+        signal?.throwIfAborted();
+        if (
+          pending?.id !== requestId ||
+          frame !== owner ||
+          frame.isDetached() ||
+          frame.url() !== url
+        )
+          throw new Refusal("stale", "File chooser expired");
+      }
       if (
         paths &&
         (!paths.length ||

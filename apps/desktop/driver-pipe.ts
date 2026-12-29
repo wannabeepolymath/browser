@@ -5,6 +5,7 @@ import {
   click,
   drag,
   errorCode,
+  fileOrigin,
   lines,
   maxDownloads,
   maxRequestBytes,
@@ -174,6 +175,7 @@ const response = z.union([
     generation,
     requestId: id,
     multiple: bool,
+    fileOrigin: fileOrigin.optional(),
     extensions: z.array(text),
   }),
   z.strictObject({

@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { type DownloadEvidence, maxDownloadName, maxDownloads } from "@browzer/protocol";
+import { type DownloadEvidence, fileOrigin, maxDownloadName, maxDownloads } from "@browzer/protocol";
 import type { DownloadItem, WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { message } from "../../../packages/browser-runtime/diagnostics.ts";
@@ -16,9 +16,19 @@ type Request = {
   multiple: boolean;
   generation: number;
   frameId: string;
+  origin?: string;
   backendNodeId: number;
   session: string;
 };
+
+type Tree = { frame: { id: string; securityOrigin: string }; childFrames?: Tree[] };
+function receiver(tree: Tree, id: string): string | undefined {
+  if (tree.frame.id === id) return fileOrigin.safeParse(tree.frame.securityOrigin).data;
+  for (const child of tree.childFrames ?? []) {
+    const origin = receiver(child, id);
+    if (origin) return origin;
+  }
+}
 
 export function watchFiles(
   wc: WebContents,
@@ -32,7 +42,12 @@ export function watchFiles(
   wc.once("destroyed", clear);
   wc.debugger.once("detach", clear);
   wc.debugger.on("message", (_, method, data, session) => {
-    if (method === "Page.frameNavigated" || method === "Page.frameDetached") clear();
+    if (
+      method === "Page.frameNavigated" ||
+      method === "Page.frameDetached" ||
+      method === "Page.navigatedWithinDocument"
+    )
+      clear();
     if (method !== "Page.fileChooserOpened") return;
     clear();
     const generation = control.generation();
@@ -58,13 +73,21 @@ export function watchFiles(
     },
     fileHints(id: string, generation: number) {
       return control.asHuman(generation, async () => {
-        const { backendNodeId, session, multiple } = current(id);
+        const { backendNodeId, session, multiple, frameId } = current(id);
+        const { frameTree } = await wc.debugger.sendCommand(
+          "Page.getFrameTree",
+          {},
+          session || undefined,
+        );
         const { node } = await wc.debugger.sendCommand(
           "DOM.describeNode",
           { backendNodeId },
           session || undefined,
         );
-        current(id);
+        const request = current(id);
+        const origin = receiver(frameTree, frameId);
+        if (request.origin && origin !== request.origin) throw new Refusal("stale", "Frame changed");
+        if (origin) request.origin = origin;
         const attributes: string[] = node.attributes ?? [];
         const index = attributes.findIndex((key, i) => i % 2 === 0 && key === "accept");
         const accept = index < 0 ? "" : (attributes[index + 1] ?? "");
@@ -73,7 +96,7 @@ export function watchFiles(
           .map((s) => s.trim())
           .filter((s) => /^\.[a-z0-9]+$/i.test(s))
           .map((s) => s.slice(1));
-        return { multiple, extensions };
+        return { multiple, extensions, fileOrigin: origin };
       });
     },
     async answerFiles(
@@ -83,8 +106,8 @@ export function watchFiles(
       before?: (dispatch?: boolean) => void,
     ) {
       // Do not hold the input queue while a human chooses. Recheck both identities afterwards.
-      const hints = await this.fileHints(id, generation);
-      const paths = (await choose(hints))?.slice();
+      const { multiple, extensions } = await this.fileHints(id, generation);
+      const paths = (await choose({ multiple, extensions }))?.slice();
       return control.asHuman(generation, async () => {
         const request = current(id);
         if (!paths) {
