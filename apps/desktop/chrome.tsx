@@ -9,6 +9,7 @@ import {
   CircleStop,
   Clock3,
   Command as Cmd,
+  Columns2,
   Copy,
   Download,
   Ellipsis,
@@ -60,13 +61,17 @@ import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
   blockingStatus,
+  canPair,
   colours,
+  divider,
   findCount,
   home,
   internal,
   olderTabsLabel,
   paletteHint,
+  paneMin,
   type Space,
+  splitLeft,
   type Tab,
   tabList,
   tabTitle,
@@ -114,12 +119,14 @@ function AgentIcon({ status, site }: { status: string | undefined; site?: string
 }
 function Strip({
   space,
+  split,
   collapsed,
   list,
   undo,
   activity,
 }: {
   space: Space;
+  split: State["split"];
   list: ReturnType<typeof tabList>;
   undo: State["undoClear"];
   collapsed: boolean;
@@ -206,6 +213,7 @@ function Strip({
               <TabIcon url={t.url} />
             )}
             {!collapsed && <span className="truncate">{title}</span>}
+            {split?.ids.includes(t.id) && <Columns2 size={13} aria-label="Split view" />}
             {t.asleep && <Moon size={12} />}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
             {(t.audio || t.muted) &&
@@ -464,9 +472,12 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
 }
 type Suggestion = { key?: string; label: string; detail: string; go: () => void } & (
   | { group: "Tabs" | "Bookmarks" | "History"; url: string; icon?: string | undefined }
-  | { group: "Commands"; command: Command }
+  | { group: "Commands"; command: Command | "pair" }
 );
-const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
+const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
+  pair: [Columns2],
+  split: [Columns2, "⌥⌘S"],
+  otherPane: [Columns2, "⌥⌘P"],
   new: [Plus, "⌘T"],
   window: [PanelTop, "⌘N"],
   private: [LockKeyhole, "⇧⌘N"],
@@ -534,6 +545,8 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
 }
 
 const titles: Partial<Record<Command, string>> = {
+  split: "Close split view",
+  otherPane: "Focus other pane",
   new: "New tab",
   checkUpdates: "Check for updates…",
   stopAgents: "Stop all agents",
@@ -622,6 +635,40 @@ function AgentGroups({
   );
 }
 
+function Divider({ width, left }: { width: number; left: number }) {
+  const drag = useRef(0);
+  const available = width - divider;
+  const resize = (x: number) => send("divider", splitLeft(width, x / available) / available);
+  return (
+    <div className="divider" style={{ width: divider }}>
+      <hr
+        aria-label="Resize split view"
+        aria-orientation="vertical"
+        aria-valuemin={paneMin}
+        aria-valuemax={available - paneMin}
+        aria-valuenow={left}
+        tabIndex={0}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          drag.current = e.clientX - left;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.clientX - drag.current);
+        }}
+        onDoubleClick={() => send("divider", 0.5)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+            e.preventDefault();
+            resize(left + (e.key === "ArrowLeft" ? -16 : 16));
+          }
+        }}
+      />
+      <Icon label="Close split view" icon={X} click={() => run("split")} />
+    </div>
+  );
+}
+
 function Browser() {
   const [selected, setSelected] = useState("");
   const [frame, setFrame] = useState<WatchFrame | null>(null);
@@ -661,6 +708,13 @@ function Browser() {
   const address = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
+  const [width, setWidth] = useState(0);
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(""), 3500);
+    return () => clearTimeout(timer);
+  }, [message]);
   const space = s?.spaces.find((w) => w.id === s.current);
   const tab = space?.tabs.find((t) => t.id === space.active);
   const target = mode === "find" && !tab?.loading ? tab?.id : undefined;
@@ -681,6 +735,8 @@ function Browser() {
           return;
         }
         set(next);
+        if (next.splitMessage) setMessage(next.splitMessage);
+        else if (active && next.split?.ids.includes(active.id)) setMessage("");
         if (signal === "chat") {
           setChat((open) => !open);
           return;
@@ -772,6 +828,7 @@ function Browser() {
     if (!node) return;
     const measure = () => {
       const { x, y, right } = node.getBoundingClientRect();
+      setWidth(Math.round(right) - Math.round(x));
       // The native web view sits above the shell. A zero top inset hides it.
       send("bounds", Math.round(x), overlay ? 0 : Math.round(y), Math.round(innerWidth - right));
     };
@@ -843,6 +900,8 @@ function Browser() {
   const saved = s.bookmarks.some((b) => b.url === tab.url);
   const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
+  const pair = s.split?.ids.includes(tab.id) ? s.split : undefined;
+  const left = pair ? splitLeft(width, pair.ratio) : 0;
   const suggestions: Suggestion[] = [];
   if (editing && (q || mode === "palette")) {
     const matches = (text: string) => text.toLowerCase().includes(q);
@@ -886,7 +945,21 @@ function Browser() {
           });
         }
     if (mode === "palette") {
+      if (!pair && canPair(tab))
+        for (const t of space.tabs) {
+          const label = `Open in split view · ${tabTitle(t)}`;
+          if (t !== tab && canPair(t) && matches(label))
+            suggestions.push({
+              group: "Commands",
+              command: "pair",
+              key: `pair-${t.id}`,
+              label,
+              detail: "",
+              go: () => send("pair", t.id),
+            });
+        }
       const options = commands
+        .filter((c) => !!pair || (c !== "split" && c !== "otherPane"))
         .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
         .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
         .map((c) => ({
@@ -973,6 +1046,7 @@ function Browser() {
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
   const strip = (
     <Strip
+      split={s.split}
       list={list}
       undo={undo}
       space={space}
@@ -1289,6 +1363,11 @@ function Browser() {
           </nav>
         )}
         {mode === "workspace" && <Create close={dismiss} />}
+        {message && (
+          <div className="tray" role="status">
+            {message}
+          </div>
+        )}
         {mode === "find" && (
           <div className="tray justify-end">
             <input
@@ -1328,7 +1407,38 @@ function Browser() {
                   : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
               }
             >
-              <Library key={tab.id + tab.url} state={s} tab={tab} />
+              {left && pair && !overlay ? (
+                <div className="panes">
+                  {pair.ids.map((id, i) => {
+                    const pane = space.tabs.find((t) => t.id === id);
+                    if (!pane) return null;
+                    const activate = () => pane !== tab && send("select", id);
+                    return (
+                      <Fragment key={id}>
+                        {i === 1 && <Divider width={width} left={left} />}
+                        <section
+                          className="pane"
+                          aria-label={tabTitle(pane)}
+                          data-active={pane === tab}
+                          style={{ width: i ? width - left - divider : left }}
+                          onPointerDownCapture={activate}
+                          onFocusCapture={activate}
+                        >
+                          {pane !== tab && pane.url === "browzer://settings/" ? (
+                            <button className="center w-full" type="button" onClick={activate}>
+                              Settings
+                            </button>
+                          ) : (
+                            <Library key={pane.url} state={s} tab={pane} />
+                          )}
+                        </section>
+                      </Fragment>
+                    );
+                  })}
+                </div>
+              ) : (
+                <Library key={tab.id + tab.url} state={s} tab={tab} />
+              )}
             </WatchContext.Provider>
           </main>
           {chat && (

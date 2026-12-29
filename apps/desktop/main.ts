@@ -68,8 +68,10 @@ import { menus } from "./menus";
 import {
   canContinueHttp,
   canExempt,
+  canPair,
   canSleep,
   destination,
+  divider,
   external,
   frameAllowed,
   home,
@@ -385,6 +387,7 @@ class Shell {
   views = new Map<string, WebContentsView>();
   histories = new WeakMap<Tab, Electron.RestoreOptions>();
   visible: WebContentsView | undefined;
+  attached: WebContentsView[] = [];
   bounds = { x: 0, y: 0, inset: pageInset };
   pending: {
     readyAt: number;
@@ -618,7 +621,7 @@ class Shell {
   }
   sleepTabs(now: number) {
     let changed = false;
-    const active = this.tabs.active;
+    const { panes } = this.tabs.layout(this.pageWidth);
     // Hosted agent pages, previews and takeovers never enter the owner's views map.
     for (const t of this.tabs.all) {
       const wc = this.views.get(t.id)?.webContents;
@@ -630,7 +633,7 @@ class Shell {
           t,
           {
             ...usage,
-            active: t === active,
+            active: panes.includes(t),
             privateMode: this.profile.privateMode,
             captured: wc.isBeingCaptured(),
             devTools: wc.isDevToolsOpened(),
@@ -652,29 +655,48 @@ class Shell {
     }
     if (changed) this.paint();
   }
+  get pageWidth() {
+    return this.win.getContentBounds().width - this.bounds.x - this.bounds.inset;
+  }
   layout() {
-    const t = this.tabs.active;
-    const view = internal(t.url) || t.crashed || t.error ? undefined : this.views.get(t.id);
-    if (view !== this.visible) {
+    const { x, y } = this.bounds;
+    const width = this.pageWidth;
+    const { panes, left } = this.tabs.layout(width);
+    const top = y + (left ? 3 : 0);
+    const height = this.win.getContentBounds().height - pageInset - top;
+    const next: WebContentsView[] = [];
+    let active: WebContentsView | undefined;
+    for (const [index, t] of panes.entries()) {
+      if (t.asleep) this.attach(t);
+      const view = this.views.get(t.id);
+      if (!view || internal(t.url) || t.crashed || t.error) continue;
+      if (t === this.tabs.active) active = view;
+      next.push(view);
+      const offset = index ? left + divider : 0;
+      const size = index ? width - offset : left || width;
+      view.setVisible(y > 0 && height > 0 && size > 0);
+      if (y > 0)
+        view.setBounds({
+          x: x + offset,
+          y: top,
+          width: Math.max(1, size),
+          height: Math.max(1, height),
+        });
+    }
+    const root = this.win.contentView;
+    for (const view of this.attached) if (!next.includes(view)) root.removeChildView(view);
+    for (const view of next) if (!this.attached.includes(view)) root.addChildView(view);
+    this.attached = next;
+    if (active !== this.visible) {
       this.paletteCapture = undefined;
-      if (this.visible) this.win.contentView.removeChildView(this.visible);
-      this.visible = view;
-      if (view) {
-        this.win.contentView.addChildView(view);
-        if (!hidden && this.win.isFocused()) view.webContents.focus();
+      this.visible = active;
+      if (!hidden && this.win.isFocused()) {
+        if (active) active.webContents.focus();
+        else if (left) this.win.webContents.focus();
       }
     }
-    if (view) {
-      const { width, height } = this.win.getContentBounds();
-      const { x, y } = this.bounds;
-      const right = width - this.bounds.inset;
-      const bottom = height - pageInset;
-      view.setVisible(y > 0 && bottom > y && right > x);
-      if (y > 0)
-        view.setBounds({ x, y, width: Math.max(1, right - x), height: Math.max(1, bottom - y) });
-    }
   }
-  paint(signal?: Signal, paletteStill?: string) {
+  paint(signal?: Signal, paletteStill?: string, splitMessage?: string) {
     if (!this.ready || this.win.isDestroyed()) return;
     const wc = this.page;
     if (!wc || wc.isDestroyed()) return;
@@ -734,6 +756,8 @@ class Shell {
     if (this.fillRow) data.fill = this.fillRow;
     if (this.login?.offer) data.login = this.login.offer;
     if (paletteStill) data.paletteStill = paletteStill;
+    if (this.tabs.split) data.split = this.tabs.split;
+    if (splitMessage) data.splitMessage = splitMessage;
     if (signal && !hidden) this.win.webContents.focus();
     this.win.webContents.send("state", data, signal);
   }
@@ -801,6 +825,15 @@ class Shell {
     view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
+    const activate = () => {
+      if (this.tabs.partner !== t || !this.attached.includes(view) || !view.getVisible()) return;
+      this.tabs.select(t.id);
+      this.changed();
+    };
+    wc.on("focus", activate);
+    wc.on("before-mouse-event", (_, mouse) => {
+      if (mouse.type === "mouseDown") activate();
+    });
     handleUnload(wc, () => leaveSite(this.win));
     let pendingPaint = false;
     const usage = {
@@ -847,6 +880,7 @@ class Shell {
     wc.ipc.on("page-click", (event, href) => {
       if (event.senderFrame !== wc.mainFrame) return;
       clicked = typeof href === "string" ? href : undefined;
+      if (clicked !== undefined) activate();
       if (wc === this.page && (this.picker || this.fillRow)) {
         this.clearFill();
         this.paint();
@@ -992,6 +1026,7 @@ class Shell {
       leave(url);
       if (!destination(url)) return;
       t.url = url;
+      if (!canPair(t) && this.tabs.split?.ids.includes(t.id)) this.tabs.split = undefined;
       t.title = internal(url) ? pages[url] : url;
       delete t.icon;
       delete t.error;
@@ -1150,7 +1185,19 @@ class Shell {
         this.run(command);
       },
     });
+    const paired = this.tabs.split?.ids.includes(t.id);
+    const split: Item = {
+      label: paired ? "Close split view" : "Open in split view",
+      enabled: paired || (canPair(t) && canPair(this.tabs.active)),
+      click: () => {
+        if (paired) {
+          this.tabs.split = undefined;
+          this.paint();
+        } else this.pair(t === this.tabs.active ? undefined : t.id);
+      },
+    };
     Menu.buildFromTemplate([
+      split,
       option("Duplicate", "duplicate"),
       option(t.pinned ? "Unpin" : "Pin", "pin"),
       option(t.muted ? "Unmute" : "Mute", "mute"),
@@ -1184,6 +1231,9 @@ class Shell {
     });
     this.findRequest = { wc, id };
   }
+  pair(id?: string) {
+    this.paint(undefined, undefined, this.tabs.pair(this.pageWidth, id));
+  }
   run(command: Command) {
     const { tabs, profile } = this;
     const { store } = profile;
@@ -1191,6 +1241,16 @@ class Shell {
     const wc = this.page;
     if (!wc) return;
     switch (command) {
+      case "split":
+        if (!tabs.partner) return this.pair();
+        tabs.split = undefined;
+        return this.paint();
+      case "otherPane": {
+        const other = tabs.partner;
+        if (!other) return;
+        tabs.select(other.id);
+        break;
+      }
       case "window":
         new Shell();
         return;
@@ -1383,6 +1443,14 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "pair":
+        return this.pair(a[1]);
+      case "divider":
+        if (this.tabs.split && this.tabs.partner) {
+          this.tabs.split.ratio = a[1];
+          this.paint();
+        }
+        return;
       case "exemptSite": {
         const { exemptHosts, privateMode } = this.profile;
         const [, id, host, exempt] = a;
@@ -1939,7 +2007,8 @@ void app.whenReady().then(() => {
     // Squirrel closes windows before before-quit. Preserve the session while it is still intact.
     autoUpdater.on("before-quit-for-update", () => void prepareQuit().catch(() => {}));
   }
-  void control.start();
+  // The standalone split smoke only needs owner pages. Don't launch a second browser.
+  if (!hidden || !process.env.BROWZER_SPLIT_CAPTURES) void control.start();
   popup = menus(
     (c) => {
       const w = focused();

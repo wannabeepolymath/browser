@@ -103,6 +103,8 @@ export function menus(
         submenu: [
           item("Previous Tab", "previous", "CmdOrCtrl+Alt+Left"),
           item("Next Tab", "next", "CmdOrCtrl+Alt+Right"),
+          item("Toggle Split View", "split", "CmdOrCtrl+Alt+S"),
+          item("Focus Other Pane", "otherPane", "CmdOrCtrl+Alt+P"),
           item("Duplicate", "duplicate"),
           item("Toggle Pin", "pin"),
           item("Toggle Mute", "mute"),
