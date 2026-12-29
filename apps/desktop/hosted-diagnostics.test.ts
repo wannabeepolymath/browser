@@ -452,6 +452,8 @@ async function reading(at: number[], onChange?: () => void, same = false) {
   const p = await pipe();
   const { window, emit } = p.prepare();
   const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "" });
+  const retries: string[] = [];
+  wc.on("browzer-read-retry", (kind) => retries.push(kind));
   let command = 0;
   let effects = 0;
   let doc = 1;
@@ -472,6 +474,7 @@ async function reading(at: number[], onChange?: () => void, same = false) {
       if (method === "DOM.getDocument") return { root: { backendNodeId: 1 } };
       if (method !== "Runtime.evaluate") throw Error(method);
       if (args.contextId !== doc) throw Error(missing);
+      if (at.includes(-command)) replace(); // Commit after evaluation, before response delivery.
       if (args.expression.includes('"private"'))
         return { result: { value: JSON.stringify([doc === 1 ? "human-edit" : "fresh-edit"]) } };
       return { result: { value: args.expression.includes('"tables"') ? '{"tables":[]}' : body } };
@@ -489,7 +492,13 @@ async function reading(at: number[], onChange?: () => void, same = false) {
     },
   });
   const direct = (check?: () => void) => hostedDriver("", {}).openPage(() => {}, check);
-  return { client: p.client, direct, control: window.control, counts: () => [command, effects] };
+  return {
+    client: p.client,
+    direct,
+    control: window.control,
+    counts: () => [command, effects],
+    retries,
+  };
 }
 
 for (const [kind, at] of [
@@ -501,6 +510,7 @@ for (const [kind, at] of [
   ["text", 5],
   ["text", 6],
   ["snapshot", 5],
+  ["snapshot", -5],
   ["observe", 5],
   ["table", 4],
   ["table", 6],
@@ -523,6 +533,8 @@ for (const [kind, at] of [
       if (kind === "snapshot") expect(result).toMatchObject(snapshot);
       if (kind === "observe") expect(result).toMatchObject({ observation: snapshot });
       expect(p.counts()[1]).toBe(kind === "observe" ? 1 : 0);
+      const read = kind === "wait" ? "text" : kind === "observe" ? "snapshot" : kind;
+      expect(p.retries).toEqual(process.env.BROWZER_SMOKE_DIR ? [read] : []);
     } finally {
       await session.close();
     }
@@ -543,7 +555,16 @@ test("a second replacement between body and redaction cannot leak a mixed result
   expect(p.counts()).toEqual([11, 0]);
 });
 
-for (const reason of ["twice", "other", "abort", "transfer", "pending", "allowed", "same"]) {
+for (const [reason, message] of Object.entries({
+  twice: missing,
+  other: `${missing} (other)`,
+  abort: "abort",
+  transfer: "Ownership changed",
+  pending: "stop",
+  allowed: "stop",
+  same: missing,
+  object: missing,
+})) {
   test(`hosted read stops on ${reason}`, async () => {
     const cancel = new AbortController();
     const p = await reading(
@@ -551,7 +572,8 @@ for (const reason of ["twice", "other", "abort", "transfer", "pending", "allowed
       () => {
         if (reason === "transfer") p.control.transferAgent();
         if (reason === "abort") cancel.abort(Error("abort"));
-        if (reason === "other") throw Error(missing + " (other)");
+        if (reason === "other") throw Error(message);
+        if (reason === "object") throw { message: missing };
       },
       reason === "same",
     );
@@ -566,14 +588,6 @@ for (const reason of ["twice", "other", "abort", "transfer", "pending", "allowed
       undefined,
       cancel.signal,
     );
-    const message =
-      {
-        transfer: "Ownership changed",
-        abort: "abort",
-        other: missing + " (other)",
-        pending: "stop",
-        allowed: "stop",
-      }[reason] ?? missing;
     await expect(read).rejects.toThrow(message);
     expect(p.counts()[0]).toBe(reason === "twice" ? 6 : 3);
   });
