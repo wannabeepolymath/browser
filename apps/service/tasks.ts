@@ -775,6 +775,9 @@ export async function createHost(
     }
   }
   const handlers = {
+    service_preset({ preset }) {
+      scheduler.setPreset(preset);
+    },
     service_hold({ hold }, { principal }) {
       if (hold) holds.add(principal);
       else holds.delete(principal);

@@ -89,7 +89,7 @@ export type State = WindowState & {
   findResult?: FindResult;
   undoClear: { id: string; expires: number; count: number } | null;
   private: boolean;
-  agents: AgentState;
+  agents: AgentState & { presetFailed?: boolean };
   update: UpdateState;
   defaultBrowser?: boolean;
   connections?: Connections | "busy" | "failed";
@@ -167,6 +167,7 @@ export const action = z.union([
   z.tuple([z.literal("continueHttp"), id, z.string()]),
   z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
+  z.tuple([z.literal("agentPreset"), operations.service_preset.input.shape.preset]),
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
