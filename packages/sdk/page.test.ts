@@ -96,6 +96,22 @@ test("page and session forward protocol fields and keep the tab generation", asy
   ]);
 });
 
+test("a name shared by a label and its control finds the control", async () => {
+  const label = { tag: "label", label: "Full name", ref: "l", testId: null };
+  const elements = [label, ...snapshot.elements];
+  const { client } = fake({ action_run: async () => ({ ...snapshot, elements }) });
+  const page = await (await openSession(client, options)).newPage();
+  await page.snapshot();
+  expect(page.find({ name: "Full name" })).toBe("a");
+  expect(page.find({ role: "label", name: "Full name" })).toBe("l");
+  elements.push({ ...label, ref: "m" });
+  expect(page.find({ name: "Full name" })).toBe("a");
+  elements.push({ tag: "input", label: "Full name", ref: "n", testId: null });
+  expect(() => page.find({ name: "Full name" })).toThrow(/Ambiguous.*\[l\].*\[a\]/);
+  elements.splice(0, elements.length, label);
+  expect(page.find({ name: "Full name" })).toBe("l");
+});
+
 test("find uses only the latest labels and explains misses and ambiguity", async () => {
   let ref = "a";
   const { client } = fake({

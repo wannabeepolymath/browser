@@ -91,7 +91,10 @@ function pageFor(client: Client, tabId: string, generation: number, waitForAppro
           (name === undefined || e.label === name) &&
           (text === undefined || e.label.includes(text)),
       );
-      if (hits.length === 1 && hits[0]) return hits[0].ref;
+      // A label repeats the name of the control it describes. Without a role, prefer the control.
+      const controls = role === undefined ? hits.filter((e) => e.tag !== "label") : hits;
+      const [hit] = controls.length === 1 ? controls : hits.length === 1 ? hits : [];
+      if (hit) return hit.ref;
       const near = hits.length ? hits : candidates.length ? candidates : elements;
       const labels = near.slice(0, 5).map((e) => `${e.tag} "${e.label}" [${e.ref}]`);
       throw new Error(
