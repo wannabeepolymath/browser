@@ -21,7 +21,7 @@ import {
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
-import { type Blocker, loadBlocker, shouldBlock } from "./blocking";
+import { type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
 import { ChatHost } from "./chat/host";
@@ -73,7 +73,6 @@ import {
   frameAllowed,
   home,
   httpsFallback,
-  httpsUpgrade,
   incomingLink,
   internal,
   newId,
@@ -92,6 +91,7 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { filterRequests } from "./request-router";
 import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
 import { prepareUpdate, updater } from "./updater";
@@ -220,31 +220,6 @@ const activity = new WeakMap<
 >();
 let blocker: Blocker | undefined;
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
-// Electron keeps just the last listener. Add future owner request filters here.
-function filterRequests(p: Profile) {
-  p.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, done) => {
-    const { webContents: wc, url, resourceType } = request;
-    if (!wc || wc.isDestroyed()) return done({});
-    if (resourceType !== "mainFrame") {
-      const tab = activity.get(wc);
-      const cancel =
-        !!tab &&
-        shouldBlock(blocker ?? "unavailable", {
-          url,
-          resourceType,
-          documentUrl: wc.getURL(),
-          enabled: p.prefs.blocking,
-          exemptHosts: p.exemptHosts,
-        });
-      if (cancel) tab.onBlock();
-      return done({ cancel });
-    }
-    const start = upgrades.get(wc);
-    const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
-    if (redirectURL) start(request.url, redirectURL);
-    done(redirectURL ? { redirectURL } : {});
-  });
-}
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
     const w = [...windows].find((w) => w.page === wc);
@@ -257,7 +232,7 @@ function profile(privateMode: boolean) {
       done(allowed);
     });
   });
-  filterRequests(p);
+  filterRequests(p, activity, upgrades, () => blocker);
   return p;
 }
 

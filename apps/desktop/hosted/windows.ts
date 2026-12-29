@@ -29,7 +29,7 @@ export type HostedOptions = NetworkOptions & Pick<Options, "viewport">;
 
 export function createHostedSession(directory: string, options: HostedOptions = {}) {
   const partition = session.fromPartition(crypto.randomUUID());
-  const allows = restrictNetwork(partition, options);
+  const { allows, register } = restrictNetwork(partition, options);
   partition.setPermissionCheckHandler(() => false);
   partition.setPermissionRequestHandler((_, __, done) => done(false));
   partition.setDevicePermissionHandler(() => false);
@@ -94,6 +94,7 @@ export function createHostedSession(directory: string, options: HostedOptions = 
       });
       win.excludedFromShownWindowsMenu = true;
       const wc = win.webContents;
+      register(wc);
       wc.audioMuted = true;
       wc.setWindowOpenHandler(() => ({ action: "deny" }));
       wc.on("will-prevent-unload", (event) => event.preventDefault());

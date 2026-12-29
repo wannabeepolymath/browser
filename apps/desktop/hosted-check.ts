@@ -924,6 +924,70 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  if (process.argv.includes("--request-router")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { filterRequests } = await import("./request-router.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { restrictNetwork } = await import("./hosted/network.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { defaults } = await import("./model.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { buildBlocker } = await import("./blocking.ts");
+    const window = () =>
+      new BrowserWindow({
+        show: false,
+        focusable: false,
+        webPreferences: { partition: "persist:pages", sandbox: true },
+      });
+    const owner = window();
+    const agent = window();
+    const wc = owner.webContents;
+    const { session } = wc;
+    assert.equal(session, agent.webContents.session);
+    const blocker = buildBlocker("/sponsored/banner/", "||metrics.example.net^");
+    let blocked = 0;
+    let upgrade = "";
+    filterRequests(
+      { session, prefs: defaults, allowedHttp: new Set(), exemptHosts: new Set() },
+      new WeakMap([[wc, { onBlock: () => blocked++ }]]),
+      new WeakMap([
+        [
+          wc,
+          (_, secure) => {
+            upgrade = secure;
+          },
+        ],
+      ]),
+      () => blocker,
+    );
+    // Exercise the hosted network installer only. No shared mode or account access.
+    restrictNetwork(session, {}).register(agent.webContents);
+    // The fixture resolver rejects external hosts. Check which URL actually failed.
+    await assert.rejects(wc.loadURL("http://upgrade.browzer.test/"), {
+      url: "https://upgrade.browzer.test/",
+      code: "ERR_NAME_NOT_RESOLVED",
+    });
+    assert.equal(upgrade, "https://upgrade.browzer.test/");
+    await wc.loadURL(url);
+    const fetchPath = (path: string) =>
+      wc.executeJavaScript(`fetch("${path}").then(() => true, () => false)`);
+    assert.equal(await fetchPath("/app.js"), true);
+    assert.equal(await fetchPath("/sponsored/banner/ad.js"), false);
+    assert.equal(blocked, 1);
+    await assert.rejects(agent.webContents.loadURL(url), /BLOCKED_BY_CLIENT/);
+    const isolated = create({ localOrigins: [url] });
+    const page = (await isolated.openPage()).webContents;
+    assert.notEqual(page.session, session);
+    await page.loadURL(url);
+    await assert.rejects(page.loadURL(crossSite), /BLOCKED_BY_CLIENT/);
+    await isolated.destroy();
+    agent.destroy();
+    owner.destroy();
+    console.log(
+      "PASS owner upgrade and blocking, shared-session routing and isolated hosted policy",
+    );
+    return;
+  }
   const policy = () => {
     const directory = join(root, crypto.randomUUID());
     return checkPolicy(
