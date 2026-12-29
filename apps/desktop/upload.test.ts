@@ -4,6 +4,7 @@ import {
   linkSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -62,6 +63,15 @@ test("only an explicit confirmation of the actual file and frame permits a priva
     const approved = await confirmUpload(folder, name, origin, async () => true);
     if (!approved) throw Error("Expected a confirmation");
     const copy = () => stageUpload(path, approved.fileId, root, AbortSignal.timeout(2000));
+    const interrupted = new AbortController();
+    let checks = 0;
+    interrupted.signal.throwIfAborted = () => {
+      if (++checks === 2) throw Error("Cancelled after copy");
+    };
+    await expect(stageUpload(path, approved.fileId, root, interrupted.signal)).rejects.toThrow(
+      "Cancelled after copy",
+    );
+    expect(readdirSync(root)).toEqual(["notes"]);
     const staged = await copy();
     expect(basename(staged)).toBe(name);
     writeFileSync(path, "replaced");
@@ -110,6 +120,8 @@ test("hosted chooser uses its subframe security origin and rejects stale navigat
   emit("fileChooserOpened");
   const id = files.pendingFiles()?.id ?? "";
   expect(await files.fileHints(id, 1)).toMatchObject({ fileOrigin: origin });
+  client.emit("message", {}, "Page.navigatedWithinDocument", { frameId: "sibling" }, "subframe");
+  expect(files.pendingFiles()?.id).toBe(id);
   await expect(
     files.answerFiles(id, 1, async () => {
       emit("navigatedWithinDocument");
@@ -129,9 +141,13 @@ test("headless chooser reports the owning frame, not the top page, and expires o
     isClosed: () => false,
   });
   const frame = { url: () => `${origin}/form?private`, isDetached: () => false };
-  const element = { ownerFrame: async () => frame, getAttribute: async () => "" };
+  const element = {
+    ownerFrame: async () => frame,
+    getAttribute: async () => "",
+    $: async () => ({ textContent: async () => JSON.stringify(origin), dispose: async () => {} }),
+  };
   const setFiles = mock(async () => {});
-  const gate = Promise.withResolvers<{ id: string }>();
+  let gate = Promise.withResolvers<{ id: string }>();
   const { driver } = playwrightPage(
     page as never,
     null as never,
@@ -146,7 +162,42 @@ test("headless chooser reports the owning frame, not the top page, and expires o
   page.emit("filechooser", { element: () => element, isMultiple: () => false, setFiles });
   const request = await gate.promise;
   expect(request).toMatchObject({ fileOrigin: origin });
-  page.emit("framedetached", frame);
-  await expect(driver.answerFiles(1, request.id, [import.meta.path])).rejects.toThrow();
+  page.emit("framedetached", {});
+  await driver.answerFiles(1, request.id, null);
   expect(setFiles).not.toHaveBeenCalled();
+  gate = Promise.withResolvers<{ id: string }>();
+  page.emit("filechooser", { element: () => element, isMultiple: () => false, setFiles });
+  const second = await gate.promise;
+  page.emit("framedetached", frame);
+  await expect(driver.answerFiles(1, second.id, [import.meta.path])).rejects.toThrow();
+  expect(setFiles).not.toHaveBeenCalled();
+});
+
+test("an opaque frame cannot offer a suggested upload, and a manual file still works", async () => {
+  const { playwrightPage } = await import("../../packages/browser-runtime/playwright");
+  const page = Object.assign(new EventEmitter(), { url: () => origin, isClosed: () => false });
+  const frame = { url: () => origin, isDetached: () => false };
+  const element = {
+    ownerFrame: async () => frame,
+    getAttribute: async () => "",
+    $: async () => ({ textContent: async () => JSON.stringify("null"), dispose: async () => {} }),
+  };
+  const setFiles = mock(async () => {});
+  const gate = Promise.withResolvers<{ id: string; fileOrigin?: string | undefined }>();
+  const { driver } = playwrightPage(
+    page as never,
+    null as never,
+    () => ({ controller: "human", generation: 1, observers: [] }),
+    null as never,
+    false,
+    () => {},
+    (e) => {
+      if (e.type === "chooser") gate.resolve(e.request);
+    },
+  );
+  page.emit("filechooser", { element: () => element, isMultiple: () => false, setFiles });
+  const request = await gate.promise;
+  expect(request.fileOrigin).toBeUndefined();
+  await driver.answerFiles(1, request.id, [import.meta.path]);
+  expect(setFiles).toHaveBeenCalledWith([import.meta.path]);
 });

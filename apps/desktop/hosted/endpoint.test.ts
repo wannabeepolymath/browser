@@ -57,6 +57,37 @@ async function pipe(create: Parameters<typeof driverEndpoint>[2], owner?: Sessio
   return { session: await client.session([], fail), client, endpoint };
 }
 
+test("only a service advertising file origins receives the extended chooser event", async () => {
+  for (const sessionId of ["metadata:legacy", "metadata:files:current"]) {
+    const output = new PassThrough();
+    let emit: (event: PageEvent) => void = fail;
+    const endpoint = driverEndpoint(output, fail, () => ({
+      async openPage(receive) {
+        emit = receive;
+        return {} as PageDriver;
+      },
+      async close() {},
+      async stopDiagnostics() {},
+    }));
+    try {
+      const line = () => new Promise<Record<string, unknown>>((resolve) =>
+        output.once("data", (data) => resolve(JSON.parse(data.toString()))));
+      const opened = line();
+      endpoint.receive({v:1,op:"openSession",id:"open",sessionId,options:{}});
+      expect(await opened).toMatchObject({result:"metadata"});
+      const ready = line();
+      endpoint.receive({v:1,op:"openPage",id:"page",sessionId,pageId:"one",generation:0});
+      expect(await ready).toMatchObject({result:null});
+      const sent = line();
+      const fileOrigin = "https://docs.example";
+      emit({type:"chooser",request:{id:"f",multiple:false,extensions:[],fileOrigin}});
+      const event = await sent;
+      expect(event.event).toBe("chooser");
+      expect(event.fileOrigin).toBe(sessionId.endsWith("current") ? fileOrigin : undefined);
+    } finally {await endpoint.close();}
+  }
+});
+
 test("the pipe forwards viewport dimensions only for the session that requested them", async () => {
   const sizes: unknown[] = [];
   const { client, endpoint } = await pipe((_, options) => {

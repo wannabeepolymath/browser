@@ -2779,6 +2779,36 @@ describe("owner step details", () => {
     await t.check();
   });
 
+  test("cancelling while queued never delivers a file, and a new selection still works", async () => {
+    await start();
+    const { tabId, page } = await task();
+    const { generation } = await human.takeover({ tabId });
+    const send = spyOn(page, "answerFiles");
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    page.humanInput = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const move = browser.humanInput(tabId, { kind: "move", x: 1, y: 1 }, generation);
+    await entered.promise;
+    const cancel = new AbortController();
+    const pending = browser.answerFiles(
+      tabId,
+      "old",
+      [import.meta.path],
+      generation,
+      cancel.signal,
+    );
+    cancel.abort();
+    release.resolve();
+    await move;
+    await expect(pending).rejects.toThrow();
+    expect(send).not.toHaveBeenCalled();
+    await browser.answerFiles(tabId, "new", [import.meta.path], generation);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   test("only the owner can deliver the confirmed snapshot of a suggested upload", async () => {
     await start();
     const { confirmUpload } = await import("../../apps/desktop/upload");
@@ -2801,6 +2831,12 @@ describe("owner step details", () => {
       code: "stale_snapshot",
     });
     expect(send).not.toHaveBeenCalled();
+    const copies = () =>
+      readdirSync(browser.directory).filter((file) => file.startsWith("upload-"));
+    send.mockRejectedValueOnce(new Refusal("stale", "Chooser closed"));
+    await expect(human.files_answer(answer)).rejects.toMatchObject({ code: "stale_snapshot" });
+    expect(copies()).toEqual([]);
+    send.mockClear();
     await human.files_answer(answer);
     const staged = send.mock.calls[0]?.[2]?.[0];
     if (!staged) throw Error("Missing staged file");
