@@ -727,13 +727,26 @@ export class Control {
 
   async canRestart({ allowDisconnected = false } = {}): Promise<boolean> {
     const client = this.client;
+    if (this.status === "starting") return false;
     if (!client || this.status !== "connected") return allowDisconnected;
     const { sessions } = await client.service_hold({ hold: true });
     return this.client === client && sessions === 0;
   }
 
-  async cancelRestart() {
-    if (this.status === "connected") await this.client?.service_hold({ hold: false });
+  async cancelRestart(stillCancelled = () => true) {
+    const client = this.client;
+    if (!client || this.status !== "connected") return;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt) await delay(250);
+      // Disconnect releases this client's hold. A new restart owns its own hold.
+      if (this.client !== client || !stillCancelled()) return;
+      try {
+        await client.service_hold({ hold: false });
+        return;
+      } catch {
+        // Best effort. The service also releases the hold on socket close.
+      }
+    }
   }
 
   private async replace(c: Client) {
