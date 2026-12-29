@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,6 +57,11 @@ afterAll(() => {
   mock.module("electron", () => original);
 });
 
+function first<T>(calls: T[]): T {
+  const call = calls[0];
+  if (!call) throw Error("Expected a registered handler");
+  return call;
+}
 const blocker = buildBlocker("||ads.example.com^", "||metrics.example.net^");
 const origin = "https://mail.example.org";
 function setup(privateMode = false) {
@@ -91,12 +96,14 @@ test("shared pages use the owner jar and only those pages can use saved password
   const owner = profile.pageSession(shared);
   expect(owner).toBe(profile.session);
   expect(profile.canUsePasswords(owner)).toBeTrue();
+  const register = spyOn(profile.store, "set");
   const work = profile.pageSession(team);
   const other = profile.pageSession(family);
   expect(work).not.toBe(owner);
   expect(work).not.toBe(other);
   expect(profile.canUsePasswords(work)).toBeFalse();
   expect(profile.pageSession(team)).toBe(work);
+  expect(register).toHaveBeenCalledTimes(2);
   expect([...partitions.keys()]).toEqual([
     "persist:pages",
     "persist:space-" + team.id,
@@ -119,16 +126,16 @@ test("even a flagged private workspace stays in the single in-memory jar", async
   }
 });
 
-for (const separate of [false, true]) {
-  test(`same page protections apply once (separate = ${separate})`, async () => {
-    const { profile, wc, usage, upgrade, ask, team, shared } = setup();
-    const space = separate ? team : shared;
+for (const mode of ["private", "shared", "separate"]) {
+  test(`same page protections apply once (${mode})`, async () => {
+    const { profile, wc, usage, upgrade, ask, team, shared } = setup(mode === "private");
+    const space = mode === "separate" ? team : shared;
     const ses = profile.pageSession(space) as unknown as ReturnType<typeof partition>;
     profile.pageSession(space);
     expect(ses.setUserAgent).toHaveBeenCalledTimes(1);
     expect(ses.setUserAgent).toHaveBeenCalledWith("Mozilla/5.0 Chrome/150");
     expect(ses.protocol.handle).toHaveBeenCalledTimes(1);
-    const [scheme, handler] = ses.protocol.handle.mock.calls[0]!;
+    const [scheme, handler] = first(ses.protocol.handle.mock.calls);
     expect(scheme).toBe("browzer");
     expect(handler({ url: "browzer://new/" }).headers.get("Content-Security-Policy")).toContain(
       "default-src 'none'",
@@ -136,14 +143,12 @@ for (const separate of [false, true]) {
     expect(handler({ url: "browzer://chrome/" }).status).toBe(404);
     expect(ses.setPermissionCheckHandler).toHaveBeenCalledTimes(1);
     expect(ses.setPermissionRequestHandler).toHaveBeenCalledTimes(1);
-    const check = ses.setPermissionCheckHandler.mock.calls[0]![0];
-    const request = ses.setPermissionRequestHandler.mock.calls[0]![0];
+    const check = first(ses.setPermissionCheckHandler.mock.calls)[0];
+    const request = first(ses.setPermissionRequestHandler.mock.calls)[0];
     const top = { isMainFrame: true, requestingUrl: origin };
     profile.store.grant(origin, "location", "allow");
-    expect(check(wc, "geolocation", origin, top as Parameters<typeof check>[3])).toBeTrue();
-    expect(
-      check(wc, "geolocation", "https://elsewhere.example", top as Parameters<typeof check>[3]),
-    ).toBeFalse();
+    expect(check(wc, "geolocation", origin, top)).toBeTrue();
+    expect(check(wc, "geolocation", "https://elsewhere.example", top)).toBeFalse();
     request(wc, "geolocation", () => {}, top as Parameters<typeof request>[3]);
     expect(ask).toHaveBeenCalledTimes(1);
     const denied = mock(() => {});
@@ -153,7 +158,7 @@ for (const separate of [false, true]) {
     expect(denied).toHaveBeenCalledWith(false);
     expect(ses.webRequest.onHeadersReceived).toHaveBeenCalledTimes(1);
     expect(ses.webRequest.onBeforeRequest).toHaveBeenCalledTimes(1);
-    const filter = ses.webRequest.onBeforeRequest.mock.calls[0]![0];
+    const filter = first(ses.webRequest.onBeforeRequest.mock.calls)[0];
     const load = (url: string, resourceType = "script") =>
       new Promise<CallbackResponse>((done) =>
         filter(
@@ -184,7 +189,7 @@ for (const separate of [false, true]) {
     });
     ses.emit("will-download", {}, item, wc);
     expect(item.setSavePath).toHaveBeenCalledWith(join(directory, "report.pdf"));
-    expect(usage.downloads).toBe(1);
+    expect(usage.downloads).toBe(mode === "private" ? 0 : 1);
     item.emit("done", {}, "completed");
     expect(usage.downloads).toBe(0);
     expect(profile.store.downloads[0]?.state).toBe("completed");
@@ -196,6 +201,11 @@ for (const separate of [false, true]) {
       wc,
     );
     expect(preventDefault).toHaveBeenCalledTimes(1);
+    ses.emit("will-download", { defaultPrevented: true }, item, wc);
+    expect(usage.downloads).toBe(0);
+    item.emit("done", {}, "cancelled");
+    ses.emit("will-download", {}, item, { getURL: () => origin, isDestroyed: () => false });
+    item.emit("done", {}, "completed");
   });
 }
 
@@ -204,6 +214,8 @@ test("clear reaches cold partitions even after session snapshots are discarded",
   profile.pageSession(team);
   profile.pageSession(family);
   profile.store.clear();
+  expect(profile.store.get("spacePartitions")).toEqual([team.id, family.id]);
+  profile.store.set("spacePartitions", [team.id, "not-a-space", family.id, team.id]);
   partitions.clear();
   const { profile: next } = setup();
   await next.clearData();
@@ -221,8 +233,10 @@ test("delete clears just the removed partition and forgets it only after success
   const { profile, team, family, shared } = setup();
   profile.pageSession(team);
   profile.pageSession(family);
-  const ses = partitions.get("persist:space-" + team.id)!;
+  const ses = partitions.get("persist:space-" + team.id);
+  if (!ses) throw Error("Missing work partition");
   await profile.deletePartition(shared);
+  expect(partitions.size).toBe(3);
   expect(profile.store.get("spacePartitions")).toEqual([team.id, family.id]);
   ses.clearData.mockRejectedValueOnce(Error("busy"));
   await expect(profile.deletePartition(team)).rejects.toThrow("busy");
@@ -230,12 +244,22 @@ test("delete clears just the removed partition and forgets it only after success
   const gate = Promise.withResolvers<void>();
   ses.clearData.mockReturnValueOnce(gate.promise);
   const deleting = profile.deletePartition(team);
+  expect(profile.clearing.size).toBe(1);
   expect(profile.store.get("spacePartitions")).toEqual([team.id, family.id]);
   gate.resolve();
   await deleting;
+  expect(profile.clearing.size).toBe(0);
   expect(profile.store.get("spacePartitions")).toEqual([family.id]);
   await profile.clearData();
   expect(ses.clearData).toHaveBeenCalledTimes(2);
   expect(partitions.get("persist:space-" + family.id)?.clearData).toHaveBeenCalledTimes(1);
   expect(partitions.get("persist:pages")?.clearData).toHaveBeenCalledTimes(1);
+});
+
+test("a missing list or another preference type never becomes a partition name", async () => {
+  const { profile } = setup();
+  profile.store.set("spacePartitions", { obsolete: true });
+  partitions.clear();
+  await setup().profile.clearData();
+  expect([...partitions.keys()]).toEqual(["persist:pages"]);
 });

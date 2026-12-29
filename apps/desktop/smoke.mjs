@@ -1195,9 +1195,11 @@ try {
     await navigate("personal");
     assert.deepEqual(await read("owner"), ["who=owner", "owner"]);
     await create("Reading", false);
-    await navigate("reading");
+    await navigate("ordinary");
     assert.deepEqual(await read(), ["who=owner", "owner"]);
     assert.deepEqual(await read("shared"), ["who=shared", "shared"]);
+    await cmd("new");
+    await page.locator("main h1").waitFor();
     await create("Work", true);
     await navigate("work");
     assert.deepEqual(await read(), ["", null]);
