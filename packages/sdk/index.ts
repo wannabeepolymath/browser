@@ -37,6 +37,8 @@ export class BrowzerError extends Error {
 
 type PreviewHandler = (frame: PreviewFrame) => void | Promise<void>;
 type Options = {
+  /** UTF-8 bytes of each JSON-RPC response, including its terminating LF. */
+  onResponseBytes?: (bytes: number) => void;
   onCancelTooLate?: (operation: Operation) => void;
   socketPath?: string | undefined;
   name: string;
@@ -65,7 +67,12 @@ export type Client = { [K in Unary]: Call<K> } & {
 };
 
 export async function connect(options: Options): Promise<Client> {
-  const { socketPath = defaultSocketPath(), onCancelTooLate, ...identity } = options;
+  const {
+    socketPath = defaultSocketPath(),
+    onCancelTooLate,
+    onResponseBytes,
+    ...identity
+  } = options;
   const previews = new Set<PreviewHandler>();
   const socket = createConnection(socketPath);
   let sequence = 0;
@@ -114,6 +121,7 @@ export async function connect(options: Options): Promise<Client> {
           }
           const item = pending.get(msg.id);
           if (!item) return;
+          onResponseBytes?.(Buffer.byteLength(line) + 1);
           if (msg.error) {
             const { code, ...details } = rpcError.parse(msg.error.data);
             item.reject(Object.assign(new BrowzerError(code), details));
