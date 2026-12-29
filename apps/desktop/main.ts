@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
+import {connect,defaultSocketPath} from "@browzer/sdk";
 import {
   app,
   autoUpdater,
@@ -113,6 +114,8 @@ import { filterRequests, ownerHandlers } from "./request-router";
 import { servicePaths } from "./service-paths";
 import { strongPassword } from "./strong-password";
 import { canTranslate, translationURL } from "./translate";
+import {runTask} from "./runner";
+import {SavedTasks} from "./saved-tasks";
 import { updateMessage } from "./update-message";
 import { hasDownloads, prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
@@ -180,14 +183,20 @@ function updateChanged() {
 }
 let connections: State["connections"];
 let quitting = false;
+let savedTasks: SavedTasks;
+const socketPath=hidden ? join(hidden,"agents","browzer.sock") : defaultSocketPath();
+function agentPath(){
+  return hidden ? join(hidden,"bin") : `${process.env.PATH}:${join(app.getPath("home"),".local/bin")}:/opt/homebrew/bin:/usr/local/bin`;
+}
 const control = new Control(
   app.getAppPath(),
   () => {
     const { centre, status } = control.state(true);
+    if(centre) void savedTasks.observe(status,centre.emergencyStopped,centre.cards);
     if (centre && status === "connected") inbox.record(notify(centre));
     refresh();
   },
-  hidden ? join(hidden, "agents", "browzer.sock") : undefined,
+  socketPath,
   app.getPath("downloads"),
   app.isPackaged ? process.resourcesPath : undefined,
   () => regular.session,
@@ -629,7 +638,6 @@ class Shell {
     });
     const chrome = win.webContents;
     const resources = app.isPackaged ? process.resourcesPath : undefined;
-    const localBin = join(app.getPath("home"), ".local/bin");
     // Chat attachments always read the selected owner tab, even with a peek above it.
     const readPage = async () => {
       const wc = this.ownerPage;
@@ -666,12 +674,7 @@ class Shell {
       now: Date.now,
       active: () => this.tabs.active,
       readPage,
-      discover: () =>
-        discoverAgents(
-          hidden
-            ? join(hidden, "bin")
-            : `${process.env.PATH}:${localBin}:/opt/homebrew/bin:/usr/local/bin`,
-        ),
+      discover: () => discoverAgents(agentPath()),
       launcher: desktopLauncher(app.getAppPath(), resources),
       spawn: (file, launcher, emit, cwd) => new CodexChat(file, cwd, emit, launcher),
       publish: (state) => {
@@ -964,6 +967,8 @@ class Shell {
     if (!privateMode) {
       store.updateHints(prefs, !!agents.centre?.agents.length);
       agents.groups = sidebarTasks(agents);
+      agents.visible ||= savedTasks.visible;
+      if (this.tabs.active.url === "browzer://agents/") agents.saved=savedTasks.list();
     }
     agents.visible ||= inbox.entries.length > 0;
     agents.unread = inbox.unread;
@@ -1905,6 +1910,7 @@ class Shell {
         }
         return;
       case "stopAgents":
+        void savedTasks.stopAll();
         void control.stopAll().catch(() => this.run("agents"));
         return;
       case "agents": {
@@ -2399,6 +2405,16 @@ ipcMain.handle("history", (e, ...args) => {
     ? w.profile.store.search(q.data)
     : w.profile.store.historyPage(q.data);
 });
+ipcMain.handle("saved",(e,...args)=>{
+  const w=sender(e);
+  if(!w || quitting || args.length!==1) return "Couldn’t update saved tasks.";
+  const {status,centre}=control.state(true);
+  return savedTasks.act(args[0],{
+    privateMode:w.profile.privateMode,
+    agents:w.tabs.active.url==="browzer://agents/",
+    available:status==="connected" && !!centre && !centre.emergencyStopped && !centre.stale,
+  });
+});
 ipcMain.handle("agent", (e, ...args) => {
   const w = sender(e);
   if (!w || args.length !== 1 || w.tabs.active.url !== "browzer://agents/") return false;
@@ -2411,6 +2427,7 @@ ipcMain.handle("agent", (e, ...args) => {
     performance.now() < w.approveAfter
   )
     return false;
+  if (a.data[0] === "emergency_stop") void savedTasks.stopAll();
   return control.act(a.data);
 });
 ipcMain.handle("remote", (e, ...args) => {
@@ -2499,7 +2516,7 @@ function prepareQuit() {
   if (pending) regular.store.undo(pending.id);
   quitting = true;
   return Promise.allSettled([
-    control.close(),
+    savedTasks ? savedTasks.stopAll().then(()=>control.close()) : control.close(),
     ...closingChats,
     ...[...windows].map((w) => w.chat.close()),
   ]);
@@ -2565,6 +2582,20 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  savedTasks=new SavedTasks(regular.store,input=>runTask(input,{
+    root:app.getPath("userData"),
+    discover:async()=>{
+      const agents=await discoverAgents(agentPath().split(delimiter).map(dir=>join(dir,"codex")));
+      const codex=agents.find(a=>a.agent==="codex");
+      return codex?.status==="supported"?codex.file:undefined;
+    },
+    connect:()=>connect({name:"Saved task",socketPath}),
+    spawn:(file,cwd,emit,token)=>new CodexChat(file,cwd,emit,
+      desktopLauncher(app.getAppPath(),app.isPackaged?process.resourcesPath:undefined),
+      {token,socketPath}),
+    stop:async id=>{await control.act(["stop",id]);},
+    read:(id,signal)=>control.task(id,signal),
+  }),refresh);
   const savedRules = regular.store.get("filterRules");
   if (typeof savedRules === "string") filterRules = savedRules;
   const owner = ownerHandlers(regular.session);

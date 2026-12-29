@@ -15,6 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ChatState } from "./chat/host";
 import { chatSelection } from "./contract";
 import { chatWidth, type Preferences } from "./model";
+import { type Draft, draft as taskDraft, type SavedRow } from "./saved-tasks";
 import { Icon, send, useArming } from "./ui";
 
 type Context = { close: () => void; review: () => void; waiting: number; prefs: Preferences };
@@ -90,6 +91,8 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const canAttach = ready && !!chat.page && !page;
   const changed = attached && !page;
   const [draft, write] = useState("");
+  const [saving,setSaving]=useState<string>();
+  const [saved,setSaved]=useState(false);
   useLayoutEffect(() => {
     if (chat.sent) {
       write("");
@@ -155,6 +158,20 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
   const action = working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
   const last = items.findLast((i) => i.type === "assistant");
+  if(saving!==undefined) return (
+    <>
+      <div className="panel-heading flex items-center gap-2">
+        Save as task
+        <span className="ml-auto"><Icon label="Close chat" icon={X} click={close}/></span>
+      </div>
+      <div className="flex-1 overflow-auto p-4">
+        <TaskForm instructions={saving} close={success=>{
+          setSaving(undefined);
+          setSaved(success);
+        }}/>
+      </div>
+    </>
+  );
   return (
     <>
       <div className="panel-heading flex items-center gap-2">
@@ -245,6 +262,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
         {items.map((item, index) => (
           <Entry
             item={item}
+            save={setSaving}
             key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
           />
         ))}
@@ -260,6 +278,13 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           {ready && last && "text" in last ? last.text : ""}
         </div>
       </div>
+      {saved && (
+        <div className="mx-4 flex items-center gap-2">
+          <p role="status" className="subtle mr-auto">Task saved in Agents.</p>
+          <button type="button" className="link" onClick={review}>View in Agents</button>
+          <Icon label="Dismiss" icon={X} click={()=>setSaved(false)}/>
+        </div>
+      )}
       {waiting > 0 && (
         <div className="flex mx-4 items-center justify-between subtle">
           <span>Needs you · {waiting}</span>
@@ -407,7 +432,7 @@ function ModelControls({
   );
 }
 
-function Entry({ item }: { item: ChatState["items"][number] }) {
+function Entry({ item,save }: { item: ChatState["items"][number];save:(text:string)=>void }) {
   if (item.type === "activity") {
     const Graphic = item.kind === "file" ? FilePen : item.kind === "command" ? Terminal : Wrench;
     return (
@@ -429,6 +454,7 @@ function Entry({ item }: { item: ChatState["items"][number] }) {
     );
   if (item.type === "user")
     return (
+      <div>
       <p className="ml-auto w-fit max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
         {item.page && (
           <span className="block subtle truncate text-xs" title={item.page}>
@@ -437,6 +463,8 @@ function Entry({ item }: { item: ChatState["items"][number] }) {
         )}
         {item.text}
       </p>
+      <button type="button" className="link subtle block ml-auto mt-1 text-xs" onClick={()=>save(item.text)}>Save as task</button>
+      </div>
     );
   return (
     <div className="whitespace-pre-wrap">
@@ -445,6 +473,55 @@ function Entry({ item }: { item: ChatState["items"][number] }) {
         // biome-ignore lint/suspicious/noArrayIndexKey: Code fences stream in order and may repeat.
         .map((part, i) => (i % 2 ? <pre key={i}>{part}</pre> : part))}
     </div>
+  );
+}
+
+export const accessLabels={private:"Private session",shared:"Use my sign-ins"};
+export function TaskForm({instructions,task,close}:{
+  instructions:string; task?:SavedRow; close:(success:boolean)=>void;
+}){
+  const name=useRef<HTMLInputElement>(null);
+  useLayoutEffect(()=>name.current?.focus(),[]);
+  const [mode,setMode]=useState<Draft["mode"]>(task?.mode??"private");
+  const [busy,wait]=useState(false);
+  const [error,show]=useState("");
+  return (
+    <form className="grid gap-3" onSubmit={async event=>{
+      event.preventDefault();
+      if(busy) return;
+      const fields=new FormData(event.currentTarget);
+      const parsed=taskDraft.safeParse(Object.fromEntries(fields));
+      if(!parsed.success){
+        const field=parsed.error.issues[0]?.path[0];
+        return show(field==="name"?"Enter a task name.":field==="instructions"?"Enter instructions of up to 2,000 characters.":mode==="shared"?"Use an HTTPS address without a username or password.":"Use an HTTP or HTTPS address without a username or password.");
+      }
+      wait(true);
+      const result=await (task?window.browzer.saved("edit",task.id,parsed.data):window.browzer.saved("save",parsed.data)).catch(()=>"Couldn’t update saved tasks.");
+      if(result===true) close(true);
+      else{show(result);wait(false);}
+    }}>
+      <label>Name
+        <input ref={name} required name="name" defaultValue={task?.name} maxLength={60} className="field block mt-1 w-full min-w-0"/>
+      </label>
+      <label>Instructions
+        <textarea required name="instructions" rows={4} maxLength={2000} defaultValue={instructions} className="field block mt-1 w-full resize-y select-text"/>
+      </label>
+      <label>Starting address (optional)
+        <input name="address" type="url" maxLength={8192} defaultValue={task?.address} placeholder="https://example.org" className="field block mt-1 w-full min-w-0"/>
+      </label>
+      <label>Access
+        <select name="mode" value={mode} className="block mt-1 w-full" onChange={e=>setMode(e.target.value==="shared"?"shared":"private")}>
+          <option value="private">{accessLabels.private}</option>
+          <option value="shared">{accessLabels.shared}</option>
+        </select>
+      </label>
+      <p className="subtle">{mode==="shared"?"You’ll approve each site on every run.":"Each run starts signed out."} Leave passwords and private details out of saved tasks.</p>
+      {error && <p role="alert" className="warning">{error}</p>}
+      <div className="flex gap-2 justify-end">
+        <button type="button" className="secondary" disabled={busy} onClick={()=>close(false)}>Cancel</button>
+        <button type="submit" className="primary" disabled={busy}>{task?"Save changes":"Save task"}</button>
+      </div>
+    </form>
   );
 }
 

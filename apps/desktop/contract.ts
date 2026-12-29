@@ -25,6 +25,7 @@ import {
 } from "./model";
 import type { Mode } from "./notify";
 import type { PasswordReply, PasswordRequest } from "./passwords";
+import type { SavedAction } from "./saved-tasks";
 import type { UpdateState } from "./updater";
 
 export const chromeURL = "browzer://chrome/";
@@ -367,6 +368,7 @@ export const updateAction = z.union([
 ]);
 export type UpdateAction = z.infer<typeof updateAction>;
 export interface Bridge {
+  saved: (...args:SavedAction)=>Promise<true|string>;
   chooseChatFolder: () => Promise<string | null>;
   chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;

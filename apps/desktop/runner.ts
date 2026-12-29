@@ -23,7 +23,7 @@ export type RunDependencies = {
   connect():Promise<Browser>;
   spawn(file:string,cwd:string,receive:(event:ChatEvent)=>void,token:string):Agent;
   stop(id:string):Promise<void>;
-  read(id:string):Promise<Task|undefined>;
+  read(id:string,signal:AbortSignal):Promise<Task|undefined>;
   deadline?:(fire:()=>void,ms:number)=>()=>void;
 };
 
@@ -119,7 +119,7 @@ export function runTask(input:RunInput,deps:RunDependencies) {
       await Promise.race([chat.send(prompt),done.promise]);
       await done.promise;
       if(!ended){
-        const task=await deps.read(sessionId);
+        const task=await deps.read(sessionId,signal);
         if(task) observe(task);
       }
     }catch{

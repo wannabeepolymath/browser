@@ -93,7 +93,7 @@ for(const source of ["app quit","emergency stop","service loss"]){
     saved.act(["run",saved.list()[0]?.id],context);
     await started.promise;
     if(source==="app quit") await saved.stopAll();
-    else await saved.observe(source==="service loss"?"disconnected":"connected",true,[]);
+    else await saved.observe(source==="service loss"?"disconnected":"connected",source==="emergency stop",[]);
     expect(calls.sort()).toEqual(["close","interrupt","s"]);
     expect(saved.list()[0]?.last?.outcome).toBe("Stopped");
   });
