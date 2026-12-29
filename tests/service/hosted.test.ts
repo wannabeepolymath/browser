@@ -2091,7 +2091,7 @@ test.each(["approve_once", "reject", "close", "expire"] as const)(
       reject: "rejected",
       close: "cancelled",
       expire: "expired",
-    };
+    } as const;
     const events = await human.events_list({ taskId: sessionId });
     expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual([decisions[reason]]);
   },
