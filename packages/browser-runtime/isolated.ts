@@ -8,7 +8,7 @@ export function isolated() {
   const nodes = new Map<string, Element>();
   // Keep field identities in the isolated document, never a transcript of host input.
   const edited = new Set<HTMLElement>();
-  const agentFilled = new WeakSet<Element>();
+  const agentFilled = new WeakMap<Element, string>();
   let reviewed: Element | undefined;
   let point: [number, number] | undefined;
   function moved(e: PointerEvent) {
@@ -367,18 +367,21 @@ export function isolated() {
     }
     return metadata(watched ? [end.clientX, end.clientY] : true);
   }
+  function isField(el: Element) {
+    return (
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLSelectElement ||
+      el instanceof HTMLTextAreaElement
+    );
+  }
   function invalid(el: Element): Invalid | undefined {
-    if (
-      !(
-        el instanceof HTMLInputElement ||
-        el instanceof HTMLSelectElement ||
-        el instanceof HTMLTextAreaElement
-      )
-    )
-      return;
+    if (!isField(el)) return;
     if (
       !el.matches(":user-invalid") &&
-      (!agentFilled.has(el) || !el.willValidate || el.form?.noValidate || el.validity.valid)
+      (agentFilled.get(el) !== el.value ||
+        !el.willValidate ||
+        el.form?.noValidate ||
+        el.validity.valid)
     )
       return;
     const v = el.validity;
@@ -489,7 +492,7 @@ export function isolated() {
     }
     if (!(root instanceof Element) || !root.isConnected) return null;
     if (key === "filled") {
-      agentFilled.add(root);
+      if (isField(root)) agentFilled.set(root, root.value);
       return null;
     }
     if (key === "dragSource" || key === "dragTarget") {

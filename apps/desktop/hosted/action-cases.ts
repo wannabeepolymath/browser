@@ -35,6 +35,13 @@ export async function exercise(
   assert(!invalid.text.includes("invalid:missing"));
   assert(!JSON.stringify(invalid).includes(spaced));
   assert(!JSON.stringify(invalid).includes(correct));
+  assert.match((await snapshot()).text, /textbox Test card number invalid:format /);
+  await read("get('payment').reset()");
+  const reset = await snapshot();
+  assert(reset.text.includes("textbox Test card number"));
+  assert(!reset.text.includes("invalid:"));
+  await act({ kind: "fill", ref: await ref("card"), value: "" });
+  assert.match((await snapshot()).text, /textbox Test card number invalid:missing /);
   await act({ kind: "fill", ref: await ref("card"), value: correct });
   const fixed = await snapshot();
   assert(!fixed.text.includes("invalid:"));

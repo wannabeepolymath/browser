@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { exportPasswordCsv, importPasswords, parsePasswordCsv } from "./password-csv";
+import type { Store } from "./store";
 import { parseSetup } from "./totp";
 import { type Login, type Vault, type VaultCrypto, type VaultEntry, vaultOrigin } from "./vault";
 
 const request = z.union([
+  z.strictObject({ op: z.literal("fill-touch-id"), enabled: z.boolean() }),
   z.strictObject({ op: z.literal("never-saved") }),
   z.strictObject({
     op: z.literal("allow-saving"),
@@ -44,6 +46,7 @@ type PasswordResult =
 export type PasswordReply = PasswordResult | { ok: true; omitted: number; exported: number };
 
 type Options = {
+  store: Pick<Store, "fillTouchID">;
   vault: Vault;
   canAuth?: () => boolean;
   auth(reason: string): Promise<boolean>;
@@ -51,11 +54,21 @@ type Options = {
   saveCsv(text: string, count: number): Promise<boolean>;
 };
 
-export function passwordsHandler({ vault, canAuth, auth, pickCsv, saveCsv }: Options) {
+export function passwordsHandler({ store, vault, canAuth, auth, pickCsv, saveCsv }: Options) {
   return async (input: unknown): Promise<PasswordResult | { ok: true; omitted: number }> => {
     const parsed = request.safeParse(input);
     if (!parsed.success) return { error: "invalid_request" };
     const action = parsed.data;
+    if (action.op === "fill-touch-id") {
+      if (canAuth?.() === false) return { error: "auth_unavailable" };
+      if (
+        !action.enabled &&
+        !(await auth("Turn off Touch ID for filling in Browzer").catch(() => false))
+      )
+        return { error: "auth_required" };
+      store.fillTouchID = action.enabled;
+      return { ok: true };
+    }
     const protectedLogin = action.op === "remove" && vault.hasCode(action.id);
     const setup = action.op === "setup" && action.key !== null ? parseSetup(action.key) : null;
     if (typeof setup === "string") return { invalidSetup: setup };
