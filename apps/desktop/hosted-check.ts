@@ -528,10 +528,14 @@ async function checkObservations(page: Awaited<ReturnType<Hosted["openPage"]>>, 
     `get("next").formAction="/submit"; Object.defineProperty(HTMLButtonElement.prototype,"formAction",{get:()=>"/fake"}); void 0;`,
   );
   assert.equal((await resolve(await ref("next"))).destination, `${url}/submit`);
-  await run("get('name').value='Typed value'");
+  await run("get('name').value='Typed value'; get('step-2').hidden=false");
   const field = await resolve(await ref("name"));
   assert(field.editable && field.name === "Full name");
   assert(!(await snapshot()).text.includes("Typed value"));
+  assert.match(
+    (await snapshot()).text,
+    /combobox Workshop \[ref=.+\]\n option Select a workshop selected\n option Bird count\n option Plant survey\n/,
+  );
   await load("shop");
   await addFrame(wc, `${url}/form`);
   await addFrame(wc, `${crossSite}/form`);
