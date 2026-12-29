@@ -28,6 +28,7 @@ const expected = Object.entries(operations)
 function env(socketPath: string) {
   return {
     BROWZER_SOCKET: socketPath,
+    BROWZER_TEST_SERVICE: "1",
     BROWZER_CONTROL_TOKEN: controlToken,
     BROWZER_RESUME_TOKEN: "never-use",
     // An accidental service launch from MCP must never find a browser.
@@ -562,6 +563,7 @@ test("MCP uses an explicitly started standalone service", async () => {
       env: {
         ...process.env,
         BROWZER_SOCKET: socketPath,
+        BROWZER_TEST_SERVICE: "1",
         BROWZER_CONTROL_TOKEN: "",
         BROWZER_RESUME_TOKEN: "",
       },

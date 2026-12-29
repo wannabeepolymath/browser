@@ -42,10 +42,13 @@ const item = { service: "Browzer", name: "saved-sign-ins" };
 function keychain(): IdentitySecrets {
   return { get: () => Bun.secrets.get(item), set: (value) => Bun.secrets.set({ ...item, value }) };
 }
-export function identitySecrets(env: NodeJS.ProcessEnv, production = keychain): IdentitySecrets {
-  // Only the launch environment selects the in-memory smoke store, never an agent request.
-  if (!env.BROWZER_SMOKE_DIR) return production();
-  let key = env.BROWZER_TEST_IDENTITY_KEY ?? null;
+export const identityStores = { keychain, memory: memorySecrets };
+export function identitySecrets(env: NodeJS.ProcessEnv): IdentitySecrets {
+  // Only process entry points opt into the Keychain. No request can choose the store.
+  if (!env.BROWZER_SMOKE_DIR && env.BROWZER_TEST_SERVICE !== "1") return identityStores.keychain();
+  return identityStores.memory(env.BROWZER_TEST_IDENTITY_KEY);
+}
+function memorySecrets(key: string | null = null): IdentitySecrets {
   return {
     get: async () => key,
     set: async (value) => {
@@ -82,7 +85,7 @@ const loadPerCore = () => (os.loadavg()[0] ?? 0) / os.availableParallelism();
 
 export async function startService({
   limits,
-  secrets = identitySecrets(process.env),
+  secrets = identityStores.memory(),
   preset = process.env.BROWZER_PRESET ?? "balanced",
   // ponytail: background jobs can keep load high indefinitely. Measure foreground
   // latency before using this signal to limit parallel work in the other presets.
@@ -431,7 +434,7 @@ if (import.meta.main) {
   const controlToken = process.env.BROWZER_CONTROL_TOKEN;
   delete process.env.BROWZER_CONTROL_TOKEN;
   try {
-    const service = await startService({ controlToken });
+    const service = await startService({ controlToken, secrets: identitySecrets(process.env) });
     const stop = () => {
       void service.close().catch(() => {
         process.exitCode = 1;

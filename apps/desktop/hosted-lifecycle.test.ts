@@ -231,6 +231,7 @@ for (const orderly of [true, false]) {
       env: {
         ...process.env,
         BROWZER_SOCKET: socketPath,
+        BROWZER_TEST_SERVICE: "1",
         TMPDIR: dir,
         PLAYWRIGHT_BROWSERS_PATH: dir,
       },

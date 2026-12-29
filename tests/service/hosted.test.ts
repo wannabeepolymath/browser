@@ -618,8 +618,9 @@ test("default admission preserves balanced capacity and rejects unknown presets"
     await expect(startService({ socketPath: service.socketPath, preset })).rejects.toThrow(
       "BROWZER_PRESET must be battery-saver, balanced or performance.",
     );
+  const env = { ...process.env, BROWZER_TEST_SERVICE: "1" };
   const child = Bun.spawn([process.execPath, "apps/service/index.ts"], {
-    env: { ...process.env, BROWZER_SOCKET: service.socketPath, BROWZER_PRESET: "turbo" },
+    env: { ...env, BROWZER_SOCKET: service.socketPath, BROWZER_PRESET: "turbo" },
     stderr: "pipe",
   });
   expect(await child.exited).toBe(1);

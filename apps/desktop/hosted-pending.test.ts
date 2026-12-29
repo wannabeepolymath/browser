@@ -450,6 +450,7 @@ for (const [shutdown, action, state] of [
       env: {
         ...process.env,
         BROWZER_SOCKET: socketPath,
+        BROWZER_TEST_SERVICE: "1",
         TMPDIR: dir,
         PLAYWRIGHT_BROWSERS_PATH: dir,
       },

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { identitySecrets, startService } from "../../apps/service";
+import { identitySecrets, identityStores, startService } from "../../apps/service";
 import { connect } from "../sdk";
 import { reserve } from "./identity";
 import { seal } from "./identity-crypt";
@@ -166,15 +166,24 @@ test("corruption never falls back to leftover plaintext or echoes file contents"
 });
 
 test("only normal launches construct the Keychain store", async () => {
-  const factory = mock(() => secrets);
-  const hidden = identitySecrets({ BROWZER_SMOKE_DIR: root }, factory);
-  const restart = { BROWZER_SMOKE_DIR: root, BROWZER_TEST_IDENTITY_KEY: marker };
-  expect(await identitySecrets(restart, factory).get()).toBe(marker);
-  await hidden.set(marker);
-  expect(await hidden.get()).toBe(marker);
-  expect(factory).not.toHaveBeenCalled();
-  expect(identitySecrets({}, factory)).toBe(secrets);
-  expect(factory).toHaveBeenCalledTimes(1);
+  const factory = spyOn(identityStores, "keychain").mockReturnValue(secrets);
+  const runtime = spyOn(Runtime, "start").mockImplementation(fail);
+  try {
+    const socketPath = join(root, "test.sock");
+    await expect(startService({ socketPath })).rejects.toThrow(marker);
+    const hidden = identitySecrets({ BROWZER_SMOKE_DIR: root });
+    const restart = { BROWZER_SMOKE_DIR: root, BROWZER_TEST_IDENTITY_KEY: marker };
+    expect(await identitySecrets(restart).get()).toBe(marker);
+    expect(await identitySecrets({ BROWZER_TEST_SERVICE: "1" }).get()).toBeNull();
+    await hidden.set(marker);
+    expect(await hidden.get()).toBe(marker);
+    expect(factory).not.toHaveBeenCalled();
+    expect(identitySecrets({})).toBe(secrets);
+    expect(factory).toHaveBeenCalledTimes(1);
+  } finally {
+    runtime.mockRestore();
+    factory.mockRestore();
+  }
 });
 
 test("a locked store refuses sign-ins over RPC while ordinary sessions still open", async () => {
