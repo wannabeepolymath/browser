@@ -550,6 +550,51 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
     </section>
   );
 }
+const clients = { codex: "Codex", claude: "Claude Code", cursor: "Cursor" };
+function Connections({ rows }: { rows: State["connections"] }) {
+  useEffect(() => send("connections"), []);
+  return (
+    <section aria-label="Agent connections">
+      <h2>Agent connections</h2>
+      <p className="subtle">
+        Restart the client after a change. Keep Browzer open while agents work.
+      </p>
+      {rows === "failed" ? (
+        <p role="alert">Couldn’t check connections. Reopen Settings to retry.</p>
+      ) : (
+        (Object.keys(clients) as (keyof typeof clients)[]).map((client) => {
+          const row = rows && rows !== "busy" ? rows[client] : undefined;
+          return (
+            <div key={client}>
+              <div className="row">
+                {clients[client]}
+                {!row ? (
+                  <span className="subtle">Checking…</span>
+                ) : "action" in row ? (
+                  <>
+                    {row.action === "Remove" && <span className="subtle ml-auto">Connected</span>}
+                    <button
+                      type="button"
+                      aria-label={`${row.action} ${clients[client]}`}
+                      onClick={() => send("connections", client, row.action)}
+                    >
+                      {row.action}
+                    </button>
+                  </>
+                ) : (
+                  <span className="subtle">Manual setup</span>
+                )}
+              </div>
+              {row && "error" in row && (
+                <p className="subtle select-text whitespace-pre-wrap break-all">{row.error}</p>
+              )}
+            </div>
+          );
+        })
+      )}
+    </section>
+  );
+}
 let showImport = false;
 function Settings({ state: s }: { state: State }) {
   useLayoutEffect(() => {
@@ -563,7 +608,27 @@ function Settings({ state: s }: { state: State }) {
   return (
     <>
       <Updates state={s} />
+      {!s.private && <Connections rows={s.connections} />}
       <h2>Browsing</h2>
+      {!s.private && (
+        <section className="row" aria-label="Default browser">
+          <div className="flex-1">
+            {s.defaultBrowser ? "Browzer is your default browser" : "Default browser"}
+            {s.defaultBrowser === undefined && (
+              <div className="subtle">Unavailable in a development run</div>
+            )}
+          </div>
+          {!s.defaultBrowser && (
+            <button
+              type="button"
+              disabled={s.defaultBrowser === undefined}
+              onClick={() => send("makeDefault")}
+            >
+              Make default
+            </button>
+          )}
+        </section>
+      )}
       {(
         [
           ["engine", "Search engine", Object.keys(engines)],
@@ -594,6 +659,27 @@ function Settings({ state: s }: { state: State }) {
           type="checkbox"
           checked={p.httpsFirst}
           onChange={() => send("prefs", { ...p, httpsFirst: !p.httpsFirst })}
+        />
+      </label>
+      <label className="row">
+        <span>
+          <span id="blocking-label">Block ads and trackers</span>
+          {!s.blocking.available && (
+            <small role="status" className="ml-2">
+              Blocking lists could not be loaded
+            </small>
+          )}
+          <small id="blocking-description" className="block">
+            Blocks ads and trackers in your tabs using EasyList and EasyPrivacy. Agents' pages are
+            not filtered.
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          aria-labelledby="blocking-label"
+          aria-describedby="blocking-description"
+          checked={p.blocking}
+          onChange={() => send("prefs", { ...p, blocking: !p.blocking })}
         />
       </label>
       <label className="row">
@@ -702,7 +788,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   }
   if (!internal(t.url)) return null;
-  if (t.url === "browzer://agents/") return <Agents state={s.agents} />;
+  if (t.url === "browzer://agents/") return <Agents state={s.agents} privateMode={s.private} />;
   if (t.url === home)
     return (
       <div className="center">

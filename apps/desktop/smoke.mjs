@@ -184,7 +184,22 @@ startup.exec("CREATE TABLE kv(key TEXT PRIMARY KEY,value TEXT)");
 startup.prepare("INSERT INTO kv VALUES('folder',?)").run(JSON.stringify(folder));
 startup.close();
 let homepageUserAgent;
+const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
+let trackerHits = 0;
 const server = createServer((req, res) => {
+  if (blockingSmoke && req.url === "/blocking") {
+    res.setHeader("Content-Type", "text/html");
+    // EasyPrivacy's ://analytics.*/collect rule. Same path, different loopback hosts.
+    return res.end(`<!doctype html><body>
+      <script src="/collect.js"></script><script src="${tracker}collect.js"></script>
+      <script>document.title = document.body.textContent = window.scripts</script>`);
+  }
+  if (blockingSmoke && req.url === "/collect.js") {
+    const listed = req.headers.host === new URL(tracker).host;
+    if (listed) trackerHits++;
+    res.setHeader("Content-Type", "application/javascript");
+    return res.end(listed ? 'window.scripts += " and tracker"' : 'window.scripts = "First party"');
+  }
   if (req.url === "/submit") {
     let data = "";
     req.on("data", (chunk) => {
@@ -215,10 +230,15 @@ const server = createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const url = `http://127.0.0.1:${server.address().port}/`;
+const tracker = url.replace("127.0.0.1", "analytics.localhost");
 const captures = process.env.BROWZER_LOGIN_CAPTURES;
 const httpsShots = process.env.BROWZER_HTTPS_CAPTURES;
 const headless = captures && process.env.BROWZER_LOGIN_HEADLESS;
 const flags = [];
+if (blockingSmoke)
+  flags.push(
+    "--host-resolver-rules=MAP analytics.localhost 127.0.0.1, MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+  );
 let posts = 0;
 const origins = [];
 if (captures || httpsShots) {
@@ -879,6 +899,370 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const chatShots = process.env.BROWZER_CHAT_CAPTURES;
+  if (chatShots) {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const toolbar = page.getByRole("button", { name: "Chat with agents", exact: true });
+    const dock = page.getByRole("complementary", { name: "Agent chat" });
+    const button = (name) => dock.getByRole("button", { name, exact: true });
+    const shot = async (name) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await delay(220);
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(chatShots, `${colorScheme}-${name}.png`) });
+      }
+    };
+    await shot("closed");
+    await send("navigate", url);
+    await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
+    const native = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].contentView.children.at(-1).getBounds(),
+      );
+    const aligned = async () => {
+      const main = await page.locator("main").boundingBox();
+      for (let i = 0; i < 60; i++) {
+        const bounds = await native();
+        if (bounds.x === main.x && bounds.width === main.width) return bounds.width;
+        await delay(25);
+      }
+      assert.fail(`Native view and page differ: ${JSON.stringify([await native(), main])}`);
+    };
+    const full = await aligned();
+    await toolbar.click();
+    await dock.getByText("Not installed", { exact: true }).waitFor();
+    const open = await aligned();
+    assert.equal(full - open, 384);
+    const grip = await dock.getByRole("separator").boundingBox();
+    await page.mouse.move(grip.x + 3, grip.y + 24);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 45, grip.y + 24, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(await aligned(), open - 48);
+    await cmd("chat");
+    await dock.waitFor({ state: "detached" });
+    assert.equal(await aligned(), full);
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await toolbar.click();
+    await dock.getByText("Not installed", { exact: true }).waitFor();
+    assert.equal((await dock.boundingBox()).width, 432);
+    await shot("missing");
+    for (const file of ["codex", "claude"]) {
+      const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
+      const fixture = readFileSync(join(import.meta.dirname, "chat/fixtures/sidebar.mjs"), "utf8");
+      writeFileSync(join(bin, file), `#!${bun}\n${fixture}`, { mode: 0o700 });
+    }
+    for (const [fixture, label] of [
+      ["old", "Unsupported version"],
+      ["signedOut", "Signed out"],
+      ["installed", "Ready"],
+    ]) {
+      writeFileSync(join(bin, "state"), fixture);
+      await button("Retry").click();
+      await dock.getByText(label, { exact: true }).waitFor();
+      await dock.getByText("Detected — chat support is not available yet").waitFor();
+      await shot(fixture);
+    }
+    const project = join(dir, "Project");
+    mkdirSync(project);
+    await app.evaluate((_, path) => {
+      process.env.BROWZER_CHAT_FOLDER = path;
+    }, project);
+    const input = dock.getByRole("textbox", { name: "Message Codex" });
+    assert.ok(await input.isDisabled());
+    await button("Choose folder").click();
+    await dock.getByText("Browser tools connected (2 tools)").waitFor();
+    const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    assert.ok(pid > 1);
+    await shot("ready");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
+    await input.fill("Check the project for local changes and list the open tabs.");
+    await input.press("Enter");
+    const allow = button("Allow");
+    await allow.waitFor();
+    assert.ok(await allow.isDisabled());
+    await dock
+      .getByText("I’ll check the working tree before comparing it with the open page.")
+      .waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === "Deny");
+    await shot("permission");
+    await allow.click();
+    await dock.getByText("Allowed · git status --short").waitFor();
+    const activity = dock.locator("summary").filter({ hasText: "tabs" });
+    await activity.click();
+    await dock.getByText("browzer", { exact: true }).waitFor();
+    await dock.getByText("The working tree is clean.", { exact: false }).first().waitFor();
+    await shot("completed");
+    await button("Dismiss notice").click();
+    await input.fill("Check again.");
+    await input.press("Enter");
+    await dock.getByText("Checking the latest changes…").waitFor();
+    await button("Close chat").click();
+    await toolbar.click();
+    await activity.waitFor();
+    assert.equal(await button("Dismiss notice").count(), 0);
+    await button("Stop response").click();
+    await dock.getByText("Stopped", { exact: true }).waitFor();
+    const opened = app.waitForEvent("window", { timeout: 5000 });
+    await cmd("private");
+    const priv = await opened;
+    await priv.getByRole("button", { name: "Chat with agents", exact: true }).click();
+    await priv
+      .getByText("Chat with agents is unavailable in private windows.", { exact: true })
+      .waitFor();
+    assert.equal(await visible(), false);
+    await (await app.browserWindow(page)).evaluate((w) => w.close());
+    await gone([pid]);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS hidden agent dock, native bounds, discovery and private mode");
+    process.exit(0);
+  }
+  const defaultShots = process.env.BROWZER_DEFAULT_CAPTURES;
+  if (defaultShots) {
+    const deliver = (link) =>
+      app.evaluate(({ app }, link) => app.emit("open-url", { preventDefault() {} }, link), link);
+    const requests = () => app.evaluate(({ app }) => app.defaultRequests);
+    await send("makeDefault");
+    await cmd("settings");
+    const row = page.getByRole("region", { name: "Default browser" });
+    await row.getByText("Unavailable in a development run", { exact: true }).waitFor();
+    assert.ok(await row.getByRole("button", { name: "Make default" }).isDisabled());
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(defaultShots, `settings-${theme}.png`) });
+    }
+    assert.deepEqual(await requests(), []);
+    await send("makeDefault");
+    const another = async (kind) => {
+      const opened = app.waitForEvent("window", { timeout: 5000 });
+      await cmd(kind);
+      const next = await opened;
+      await next.locator("main h1").waitFor({ timeout: 5000 });
+      return next;
+    };
+    const second = await another("window");
+    assert.deepEqual(await requests(), ["makeDefault"]);
+    // Simulate the focus event only. Never focus a native window in smoke.
+    await (await app.browserWindow(page)).evaluate((w) => w.emit("focus"));
+    const incognito = await another("private");
+    await incognito.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    const count = () => app.evaluate(({ webContents }) => webContents.getAllWebContents().length);
+    const before = await count();
+    await deliver("browzer://settings/");
+    assert.equal(await count(), before);
+    await deliver(url);
+    await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
+    assert.equal(await page.locator(".tab").count(), 3);
+    assert.equal(await second.locator(".tab").count(), 1);
+    assert.equal(await incognito.locator(".tab").count(), 1);
+    assert.ok(app.windows().some((p) => p.url() === url));
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS default browser Settings, simulated request and regular-window link routing");
+    process.exit(0);
+  }
+  if (blockingSmoke) {
+    const fixture = `${url}blocking`;
+    const both = "First party and tracker";
+    const shots = process.env.BROWZER_BLOCKING_CAPTURES;
+    const counted = "1 ad or tracker blocked on this page";
+    const siteOff = "Ad and tracker blocking is off for this site";
+    const off = "Ad and tracker blocking is off everywhere";
+    const shield = (p, name) => p.getByRole("button", { name, exact: true });
+    const panel = (p) => p.getByRole("region", { name: "Ad and tracker blocking" });
+    const setting = (p) => p.getByRole("checkbox", { name: "Block ads and trackers", exact: true });
+    async function capture(theme, name, target = page) {
+      assert.equal(await visible(), false);
+      if (shots) await target.screenshot({ path: join(shots, `${theme}-${name}.png`) });
+    }
+    async function observe(p) {
+      p.setDefaultTimeout(7000);
+      await p.evaluate(() => {
+        window.browzer.subscribe((s) => {
+          window.latest = s;
+        });
+      });
+      await p.waitForFunction(() => window.latest?.blocking.available);
+    }
+    async function check(p, blocked, exempt) {
+      await p.getByTitle(blocked ? "First party" : both, { exact: true }).waitFor();
+      assert.deepEqual(await p.evaluate(() => window.latest.blocking), {
+        available: true,
+        blocked,
+        exempt,
+      });
+    }
+    const exempt = (p, value) =>
+      p.evaluate((value) => {
+        const { current, spaces } = window.latest;
+        const id = spaces.find((s) => s.id === current).active;
+        window.browzer.send("exemptSite", id, "127.0.0.1", value);
+      }, value);
+    await observe(page);
+    await page.getByLabel("Address or search").blur();
+    await send("navigate", fixture);
+    await check(page, 1, false);
+    assert.equal(await shield(page, counted).textContent(), "1");
+    assert.equal(trackerHits, 0);
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.latest.blocking.blocked), 0);
+    await shield(page, "Ad and tracker blocking is on. Nothing blocked on this page").waitFor();
+    await send("navigate", fixture);
+    await check(page, 1, false);
+    await page.waitForFunction(() => window.latest.agents.status === "connected");
+    const agent = await connect({ name: "Blocking checks", socketPath });
+    try {
+      const { id: sessionId } = await agent.session_create({
+        engine: "hosted",
+        localOrigins: [url, tracker],
+      });
+      const { id: tabId, ownership } = await agent.tab_create({ sessionId });
+      const run = (action) => agent.action_run({ tabId, generation: ownership.generation, action });
+      await run({ kind: "goto", url: fixture });
+      assert.equal((await run({ kind: "text" })).trim(), both);
+      await agent.session_close({ sessionId });
+    } finally {
+      await agent.close();
+    }
+    assert.equal(trackerHits, 1);
+    const siteSwitch = panel(page).getByRole("checkbox", {
+      name: "Block ads and trackers on this site",
+    });
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      assert.equal(await page.locator("[popovertarget=blocking]").count(), 0);
+      assert.ok(await setting(page).isChecked());
+      await setting(page).evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await capture(theme, "settings");
+      await cmd("close");
+      await shield(page, counted).waitFor();
+      await capture(theme, "count", page.locator("header"));
+      await shield(page, counted).click();
+      await panel(page).getByText("127.0.0.1").waitFor();
+      await panel(page).getByText(counted).waitFor();
+      await page.locator("main .palette-still").evaluate((img) => img.decode());
+      const anchor = await shield(page, counted).boundingBox();
+      const box = await panel(page).boundingBox();
+      assert.ok(
+        Math.abs(box.x + box.width - anchor.x - anchor.width) < 1,
+        JSON.stringify({ anchor, box }),
+      );
+      assert.ok(box.y >= anchor.y + anchor.height && box.y < anchor.y + anchor.height + 12);
+      assert.ok(await siteSwitch.isChecked());
+      await capture(theme, "popover");
+      await siteSwitch.click();
+      await check(page, 0, true);
+      await shield(page, siteOff).waitFor();
+      await capture(theme, "exempt", page.locator("header"));
+      await shield(page, siteOff).click();
+      assert.equal(await siteSwitch.isChecked(), false);
+      await siteSwitch.press("Escape");
+      await panel(page).waitFor({ state: "hidden" });
+      await page.locator("main .palette-still").waitFor({ state: "detached" });
+      assert.equal(await visible(), false);
+      if (theme === "light") {
+        await shield(page, siteOff).click();
+        await page.locator("main").click();
+        await panel(page).waitFor({ state: "hidden" });
+        await shield(page, siteOff).press("Enter");
+        await siteSwitch.click();
+        await check(page, 1, false);
+      }
+    }
+    for (const first of [true, false]) {
+      const opened = app.waitForEvent("window", { timeout: 5000 });
+      await cmd("private");
+      const p = await opened;
+      await p.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+      await observe(p);
+      await p.evaluate((href) => window.browzer.send("navigate", href), fixture);
+      await check(p, 1, false);
+      if (first) {
+        await exempt(p, true);
+        await check(p, 0, true);
+      }
+      const closed = p.waitForEvent("close");
+      await p.evaluate(() => window.browzer.send("command", "close"));
+      await closed;
+    }
+    assert.equal(await visible(), false);
+    await exit();
+    const restored = await launch();
+    await observe(restored);
+    await check(restored, 0, true);
+    await shield(restored, siteOff).click();
+    await panel(restored).getByRole("checkbox").click();
+    await check(restored, 1, false);
+    const command = (name) => restored.evaluate((c) => window.browzer.send("command", c), name);
+    await command("settings");
+    await setting(restored).click();
+    await restored.waitForFunction(() => !window.latest.prefs.blocking);
+    await command("close");
+    await shield(restored, off).waitFor();
+    await command("reload");
+    await check(restored, 0, false);
+    await shield(restored, off).click();
+    await panel(restored).getByText("Blocking is turned off in Settings").waitFor();
+    assert.equal(await panel(restored).getByRole("checkbox").count(), 0);
+    await panel(restored).getByRole("button", { name: "Settings" }).click();
+    assert.equal(await setting(restored).isChecked(), false);
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS owner blocking, count reset, restart, private isolation, off and hosted");
+    process.exit(0);
+  }
+  const connections = process.env.BROWZER_CONNECTION_CAPTURES;
+  if (connections) {
+    await cmd("settings");
+    const region = page.getByRole("region", { name: "Agent connections" });
+    const button = (name) => region.getByRole("button", { name, exact: true });
+    for (const name of ["Codex", "Claude Code", "Cursor"])
+      await button(`Connect ${name}`).waitFor();
+    await button("Connect Codex").click();
+    await button("Remove Codex").waitFor();
+    const config = join(dir, ".codex/config.toml");
+    const fresh = readFileSync(config, "utf8");
+    assert.match(fresh, /apps\/cli\/index.ts/);
+    writeFileSync(config, fresh.replace("index.ts", "old.ts"));
+    await button("Connect Claude Code").click();
+    await button("Repair Codex").waitFor();
+    await button("Remove Claude Code").waitFor();
+    for (const theme of ["light", "dark"]) {
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await region.scrollIntoViewIfNeeded();
+      assert.equal(await visible(), false);
+      await page.screenshot({ path: join(connections, `settings-${theme}.png`) });
+    }
+    await button("Repair Codex").click();
+    await button("Remove Codex").waitFor();
+    assert.equal(readFileSync(config, "utf8"), fresh);
+    await button("Connect Cursor").click();
+    await button("Remove Cursor").waitFor();
+    for (const name of ["Codex", "Claude Code", "Cursor"]) {
+      await button(`Remove ${name}`).click();
+      await button(`Connect ${name}`).waitFor();
+    }
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS hidden Agent connections, Connect, Repair and Remove");
+    process.exit(0);
+  }
   if (httpsShots) {
     const plain = `${url.replace("127.0.0.1", "books.browzer.test")}read?q=paper#page`;
     const secure = origins[0].replace("127.0.0.1", "shop.browzer.test");
@@ -982,14 +1366,33 @@ try {
   const inboxShots = process.env.BROWZER_INBOX_CAPTURES;
   if (inboxShots) {
     const inbox = (p) => p.getByRole("region", { name: "Inbox" });
+    const usage = (p) => p.getByRole("region", { name: "Usage" });
     const count = (p, n) => p.locator(".agent-link").getByText(`${n} unread`).waitFor();
     async function capture(p, state) {
       for (const theme of ["light", "dark"]) {
         await p.locator(".tab").getByText("Settings", { exact: true }).click();
         await p.getByLabel("Appearance").selectOption(theme);
         await p.locator(`[data-theme="${theme}"]`).waitFor();
+        if (state === "unused") {
+          await cmd("agents");
+          await usage(p).getByText("No agent activity today.").waitFor();
+          await usage(p).screenshot({ path: join(inboxShots, `${theme}-usage-empty.png`) });
+          continue;
+        }
         await p.locator(".agent-link").click();
         await p.getByLabel("Filter tasks").waitFor({ timeout: 12000 });
+        if (state === "inbox") {
+          const section = usage(p);
+          if (theme === "dark") await section.getByRole("button", { name: "7 days" }).click();
+          const row = section.getByRole("row", { name: /Reading assistant/ });
+          await row.waitFor();
+          assert.deepEqual((await row.getByRole("cell").allTextContents()).slice(0, 3), [
+            "2",
+            "0",
+            "1",
+          ]);
+          await section.screenshot({ path: join(inboxShots, `${theme}-usage.png`) });
+        }
         assert.equal(await visible(), false);
         await p.screenshot({ path: join(inboxShots, `${theme}-${state}.png`) });
       }
@@ -998,6 +1401,8 @@ try {
     await page.getByText(/No agents connected/).waitFor({ timeout: 12000 });
     await cmd("settings");
     await page.getByLabel("Agent notifications").selectOption("off");
+    await capture(page, "unused");
+    await page.locator(".tab").getByText("Settings", { exact: true }).click();
     const agent = await connect({ name: "Reading assistant", socketPath });
     try {
       const { id } = await agent.session_create({ objective: "Check library hours" });
@@ -1033,6 +1438,7 @@ try {
     const restored = await launch();
     await count(restored, 2);
     await capture(restored, "inbox");
+    console.log("PASS Usage shows two tasks, no actions and one page after restart");
     const section = inbox(restored);
     assert.equal(await section.getByRole("listitem").count(), 3);
     const dismiss = section.getByLabel("Dismiss Check library hours");
@@ -1214,7 +1620,7 @@ try {
   await hint(`Dismiss ${bring}`).click();
   await hint(bring).waitFor({ state: "detached" });
   await hint(connectHint).click();
-  await page.getByText("browzer setup", { exact: true }).waitFor({ timeout: 12000 });
+  await hint("Open Agent connections in Settings").waitFor({ timeout: 12000 });
   await cmd("close");
   await hint(`Dismiss ${connectHint}`).click();
   await page.locator(".hints").waitFor({ state: "detached" });

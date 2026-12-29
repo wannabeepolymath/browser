@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Review, Tab, Task } from "@browzer/protocol";
+import type { Review, Tab, Task, TaskEvent } from "@browzer/protocol";
 import { type Identity, openStore, type Store, type StoredGrant } from ".";
 
 const dirs: string[] = [];
@@ -63,6 +63,102 @@ function seed(db: Store) {
   db.tabs.create(tab);
 }
 
+test("agent usage clips running time and counts dispatches, tabs, requests and terminal transitions", () => {
+  const db = open();
+  const week = new Date(2026, 2, 6).getTime();
+  const today = new Date(2026, 2, 12).getTime();
+  const now = today + 9000;
+  const reader = { id: "reader" };
+  for (const a of [agent, reader]) db.agents.create(a, "Assistant");
+  expect(db.agents.usage(7, now)).toEqual([]);
+  function history(id: string, start: number, owner = agent, human = false) {
+    db.tasks.create({ ...task, agent: owner, id }, human);
+    function record(
+      at: number,
+      state: Task["state"],
+      operation?: string,
+      outcome?: TaskEvent["outcome"],
+    ) {
+      const event: TaskEvent = { taskId: id, at, type: "state", state, operation, outcome };
+      db.events.append(event);
+    }
+    record(start, "running");
+    return record;
+  }
+  history("old", week - 2)(week - 1, "failed");
+  history("instant", week)(week, "completed");
+  const first = history("first", week - 100);
+  first(week - 1, "running", "tab_create");
+  first(week, "running", "tab_create");
+  first(week + 100, "failed");
+  first(week + 101, "failed", "action_run", "action_failed");
+  history("yesterday", today - 11)(today - 1, "completed");
+  history("midnight", today - 10)(today, "completed");
+  history("sign-in", today, reader, true)(today + 1, "running", "tab_create");
+  history("still-running", week - 1, reader);
+  const order = history("checkout", today - 500);
+  order(today - 1, "running", "action_run");
+  order(today, "running", "action_run", "approval_required");
+  order(today, "waiting_approval", "approval_request");
+  order(today + 500, "waiting_approval", "approval_approved");
+  order(today + 500, "running", "action_run");
+  order(today + 600, "running", "action_run", "outcome_unknown");
+  order(today + 600, "outcome_unknown");
+  order(today + 800, "outcome_unknown", "restart");
+  const live = history("live", today);
+  live(today, "running", "tab_create");
+  live(today + 1000, "paused");
+  live(today + 3000, "running");
+  live(now, "running", "action_run");
+  live(now + 1, "failed");
+  const a = {
+    agentId: agent.id,
+    tasks: 2,
+    actions: 2,
+    pages: 1,
+    runningMs: 7100,
+    approvals: 1,
+    failed: 0,
+    unknown: 1,
+  };
+  const b = {
+    agentId: reader.id,
+    tasks: 1,
+    actions: 0,
+    pages: 0,
+    runningMs: 9000,
+    approvals: 0,
+    failed: 0,
+    unknown: 0,
+  };
+  expect(db.agents.usage(1, now)).toEqual([a, b]);
+  expect(db.agents.usage(7, now)).toEqual([
+    { ...a, tasks: 6, actions: 3, pages: 2, runningMs: 7720, failed: 1 },
+    { ...b, runningMs: now - week },
+  ]);
+  expect(db.agents.usage(1, now + 1)[0]).toMatchObject({ failed: 1, runningMs: 7101 });
+});
+
+test("agent usage excludes downtime and repeated recovery records", () => {
+  const db = open();
+  seed(db);
+  const now = new Date(2026, 2, 12, 12).getTime();
+  const before = now - 86400000;
+  for (const at of [before, now]) {
+    const event: TaskEvent = {
+      taskId: task.id,
+      type: "state",
+      at,
+      state: "outcome_unknown",
+      operation: "restart",
+    };
+    db.events.append(event);
+  }
+  db.events.append({ taskId: task.id, type: "state", at: before - 100, state: "running" });
+  expect(db.agents.usage(1, now)).toEqual([]);
+  expect(db.agents.usage(7, now)[0]).toMatchObject({ tasks: 1, runningMs: 0, unknown: 1 });
+});
+
 test("empty file migrates to WAL, enforces foreign keys and reopens with current ownership", () => {
   const path = file();
   writeFileSync(path, "");
@@ -81,7 +177,7 @@ test("empty file migrates to WAL, enforces foreign keys and reopens with current
   {
     using inspect = new Database(path);
     expect(inspect.query("PRAGMA journal_mode").get()).toEqual({ journal_mode: "wal" });
-    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+    expect(inspect.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
   }
   const next = open(path);
   expect(next.identities.get(identity.id)).toEqual({ ...identity, lastUsed: 400 });
@@ -101,7 +197,7 @@ test("legacy profiles stay saved and old tasks keep their original classificatio
   {
     using old = new Database(path);
     old.run(
-      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; PRAGMA user_version=1",
+      "ALTER TABLE identities DROP COLUMN provisional; ALTER TABLE tasks DROP COLUMN humanSignIn; ALTER TABLE tasks DROP COLUMN objective; ALTER TABLE tasks DROP COLUMN result; DROP INDEX verification_pending; ALTER TABLE actions DROP COLUMN verification; PRAGMA user_version=1",
     );
   }
   const next = open(path);
@@ -189,6 +285,31 @@ test("restart separates unknown sends from safe recovery and leaves finished wor
   expect(next.actions.get(action.id)).toEqual({ ...action, dispatchedAt: 10, outcome: null });
   expect(next.tasks.get("done")?.state).toBe("completed");
   expect(next.actions.get("paid")?.outcome).toBe("completed");
+});
+
+test("restart recovers interrupted dispatches beyond the owner display limit", () => {
+  const path = file();
+  const db = open(path);
+  seed(db);
+  for (let i = 0; i <= 100; i++) {
+    const id = crypto.randomUUID();
+    db.actions.create({ ...action, id });
+    db.actions.dispatch(id);
+    db.verifications.stage(id, {
+      site: `https://shop${i}.test`,
+      operation: "purchase",
+      description: "Buy tea",
+    });
+    expect(db.verifications.resolve({ id, resolution: "dismiss" })).toBeUndefined();
+  }
+  expect(db.verifications.list()).toEqual([]);
+  close(db);
+  const next = open(path);
+  next.recoverAfterRestart();
+  expect(next.verifications.list()).toHaveLength(100);
+  for (let i = 0; i <= 100; i++)
+    expect(next.verifications.blocks(`https://shop${i}.test`, "purchase")).toBeTrue();
+  expect(next.verifications.blocks("https://shop0.test", "send")).toBeFalse();
 });
 
 test("restart blocks a recorded unknown payment even if another action finished", () => {

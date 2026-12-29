@@ -32,6 +32,7 @@ export function menus(
     item("Zoom In", "zoomIn", "CmdOrCtrl+Plus"),
     item("Zoom Out", "zoomOut", "CmdOrCtrl+-"),
     sep,
+    item("Toggle Agent Chat", "chat"),
     item("View Source", "source", "CmdOrCtrl+Alt+U"),
     item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),
   ];
@@ -40,11 +41,8 @@ export function menus(
     item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
     item("History", "history", "CmdOrCtrl+Y"),
     item("Downloads", "downloads", "CmdOrCtrl+Shift+J"),
-    {
-      ...item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
-      visible: false,
-      acceleratorWorksWhenHidden: true,
-    },
+    sep,
+    item("Stop All Agents", "stopAgents", "CmdOrCtrl+Alt+Shift+."),
   ];
   const settings = item("Settings…", "settings", "CmdOrCtrl+,");
   const palette = item("Command Palette…", "palette", "CmdOrCtrl+K");
@@ -126,6 +124,7 @@ export function menus(
       ...file.slice(0, 4),
       sep,
       ...library,
+      item("Toggle Agent Chat", "chat"),
       sep,
       print,
       ...view.slice(4, 8),

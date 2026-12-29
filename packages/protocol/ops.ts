@@ -4,6 +4,9 @@ import { z } from "zod";
 export const errorCode = z.enum([
   "action_failed",
   "engine_unavailable",
+  "mode_unavailable",
+  "emergency_stopped",
+  "pending_verification",
   "session_not_found",
   "tab_not_found",
   "not_owner",
@@ -20,6 +23,8 @@ export const errorCode = z.enum([
   "busy",
 ]);
 export type ErrorCode = z.infer<typeof errorCode>;
+export const emergencyStoppedMessage =
+  "The owner has stopped all agents. Work resumes when the owner allows it. Stop retrying and tell your user.";
 export const maxRequestBytes = 1024 * 1024;
 export const maxResponseBytes = 16 * maxRequestBytes;
 
@@ -141,7 +146,9 @@ const note = z
   .optional();
 const task = z.object({ id, agent, state, objective: note, result: note });
 const sessionEngine = z.enum(["headless", "hosted"]);
-const session = z.object({ id, task, identityId: id.nullable() });
+const loginMode = z.enum(["shared", "profile", "private"]);
+export type LoginMode = z.infer<typeof loginMode>;
+const session = z.object({ id, task, identityId: id.nullable(), mode: loginMode });
 const ownership = z.object({
   controller: z.union([agent, z.literal("human")]),
   observers: z.array(agent),
@@ -248,8 +255,19 @@ export const hello = z.strictObject({
 });
 export const welcome = z.object({ connectionId: id, agentId: id, resumeToken: id });
 const limits = z.object({ tasks: timestamp, pages: timestamp, screenshots: timestamp });
+const verification = review.pick({ agentId: true, taskId: true, operation: true }).extend({
+  id,
+  at: timestamp,
+  site: z.url({ protocol: /^https?$/ }),
+  description: review.shape.actionLabel,
+});
+export type Verification = z.infer<typeof verification>;
 const status = z.object({
+  verifications: verification.array().max(100).optional(),
   healthy: z.boolean(),
+  availableModes: loginMode.array(),
+  defaultMode: loginMode,
+  emergencyStopped: z.boolean().default(false),
   hostedAvailable: z.boolean().default(false),
   engine,
   pid: z.int().positive(),
@@ -346,6 +364,8 @@ export const operations = {
     "agent",
     z.strictObject({
       engine: sessionEngine.optional(),
+      mode: loginMode.optional(),
+      profile: z.uuid().optional().describe("Saved identity UUID for profile mode, not a name."),
       objective: note,
       identityId: id.optional(),
       identity: id.optional(),
@@ -410,6 +430,23 @@ export const operations = {
   task_complete: op("agent", byTask.extend({ result: note }), ok, "consequential"),
 
   agents_list: op("human", empty, agent.extend({ name: id.nullable() }).array(), "readOnly"),
+  agent_usage: op(
+    "human",
+    z.strictObject({ days: z.literal([1, 7]) }),
+    z.array(
+      z.object({
+        agentId: id,
+        tasks: timestamp,
+        actions: timestamp,
+        pages: timestamp,
+        runningMs: timestamp,
+        approvals: timestamp,
+        failed: timestamp,
+        unknown: timestamp,
+      }),
+    ),
+    "readOnly",
+  ),
   approvals_list: op("human", empty, approval.array(), "readOnly"),
   approval_decide: op(
     "human",
@@ -466,6 +503,7 @@ export const operations = {
     z.object({ session, tab }),
   ),
   identity_save: op("human", bySession, ok, "consequential"),
+  profile_list: op("agent", empty, identity.pick({ id: true, name: true }).array(), "readOnly"),
   identity_list: op("human", empty, identity.array(), "readOnly"),
   identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
 
@@ -475,6 +513,14 @@ export const operations = {
     z.object({ sessions: timestamp }),
     "consequential",
   ),
+  verification_resolve: op(
+    "human",
+    z.strictObject({ id: z.uuid(), resolution: z.enum(["happened", "did_not_happen", "dismiss"]) }),
+    ok,
+    "consequential",
+  ),
+  emergency_stop: op("human", empty, ok, "consequential"),
+  emergency_resume: op("human", empty, ok, "consequential"),
   service_shutdown: op("human", empty, ok, "consequential"),
   status: op("anyone", empty, status, "readOnly"),
   stop_task: op("anyone", byTask, ok, "consequential"),

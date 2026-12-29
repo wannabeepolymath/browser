@@ -10,7 +10,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cli } from "../../apps/cli/setup";
+import { connection } from "../../apps/cli/connections";
+import { type Change, checkout, cli } from "../../apps/cli/setup";
 
 let root: string;
 beforeEach(() => {
@@ -150,5 +151,67 @@ for (const [client, path] of Object.entries(paths)) {
     writeFileSync(file, "[invalid");
     expect(setup(client).code).toBe(1);
     expect(read()).toBe("[invalid");
+  });
+}
+
+const app = { command: "/New App/service/bun", args: ["--no-install", "/New App/service/mcp.js"] };
+for (const client of ["codex", "claude", "cursor"] as const) {
+  test(`Settings connects, repairs and removes only browzer for ${client}`, () => {
+    const file = join(root, paths[client]);
+    const edit = (change: Change | "Check") => connection(client, root, app, change);
+    const read = () => readFileSync(file, "utf8");
+    const toml = client === "codex";
+    expect(edit("Check")).toEqual({ action: "Connect" });
+    expect(existsSync(file)).toBeFalse();
+    expect(edit("Connect")).toEqual({ action: "Remove" });
+    const fresh = read();
+    expect(fresh).toContain(app.command);
+    expect(edit("Check")).toEqual({ action: "Remove" });
+    const original = toml
+      ? '# retained\nmodel = "mini"\n[mcp_servers.pool]\ncommand = "other"\n'
+      : JSON.stringify({ theme: "dark", mcpServers: { pool: { command: "other" } } });
+    writeFileSync(file, original);
+    const backup = `${file}.browzer.bak`;
+    mkdirSync(backup);
+    expect(edit("Connect")).toHaveProperty("error");
+    expect(read()).toBe(original);
+    rmSync(backup, { recursive: true });
+    expect(connection(client, root, checkout, "Connect")).toEqual({ action: "Remove" });
+    const old = read();
+    expect(edit("Check")).toEqual({ action: "Repair" });
+    expect(edit("Connect")).toEqual({ action: "Repair" });
+    expect(read()).toBe(old);
+    expect(edit("Repair")).toEqual({ action: "Remove" });
+    expect(read()).toContain(app.command);
+    expect(read()).not.toContain(cli);
+    writeFileSync(file, read().replaceAll("New App", "Old App"));
+    expect(edit("Repair")).toEqual({ action: "Remove" });
+    expect(edit("Remove")).toEqual({ action: "Connect" });
+    if (toml) expect(read()).toBe(original);
+    else expect(JSON.parse(read())).toEqual(JSON.parse(original));
+    expect(readFileSync(backup, "utf8")).toBe(original);
+
+    if (toml) {
+      const formatted = fresh.replace("command =", "command  =");
+      writeFileSync(file, formatted);
+      expect(edit("Remove")).toHaveProperty("error");
+      expect(read()).toBe(formatted);
+    }
+    for (const custom of [
+      toml ? "[broken" : "{/* comment */}",
+      toml
+        ? `${fresh}env = { KEY = "custom-key" }\n`
+        : fresh.replace('"stdio"', '"stdio", "env":{"KEY":"custom-key"}'),
+      fresh.replace('mcp.js"', 'mcp.js","--custom-key"'),
+      toml ? "mcp_servers = []" : '{"mcpServers":[]}',
+    ]) {
+      writeFileSync(file, custom);
+      for (const change of ["Repair", "Remove"] as const) {
+        const result = edit(change);
+        expect(result).toMatchObject({ error: expect.stringContaining(app.command) });
+        expect(JSON.stringify(result)).not.toContain("custom-key");
+        expect(read()).toBe(custom);
+      }
+    }
   });
 }

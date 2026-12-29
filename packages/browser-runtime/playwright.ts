@@ -216,7 +216,10 @@ function playwrightPage(
         scope.defer(() => from.dispose());
         const origin = elements.inspector(from, target.from, scope.signal);
         const read = async () =>
-          dragFacts(await origin().catch(failed), await inspect().catch(failed));
+          dragFacts(
+            await origin("dragReview").catch(failed),
+            await inspect("dragReview").catch(failed),
+          );
         const facts = await read();
         scope.dispatch = async (expected, before) => {
           const latest = await read();
@@ -243,7 +246,7 @@ function playwrightPage(
         };
         return facts;
       }
-      const read = (recheck = false) => inspect(recheck).catch(failed);
+      const read = (recheck = false) => inspect(recheck ? "recheck" : "playwright").catch(failed);
       const facts = await read();
       check(owner);
       const main = page.url();

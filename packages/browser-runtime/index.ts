@@ -634,14 +634,24 @@ export class AgentSession {
   }
 
   // Only run() accepts agent requests. Lifecycle, transfer and approval are trusted host methods.
-  async run(agent: Agent, input: unknown, cancel?: AbortSignal) {
-    const result = await this.#execute(agent, input, cancel);
+  async run(
+    agent: Agent,
+    input: unknown,
+    cancel?: AbortSignal,
+    beforeEffect?: (info: ClickInfo) => void,
+  ) {
+    const result = await this.#execute(agent, input, cancel, beforeEffect);
     // A late abort must preserve the real outcome, especially for approved submissions.
     if (cancel?.aborted) this.options.onCancelTooLate?.(cancel);
     return result;
   }
 
-  async #execute(agent: Agent, input: unknown, cancel?: AbortSignal) {
+  async #execute(
+    agent: Agent,
+    input: unknown,
+    cancel?: AbortSignal,
+    beforeEffect?: (info: ClickInfo) => void,
+  ) {
     const parsed = actionRequest.safeParse(input);
     if (!parsed.success) throw new Refusal("invalid_request", parsed.error.message);
     const { tabId, generation, action } = parsed.data;
@@ -771,6 +781,7 @@ export class AgentSession {
       let dispatched = false;
       const beforeDispatch = () => {
         check();
+        beforeEffect?.(info);
         this.driver.cancelEffects?.();
         this.#reserved = undefined;
         dispatched = this.#dispatching = true;

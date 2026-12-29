@@ -15,6 +15,7 @@ import type {
   ErrorCode,
   ErrorDetails,
   Input,
+  LoginMode,
   Operation,
   Output,
   ServiceEvent,
@@ -23,7 +24,7 @@ import type {
   TaskState,
 } from "@browzer/protocol";
 import { agentText } from "@browzer/protocol";
-import type { Store, StoredApproval } from "@browzer/storage";
+import type { Identity, Store, StoredApproval } from "@browzer/storage";
 
 import { filename, publish, verify } from "./download";
 import { grants } from "./grants";
@@ -64,7 +65,35 @@ export function grantableOrigin(frameUrl: string, info: ClickInfo) {
     ? info.site
     : null;
 }
+// The first advertised mode is the default. Add shared first once its runtime is ready.
+const availableModes: [LoginMode, ...LoginMode[]] = ["private", "profile"];
+
+function login(input: Input<"session_create">) {
+  const ids = [input.profile, input.identity, input.identityId].filter(Boolean);
+  const identityId = ids[0] ?? null;
+  const mode = input.mode ?? (identityId ? "profile" : availableModes[0]);
+  if (identityId && mode !== "profile")
+    throw new Fault("invalid_request", {
+      message: `${mode} mode cannot be combined with profile, identity or identityId.`,
+    });
+  if (new Set(ids).size > 1)
+    throw new Fault("invalid_request", {
+      message: "profile, identity and identityId must refer to the same saved identity.",
+    });
+  if (mode === "profile" && !identityId)
+    throw new Fault("invalid_request", {
+      message: "profile mode requires a saved identity UUID in profile, identity or identityId.",
+    });
+  if (!availableModes.includes(mode))
+    throw new Fault("mode_unavailable", {
+      message:
+        "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+    });
+  return { mode, identityId };
+}
+
 type Live = {
+  readonly mode: LoginMode;
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
@@ -303,7 +332,7 @@ export async function createHost(
   }
   function info(s: Live) {
     state(s);
-    return { id: s.task.id, task: s.task, identityId: s.identityId };
+    return { id: s.task.id, task: s.task, identityId: s.identityId, mode: s.mode };
   }
   function reviewStatus(s: Live, status: StoredApproval["status"]) {
     const a = s.review;
@@ -390,6 +419,15 @@ export async function createHost(
     await Promise.all(store.tasks.list().map(stopTask));
     discardDrafts();
   }
+  const stopKey = "emergencyStopped";
+  let emergencyStopped = store.settings.get(stopKey)?.value === "true";
+  function persistStop(stopped: boolean) {
+    const value = String(stopped);
+    if (!store.settings.update(stopKey, value)) store.settings.create(stopKey, value);
+  }
+  // Finish cancellation if the last process exited just after persisting the stop.
+  if (emergencyStopped) await stopAll();
+
   function requestApproval(s: Live, review: StoredApproval["review"], tabId: string): never {
     reviewStatus(s, "denied");
     const expiresAt = Date.now() + approvalMs;
@@ -401,6 +439,17 @@ export async function createHost(
     s.review = a;
     event(s.task, { operation: "approval_request", approvalId: a.id, tabId });
     throw new Fault("approval_required", { approvalId: a.id });
+  }
+  function checkVerification(info: ClickInfo) {
+    const operation = classifyClick(info);
+    if (operation === "browse") return;
+    // A blank popup has an opaque origin. In that case use the checked web destination.
+    const site = info.site === "null" ? new URL(info.destination).origin : info.site;
+    if (store.verifications.blocks(site, operation))
+      throw new Fault("pending_verification", {
+        message: `An earlier ${operation} on ${site} may or may not have gone through. The owner must check it before this can be tried again. Do not retry; tell your user.`,
+      });
+    return { site, operation };
   }
   async function run(input: ActionRequest, ctx: Context) {
     const { action, tabId, generation } = input;
@@ -440,7 +489,12 @@ export async function createHost(
     event(s.task, fields);
     s.inFlight++;
     try {
-      const result = await s.browser.run(s.task.agent, input, ctx.signal);
+      const result = await s.browser.run(s.task.agent, input, ctx.signal, (info) => {
+        // Another session may have lost its result while this driver prepared the click.
+        const effect = checkVerification(info);
+        if (effect)
+          store.verifications.stage(id, { ...effect, description: info.name.slice(0, 160) });
+      });
       if (late.has(ctx.signal)) event(s.task, { ...fields, operation: "cancel_too_late" });
       const current =
         live.has(s.task.id) &&
@@ -480,7 +534,7 @@ export async function createHost(
             ? ctx.signal.reason.code
             : codeOf(error);
       store.actions.recordOutcome(id, {
-        code: error instanceof Refusal ? error.code : "closed",
+        code: code === "outcome_unknown" ? code : error instanceof Refusal ? error.code : "closed",
         message: code,
       });
       event(s.task, { ...fields, outcome: code });
@@ -491,6 +545,7 @@ export async function createHost(
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
       if (action.kind === "table" && code === "invalid_request")
         throw new Fault(code, { message: "The referenced element is not a table." });
+      if (code === "pending_verification") throw error;
       throw new Fault(code);
     } finally {
       s.inFlight--;
@@ -521,30 +576,32 @@ export async function createHost(
   function held(id: string) {
     return opening.has(id) || store.sessions.list().some((s) => s.held && s.identityId === id);
   }
+  function canUseProfile(agentId: string, identity: Identity) {
+    return (
+      !identity.provisional &&
+      (!identity.allowedAgents.length || identity.allowedAgents.includes(agentId)) &&
+      store.grants.lookup(agentId, "identity", identity.id).length > 0
+    );
+  }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
     const { dialogs, viewport, localOrigins, engine = "headless" } = input;
+    const { mode, identityId } = login(input);
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
+      if (mode === "profile")
+        throw new Fault("invalid_request", {
+          message: "The hosted engine does not support profile mode. Use headless.",
+        });
       if (!hosted?.available) throw new Fault("engine_unavailable");
-      if (input.identity || input.identityId || dialogs === "accept")
-        throw new Fault("invalid_request");
+      if (dialogs === "accept") throw new Fault("invalid_request");
       owner = { session: Runtime.createSession.bind(Runtime, scheduler, hosted) };
     }
-    if (input.identity && input.identityId && input.identity !== input.identityId)
-      throw new Fault("invalid_request");
-    const identityId = input.identity ?? input.identityId ?? null;
     const identity = identityId ? store.identities.get(identityId) : null;
     const agent = ctx.principal.agent;
     const signal = AbortSignal.any([ctx.signal, stop.signal]);
     admit(scheduler.tasks);
     if (identityId) {
-      if (
-        !identity ||
-        (!humanOnly &&
-          (identity.provisional ||
-            (identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
-            !store.grants.lookup(agent.id, "identity", identityId).length))
-      )
+      if (!identity || (!humanOnly && !canUseProfile(agent.id, identity)))
         throw new Fault("permission_denied");
       if (held(identityId)) throw new Fault("busy");
       opening.add(identityId);
@@ -575,8 +632,9 @@ export async function createHost(
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
           classifyClick: (url, _id, info, matchOnly) => {
-            const op = classifyClick(info);
-            if (op === "browse") return op;
+            const effect = checkVerification(info);
+            if (!effect) return "browse";
+            const { operation: op } = effect;
             const origin = grantableOrigin(url, info);
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
@@ -612,6 +670,7 @@ export async function createHost(
           activity: new Set(),
           inFlight: 0,
           identityId,
+          mode,
           humanOnly,
         };
         live.set(task.id, s);
@@ -636,8 +695,17 @@ export async function createHost(
       else holds.delete(principal);
       return { sessions: live.size + admitting };
     },
-    status: () => ({
+    verification_resolve(input) {
+      const resolved = store.verifications.resolve(input);
+      if (!resolved) throw new Fault("invalid_request");
+      notify(resolved);
+    },
+    status: (_, { principal }) => ({
+      ...(principal.human && { verifications: store.verifications.list() }),
       healthy: true,
+      availableModes,
+      defaultMode: availableModes[0],
+      emergencyStopped,
       hostedAvailable: hosted?.available ?? false,
       engine,
       pid: process.pid,
@@ -651,6 +719,7 @@ export async function createHost(
       },
     }),
     agents_list: () => store.agents.list(),
+    agent_usage: ({ days }) => store.agents.usage(days),
     tasks_list: () =>
       store.tasks.list().map((task) => {
         const s = live.get(task.id);
@@ -663,6 +732,19 @@ export async function createHost(
       if (task) await stopTask(task);
     },
     stop_all: stopAll,
+    async emergency_stop() {
+      // Fail closed even if storage fails. Only reopen admission after a durable resume.
+      emergencyStopped = true;
+      try {
+        persistStop(true);
+      } finally {
+        await stopAll();
+      }
+    },
+    emergency_resume() {
+      persistStop(false);
+      emergencyStopped = false;
+    },
     async session_create(input, ctx) {
       return info(await create(input, ctx));
     },
@@ -910,6 +992,11 @@ export async function createHost(
       store.identities.create(identity);
       return identity;
     },
+    profile_list: (_, { principal }) =>
+      store.identities
+        .list()
+        .filter((i) => canUseProfile(principal.agent.id, i))
+        .map(({ id, name }) => ({ id, name })),
     identity_list: () => store.identities.list().filter((i) => !i.provisional),
     identity_delete({ identityId }) {
       if (held(identityId)) throw new Fault("busy");
@@ -918,6 +1005,9 @@ export async function createHost(
   } satisfies Handlers;
   return {
     handlers,
+    get emergencyStopped() {
+      return emergencyStopped;
+    },
     late,
     releaseHold: (principal: Principal) => holds.delete(principal),
     browserFor: (id: string) => tab(id).s.browser,

@@ -10,13 +10,18 @@ import {
   trusted,
 } from "./contract";
 import {
+  blockingStatus,
+  canExempt,
+  chatWidth,
   destination,
   engines,
   exportMessage,
   external,
   findCount,
   home,
+  incomingLink,
   loadFailure,
+  newWindow,
   olderTabsLabel,
   paletteHint,
   resolve,
@@ -35,6 +40,35 @@ test("the startup name pins the existing macOS Keychain account", () => {
 });
 
 const url = "https://example.com/";
+test("the shield keeps the full page count in its label and caps only the badge", () => {
+  expect(blockingStatus(true, { blocked: 0, exempt: false })).toEqual({
+    label: "Ad and tracker blocking is on. Nothing blocked on this page",
+    summary: "Nothing blocked on this page",
+    badge: "",
+  });
+  for (const blocked of [1, 99, 100]) {
+    const summary =
+      blocked === 1
+        ? "1 ad or tracker blocked on this page"
+        : `${blocked} ads and trackers blocked on this page`;
+    expect(blockingStatus(true, { blocked, exempt: false })).toEqual({
+      summary,
+      label: summary,
+      badge: blocked === 100 ? "99+" : String(blocked),
+    });
+  }
+});
+test("disabling blocking hides the badge and the global setting takes precedence", () => {
+  const site = { blocked: 1, exempt: true };
+  expect(blockingStatus(true, site)).toMatchObject({
+    label: "Ad and tracker blocking is off for this site",
+    badge: "",
+  });
+  expect(blockingStatus(false, site)).toMatchObject({
+    label: "Ad and tracker blocking is off everywhere",
+    badge: "",
+  });
+});
 test("only a saved session upgrades internal addresses, keeping its web tabs", () => {
   const tabs = new Tabs();
   tabs.open(url);
@@ -69,6 +103,26 @@ test("each search engine opens its own public results page", () => {
   expect(resolve(q, "Brave Search")).toBe("https://search.brave.com/search?q=tea%20%26%20c%2B%2B");
   // A saved choice from before Brave Search was added still parses.
   expect(preferences.parse({ ...defaults, engine: "Bing" }).engine).toBe("Bing");
+});
+test("macOS can open web links but cannot invoke searches, files or internal pages", () => {
+  for (const [accepted, refused] of [
+    ["https://example.org/book?q=one#two", "browzer://settings/"],
+    ["http://localhost:8080/index.html", "file:///tmp/index.html"],
+    ["https://example.org/page.htm", "/tmp/page.htm"],
+    ["https://example.org/contact", "mailto:help@example.org"],
+    ["https://example.org/account", "https://name@example.org/account"],
+    ["https://example.org/login", "https://:pass@example.org/login"],
+    ["https://example.org/files", "ftp://example.org/files"],
+    ["https://example.org/", "view-source:https://example.org/"],
+    ["http://example.org/docs", "example.org/docs"],
+    ["https://example.org/search", "javascript:alert(1)"],
+  ] as const) {
+    expect(incomingLink(accepted)).toBe(accepted);
+    expect(incomingLink(refused)).toBeNull();
+  }
+  const link = "https://example.org/read#page";
+  expect(incomingLink("HTTPS://EXAMPLE.ORG/read#page")).toBe(link);
+  expect(new Tabs(newWindow(link)).all.map((t) => t.url)).toEqual([link]);
 });
 test("scheme and origin boundaries", () => {
   for (const bad of [
@@ -236,6 +290,11 @@ test("only chrome main frame and structured messages", () => {
   expect(trusted(owner, owner, frame, frame, url)).toBeFalse();
   const id = crypto.randomUUID();
   for (const [good, bad] of [
+    [["connections"], ["connections", "other", "Repair"]],
+    [
+      ["connections", "codex", "Repair"],
+      ["connections", "cursor", "Connect", "/tmp/home"],
+    ],
     [
       ["command", "new"],
       ["command", "execute"],
@@ -257,8 +316,20 @@ test("only chrome main frame and structured messages", () => {
       ["undoClear", 42],
     ],
     [
-      ["bounds", 230, 80],
-      ["bounds", -1, 99999],
+      ["bounds", 230, 80, 392],
+      ["bounds", -1, 99999, 8],
+    ],
+    [
+      ["bounds", 0, 0, 8],
+      ["bounds", 0, 0, -1],
+    ],
+    [
+      ["command", "chat"],
+      ["command", "startChat"],
+    ],
+    [
+      ["bounds", 0, 0, 8],
+      ["bounds", 0, 0],
     ],
     [
       ["answer", id, "allow"],
@@ -318,6 +389,18 @@ test("validated preferences, bookmark and permission changes", () => {
   const id = crypto.randomUUID();
   for (const [valid, invalid] of [
     [
+      ["exemptSite", id, "news.example", true],
+      ["exemptSite", id, "news.example", "false"],
+    ],
+    [
+      ["exemptSite", id, "news.example", false],
+      ["exemptSite", id, "", true],
+    ],
+    [
+      ["exemptSite", id, "127.0.0.1", true],
+      ["exemptSite", "stale", "127.0.0.1", true],
+    ],
+    [
       ["prefs", defaults],
       ["prefs", { ...defaults, folder: "/tmp" }],
     ],
@@ -338,6 +421,7 @@ test("validated preferences, bookmark and permission changes", () => {
       ["revoke", url, "clipboard-read"],
     ],
     [["ready"], ["ready", null]],
+    [["makeDefault"], ["makeDefault", "file"]],
     [["focusPage"], ["focusPage", id]],
   ]) {
     expect(action.safeParse(valid).success).toBeTrue();
@@ -412,6 +496,18 @@ test("incomplete password exports lead with the omission", () => {
 
 import { canContinueHttp, httpsFallback, httpsUpgrade, preferences } from "./model";
 
+test("blocking defaults on and site exceptions follow only the displayed tab and hostname", () => {
+  expect(defaults.blocking).toBeTrue();
+  expect(preferences.parse({ ...defaults, blocking: undefined }).blocking).toBeTrue();
+  expect(preferences.parse({ ...defaults, blocking: false }).blocking).toBeFalse();
+  const tab = new Tabs().open("https://news.example:443/story");
+  expect(canExempt(tab, tab.id, "news.example")).toBeTrue();
+  expect(canExempt(tab, crypto.randomUUID(), "news.example")).toBeFalse();
+  expect(canExempt(tab, tab.id, "example")).toBeFalse();
+  expect(canExempt({ ...tab, url: "browzer://news.example/" }, tab.id, "news.example")).toBeFalse();
+  expect(canExempt({ ...tab, error: "HTTPS unavailable" }, tab.id, "news.example")).toBeFalse();
+});
+
 test("only top-level HTTP reads of public hostnames try HTTPS", () => {
   const upgrade = (url: string, method = "GET", resourceType = "mainFrame") =>
     httpsUpgrade({ url, method, resourceType }, true, new Set());
@@ -476,4 +572,10 @@ test("only the attempted upgrade can offer HTTP, and only that warning can grant
   expect(canContinueHttp(tab, tab.id, http)).toBeTrue();
   expect(canContinueHttp(tab, crypto.randomUUID(), http)).toBeFalse();
   expect(canContinueHttp(tab, tab.id, `${http}login`)).toBeFalse();
+});
+
+test("agent chat leaves at least half the window for browsing", () => {
+  expect(chatWidth(230, 760)).toBe(320);
+  expect(chatWidth(412.8, 1250)).toBe(413);
+  expect(chatWidth(900, 901)).toBe(450);
 });

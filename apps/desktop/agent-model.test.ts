@@ -5,17 +5,43 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
-import { agentAction, promptDelay, remote, takeoverReady, takeoverTarget } from "./contract";
+import {
+  action,
+  agentAction,
+  promptDelay,
+  remote,
+  takeoverReady,
+  takeoverTarget,
+  verificationTarget,
+} from "./contract";
 import { Control, Preview } from "./control";
 import { resolve } from "./model";
 
 for (const status of ["connected", "external", "starting", "disconnected"]) {
   test(`emergency stop while ${status}`, async () => {
-    let stops = 0;
+    const calls: string[] = [];
     const control = new Control("", () => {}, "/unused");
-    Object.assign(control, { status, client: { stop_all: async () => stops++ } });
+    const client = {
+      emergency_stop: async () => calls.push("persistent"),
+      emergency_resume: async () => calls.push("resume"),
+      stop_all: async () => calls.push("once"),
+    };
+    Object.assign(control, { status, client, refresh: () => {} });
     await control.stopAll();
-    expect(stops).toBe(status === "connected" || status === "external" ? 1 : 0);
+    expect(calls).toEqual(
+      status === "connected" ? ["persistent"] : status === "external" ? ["once"] : [],
+    );
+    expect(await control.act(["emergency_resume"])).toBe(status === "connected");
+    expect(calls.includes("resume")).toBe(status === "connected");
+    expect((await centreHtml(control)).includes("Stop all agents")).toBe(status === "connected");
+    if (status === "connected") {
+      Object.assign(client, {
+        emergency_stop: async () => {
+          throw Error();
+        },
+      });
+      await expect(control.stopAll()).rejects.toThrow("Could not stop all agents");
+    }
   });
 }
 
@@ -42,6 +68,18 @@ test("restart checks keep admission held until cancellation on the same service"
   const pending = control.canRestart();
   Object.assign(control, { client: undefined });
   expect(await pending).toBeFalse();
+});
+
+test("usage only reaches the connected desktop service", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const read = () => control.act(["usage", { days: 7 }]);
+  const client = { agent_usage: async ({ days }: { days: number }) => (days === 7 ? [] : false) };
+  Object.assign(control, { status: "external", client });
+  expect(await read()).toBeFalse();
+  Object.assign(control, { status: "connected" });
+  expect(await read()).toEqual([]);
+  Object.assign(control, { client: undefined });
+  expect(await read()).toBeFalse();
 });
 
 test("takeover shortcut requires the focused window’s ready live agent preview", () => {
@@ -243,9 +281,15 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["replace"],
     ["restart"],
     ["refresh"],
+    ["emergency_stop"],
+    ["emergency_resume"],
+    ["usage", { days: 1 }],
+    ["usage", { days: 7 }],
   ])
     expect(agentAction.safeParse(good).success).toBeTrue();
   for (const bad of [
+    ["usage", { days: 30 }],
+    ["usage", { days: 1, agentId: id }],
     ["pause"],
     ["resume", 12],
     ["approve_once", "arbitrary"],
@@ -261,6 +305,7 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["save_sign_in", "arbitrary"],
     [...grant, Infinity],
     ["restart", 1],
+    ["emergency_resume", id],
     ["replace", id],
     ["action_run", id],
     ["hello", {}],
@@ -691,6 +736,102 @@ async function centreHtml(control: Control) {
     Reflect.deleteProperty(globalThis, "window");
   }
 }
+
+test("pending verification is counted and only the record ID is accepted to open the site", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const agentId = (await client.agents_list())[0]?.id;
+    const id = crypto.randomUUID();
+    const record = {
+      id,
+      agentId,
+      site: "https://shop.test",
+      taskId: crypto.randomUUID(),
+      operation: "purchase",
+      description: "Buy <tea>",
+      at: Date.now(),
+    };
+    const calls: unknown[] = [];
+    const before = control.state(false).waiting;
+    Object.assign(client, {
+      status: async () => ({ pid: 1, verifications: calls.length ? [] : [record] }),
+      verification_resolve: async (choice: unknown) => calls.push(choice),
+    });
+    await refresh();
+    expect(control.state(false).waiting).toBe(before + 1);
+    const markup = await centreHtml(control);
+    for (const label of [
+      "Needs you",
+      "Pending verification",
+      "A purchase may have gone through.",
+      record.site,
+      "Survey",
+      "Buy &lt;tea&gt;",
+      "Open site",
+      "It went through",
+      "It did not",
+      "Dismiss",
+    ])
+      expect(markup).toContain(label);
+    const state = control.state(true);
+    expect(verificationTarget("browzer://agents/", state, id)).toBe(record.site);
+    expect(verificationTarget("browzer://new/", state, id)).toBeUndefined();
+    expect(verificationTarget("browzer://agents/", state, crypto.randomUUID())).toBeUndefined();
+    expect(action.safeParse(["verification_open", id]).success).toBeTrue();
+    expect(action.safeParse(["verification_open", record.site]).success).toBeFalse();
+    expect(
+      agentAction.safeParse(["verification_resolve", { id, resolution: "approve" }]).success,
+    ).toBeFalse();
+    const choice = { id, resolution: "did_not_happen" } as const;
+    const request = agentAction.parse(["verification_resolve", choice]);
+    expect(await control.act(request)).toBeTrue();
+    await refresh();
+    expect(calls).toEqual([choice]);
+    expect(control.state(false).waiting).toBe(before);
+    expect(await centreHtml(control)).not.toContain("Pending verification");
+    record.site = "file:///private";
+    expect(verificationTarget("browzer://agents/", state, id)).toBeUndefined();
+  } finally {
+    await control.close();
+  }
+});
+
+test("emergency controls stay available with no agents and follow service status", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    let stopped = false;
+    Object.assign(control, { seen: false });
+    Object.assign(client, {
+      agents_list: async () => [],
+      tasks_list: async () => [],
+      session_list: async () => [],
+      status: async () => ({ pid: 1, emergencyStopped: stopped }),
+      emergency_stop: async () => {
+        stopped = true;
+      },
+      emergency_resume: async () => {
+        stopped = false;
+      },
+    });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Stop all agents");
+    await control.stopAll();
+    await Bun.sleep(0);
+    expect(control.state(false).visible).toBeTrue();
+    const banner = await centreHtml(control);
+    expect(banner).toContain("All agents are stopped");
+    expect(banner).toContain("Resume");
+    expect(banner).not.toContain("Stop all agents");
+    Object.assign(control, { status: "disconnected" });
+    expect(await centreHtml(control)).not.toContain("All agents are stopped");
+    Object.assign(control, { status: "connected" });
+    expect(await control.act(["emergency_resume"])).toBeTrue();
+    await Bun.sleep(0);
+    expect(await centreHtml(control)).toContain("Stop all agents");
+  } finally {
+    await control.close();
+  }
+});
 
 test("revoke warns only about tasks using this agent’s sign-in", async () => {
   const { control, client, refresh } = await connected();

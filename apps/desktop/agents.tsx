@@ -1,4 +1,4 @@
-import type { Output, ServiceEvent } from "@browzer/protocol";
+import type { Output, ServiceEvent, Verification } from "@browzer/protocol";
 import {
   Activity,
   Check,
@@ -69,8 +69,93 @@ const consequence = {
 function elapsed(card: Card, now: number) {
   const end = card.live ? now : card.lastAt;
   if (!end || !card.start) return "Time unavailable";
-  const seconds = Math.max(0, Math.floor((end - card.start) / 1000));
+  return duration(end - card.start);
+}
+
+function duration(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+const uncertain = {
+  purchase: "A purchase may have gone through.",
+  send: "A message may have been sent.",
+  delete: "Something may have been deleted.",
+  submit: "A form may have been submitted.",
+};
+
+const resolutions = [
+  ["dismiss", "Dismiss"],
+  ["did_not_happen", "It did not"],
+  ["happened", "It went through"],
+] as const;
+
+function VerificationCard({
+  record,
+  name,
+  act,
+  arming,
+}: {
+  record: Verification;
+  name: string;
+  act: Act;
+  arming: ReturnType<typeof useArming>;
+}) {
+  const { id, taskId, site, operation, description } = record;
+  const [busy, setBusy] = useState(false);
+  async function resolve(resolution: (typeof resolutions)[number][0]) {
+    setBusy(true);
+    if (!(await act("verification_resolve", { id, resolution }))) setBusy(false);
+  }
+  return (
+    <section
+      className="agent-card review"
+      aria-label="Pending verification"
+      data-review-task={taskId}
+    >
+      <div className="agent-row">
+        <TriangleAlert className="review-icon" size={17} />
+        <strong>Pending verification</strong>
+        <time className="subtle ml-auto">{new Date(record.at).toLocaleString()}</time>
+      </div>
+      <div className="agent-row mt-3">
+        <strong className="review-action">{uncertain[operation]}</strong>
+        <bdi>{site}</bdi>
+      </div>
+      <p className="subtle mt-1">
+        <bdi>{name}</bdi>
+        {description && (
+          <>
+            {" "}
+            · “<bdi>{description}</bdi>”
+          </>
+        )}
+      </p>
+      <p className="mt-2">Check the site first. Each decision clears this block for all agents.</p>
+      <div className="agent-row justify-end mt-3">
+        <button
+          type="button"
+          className="link mr-auto"
+          onClick={() => send("verification_open", id)}
+        >
+          Open site
+        </button>
+        {resolutions.map(([resolution, label]) => (
+          <button
+            type="button"
+            key={resolution}
+            data-resolution={resolution}
+            className={resolution === "dismiss" ? "link subtle" : "secondary"}
+            disabled={busy || !arming.armed}
+            {...arming.guard}
+            onClick={() => resolve(resolution)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function Review({
@@ -947,7 +1032,7 @@ function Task({
       )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "failed" && <p className="warning">Task failed.</p>}
-      {state === "outcome_unknown" && (
+      {state === "outcome_unknown" && !card.recent[0]?.resolved && (
         <p className="warning">
           Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
@@ -1472,7 +1557,107 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
   );
 }
 
-export function Agents({ state }: { state: AgentState }) {
+function Usage({ data }: { data: Centre }) {
+  const [days, setDays] = useState<1 | 7>(1);
+  const [rows, setRows] = useState<Output<"agent_usage"> | null>();
+  const names = new Map(data.agents.map((a) => [a.id, a.name || "Agent"]));
+  const live = data.cards.some((c) => c.live);
+  const tasks = data.cards.length;
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      const result = await window.browzer.agent("usage", { days }).catch(() => false);
+      if (stopped) return;
+      setRows(Array.isArray(result) ? result : null);
+      const midnight = new Date().setHours(24, 0, 0, 0);
+      timer = setTimeout(read, live ? 15000 : midnight - Date.now());
+    }
+    if (tasks) void read();
+    else setRows([]);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [days, tasks, live]);
+
+  return (
+    <section aria-label="Usage" className="mb-4">
+      <div className="agent-row task-heading">
+        <h2 className="mr-auto">Usage</h2>
+        <div className="flex rounded-lg bg-(--field) p-0.5">
+          {([1, 7] as const).map((n) => (
+            <button
+              key={n}
+              type="button"
+              className="rounded-md px-3 py-1 aria-pressed:bg-(--paper) aria-pressed:font-semibold aria-pressed:text-(--accent) aria-pressed:shadow-(--shadow)"
+              aria-pressed={days === n}
+              onClick={() => {
+                if (days !== n) setRows(undefined);
+                setDays(n);
+              }}
+            >
+              {n === 1 ? "Today" : "7 days"}
+            </button>
+          ))}
+        </div>
+      </div>
+      {!rows?.length ? (
+        <p className="subtle" role="status">
+          {rows === null
+            ? "Couldn’t load usage."
+            : !rows
+              ? "Loading usage…"
+              : days === 1
+                ? "No agent activity today."
+                : "No agent activity in the last 7 days."}
+        </p>
+      ) : (
+        <div className="max-h-56 overflow-auto">
+          <table className="w-full text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
+            <thead className="subtle sticky top-0 bg-(--paper) text-xs [&_th]:font-medium">
+              <tr>
+                <th className="text-left">Agent</th>
+                <th>Tasks</th>
+                <th>Actions</th>
+                <th title="New tabs">Pages</th>
+                <th title="Time in the running state, summed across tasks">Run time</th>
+                <th title="Approval requests">Approvals</th>
+                <th>Failed</th>
+                <th title="Tasks with an unknown outcome">Unknown</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(
+                ({ agentId, tasks, actions, pages, runningMs, approvals, failed, unknown }) => (
+                  <tr key={agentId} className="border-t border-(--edge)">
+                    <th
+                      scope="row"
+                      className="max-w-44 text-left font-medium"
+                      title={names.get(agentId) ?? agentId}
+                    >
+                      <bdi className="block truncate">{names.get(agentId) || "Agent"}</bdi>
+                      <small className="subtle">{agentId.slice(0, 8)}</small>
+                    </th>
+                    <td>{tasks}</td>
+                    <td>{actions}</td>
+                    <td>{pages}</td>
+                    <td>{runningMs > 0 && runningMs < 1000 ? "<1s" : duration(runningMs)}</td>
+                    <td>{approvals}</td>
+                    <td>{failed}</td>
+                    <td>{unknown}</td>
+                  </tr>
+                ),
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function Agents({ state, privateMode }: { state: AgentState; privateMode?: boolean }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
   const watch = useContext(WatchContext);
@@ -1481,8 +1666,9 @@ export function Agents({ state }: { state: AgentState }) {
     : undefined;
   const layout = focused ? `${watch?.selected}:${watch?.panel}` : "list";
   const arming = useArming(
-    data?.approvals.length
-      ? layout + [...data.approvals, ...data.grants].map((a) => a.id).join(",")
+    data && (data.approvals.length || data.verifications.length)
+      ? layout +
+          [...data.approvals, ...data.verifications, ...data.grants].map((a) => a.id).join(",")
       : "",
   );
   const [adding, add] = useState(false);
@@ -1599,15 +1785,27 @@ export function Agents({ state }: { state: AgentState }) {
     <article className="agents">
       <div className="agent-row agent-heading">
         <h1 className="mr-auto">Agents</h1>
-        {status === "connected" && !!data?.agents.length && (
+        {status === "connected" && !data?.emergencyStopped && (
           <button
             type="button"
             className={activeTasks ? "secondary warning agent-row" : "link subtle agent-row"}
             title="Command or Control + Option or Alt + Shift + ."
-            onClick={() => run("stopAgents")}
+            onClick={() => act("emergency_stop")}
           >
             <CircleStop size={16} /> Stop all agents <kbd>⌘⌥⇧.</kbd>
           </button>
+        )}
+        {status === "connected" && data?.emergencyStopped && (
+          <div className="agent-row agent-notice w-full" role="status">
+            <CircleStop size={16} />
+            <div className="flex-1">
+              <strong>All agents are stopped</strong>
+              <p>Resuming allows new work. Stopped tasks won’t restart.</p>
+            </div>
+            <button type="button" className="secondary" onClick={() => act("emergency_resume")}>
+              Resume
+            </button>
+          </div>
         )}
       </div>
       {engine !== "running" && (
@@ -1651,14 +1849,35 @@ export function Agents({ state }: { state: AgentState }) {
           </button>
         </>
       )}
-      {status === "connected" && !!data?.approvals.length && <h2>Needs you</h2>}
-      {status === "connected" && reviews}
+      {status === "connected" && data && !!(data.approvals.length || data.verifications.length) && (
+        <>
+          <h2>Needs you</h2>
+          {reviews}
+          {data.verifications.map((record) => (
+            <VerificationCard
+              key={record.id}
+              record={record}
+              name={agentName(data, record.agentId)}
+              act={act}
+              arming={arming}
+            />
+          ))}
+        </>
+      )}
       <Inbox state={state} reveal={reveal} />
+      {status === "connected" && data && <Usage data={data} />}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
           <div className="setup">
-            No agents connected yet. Run <code>browzer setup</code> in your terminal to connect one.
+            No agents connected yet.{" "}
+            {privateMode ? (
+              "Open Settings in a regular window to connect an agent."
+            ) : (
+              <button type="button" className="secondary" onClick={() => run("settings")}>
+                Open Agent connections in Settings
+              </button>
+            )}
           </div>
         ) : (
           <>

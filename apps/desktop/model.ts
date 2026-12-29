@@ -16,6 +16,10 @@ export function web(url: string) {
   const u = URL.parse(url);
   return !!u && (u.protocol === "http:" || u.protocol === "https:") && !u.username && !u.password;
 }
+export function incomingLink(url: string) {
+  // ponytail: keep local HTML out until file navigation is supported in owner tabs.
+  return web(url) ? new URL(url).href : null;
+}
 export function httpsUpgrade(
   { url, method, resourceType }: { url: string; method: string; resourceType: string },
   enabled: boolean,
@@ -47,6 +51,30 @@ export function httpsFallback(secure: string, url: string, code?: number) {
 export function canContinueHttp(t: Tab, id: string, url: string) {
   return t.error === "HTTPS unavailable" && t.id === id && t.url === url;
 }
+export function canExempt(t: Tab, id: string, hostname: string) {
+  return t.id === id && !t.error && web(t.url) && new URL(t.url).hostname === hostname;
+}
+export function blockingStatus(
+  enabled: boolean,
+  { blocked, exempt }: { blocked: number; exempt: boolean },
+) {
+  const summary = blocked
+    ? `${blocked} ${blocked === 1 ? "ad or tracker" : "ads and trackers"} blocked on this page`
+    : "Nothing blocked on this page";
+  if (!enabled || exempt)
+    return {
+      summary,
+      label: enabled
+        ? "Ad and tracker blocking is off for this site"
+        : "Ad and tracker blocking is off everywhere",
+      badge: "",
+    };
+  return {
+    summary,
+    label: blocked ? summary : `Ad and tracker blocking is on. ${summary}`,
+    badge: blocked > 99 ? "99+" : String(blocked || ""),
+  };
+}
 export function frameAllowed(url: string, main: boolean) {
   return web(url) || (!main && /^(about:(blank|srcdoc)([?#]|$)|blob:|data:)/.test(url));
 }
@@ -76,6 +104,7 @@ export const sleepMinutes = {
   Never: Infinity,
 };
 export const preferences = z.strictObject({
+  blocking: z.boolean().default(true),
   httpsFirst: z.boolean().default(true),
   sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
   engine: z.enum(Object.keys(engines) as (keyof typeof engines)[]),
@@ -83,10 +112,12 @@ export const preferences = z.strictObject({
   layout: z.enum(["vertical", "horizontal"]),
   startup: z.enum(["restore", "new"]),
   bar: z.boolean(),
+  chatNoticeDismissed: z.boolean().optional(),
   hints: z.array(z.enum(["import", "agents"])).optional(),
 });
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
+  blocking: true,
   httpsFirst: true,
   sleep: "2 hours",
   engine: "DuckDuckGo",
@@ -189,9 +220,13 @@ function tab(url: string): Tab {
     title: internal(url) ? pages[url] : url,
   };
 }
-function space(name: string, colour: Space["colour"]): Space {
-  const first = tab(home);
+function space(name: string, colour: Space["colour"], url = home): Space {
+  const first = tab(url);
   return { id: newId(), name, colour, active: first.id, tabs: [first] };
+}
+export function newWindow(url = home): WindowState {
+  const first = space("Personal", "Sage", url);
+  return { current: first.id, spaces: [first], collapsed: false };
 }
 export function snapshot(state: WindowState) {
   return savedWindow.parse(state);
@@ -275,8 +310,7 @@ export class Tabs {
   state: WindowState;
   closed: Closed[] = [];
   constructor(state?: WindowState) {
-    const first = space("Personal", "Sage");
-    this.state = state ?? { current: first.id, spaces: [first], collapsed: false };
+    this.state = state ?? newWindow();
     if (state) this.active.lastSelected = Date.now();
   }
   get current() {
@@ -387,4 +421,8 @@ export class Tabs {
   sort() {
     this.current.tabs.sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }
+}
+
+export function chatWidth(request: number, windowWidth: number) {
+  return Math.max(320, Math.min(Math.round(request), Math.floor(windowWidth / 2)));
 }

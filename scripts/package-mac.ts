@@ -10,6 +10,13 @@ export const manifest = { name: "browzer", version, productName, main };
 export const plist = {
   // Keep the bundle ID and Developer ID stable so Squirrel can authenticate replacements.
   CFBundleIdentifier: "com.wannabeepolymath.browzer",
+  CFBundleURLTypes: [
+    {
+      CFBundleURLName: "com.wannabeepolymath.browzer.web",
+      CFBundleTypeRole: "Viewer",
+      CFBundleURLSchemes: ["http", "https"],
+    },
+  ],
   CFBundleShortVersionString: version,
   CFBundleVersion: version,
   ElectronSquirrelPreventDowngrades: true,
@@ -26,6 +33,35 @@ export async function stageDesktop(source: string, target: string) {
   for (const file of ["main.cjs", "preload.cjs", "page.cjs", "chrome.js", "style.css"])
     await cp(join(source, file), join(target, file));
   await copyLists(source, target);
+}
+
+export async function stageMcp(service: string) {
+  const workspace = resolve(import.meta.dir, "../apps/mcp");
+  const result = await Bun.build({
+    entrypoints: [join(workspace, "mcp.ts"), join(workspace, "../cli/connections.ts")],
+    naming: "[name].js",
+    outdir: service,
+    target: "bun",
+    external: ["sharp"],
+  });
+  if (!result.success) throw new AggregateError(result.logs);
+
+  // sharp exports its entry in dist, but doesn't export package.json.
+  const sharp = resolve(dirname(Bun.resolveSync("sharp", workspace)), "..");
+  const modules = join(service, "node_modules");
+  await cp(sharp, join(modules, "sharp"), { recursive: true });
+  // ponytail: only the pinned sharp runtime and Apple silicon binaries ship.
+  for (const name of [
+    "@img/colour",
+    "detect-libc",
+    "semver",
+    "@img/sharp-darwin-arm64",
+    "@img/sharp-libvips-darwin-arm64",
+  ]) {
+    const manifest = name.startsWith("@img/sharp-") ? "package" : "package.json";
+    const source = dirname(Bun.resolveSync(`${name}/${manifest}`, sharp));
+    await cp(source, join(modules, name), { recursive: true });
+  }
 }
 
 async function packageMac(stage: string) {
@@ -48,6 +84,7 @@ async function packageMac(stage: string) {
     external: ["playwright-core"],
   });
   if (!result.success) throw new AggregateError(result.logs);
+  await stageMcp(service);
   await copyFile(bun, join(service, "bun"));
   await cp(playwright, join(service, "node_modules/playwright-core"), { recursive: true });
   const browsers = join(service, "browsers");

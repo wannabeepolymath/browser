@@ -6,7 +6,9 @@ import {
   type ServiceEvent,
 } from "@browzer/protocol";
 import { z } from "zod";
+import type { Connections } from "../cli/connections";
 import type { AgentState } from "./agent-model";
+import type { ChatState } from "./chat/host";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
 import {
@@ -52,6 +54,7 @@ export const commands = [
   "agents",
   "stopAgents",
   "sidebar",
+  "chat",
   "next",
   "previous",
   "bar",
@@ -88,7 +91,10 @@ export type State = WindowState & {
   private: boolean;
   agents: AgentState;
   update: UpdateState;
+  defaultBrowser?: boolean;
+  connections?: Connections | "busy" | "failed";
   notifications: Mode;
+  blocking: { available: boolean; blocked: number; exempt: boolean };
   prefs: Preferences;
   folder: string;
   grants: Grant[];
@@ -111,7 +117,9 @@ export const loginMessage = z.strictObject({
 });
 export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
-  z.tuple([z.enum(["restart", "replace", "refresh"])]),
+  z.tuple([z.literal("usage"), operations.agent_usage.input]),
+  z.tuple([z.literal("verification_resolve"), operations.verification_resolve.input]),
+  z.tuple([z.enum(["restart", "replace", "refresh", "emergency_stop", "emergency_resume"])]),
   z.tuple([
     z.literal("sign_in"),
     z.string().trim().min(1).max(80),
@@ -133,14 +141,26 @@ export const agentAction = z.union([
 export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
+  z.tuple([z.literal("chat"), z.enum(["stop", "close", "retry"])]),
+  z.tuple([z.literal("chat"), z.literal("start"), text.startsWith("/")]),
+  z.tuple([z.literal("chat"), z.literal("send"), text.refine((s) => s.trim().length > 0)]),
+  z.tuple([z.literal("chat"), z.literal("decide"), id, z.enum(["allow", "deny"])]),
   z.tuple([z.literal("command"), z.enum(commands)]),
+  z.tuple([z.literal("connections")]),
+  z.tuple([
+    z.literal("connections"),
+    z.enum(["codex", "claude", "cursor"]),
+    z.enum(["Connect", "Repair", "Remove"]),
+  ]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space"]), id]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
+  z.tuple([z.literal("verification_open"), id]),
   z.tuple([z.literal("continueHttp"), id, z.string()]),
+  z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
@@ -153,14 +173,20 @@ export const action = z.union([
   z.tuple([z.literal("answer"), id, z.enum(["allow", "block", "dismiss"])]),
   z.tuple([z.literal("revoke"), text.refine(web), z.enum(rights)]),
   z.tuple([z.literal("find"), z.string().max(1024), z.enum(["start", "next", "previous", "stop"])]),
-  z.tuple([z.literal("bounds"), z.int().min(0).max(4096), z.int().min(0).max(4096)]),
+  z.tuple([
+    z.literal("bounds"),
+    z.int().min(0).max(4096),
+    z.int().min(0).max(4096),
+    z.int().min(0).max(16384),
+  ]),
   z.tuple([z.literal("takeoverReady"), id.nullable()]),
   z.tuple([z.literal("focusPage")]),
+  z.tuple([z.literal("makeDefault")]),
   z.tuple([z.literal("ready")]),
 ]);
 export type Action = z.infer<typeof action>;
 export const query = z.string().max(8192);
-export type Signal = "address" | "palette" | "find" | "workspace";
+export type Signal = "chat" | "address" | "palette" | "find" | "workspace";
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
   z.tuple([z.literal("handback"), operations.handback.input]),
@@ -184,6 +210,11 @@ export function takeoverReady(
   held: boolean,
 ) {
   return status === "Live" && generation === null && !busy && !held;
+}
+export function verificationTarget(url: string, state: AgentState, recordId: string) {
+  if (url !== "browzer://agents/") return;
+  const record = state.centre?.verifications.find((item) => item.id === recordId);
+  if (record && web(record.site)) return record.site;
 }
 export function takeoverTarget(
   view: { owner: object; tabId: string; generation: number | null } | undefined,
@@ -214,6 +245,8 @@ export const updateAction = z.union([
 ]);
 export type UpdateAction = z.infer<typeof updateAction>;
 export interface Bridge {
+  chooseChatFolder: () => Promise<string | null>;
+  chat: (listener: (state: ChatState) => void) => () => void;
   update: (...args: UpdateAction) => void;
   answerLogin: (id: string, choice: LoginChoice) => Promise<LoginReply>;
   passwords: (request: PasswordRequest) => Promise<PasswordReply>;
@@ -225,7 +258,9 @@ export interface Bridge {
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
-  agent: (...args: AgentAction) => Promise<boolean | ErrorCode>;
+  agent: <A extends AgentAction>(
+    ...args: A
+  ) => Promise<A extends ["usage", unknown] ? Output<"agent_usage"> | false : boolean | ErrorCode>;
   timeline: (taskId: string) => Promise<ServiceEvent[]>;
   history: (q: string) => Promise<Visit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;

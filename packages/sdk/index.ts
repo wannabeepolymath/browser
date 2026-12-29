@@ -18,6 +18,8 @@ import {
   welcome,
 } from "@browzer/protocol";
 
+export type { ErrorCode, LoginMode } from "@browzer/protocol";
+
 export function defaultSocketPath() {
   return process.env.BROWZER_SOCKET ?? join(homedir(), ".browzer", "service.sock");
 }

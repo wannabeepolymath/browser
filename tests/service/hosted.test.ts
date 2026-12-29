@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -23,7 +24,7 @@ import type { PageDriver, PageEvent, SessionDriver } from "../../packages/browse
 import { formatReview } from "../../packages/browser-runtime/isolated";
 import { Refusal } from "../../packages/core";
 import type { Action, TaskEvent } from "../../packages/protocol";
-import { type Client, connect } from "../../packages/sdk";
+import { type Client, connect, openSession, runParallel } from "../../packages/sdk";
 import { openStore } from "../../packages/storage";
 import { until } from "../client";
 
@@ -169,6 +170,413 @@ afterEach(async () => {
   await service?.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+const unavailable = {
+  code: "mode_unavailable",
+  message:
+    "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+};
+
+async function savedProfile(allowedAgents: string[] = [], grant = true) {
+  const id = crypto.randomUUID();
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    db.identities.create({
+      id,
+      name: "Travel",
+      colour: "blue",
+      allowedSites: [url],
+      allowedAgents,
+      lastUsed: null,
+      provisional: false,
+      profileDir: join(dir, id),
+    });
+  } finally {
+    db.close();
+  }
+  if (grant)
+    await human.grant_create({
+      agentId: c.agentId,
+      resources: [id],
+      operation: "identity",
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+  return id;
+}
+
+test("login modes report a fixed choice on creation, status, list, pause and resume", async () => {
+  await start();
+  expect(await c.status()).toMatchObject({
+    availableModes: ["private", "profile"],
+    defaultMode: "private",
+  });
+  const profile = await savedProfile([c.agentId]);
+  for (const input of [
+    {},
+    hosted,
+    { mode: "private" },
+    { ...hosted, mode: "private" },
+    { profile },
+    { identity: profile },
+    { identityId: profile },
+    { mode: "profile", profile },
+    { mode: "profile", identity: profile },
+    { mode: "profile", identityId: profile },
+    { profile, identity: profile, identityId: profile },
+  ] as const) {
+    const session = await c.session_create(input);
+    const saved = "profile" in input || "identity" in input || "identityId" in input;
+    const expected = {
+      id: session.id,
+      mode: saved ? "profile" : "private",
+      identityId: saved ? profile : null,
+    };
+    const request = { sessionId: session.id };
+    expect(session).toMatchObject(expected);
+    expect(await c.session_list()).toMatchObject([expected]);
+    expect(await human.session_list()).toMatchObject([expected]);
+    expect(await c.session_pause(request)).toMatchObject(expected);
+    await expect(c.session_resume({ ...request, mode: "shared" } as never)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+    expect(await c.session_resume(request)).toMatchObject(expected);
+    expect(await c.session_status(request)).toMatchObject(expected);
+    await c.session_close(request);
+  }
+});
+
+test("login modes refuse conflicting choices and never downgrade shared", async () => {
+  await start();
+  const profile = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const invalid = (message: RegExp) => ({
+    code: "invalid_request",
+    message: expect.stringMatching(message),
+  });
+  for (const mode of ["private", "shared"] as const)
+    for (const id of [{ profile }, { identity: profile }, { identityId: profile }])
+      await expect(c.session_create({ mode, ...id })).rejects.toMatchObject(
+        invalid(new RegExp(`${mode}.*identity`)),
+      );
+  for (const pair of [
+    { profile, identity: other },
+    { profile, identityId: other },
+    { identity: profile, identityId: other },
+  ])
+    await expect(c.session_create(pair)).rejects.toMatchObject(
+      invalid(/identity.*identityId.*same/),
+    );
+  await expect(c.session_create({ mode: "profile" })).rejects.toMatchObject(
+    invalid(/profile.*requires.*UUID/),
+  );
+  await expect(c.session_create({ mode: "profile", profile: "Travel" })).rejects.toMatchObject(
+    invalid(/profile.*uuid/i),
+  );
+  await expect(c.session_create({ mode: "unknown" } as never)).rejects.toMatchObject(
+    invalid(/mode/),
+  );
+  await expect(c.session_create({ ...hosted, mode: "profile", profile })).rejects.toMatchObject(
+    invalid(/hosted.*profile/),
+  );
+  for (const engine of ["headless", "hosted"] as const)
+    await expect(c.session_create({ engine, mode: "shared" })).rejects.toMatchObject(unavailable);
+  expect(await human.tasks_list()).toEqual([]);
+  expect(await human.grants_list()).toEqual([]);
+});
+
+test("login modes respect existing identity restrictions, grants and purchase approval", async () => {
+  await start();
+  const denied = await savedProfile([], false);
+  const restricted = await savedProfile([human.agentId]);
+  const profile = await savedProfile();
+  const draft = await human.identity_create({
+    name: "Draft",
+    colour: "blue",
+    allowedAgents: [],
+    allowedSites: [],
+  });
+  // Even a stale grant must not make a provisional sign-in usable.
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    db.grants.create({
+      id: crypto.randomUUID(),
+      agentId: c.agentId,
+      operation: "identity",
+      resources: [draft.id],
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+  } finally {
+    db.close();
+  }
+  const grants = await human.grants_list();
+  expect(await c.profile_list()).toEqual([{ id: profile, name: "Travel" }]);
+  await expect(c.identity_list()).rejects.toMatchObject({ code: "unauthorized" });
+  for (const id of [draft.id, restricted, denied, crypto.randomUUID()])
+    await expect(c.session_create({ mode: "profile", profile: id })).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+  for (const choice of [{ mode: "profile", profile }, { mode: "private" }] as const) {
+    const { id: sessionId } = await c.session_create({ ...choice, localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    await expect(
+      c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } }),
+    ).rejects.toMatchObject({ code: "approval_required" });
+    expect(await human.approvals_list()).toMatchObject([
+      { review: { operation: "purchase", taskId: sessionId } },
+    ]);
+    expect(await human.grants_list()).toEqual(grants);
+    await c.session_close({ sessionId });
+  }
+  expect(headless.clicks).toBe(0);
+});
+
+test("login clients SDK and parallel tasks carry profile, private and shared without fallback", async () => {
+  await start();
+  const profile = await savedProfile();
+  const session = await openSession(c, { mode: "profile", profile });
+  expect(session.mode).toBe("profile");
+  await session.complete();
+  await expect(openSession(c, { mode: "shared" })).rejects.toMatchObject(unavailable);
+  const results = await runParallel(c, [
+    { objective: "Work", mode: "profile", profile, run: (_, s) => s.mode },
+    { objective: "Read", mode: "private", run: (_, s) => s.mode },
+    { objective: "Shared", mode: "shared", run: () => "unexpected" },
+  ]);
+  expect(results).toMatchObject([
+    { status: "done", value: "profile" },
+    { status: "done", value: "private" },
+    { status: "failed", error: unavailable },
+  ]);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login clients MCP publishes both fields and reports unavailable shared login", async () => {
+  await start();
+  const client = new Mcp(
+    { name: "agent", version: "1" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  try {
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [cli, "mcp"],
+        env: { BROWZER_SOCKET: service.socketPath },
+      }),
+    );
+    const tool = (await client.listTools()).tools.find((t) => t.name === "session_create");
+    expect(tool?.inputSchema.properties).toMatchObject({
+      mode: { enum: ["shared", "profile", "private"] },
+      profile: { format: "uuid" },
+    });
+    expect(tool?.description).toMatch(/private.*profile.*shared.*unavailable.*never grant/i);
+    const create = (mode: string) =>
+      client.callTool({ name: "session_create", arguments: { mode } });
+    const denied = await create("shared");
+    expect(denied).toMatchObject({ isError: true, structuredContent: unavailable });
+    expect(denied.content).toEqual([{ type: "text", text: JSON.stringify(unavailable) }]);
+    expect(await human.session_list()).toEqual([]);
+    expect((await create("private")).structuredContent).toMatchObject({
+      result: { mode: "private" },
+    });
+  } finally {
+    await client.close();
+  }
+});
+
+test.skipIf(!Bun.which("python3"))(
+  "login clients Python sends mode and profile and preserves the service error",
+  async () => {
+    await start();
+    const script = `
+import json
+from browzer import connect, BrowzerError
+with connect("reader") as client:
+    assert client.session_create(mode="private")["mode"] == "private"
+    try:
+        client.session_create(mode="profile", profile="Travel")
+    except BrowzerError as exc:
+        assert exc.code == "invalid_request" and "uuid" in exc.message
+    else:
+        raise AssertionError()
+    try:
+        client.session_create(mode="shared")
+    except BrowzerError as exc:
+        print(json.dumps(dict(code=exc.code, message=exc.message)))
+`;
+    const child = Bun.spawn(["python3", "-B", "-c", script], {
+      cwd: join(import.meta.dir, "../../packages/python"),
+      env: { BROWZER_SOCKET: service.socketPath },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+    expect(await new Response(child.stdout).json()).toEqual(unavailable);
+    expect(await human.session_list()).toHaveLength(1);
+  },
+);
+
+async function command(args: string[], token?: string) {
+  const child = Bun.spawn([process.execPath, cli, ...args], {
+    env: { HOME: dir, BROWZER_SOCKET: service.socketPath, BROWZER_RESUME_TOKEN: token },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, out, error] = await Promise.all([
+    child.exited,
+    new Response(child.stdout).text(),
+    new Response(child.stderr).text(),
+  ]);
+  return { code, out, error };
+}
+
+test("login CLI syntax, helpful profile IDs and no shared fallback", async () => {
+  await start();
+  expect((await command(["session", "start", "--help"])).out).toMatch(
+    /--shared.*--profile.*--private.*never grant/s,
+  );
+  const run = (...args: string[]) => command(["session", "start", ...args]);
+  for (const flags of [
+    ["--shared", "--private"],
+    ["--private", "--profile", "work"],
+    ["--profile", "work", "--shared"],
+    ["--shared", "--shared"],
+  ]) {
+    const result = await run(...flags, "Check");
+    expect(result.code).toBe(1);
+    for (const flag of flags.filter((f) => f.startsWith("--")))
+      expect(result.error).toContain(flag);
+  }
+  for (const args of [[], ["--profile"], ["one", "two"], ["--engine", "bad", "Check"]])
+    expect((await run(...args)).code).toBe(1);
+  for (const args of [
+    ["sessions", "--private"],
+    ["session", "open", "Read"],
+    ["session", "start", "Read", "--session", "x"],
+  ])
+    expect((await command(args)).error).toContain("browzer session start");
+  expect((await run("--shared", "Check")).error).toContain(
+    `${unavailable.code}: ${unavailable.message}`,
+  );
+  const denied = await run("--shared", "Check", "--json");
+  expect(denied.code).toBe(1);
+  expect(JSON.parse(denied.error)).toEqual({ error: unavailable });
+  const profile = await savedProfile();
+  const forbidden = await savedProfile([], false);
+  await c.close();
+  const list = await command(["session", "start", "--profile", "Travel", "Check"], c.resumeToken);
+  expect(list.code).toBe(1);
+  expect(list.error).toMatch(/UUID.*Travel/);
+  expect(list.error).toContain(profile);
+  expect(list.error).not.toContain(forbidden);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login CLI opens only an already granted profile by UUID", async () => {
+  await start();
+  const profile = await savedProfile();
+  const args = ["session", "start", "--profile", profile, "Book"];
+  expect((await command(args)).error).toContain("permission_denied");
+  await c.close();
+  const opened = await command(args, c.resumeToken);
+  expect(opened.code).toBe(0);
+  expect(opened.out).toMatch(/\(profile\)\nWithin 30 seconds/);
+  expect(await human.session_list()).toMatchObject([{ identityId: profile, mode: "profile" }]);
+  expect((await command(["session", "close", opened.out.split(" ")[0] ?? ""])).code).toBe(0);
+});
+
+test("login CLI rotates a private token between processes, respects owner pause and removes it on close", async () => {
+  await start();
+  const opened = await command([
+    "--json",
+    "session",
+    "start",
+    "--private",
+    "--engine",
+    "hosted",
+    "Look",
+  ]);
+  expect(opened.code).toBe(0);
+  const { id, mode, next } = JSON.parse(opened.out);
+  expect(mode).toBe("private");
+  expect(next).toContain(`--session ${id} call tab_create`);
+  expect(await human.session_list()).toMatchObject([{ id, engine: "hosted" }]);
+  const file = `${service.socketPath}.${id}.resume`;
+  const token = () => readFileSync(file, "utf8");
+  const old = token();
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  expect(opened.out + opened.error).not.toContain(old);
+  const session = { sessionId: id };
+  const args = ["--json", "--session", id, "call", "tab_create", JSON.stringify(session)];
+  await expect(c.session_resume(session)).rejects.toMatchObject({ code: "session_not_found" });
+  expect((await command(args, c.resumeToken)).code).toBe(1);
+  chmodSync(file, 0o640);
+  expect((await command(args)).error).toContain("unauthorized");
+  chmodSync(file, 0o600);
+  chmodSync(dir, 0o750);
+  expect((await command(args)).error).toContain("unauthorized");
+  chmodSync(dir, 0o700);
+  const tab = await command(args);
+  expect(tab.code).toBe(0);
+  expect(JSON.parse(tab.out)).toMatchObject(session);
+  expect(token()).not.toBe(old);
+  expect(tab.out + tab.error).not.toContain(token());
+  expect(statSync(file).mode & 0o777).toBe(0o600);
+  await expect(
+    connect({ name: "browzer", socketPath: service.socketPath, resumeToken: old }),
+  ).rejects.toMatchObject({ code: "unauthorized" });
+  await human.session_pause(session);
+  const inspect = await command([
+    "--json",
+    "--session",
+    id,
+    "call",
+    "session_status",
+    JSON.stringify(session),
+  ]);
+  expect(inspect.code).toBe(0);
+  expect(JSON.parse(inspect.out).task.state).toBe("paused");
+  expect((await command(args)).error).toContain("permission_denied");
+  await human.session_resume(session);
+  const tabId = JSON.parse(tab.out).id;
+  const { generation } = await human.takeover({ tabId });
+  const close = () => command(["session", "close", id]);
+  expect((await close()).error).toContain("not_owner");
+  await human.handback({ tabId, generation });
+  expect((await close()).code).toBe(0);
+  expect(existsSync(file)).toBeFalse();
+  expect(await human.session_list()).toEqual([]);
+});
+
+test("login CLI refuses non-files and unsafe token locations", async () => {
+  await start();
+  const id = crypto.randomUUID();
+  const file = `${service.socketPath}.${id}.resume`;
+  mkdirSync(file, { mode: 0o700 });
+  writeFileSync(`${service.socketPath}.missing.resume`, "", { mode: 0o600 });
+  for (const key of [id, "missing", crypto.randomUUID()])
+    expect((await command(["session", "close", key])).error).toContain("unauthorized");
+  chmodSync(dir, 0o750);
+  expect((await command(["session", "start", "Read"])).error).toContain("unauthorized");
+  chmodSync(dir, 0o700);
+  expect(await human.session_list()).toEqual([]);
+});
+
+test.each(["session_close", "task_complete"])(
+  "login CLI uses the service default and cleans up after %s",
+  async (op) => {
+    await start();
+    const { id, mode } = JSON.parse((await command(["--json", "session", "start", "Read"])).out);
+    expect(mode).toBe("private");
+    if (op === "session_close") await human.session_pause({ sessionId: id });
+    const input = op === "session_close" ? { sessionId: id } : { taskId: id };
+    const result = await command(["--session", id, "call", op, JSON.stringify(input)]);
+    expect(result.code).toBe(0);
+    expect(readdirSync(dir).some((name) => name.endsWith(".resume"))).toBeFalse();
+  },
+);
 
 test.each(["headless", "hosted"] as const)(
   "text waits use visible reads in order on %s",
@@ -415,6 +823,10 @@ test("revoking a sign-in stops only its agent’s matching sessions and explains
   const access = await grant(human.agentId, ["work"]);
   await human.grant_revoke({ grantId: access.id });
   expect((await human.session_list()).some((s) => s.id === login.session.id)).toBeTrue();
+  await human.emergency_stop();
+  const draft = await human.identity_open({ identityId: "work", url, localOrigins: [url] });
+  await human.session_close({ sessionId: draft.session.id });
+  expect(await human.session_list()).toEqual([]);
 });
 
 test("the owner sees bounded redacted task objectives and results after completion", async () => {
@@ -981,6 +1393,19 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       const response = await call("diagnostics", { tabId });
       expect(response).toMatchObject({ result: log(engine) });
     }
+    await human.emergency_stop();
+    expect(await call("status", {})).toMatchObject({ result: { emergencyStopped: true } });
+    const error = {
+      code: "emergency_stopped",
+      message: expect.stringMatching(/Stop retrying and tell your user/),
+    };
+    expect(await call("session_create", {})).toMatchObject(error);
+    const refused = Bun.spawn([process.execPath, cli, "--json", "call", "session_create"], {
+      env,
+      stderr: "pipe",
+    });
+    expect(await refused.exited).toBe(1);
+    expect(await new Response(refused.stderr).json()).toMatchObject({ error });
   } finally {
     await client.close();
   }
@@ -1495,6 +1920,20 @@ describe("owner step details", () => {
     return { taskId, tabId, page, receive, run, click, review, navigate, check };
   }
 
+  test("pending verification retains only the masked purchase label", async () => {
+    await start();
+    const { click, review, taskId } = await task(`Buy for ${secret}`);
+    await review();
+    headless.loseOnClick = true;
+    await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    const payload = await human.status();
+    expect(payload.verifications).toMatchObject([{ taskId, description: "Buy for …" }]);
+    expect(JSON.stringify(payload)).not.toContain(secret);
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    for (const table of ["actions", "approvals", "events"])
+      expect(JSON.stringify(db.query(`SELECT * FROM ${table}`).all())).not.toContain(secret);
+  });
+
   test("masking provenance stays on the private driver path", async () => {
     await start();
     const t = await task(`Checkout ${secret}`);
@@ -1735,4 +2174,396 @@ describe("submit service", () => {
       expect(desktop.clicks).toBe(available ? 1 : 0);
     });
   }
+});
+
+async function restart() {
+  const socketPath = service.socketPath;
+  await c.close();
+  await human.close();
+  await service.close();
+  const options = { socketPath, controlToken: crypto.randomUUID() };
+  service = await startService(options);
+  human = await connect({ ...options, name: "desktop" });
+  c = await connect({ socketPath, name: "agent" });
+}
+
+describe("pending verification", () => {
+  const otherSite = "http://127.0.0.1:9001";
+  const blocked = {
+    code: "pending_verification",
+    message: `An earlier purchase on ${url} may or may not have gone through. The owner must check it before this can be tried again. Do not retry; tell your user.`,
+  };
+  const review = { code: "approval_required" };
+  async function shop(client = c, site = url) {
+    const { id: sessionId } = await client.session_create({ localOrigins: [site] });
+    const { id: tabId } = await client.tab_create({ sessionId });
+    if (!headless.lastPage) throw Error("Missing page");
+    const { page } = headless.lastPage;
+    const facts = await page.inspectClick(0, "book");
+    page.inspectClick = async (_, ref) => ({
+      ...facts,
+      site,
+      url: site,
+      destination: site,
+      link: ref === "link",
+      nameConsequence: ref === "send" ? "send" : "purchase",
+    });
+    const run = (action: Action) => client.action_run({ tabId, generation: 0, action });
+    const buy = () => run({ kind: "click", ref: "buy" });
+    return { run, buy, sessionId };
+  }
+
+  async function uncertain() {
+    const { sessionId, click } = await booking();
+    desktop.loseOnClick = true;
+    await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    const records = (await human.status()).verifications;
+    expect(records).toMatchObject([
+      {
+        id: expect.any(String),
+        taskId: sessionId,
+        agentId: c.agentId,
+        site: url,
+        operation: "purchase",
+        description: "Book visit",
+        at: expect.any(Number),
+      },
+    ]);
+    if (!records?.[0]) throw Error("Missing verification");
+    return records[0];
+  }
+
+  test("only the same site and class are blocked, across agents and grants", async () => {
+    await uncertain();
+    const { buy, run } = await shop();
+    await expect(buy()).rejects.toMatchObject(blocked);
+    expect((await c.status()).verifications).toBeUndefined();
+    const other = await connect({ socketPath: service.socketPath, name: "second" });
+    try {
+      const second = await shop(other);
+      expect((await other.status()).verifications).toBeUndefined();
+      await expect(second.buy()).rejects.toMatchObject(blocked);
+      await human.grant_create({
+        operation: "purchase",
+        agentId: other.agentId,
+        resources: [url],
+        expiresAt: Date.now() + 60000,
+        reusable: false,
+      });
+      await expect(second.buy()).rejects.toMatchObject(blocked);
+      expect(await human.grants_list()).toHaveLength(1);
+      expect(await human.approvals_list()).toEqual([]);
+      expect(headless.clicks).toBe(0);
+      await run({ kind: "goto", url: `${url}/history` });
+      expect(await run({ kind: "text" })).toBe("Visit");
+      await run({ kind: "click", ref: "link" });
+      expect(headless.clicks).toBe(1);
+      await expect(run({ kind: "click", ref: "send" })).rejects.toMatchObject(review);
+      await expect((await shop(c, otherSite)).buy()).rejects.toMatchObject(review);
+      expect((await human.approvals_list()).map((a) => a.review.operation)).toEqual([
+        "send",
+        "purchase",
+      ]);
+    } finally {
+      await other.close();
+    }
+  });
+
+  test.each(["happened", "did_not_happen", "dismiss"] as const)(
+    "only the owner can resolve after restart (%s)",
+    async (resolution) => {
+      const record = await uncertain();
+      await restart();
+      const { buy } = await shop();
+      expect((await human.status()).verifications).toEqual([record]);
+      const input = { id: record.id, resolution };
+      await expect(c.verification_resolve(input)).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(buy()).rejects.toMatchObject(blocked);
+      await expect(
+        human.verification_resolve({ ...input, id: crypto.randomUUID() }),
+      ).rejects.toMatchObject({ code: "invalid_request" });
+      await human.verification_resolve(input);
+      await expect(human.verification_resolve(input)).rejects.toMatchObject({
+        code: "invalid_request",
+      });
+      expect((await human.status()).verifications).toEqual([]);
+      const history = await human.events_list({ taskId: record.taskId });
+      expect(history.at(-1)).toMatchObject({
+        operation: "verification_resolve",
+        actionId: record.id,
+        message: {
+          happened: "The owner confirmed it went through.",
+          did_not_happen: "The owner confirmed it did not go through.",
+          dismiss: "The owner dismissed verification.",
+        }[resolution],
+      });
+      await expect(buy()).rejects.toMatchObject(review);
+      await restart();
+      expect((await human.status()).verifications).toEqual([]);
+    },
+  );
+
+  test("a purchase from a blank popup uses its web destination, never its private path", async () => {
+    await start();
+    const { buy, sessionId } = await shop();
+    const page = headless.lastPage?.page;
+    if (!page) throw Error("Missing page");
+    const facts = await page.inspectClick(0, "buy");
+    page.inspectClick = async () => ({
+      ...facts,
+      site: "null",
+      url: "about:blank",
+      destination: `${url}/private`,
+    });
+    await expect(buy()).rejects.toMatchObject(review);
+    await human.approval_decide({
+      ...(await c.approval_request({ sessionId })),
+      decision: "approve_once",
+    });
+    headless.loseOnClick = true;
+    await expect(buy()).rejects.toMatchObject({ code: "outcome_unknown" });
+    expect((await human.status()).verifications).toMatchObject([{ site: url }]);
+    await expect((await shop()).buy()).rejects.toMatchObject(blocked);
+  });
+
+  test("emergency stop wins and resuming retains the block", async () => {
+    await uncertain();
+    const { buy } = await shop();
+    await human.emergency_stop();
+    await expect(buy()).rejects.toMatchObject({ code: "emergency_stopped" });
+    await human.emergency_resume();
+    await expect((await shop()).buy()).rejects.toMatchObject(blocked);
+  });
+
+  test("a granted click rechecks before dispatch when another result is lost during preparation", async () => {
+    const { click } = await booking();
+    const { buy } = await shop();
+    await human.grant_create({
+      operation: "purchase",
+      agentId: c.agentId,
+      resources: [url],
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+    headless.prepareClick = async () => {
+      desktop.loseOnClick = true;
+      await expect(click()).rejects.toMatchObject({ code: "outcome_unknown" });
+    };
+    await expect(buy()).rejects.toMatchObject(blocked);
+    expect(headless.clicks).toBe(0);
+  });
+
+  test("a failed durable write stops a purchase before the driver can press", async () => {
+    const { click } = await booking();
+    using db = new Database(join(dir, "browzer.sqlite"));
+    db.run(
+      "CREATE TRIGGER skip_stage BEFORE UPDATE OF verification ON actions WHEN NEW.verification IS NOT NULL BEGIN SELECT RAISE(IGNORE); END",
+    );
+    await expect(click()).rejects.toMatchObject({ code: "action_failed" });
+    expect(desktop.clicks).toBe(0);
+    expect((await human.status()).verifications).toEqual([]);
+  });
+
+  test("a confirmed purchase creates no verification, including after restart", async () => {
+    const { click } = await booking();
+    await click();
+    expect(desktop.clicks).toBe(1);
+    expect((await human.status()).verifications).toEqual([]);
+    using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+    expect(db.query("SELECT id FROM actions WHERE verification IS NOT NULL").all()).toEqual([]);
+    await restart();
+    expect((await human.status()).verifications).toEqual([]);
+    await expect((await shop()).buy()).rejects.toMatchObject(review);
+  });
+});
+
+describe("emergency stop", () => {
+  const stopped = {
+    code: "emergency_stopped",
+    message:
+      "The owner has stopped all agents. Work resumes when the owner allows it. Stop retrying and tell your user.",
+  };
+
+  async function work() {
+    const { id: sessionId } = await c.session_create({ objective: "Check visit times" });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    const page = { tabId, generation: 0 };
+    expect(await c.action_run({ ...page, action: { kind: "text" } })).toBe("Visit");
+    return { sessionId, page };
+  }
+
+  test("only the owner can stop or resume, including after reconnect and restart", async () => {
+    await start();
+    const unauthorized = { code: "unauthorized" };
+    await expect(c.emergency_stop()).rejects.toMatchObject(unauthorized);
+    expect((await c.status()).emergencyStopped).toBeFalse();
+    const { sessionId, page } = await work();
+    const { tabId } = page;
+    const taskId = sessionId;
+    await human.emergency_stop();
+    expect(await human.tasks_list()).toMatchObject([{ id: taskId, state: "cancelled" }]);
+    await expect(c.emergency_resume()).rejects.toMatchObject(unauthorized);
+    for (const request of [
+      () => c.session_create(),
+      () => c.session_create(hosted),
+      () => c.session_resume({ sessionId }),
+      () => c.tab_create({ sessionId }),
+      () => c.action_run({ ...page, action: { kind: "snapshot" } }),
+      () => c.download_export({ ...page, downloadId: crypto.randomUUID() }),
+      () => c.handoff_request({ tabId, reason: "Choose a time" }),
+      () => c.task_progress({ taskId, message: "Checking" }),
+      () => c.task_complete({ taskId }),
+    ])
+      await expect(request()).rejects.toMatchObject(stopped);
+    await expect(c.session_pause({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await expect(c.approval_request({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await expect(c.tab_close({ tabId: "" })).rejects.toMatchObject({ code: "invalid_request" });
+    expect(await c.tab_close({ tabId })).toBeNull();
+    expect(await c.session_close({ sessionId })).toBeNull();
+    expect(await c.stop_task({ taskId })).toBeNull();
+    expect(await c.stop_all()).toBeNull();
+    const id = c.agentId;
+    c = await c.reconnect();
+    expect(c.agentId).toBe(id);
+    expect((await c.status()).emergencyStopped).toBeTrue();
+    await expect(c.emergency_resume()).rejects.toMatchObject(unauthorized);
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    await restart();
+    expect((await c.status()).emergencyStopped).toBeTrue();
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    await human.emergency_resume();
+    expect((await c.status()).emergencyStopped).toBeFalse();
+    expect(await c.session_list()).toEqual([]);
+    expect(await human.tasks_list()).toMatchObject([{ id: taskId, state: "cancelled" }]);
+    await expect(c.session_close({ sessionId })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await work();
+    await restart();
+    expect((await c.status()).emergencyStopped).toBeFalse();
+    await work();
+  });
+
+  test("the stop is durable and blocks work before the first session finishes closing", async () => {
+    await start();
+    await work();
+    const close = browser.close.bind(browser);
+    const closing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    browser.close = () => {
+      closing.resolve();
+      return Promise.all([close(), release.promise]).then(() => {});
+    };
+    const stop = human.emergency_stop();
+    await closing.promise;
+    try {
+      using db = new Database(join(dir, "browzer.sqlite"), { readonly: true });
+      expect(db.query("SELECT value FROM settings WHERE key='emergencyStopped'").get()).toEqual({
+        value: "true",
+      });
+      await expect(c.session_create()).rejects.toMatchObject(stopped);
+    } finally {
+      release.resolve();
+      await stop;
+    }
+  });
+
+  test("a failed setting write never lets work proceed or prevents immediate cancellation", async () => {
+    await start();
+    await work();
+    using db = new Database(join(dir, "browzer.sqlite"));
+    db.run(
+      "CREATE TRIGGER no_stop BEFORE INSERT ON settings BEGIN SELECT RAISE(ABORT, 'busy'); END",
+    );
+    await expect(human.emergency_stop()).rejects.toMatchObject({ code: "action_failed" });
+    expect(await c.session_list()).toEqual([]);
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    db.run("DROP TRIGGER no_stop");
+    await human.emergency_stop();
+    db.run(
+      "CREATE TRIGGER no_resume BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'busy'); END",
+    );
+    await expect(human.emergency_resume()).rejects.toMatchObject({ code: "action_failed" });
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    db.run("DROP TRIGGER no_resume");
+    await human.emergency_resume();
+    await work();
+  });
+
+  test("startup finishes an interrupted stop and retains uncertainty after dispatch", async () => {
+    await start();
+    await human.emergency_stop();
+    // Reconstruct the durable records just after the setting was saved, before cancellation.
+    const db = openStore(join(dir, "browzer.sqlite"));
+    try {
+      for (const id of ["reading", "booking"])
+        db.tasks.create({ id, state: "running", agent: { id: c.agentId } });
+      db.actions.create({
+        id: "book",
+        taskId: "booking",
+        consequential: true,
+        request: { tabId: "visit", generation: 0, action: { kind: "click", ref: "book" } },
+      });
+      expect(db.actions.dispatch("book")).toBeTrue();
+    } finally {
+      db.close();
+    }
+    await restart();
+    expect(await c.session_list()).toEqual([]);
+    await expect(c.session_create()).rejects.toMatchObject(stopped);
+    expect(await human.tasks_list()).toMatchObject([
+      { id: "reading", state: "cancelled" },
+      { id: "booking", state: "outcome_unknown" },
+    ]);
+  });
+
+  test("an approved click stopped after dispatch stays unknown even on a late reply", async () => {
+    const { sessionId, click, status } = await booking();
+    const page = desktop.lastPage?.page;
+    if (!page) throw Error("Missing booking page");
+    const dispatched = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<void>();
+    page.activate = async (_, _ref, _expected, before) => {
+      before?.();
+      dispatched.resolve();
+      await reply.promise;
+      return null;
+    };
+    const result = click().catch((error) => error.code);
+    await dispatched.promise;
+    try {
+      await human.emergency_stop();
+      expect(await status()).toBe("consumed");
+    } finally {
+      reply.resolve();
+    }
+    expect(await result).toBe("outcome_unknown");
+    expect(await human.tasks_list()).toMatchObject([{ id: sessionId, state: "outcome_unknown" }]);
+    expect((await human.events_list({ taskId: sessionId })).at(-1)?.outcome).toBe(
+      "outcome_unknown",
+    );
+    await restart();
+    expect((await human.tasks_list())[0]?.state).toBe("outcome_unknown");
+    const db = openStore(join(dir, "browzer.sqlite"));
+    try {
+      expect(db.actions.list().at(-1)?.outcome).toMatchObject({ code: "outcome_unknown" });
+    } finally {
+      db.close();
+    }
+  });
+
+  test("the owner can always stop even at the subscription limit", async () => {
+    await start();
+    const subscriptions = Array.from({ length: 64 }, () => human.events_subscribe());
+    const pending = subscriptions.map((s) => s.next().catch(() => {}));
+    await expect(human.status()).rejects.toMatchObject({ code: "busy" });
+    await human.emergency_stop();
+    expect((await c.status()).emergencyStopped).toBeTrue();
+    await human.close();
+    await Promise.all(pending);
+  });
 });

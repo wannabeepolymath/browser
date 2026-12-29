@@ -17,6 +17,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   type LucideIcon,
+  MessageSquare,
   Minus,
   Moon,
   MousePointer2,
@@ -30,6 +31,9 @@ import {
   RotateCw,
   Search,
   Settings2,
+  ShieldCheck,
+  ShieldMinus,
+  ShieldOff,
   SquareTerminal,
   Star,
   TriangleAlert,
@@ -50,10 +54,12 @@ import {
   type WatchFrame,
   watchLabel,
 } from "./agent-model";
+import { ChatDock } from "./chat";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
 import {
+  blockingStatus,
   colours,
   findCount,
   home,
@@ -488,6 +494,7 @@ const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
   checkUpdates: [Download],
   agents: [Activity],
   stopAgents: [CircleStop, "⌥⇧⌘."],
+  chat: [MessageSquare],
   sidebar: [PanelLeft, "⌘S"],
   next: [ArrowRight, "⌥⌘→"],
   previous: [ArrowLeft, "⌥⌘←"],
@@ -536,6 +543,7 @@ const titles: Partial<Record<Command, string>> = {
   reopen: "Reopen closed tab",
   bar: "Toggle bookmarks bar",
   sidebar: "Toggle sidebar",
+  chat: "Toggle agent chat",
   tools: "Developer tools",
   source: "View page source",
   bookmark: "Bookmark this page",
@@ -617,7 +625,15 @@ function Browser() {
   const [selected, setSelected] = useState("");
   const [frame, setFrame] = useState<WatchFrame | null>(null);
   const [expanded, expand] = useState(false);
-  const [panel, setPanel] = useState(true);
+  // ponytail: dock visibility and width live only for this window's renderer session.
+  const [chat, setChat] = useState(false);
+  const [dockWidth, resizeDock] = useState(384);
+  const [watchPanel, showPanel] = useState(true);
+  const panel = watchPanel && !chat;
+  function setPanel(open: boolean) {
+    if (open) setChat(false);
+    showPanel(open);
+  }
   const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
   useEffect(() => {
     const query = matchMedia("(max-width: 1050px)");
@@ -635,6 +651,9 @@ function Browser() {
   const [mode, modeSet] = useState<Signal>();
   const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
   const palette = mode === "palette";
+  const shield = useRef<HTMLElement>(null);
+  const shieldCapture = useRef(false);
+  const overlay = palette || !!still;
   const [value, write] = useState("");
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
@@ -661,11 +680,21 @@ function Browser() {
           return;
         }
         set(next);
+        if (signal === "chat") {
+          setChat((open) => !open);
+          return;
+        }
         if (signal) {
+          // The shield borrows the palette's native page capture without opening its editor.
+          const forShield = signal === "palette" && shieldCapture.current;
+          shieldCapture.current = false;
+          if (forShield && !shield.current?.matches(":popover-open")) return;
+          if (!forShield) shield.current?.hidePopover();
           const url = active?.url;
           setStill(
             signal === "palette" && active ? { id: active.id, url: active.url, src: "" } : null,
           );
+          if (forShield) return;
           modeSet(signal);
           write(signal === "address" && url !== home ? (url ?? "") : "");
           highlight(signal === "palette" ? 0 : -1);
@@ -731,21 +760,25 @@ function Browser() {
   }
   const ready = Boolean(s);
   useLayoutEffect(() => {
+    // Removing an open popover (tab switch or navigation) doesn't fire beforetoggle.
+    if (still && !palette && !shield.current?.matches(":popover-open")) setStill(null);
+  });
+  useLayoutEffect(() => {
     if (!ready) return;
     // The palette mounts its own editor. Focusing before this commit can reopen the address bar.
     if (palette) address.current?.focus();
     const node = content.current;
     if (!node) return;
     const measure = () => {
-      const { x, y } = node.getBoundingClientRect();
+      const { x, y, right } = node.getBoundingClientRect();
       // The native web view sits above the shell. A zero top inset hides it.
-      send("bounds", Math.round(x), palette ? 0 : Math.round(y));
+      send("bounds", Math.round(x), overlay ? 0 : Math.round(y), Math.round(innerWidth - right));
     };
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(node);
     return () => observer.disconnect();
-  }, [ready, palette]);
+  }, [ready, palette, overlay]);
   function dismiss() {
     if (mode === "find") send("find", "", "stop");
     setStill(null);
@@ -757,6 +790,7 @@ function Browser() {
   useEffect(() => {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (shield.current?.matches(":popover-open")) return;
         if (s?.fill) {
           send("fill", "dismiss");
           return;
@@ -794,9 +828,17 @@ function Browser() {
   const agentLabel = `Agents, ${summary}${unread ? `, ${unread} unread` : ""}`;
   const horizontal = s.prefs.layout === "horizontal";
   // Watching temporarily borrows the sidebar space without changing the saved layout.
-  const compactPanel = stage && panel && narrow;
+  const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
+  const host =
+    web(tab.url) && !tab.error && !tab.crashed && s.blocking.available
+      ? new URL(tab.url).hostname
+      : "";
+  const enabled = s.prefs.blocking;
+  const { exempt } = s.blocking;
+  const Shield = !enabled ? ShieldOff : exempt ? ShieldMinus : ShieldCheck;
+  const statusText = blockingStatus(enabled, s.blocking);
   const saved = s.bookmarks.some((b) => b.url === tab.url);
   const bar = s.prefs.bar ? s.bookmarks.filter((b) => !b.folder) : [];
   const prompt = s.prompt;
@@ -1108,6 +1150,68 @@ function Browser() {
                 click={() => send("fill", s.fill ? "dismiss" : "open")}
               />
             )}
+            {host && !prompt && (
+              <Fragment key={tab.id + tab.url}>
+                <button
+                  type="button"
+                  className="icon relative"
+                  data-active={enabled && !exempt}
+                  title={statusText.label}
+                  aria-label={statusText.label}
+                  popoverTarget="blocking"
+                >
+                  <Shield size={16} />
+                  {statusText.badge && (
+                    <span className="absolute -right-1 bottom-0 rounded-full bg-(--accent) px-1 text-[10px] font-semibold tabular-nums text-(--paper)">
+                      {statusText.badge}
+                    </span>
+                  )}
+                </button>
+                <section
+                  ref={shield}
+                  id="blocking"
+                  popover="auto"
+                  aria-label="Ad and tracker blocking"
+                  onBeforeToggle={(e) => {
+                    if (e.newState === "open") {
+                      shieldCapture.current = true;
+                      run("palette");
+                    } else setStill(null);
+                  }}
+                  onToggle={(e) => {
+                    if (e.newState === "open")
+                      e.currentTarget.querySelector<HTMLElement>("input,button")?.focus();
+                  }}
+                >
+                  <strong className="block break-all">{host}</strong>
+                  <p className="subtle">{statusText.summary}</p>
+                  {enabled ? (
+                    <>
+                      <label className="row">
+                        Block ads and trackers on this site
+                        <input
+                          type="checkbox"
+                          checked={!exempt}
+                          aria-describedby="reload-note"
+                          onChange={() => {
+                            shield.current?.hidePopover();
+                            send("exemptSite", tab.id, host, !exempt);
+                          }}
+                        />
+                      </label>
+                      <small id="reload-note">The page reloads when you change this</small>
+                    </>
+                  ) : (
+                    <p>
+                      Blocking is turned off in{" "}
+                      <button type="button" className="underline" onClick={() => run("settings")}>
+                        Settings
+                      </button>
+                    </p>
+                  )}
+                </section>
+              </Fragment>
+            )}
             {web(tab.url) && (
               <Icon
                 label={saved ? "Remove bookmark" : "Bookmark page"}
@@ -1138,6 +1242,12 @@ function Browser() {
               click={() => setPanel(!panel)}
             />
           )}
+          <Icon
+            label="Chat with agents"
+            icon={MessageSquare}
+            active={chat}
+            click={() => run("chat")}
+          />
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
@@ -1200,20 +1310,37 @@ function Browser() {
             <Icon label="Close find" icon={X} click={dismiss} />
           </div>
         )}
-        <main ref={content}>
-          {palette && still?.src && still.id === tab.id && still.url === tab.url && (
-            <img className="palette-still" alt="" src={still.src} />
+        <div
+          className="page-split"
+          style={
+            { "--chat-width": chat ? `min(${dockWidth}px, 50vw)` : "0px" } as React.CSSProperties
+          }
+        >
+          <main ref={content}>
+            {still?.src && still.id === tab.id && still.url === tab.url && (
+              <img className="palette-still" alt="" src={still.src} />
+            )}
+            <WatchContext.Provider
+              value={
+                s.private
+                  ? null
+                  : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
+              }
+            >
+              <Library key={tab.id + tab.url} state={s} tab={tab} />
+            </WatchContext.Provider>
+          </main>
+          {chat && (
+            <ChatDock
+              review={agents}
+              waiting={waiting}
+              prefs={s.prefs}
+              width={dockWidth}
+              resize={resizeDock}
+              close={() => setChat(false)}
+            />
           )}
-          <WatchContext.Provider
-            value={
-              s.private
-                ? null
-                : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
-            }
-          >
-            <Library key={tab.id + tab.url} state={s} tab={tab} />
-          </WatchContext.Provider>
-        </main>
+        </div>
       </div>
     </div>
   );

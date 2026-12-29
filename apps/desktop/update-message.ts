@@ -28,7 +28,8 @@ export function updateMessage({ status, percent, checked, configured }: UpdateSt
         tooLarge: "Download exceeds the expected size or the 512 MiB limit",
         interrupted: "Download interrupted",
         mismatch: "The download didn’t match the release",
-        install: "Couldn’t prepare the update. Check that Browzer is in Applications.",
+        install:
+          "Couldn’t prepare the update. Check free disk space and that Browzer is in Applications.",
       }[status];
   }
 }

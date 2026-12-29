@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -20,6 +21,10 @@ import {
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
+import { type Blocker, loadBlocker, shouldBlock } from "./blocking";
+import { CodexChat, desktopLauncher } from "./chat/codex";
+import { discoverAgents } from "./chat/discovery";
+import { ChatHost } from "./chat/host";
 import {
   type Action,
   action,
@@ -42,6 +47,7 @@ import {
   takeoverTarget,
   trusted,
   updateAction,
+  verificationTarget,
 } from "./contract";
 import { Control } from "./control";
 import { browserImport } from "./import";
@@ -60,6 +66,7 @@ import {
 import { menus } from "./menus";
 import {
   canContinueHttp,
+  canExempt,
   canSleep,
   destination,
   external,
@@ -67,8 +74,10 @@ import {
   home,
   httpsFallback,
   httpsUpgrade,
+  incomingLink,
   internal,
   newId,
+  newWindow,
   pages,
   resolve,
   restore,
@@ -83,8 +92,9 @@ import { createInbox, type Mode, type Notice, notifications } from "./notify";
 import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
+import { servicePaths } from "./service-paths";
 import { updateMessage } from "./update-message";
-import { updater } from "./updater";
+import { prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 import { desktopVersion } from "./version";
 
@@ -124,6 +134,11 @@ const secure = {
   webviewTag: false,
 };
 const windows = new Set<Shell>();
+const closingChats = new Set<Promise<void>>();
+const defaultRequests: string[] = [];
+function missingWebScheme() {
+  return ["http", "https"].find((scheme) => !app.isDefaultProtocolClient(scheme));
+}
 let regular: Profile;
 let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
@@ -132,6 +147,7 @@ function updateChanged() {
   if (item) item.sublabel = updateMessage(updates.state);
   for (const w of windows) if (w.tabs.active.url === "browzer://settings/") w.paint();
 }
+let connections: State["connections"];
 let quitting = false;
 const control = new Control(
   app.getAppPath(),
@@ -193,20 +209,41 @@ function refresh() {
 }
 const activity = new WeakMap<
   WebContents,
-  { typed: boolean; media: boolean; downloads: number; silentSince: number }
+  {
+    typed: boolean;
+    media: boolean;
+    downloads: number;
+    silentSince: number;
+    blocked: number;
+    onBlock(): void;
+  }
 >();
+let blocker: Blocker | undefined;
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
 // Electron keeps just the last listener. Add future owner request filters here.
 function filterRequests(p: Profile) {
-  p.session.webRequest.onBeforeRequest(
-    { urls: ["http://*/*"], types: ["mainFrame"] },
-    (request, done) => {
-      const start = request.webContents && upgrades.get(request.webContents);
-      const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
-      if (redirectURL) start(request.url, redirectURL);
-      done(redirectURL ? { redirectURL } : {});
-    },
-  );
+  p.session.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*"] }, (request, done) => {
+    const { webContents: wc, url, resourceType } = request;
+    if (!wc || wc.isDestroyed()) return done({});
+    if (resourceType !== "mainFrame") {
+      const tab = activity.get(wc);
+      const cancel =
+        !!tab &&
+        shouldBlock(blocker ?? "unavailable", {
+          url,
+          resourceType,
+          documentUrl: wc.getURL(),
+          enabled: p.prefs.blocking,
+          exemptHosts: p.exemptHosts,
+        });
+      if (cancel) tab.onBlock();
+      return done({ cancel });
+    }
+    const start = upgrades.get(wc);
+    const redirectURL = start && httpsUpgrade(request, p.prefs.httpsFirst, p.allowedHttp);
+    if (redirectURL) start(request.url, redirectURL);
+    done(redirectURL ? { redirectURL } : {});
+  });
 }
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
@@ -295,13 +332,14 @@ function requestFrame(
 }
 
 class Shell {
+  chat: ChatHost;
   win: BrowserWindow;
   tabs: Tabs;
   profile: Profile;
   views = new Map<string, WebContentsView>();
   histories = new WeakMap<Tab, Electron.RestoreOptions>();
   visible: WebContentsView | undefined;
-  bounds = { x: 0, y: 0 };
+  bounds = { x: 0, y: 0, inset: pageInset };
   pending: {
     readyAt: number;
     prompt: Prompt;
@@ -444,7 +482,38 @@ class Shell {
     });
     this.win = win;
     windows.add(this);
+    win.on("focus", () => {
+      // Keep the session in last-used order, including across restores.
+      windows.delete(this);
+      windows.add(this);
+      if (canImport(this)) this.paint();
+    });
     const chrome = win.webContents;
+    const resources = app.isPackaged ? process.resourcesPath : undefined;
+    const localBin = join(app.getPath("home"), ".local/bin");
+    this.chat = new ChatHost({
+      privateMode,
+      now: Date.now,
+      discover: () =>
+        discoverAgents(
+          hidden
+            ? join(hidden, "bin")
+            : `${process.env.PATH}:${localBin}:/opt/homebrew/bin:/usr/local/bin`,
+        ),
+      launcher: desktopLauncher(app.getAppPath(), resources),
+      spawn: (file, launcher, emit, cwd) => new CodexChat(file, cwd, emit, launcher),
+      publish: (state) => {
+        if (!chrome.isDestroyed() && !chrome.isCrashed() && chrome.getURL() === chromeURL)
+          chrome.send("chat-state", state);
+      },
+    });
+    const closeChat = () => {
+      const closing = this.chat.close();
+      closingChats.add(closing);
+      void closing.finally(() => closingChats.delete(closing));
+    };
+    win.on("closed", closeChat);
+    chrome.on("render-process-gone", closeChat);
     chrome.setWindowOpenHandler(() => ({ action: "deny" }));
     chrome.on("will-navigate", (e) => e.preventDefault());
     chrome.on("will-frame-navigate", (e) => e.preventDefault());
@@ -467,6 +536,7 @@ class Shell {
       this.views.clear();
       if (privateMode) {
         this.profile.allowedHttp.clear();
+        this.profile.exemptHosts.clear();
         for (const d of this.profile.items.values()) d.cancel();
         this.profile.session.removeAllListeners("will-download");
         this.profile.session.setPermissionRequestHandler((_, __, done) => done(false));
@@ -533,7 +603,7 @@ class Shell {
     if (view) {
       const { width, height } = this.win.getContentBounds();
       const { x, y } = this.bounds;
-      const right = width - pageInset;
+      const right = width - this.bounds.inset;
       const bottom = height - pageInset;
       view.setVisible(y > 0 && bottom > y && right > x);
       if (y > 0)
@@ -560,12 +630,20 @@ class Shell {
       this.reveal = undefined;
       void control.preview.stop(this);
     } else if (this.reveal) agents.reveal = this.reveal;
-    const list = agents.centre?.approvals.map((a) => a.id).join(",") ?? "";
+    const list = agents.centre
+      ? [...agents.centre.approvals, ...agents.centre.verifications].map((a) => a.id).join(",")
+      : "";
     if (list !== this.approvalList) {
       this.approvalList = list;
       this.approveAfter = list ? performance.now() + promptDelay : Infinity;
     }
+    const { url } = this.tabs.active;
     const data: State = {
+      blocking: {
+        available: !!blocker && blocker !== "unavailable",
+        blocked: activity.get(wc)?.blocked ?? 0,
+        exempt: web(url) && this.profile.exemptHosts.has(new URL(url).hostname),
+      },
       agents,
       notifications: mode,
       update: updates.state,
@@ -583,6 +661,8 @@ class Shell {
       zoom: wc.getZoomFactor(),
       prompt: this.pending?.prompt ?? null,
     };
+    if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
+    if (canImport(this) && connections) data.connections = connections;
     if (this.findRequest?.wc === wc && this.findRequest.result)
       data.findResult = this.findRequest.result;
     if (hasLogin(this)) data.canFill = true;
@@ -656,7 +736,23 @@ class Shell {
     view.setBorderRadius(12);
     this.views.set(t.id, view);
     const wc = view.webContents;
-    const usage = { typed: false, media: false, downloads: 0, silentSince: 0 };
+    let pendingPaint = false;
+    const usage = {
+      typed: false,
+      media: false,
+      downloads: 0,
+      silentSince: 0,
+      blocked: 0,
+      onBlock: () => {
+        usage.blocked++;
+        if (pendingPaint || this.page !== wc) return;
+        pendingPaint = true;
+        setTimeout(() => {
+          pendingPaint = false;
+          if (this.page === wc) this.paint();
+        }, 100);
+      },
+    };
     activity.set(wc, usage);
     wc.on("before-input-event", () => {
       usage.typed = true;
@@ -822,6 +918,7 @@ class Shell {
     });
     wc.on("did-navigate", (_, url) => {
       clearUpgrade();
+      usage.blocked = 0;
       usage.typed = usage.media = false;
       leave(url);
       if (!destination(url)) return;
@@ -1049,6 +1146,8 @@ class Shell {
         profile.prefs = { ...profile.prefs, bar: !profile.prefs.bar };
         store.set("prefs", profile.prefs);
         return refresh();
+      case "chat":
+        return this.paint("chat");
       case "sidebar":
         tabs.state.collapsed = !tabs.state.collapsed;
         break;
@@ -1176,7 +1275,7 @@ class Shell {
             .showMessageBox(this.win, {
               message: "Clear browsing data?",
               detail:
-                "Removes history, cookies, cache, site permissions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay.",
+                "Removes history, cookies, cache, site permissions, ad and tracker blocking exceptions, zoom and finished download records. Open tabs, bookmarks and downloaded files stay.",
               buttons: ["Cancel", "Clear"],
               defaultId: 0,
               cancelId: 0,
@@ -1190,6 +1289,7 @@ class Shell {
                 }
               if (importing?.owner.profile === profile) importing.cancelled = true;
               store.clear();
+              profile.exemptHosts.clear();
               refresh();
               await profile.session.clearData();
             });
@@ -1202,11 +1302,49 @@ class Shell {
     switch (a[0]) {
       case "command":
         return this.run(a[1]);
+      case "exemptSite": {
+        const { exemptHosts, privateMode } = this.profile;
+        const [, id, host, exempt] = a;
+        if (!canExempt(this.tabs.active, id, host) || exemptHosts.has(host) === exempt) return;
+        if (exempt) exemptHosts.add(host);
+        else exemptHosts.delete(host);
+        if (!privateMode) store.set("exemptHosts", [...exemptHosts]);
+        refresh();
+        return this.run("reload");
+      }
+      case "chat":
+        if (!quitting) void this.chat.act(a);
+        return;
+      case "connections": {
+        if (!canImport(this) || connections === "busy") return;
+        const root = app.getAppPath();
+        const resources = app.isPackaged ? process.resourcesPath : undefined;
+        const helper = resources
+          ? join(resources, "service/connections.js")
+          : join(root, "../cli/connections.ts");
+        const args = ["--no-install", helper, hidden || app.getPath("home"), ...a.slice(1)];
+        connections = "busy";
+        refresh();
+        execFile(servicePaths(root, resources).bun, args, { timeout: 5000 }, (error, out) => {
+          try {
+            connections = error ? "failed" : JSON.parse(out);
+          } catch {
+            connections = "failed";
+          }
+          refresh();
+        });
+        return;
+      }
       case "continueHttp": {
         const t = this.tabs.active;
         if (!canContinueHttp(t, a[1], a[2])) return;
         this.profile.allowedHttp.add(new URL(t.url).hostname);
         return this.navigate(t, t.url);
+      }
+      case "verification_open": {
+        const site = verificationTarget(this.tabs.active.url, control.state(true), a[1]);
+        if (site) this.open(site);
+        return;
       }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
@@ -1216,12 +1354,22 @@ class Shell {
       }
       case "bounds":
         if (a[2] > 0) this.paletteCapture = undefined;
-        this.bounds = { x: a[1], y: a[2] };
+        this.bounds = { x: a[1], y: a[2], inset: a[3] };
         return this.layout();
       case "ready":
         this.ready = true;
         this.paint(this.tabs.active.url === home ? "address" : undefined);
         if (!hidden) this.win.show();
+        if (blocker === undefined) {
+          blocker = "unavailable";
+          void loadBlocker(
+            join(app.getAppPath(), "dist", "lists"),
+            join(app.getPath("userData"), "blocking.bin"),
+          ).then((engine) => {
+            blocker = engine;
+            refresh();
+          });
+        }
         return;
       case "takeoverReady":
         this.takeoverTab = a[1];
@@ -1268,6 +1416,18 @@ class Shell {
       case "watchingTask":
         if (this.tabs.active.url === "browzer://agents/") this.watchingTask = a[1];
         return;
+      case "makeDefault": {
+        if (!canImport(this)) return;
+        if (hidden) {
+          defaultRequests.push("makeDefault");
+          return;
+        }
+        if (!app.isPackaged) return;
+        // ponytail: one system request per click. Never ask again after a refusal.
+        const scheme = missingWebScheme();
+        if (scheme) app.setAsDefaultProtocolClient(scheme);
+        return this.paint();
+      }
       case "notifications":
         if (!canImport(this)) return;
         regular.store.set("notifications", a[1]);
@@ -1318,6 +1478,18 @@ function sender(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
     trusted(w.win.webContents, e.sender, e.sender.mainFrame, e.senderFrame, e.senderFrame?.url),
   );
 }
+ipcMain.handle("chat-folder", async (e, ...args) => {
+  const w = sender(e);
+  if (!w || args.length || quitting || w.profile.privateMode) return null;
+  const path = hidden
+    ? process.env.BROWZER_CHAT_FOLDER
+    : (await dialog.showOpenDialog(w.win, { properties: ["openDirectory", "createDirectory"] }))
+        .filePaths[0];
+  return path && !quitting && windows.has(w) && sender(e) === w ? w.chat.choose(path) : null;
+});
+ipcMain.on("chat-state", (e) => {
+  if (!quitting) void sender(e)?.chat.inspect();
+});
 ipcMain.on("action", (e, ...args) => {
   const w = sender(e);
   if (!w || args.length !== 1) return;
@@ -1476,7 +1648,9 @@ ipcMain.handle("agent", (e, ...args) => {
   const a = agentAction.safeParse(args[0]);
   if (!a.success) return false;
   if (
-    (a.data[0] === "approve_once" || a.data[0] === "always_allow") &&
+    (a.data[0] === "approve_once" ||
+      a.data[0] === "always_allow" ||
+      a.data[0] === "verification_resolve") &&
     performance.now() < w.approveAfter
   )
     return false;
@@ -1541,7 +1715,11 @@ function prepareQuit() {
   const pending = regular?.store.runs.find((r) => !r.imported);
   if (pending) regular.store.undo(pending.id);
   quitting = true;
-  return control.close();
+  return Promise.allSettled([
+    control.close(),
+    ...closingChats,
+    ...[...windows].map((w) => w.chat.close()),
+  ]);
 }
 app.on("before-quit", (e) => {
   if (quitting) return;
@@ -1553,6 +1731,25 @@ app.on("window-all-closed", () => {
 });
 app.on("activate", () => {
   if (regular && !windows.size && !hidden) new Shell();
+});
+// macOS delivers open-url to the running instance, or before ready on cold launch.
+const pendingLinks: string[] = [];
+function openLink(url: string) {
+  const w = [...windows].findLast((w) => !w.profile.privateMode);
+  if (!w) {
+    new Shell(false, newWindow(url));
+    return;
+  }
+  w.open(url);
+  // A new window shows itself after its chrome is ready.
+  if (!hidden && w.ready) w.win.show();
+}
+app.on("open-url", (event, address) => {
+  event.preventDefault();
+  const url = incomingLink(address);
+  if (!url || quitting) return;
+  if (regular) openLink(url);
+  else pendingLinks.push(url);
 });
 void app.whenReady().then(() => {
   // Keep productName unchanged until Electron captures the existing macOS Keychain name.
@@ -1592,7 +1789,7 @@ void app.whenReady().then(() => {
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
   if (saved === "everything" || saved === "off") mode = saved;
-  if (hidden) Object.assign(app, { notifications: records });
+  if (hidden) Object.assign(app, { notifications: records, defaultRequests });
   const smoke = app as { updateRequests?: number; sleepTabs?: typeof sleepTabs };
   if (hidden) smoke.sleepTabs = sleepTabs;
   if (hidden) smoke.updateRequests = 0;
@@ -1608,6 +1805,7 @@ void app.whenReady().then(() => {
           throw Error("Updates disabled");
         }
       : fetch,
+    prepareUpdate,
     updateChanged,
     () => control.canRestart({ allowDisconnected: true }),
     () => control.cancelRestart(),
@@ -1633,7 +1831,15 @@ void app.whenReady().then(() => {
   );
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
-  if (states.length) for (const state of states) new Shell(false, state);
-  else new Shell();
+  const restored = states.map((state) => new Shell(false, state));
+  if (!restored.length && !pendingLinks.length) new Shell();
+  // Restored windows can finish loading out of order. Keep the incoming tab in front.
+  const target = restored.pop();
+  if (!hidden && target && pendingLinks.length)
+    for (const w of restored)
+      w.win.once("show", () => {
+        if (target.ready && !target.win.isDestroyed()) target.win.show();
+      });
+  for (const url of pendingLinks.splice(0)) openLink(url);
   save();
 });

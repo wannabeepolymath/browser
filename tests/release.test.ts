@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { version } from "../package.json";
+import { out } from "../scripts/package-mac";
 import { release } from "../scripts/release";
 
 const tag = `v${version}`;
@@ -13,7 +14,7 @@ const env = {
 
 function scenario(kind = "", mode = "yes") {
   const calls: string[] = [];
-  const resume = kind === "resume";
+  const resume = kind.startsWith("resume");
   function run(...args: string[]) {
     const cmd = args.join(" ");
     calls.push(cmd);
@@ -29,25 +30,34 @@ function scenario(kind = "", mode = "yes") {
     if (cmd.startsWith("git branch")) return kind === "branch" ? "work" : "main";
     if (cmd.startsWith("git rev-parse")) return "abc";
     if (cmd.startsWith("git tag") && kind === "local") return tag;
+
     if (cmd.includes("refs/heads/main")) return "abc\trefs/heads/main";
-    const tagged = ["remote", "matching", "resume"].includes(kind);
+    const tagged = resume || ["remote", "matching"].includes(kind);
     if (
       cmd.startsWith("git ls-remote --refs") &&
       (tagged || calls.some((c) => c.startsWith("git push")))
-    )
-      return `${kind === "remote" ? "def" : "abc"}\trefs/tags/${tag}`;
+    ) {
+      const moved = kind === "resume moved" && calls.indexOf(cmd) !== calls.length - 1;
+      return `${kind === "remote" || moved ? "def" : "abc"}\trefs/tags/${tag}`;
+    }
     if (cmd.startsWith("security") && kind !== "identity")
       return `  1) ${"A".repeat(40)} "Developer ID Application: Browzer (TEAM123456)"`;
     if (cmd.includes("permissions.push")) return "true";
     if (cmd.includes("--slurp")) {
       if (!resume && kind !== "published" && !calls.some((c) => c.includes("release create")))
         return "[[]]";
-      const assets = [`${base}.dmg`, `${base}.zip`, "SHA256SUMS"].map((name) => ({
-        name,
-        digest: `sha256:${kind === "mismatch" ? "bad" : hash}`,
-      }));
+      const uploaded = calls.some((c) => c.includes("release upload"));
+      const assets = [];
+      if (uploaded || ["resume", "resume mismatch", "resume extra"].includes(kind))
+        assets.push({
+          name: `${base}.dmg`,
+          digest: `sha256:${kind.endsWith("mismatch") ? "bad" : hash}`,
+        });
+      if (kind === "resume extra" || kind === "resume zip")
+        assets.push({ name: `${base}.zip`, digest: `sha256:${hash}` });
       return JSON.stringify([[{ id: 42, tag_name: tag, draft: kind !== "published", assets }]]);
     }
+    if (cmd.endsWith(".dmg") && kind === `resume ${args[0]}`) throw Error("missing or invalid");
     if (cmd.includes("notarytool submit") && kind === "nonzero")
       throw Error('{"id":"submission-1"}');
     if (cmd.includes("notarytool submit"))
@@ -61,7 +71,6 @@ function scenario(kind = "", mode = "yes") {
   const config: NodeJS.ProcessEnv = kind === "env" ? {} : { ...env };
   if (kind === "profile") config.APPLE_KEYCHAIN_PROFILE = "stored";
   if (kind === "manual") delete config.APPLE_APP_PASSWORD;
-  const write = () => calls.push("write");
   const log = (line: string) => {
     if (!line.startsWith("PASS")) calls.push(line);
   };
@@ -69,7 +78,7 @@ function scenario(kind = "", mode = "yes") {
     calls.push("answer prompt");
     return run(...cmd);
   };
-  const start = () => release(mode, run, config, write, log, prompt);
+  const start = () => release(mode, run, config, log, prompt);
   return { start, calls };
 }
 
@@ -126,6 +135,26 @@ test("resume a digest-matched draft without resubmission or upload", async () =>
   expect(calls.at(-1)).toContain("releases/42 -X PATCH");
 });
 
+test("resume an empty draft only with a validated local DMG, never replace assets", async () => {
+  const { start, calls } = scenario("resume empty");
+  await start();
+  expect(calls.join("\n")).toMatch(
+    /codesign --verify.*\.dmg\nspctl --assess --type open --context context:primary-signature .*\.dmg\nxcrun stapler validate .*\.dmg[\s\S]*release upload[\s\S]*shasum[\s\S]*PATCH/,
+  );
+  expect(calls.join("\n")).not.toMatch(/submit|git push|release create/);
+  expect(calls.filter((c) => c.startsWith("git status"))).toHaveLength(2);
+  const moved = scenario("resume moved");
+  await expect(moved.start()).rejects.toThrow("tag still matches HEAD");
+  expect(moved.calls.join("\n")).not.toMatch(/release upload|PATCH/);
+  for (const reason of ["codesign", "spctl", "xcrun", "mismatch", "extra", "zip"]) {
+    const failed = scenario(`resume ${reason}`);
+    await expect(failed.start()).rejects.toThrow(
+      /restore the original signed and stapled DMG|only draft asset/,
+    );
+    expect(failed.calls.join("\n")).not.toMatch(/release upload|PATCH/);
+  }
+});
+
 test("verify the stapled artifacts and uploaded bytes before publishing", async () => {
   for (const kind of ["research", "profile"]) {
     const { start, calls } = scenario(kind);
@@ -137,8 +166,13 @@ test("verify the stapled artifacts and uploaded bytes before publishing", async 
     expect(trace).toContain(
       kind === "profile" ? "--keychain-profile stored" : "--apple-id dev@example.test",
     );
+    expect(trace).not.toContain("SHA256SUMS");
+    expect(calls.filter((c) => c.startsWith("ditto -c"))).toHaveLength(1);
+    expect(calls.filter((c) => c.includes("release upload"))).toEqual([
+      `gh release upload ${tag} ${out}/${base}.dmg -R wannabeepolymath/browser`,
+    ]);
     let pos = -1;
-    for (const part of "typecheck|lint|typecheck|lint|package-mac|sign.ts|codesign --verify|check-app.ts|ditto -c|submit|staple |ditto -c|ln -s|hdiutil|codesign --force|submit|staple |spctl|validate|spctl|validate|write|git push|--draft --verify-tag|release upload|--slurp|shasum|shasum|shasum|PATCH".split(
+    for (const part of "typecheck|lint|typecheck|lint|package-mac|sign.ts|codesign --verify|check-app.ts|ditto -c|submit|staple |ln -s|hdiutil|codesign --force|submit|staple |spctl|validate|spctl|validate|git push|--draft --verify-tag|release upload|--slurp|shasum|PATCH".split(
       "|",
     )) {
       pos = calls.findIndex((c, i) => i > pos && c.includes(part));

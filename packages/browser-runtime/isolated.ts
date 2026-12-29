@@ -121,10 +121,11 @@ export function isolated() {
     return Array.from(form.elements).filter(implicitField).length === 1 ? source : null;
   }
   let submission: { source: Element; node: Element } | undefined;
-  function target(node: Element, implicit = false) {
+  function target(node: Element, implicit = false, drag = false) {
     const linkSelector = "a[*|href],area[href]";
-    const link = node.closest(linkSelector);
-    const activation = node.closest(`button,input,label,${linkSelector}`);
+    // A drop never activates a link or submits a form. Review and mask the page URL.
+    const link = drag ? null : node.closest(linkSelector);
+    const activation = drag ? null : node.closest(`button,input,label,${linkSelector}`);
     const control = activation instanceof HTMLLabelElement ? activation.control : activation;
     const ancestor = control?.closest(linkSelector) ?? link;
     const ambiguous =
@@ -509,7 +510,7 @@ export function isolated() {
     // Image maps have no layout box and skip the normal hit test.
     if (key === "recheck" && root instanceof HTMLAreaElement && !enabled(root)) return null;
     reviewed = root;
-    return metadata(target(root, submitting && implicitField(root)));
+    return metadata(target(root, submitting && implicitField(root), key === "dragReview"));
   }
   return {
     enabled,
@@ -543,7 +544,15 @@ export function redact(text: string, values: string[]) {
 }
 
 export function cleanTable(result: TableResult, secrets: string[], refs: Map<string, unknown>) {
-  const clean = (value: string) => redact(value, secrets);
+  // The field-skipping walk inserts spaces between nodes and folds whitespace.
+  // Keep exact-match context, then withhold a cell if a reformatted copy remains.
+  const compact = (text: string) => text.replace(/\s+/g, "");
+  const privateText = secrets.map(compact).filter(Boolean);
+  const clean = (value: string) => {
+    const masked = redact(value, secrets);
+    const joined = compact(masked);
+    return privateText.some((text) => joined.includes(text)) ? "…" : masked;
+  };
   if ("tables" in result) {
     for (const key of refs.keys()) if (key.startsWith("xt")) refs.delete(key);
     for (const t of result.tables) t.caption = clean(t.caption).slice(0, 100);

@@ -8,10 +8,14 @@ import type {
   Event,
   Failure,
   Grant,
+  Input,
+  Output,
   Permission,
   Session,
   Tab,
   Task,
+  TaskEvent,
+  Verification,
 } from "@browzer/protocol";
 import { Refusal, transition } from "../core";
 import { migrate } from "./schema";
@@ -173,13 +177,38 @@ function store(db: Database) {
     `SELECT id FROM actions WHERE taskId=? AND ${unresolved} LIMIT 1`,
   );
   // Reconciliation can replace uncertainty, never a known result.
-  const finish = write(`UPDATE actions SET outcome=?1 WHERE id=?2 AND dispatchedAt IS NOT NULL
+  const finish = write(`UPDATE actions SET outcome=?1,
+    verification=CASE WHEN json_extract(?1, '$.code')='outcome_unknown' THEN verification END
+    WHERE id=?2 AND dispatchedAt IS NOT NULL
     AND (outcome IS NULL OR (consequential AND ${recordedUnknown}
       AND json_extract(?1, '$.code') IS NOT 'outcome_unknown'))`);
+  // Stage only at the driver's dispatch boundary. Recovery already marks interrupted
+  // tasks unknown. A known outcome or an owner decision removes the staged details.
+  const stage = write("UPDATE actions SET verification=?, dispatchedAt=? WHERE id=?");
+  const pendingVerification = `FROM actions a JOIN tasks t ON t.id=a.taskId
+    WHERE a.verification IS NOT NULL AND t.state='outcome_unknown'`;
+  const verifications = db.query<Verification, []>(`SELECT a.id, a.taskId, t.agentId,
+    a.dispatchedAt AS at, json_extract(verification, '$.site') AS site,
+    json_extract(verification, '$.operation') AS operation,
+    json_extract(verification, '$.description') AS description
+    ${pendingVerification} ORDER BY a.dispatchedAt, a.id LIMIT 100`);
+  const blockedSite = db.query<{ id: string }, [string, string]>(`SELECT a.id ${pendingVerification}
+    AND json_extract(verification, '$.site')=? AND json_extract(verification, '$.operation')=? LIMIT 1`);
+  const resolveVerification = db.query<
+    { taskId: string },
+    string
+  >(`UPDATE actions SET verification=NULL
+    WHERE id IN (SELECT a.id ${pendingVerification} AND a.id=?) RETURNING taskId`);
   const append = write("INSERT INTO events(taskId, at, event) VALUES (?, ?, ?)");
   const events = db.query<{ event: string }, [string, number, number]>(
     "SELECT event FROM events WHERE taskId=? AND at>=? AND at<? ORDER BY at, id",
   );
+  // Include the last state before midnight for tasks spanning the cutoff.
+  const history = db.query<{ event: string }, [string, number, number]>(`
+    SELECT event, at, id FROM events WHERE id=(
+      SELECT id FROM events WHERE taskId=?1 AND at<?2 ORDER BY at DESC, id DESC LIMIT 1
+    ) UNION ALL
+    SELECT event, at, id FROM events WHERE taskId=?1 AND at BETWEEN ?2 AND ?3 ORDER BY at, id`);
   const addArtifact = write("INSERT INTO artifacts VALUES (?, ?, ?, ?)");
   const purgeEvents = write("DELETE FROM events WHERE at<?");
   const purgeArtifacts = db.query<{ path: string }, number>(
@@ -201,6 +230,54 @@ function store(db: Database) {
     close: () => db.close(),
     agents: {
       ...read("agents", (row: Agent & { name: string | null }) => row),
+      usage(days: 1 | 7, now = Date.now()) {
+        const start = new Date(now);
+        start.setDate(start.getDate() - days + 1);
+        const from = start.setHours(0, 0, 0, 0);
+        const totals = new Map<string, Output<"agent_usage">[number]>();
+        // ponytail: one indexed query per retained task. At tens of thousands of
+        // events per week this belongs on demand, outside the live snapshot.
+        for (const { id, agent, humanSignIn } of tasks.list()) {
+          if (humanSignIn) continue;
+          const row = totals.get(agent.id) ?? {
+            agentId: agent.id,
+            tasks: 0,
+            actions: 0,
+            pages: 0,
+            runningMs: 0,
+            approvals: 0,
+            failed: 0,
+            unknown: 0,
+          };
+          const events: TaskEvent[] = history
+            .all(id, from, now)
+            .map(({ event }) => JSON.parse(event));
+          let active = false;
+          for (const [i, e] of events.entries()) {
+            const next = events[i + 1];
+            // A restart leaves the previous run's end time unknown.
+            if (e.state === "running" && next?.operation !== "restart") {
+              const ms = (next?.at ?? now) - Math.max(e.at, from);
+              row.runningMs += ms;
+              if (ms > 0) active = true;
+            }
+            if (e.at < from) continue;
+            if (e.operation === "action_run" && !e.outcome) row.actions++;
+            else if (e.operation === "tab_create") row.pages++;
+            else if (e.operation === "approval_request") row.approvals++;
+            else if (events[i - 1]?.state === e.state) continue;
+            else if (e.state === "failed") row.failed++;
+            else if (e.state === "outcome_unknown") row.unknown++;
+            else if (e.state !== "running") continue;
+            active = true;
+          }
+          if (active) {
+            row.tasks++;
+            totals.set(agent.id, row);
+          }
+        }
+        return [...totals.values()].sort((a, b) => b.tasks - a.tasks);
+      },
       create: (agent: Agent, name?: string) => addAgent(agent.id, name ?? null),
       update: write<[id: string, name: string]>("UPDATE agents SET name=?2 WHERE id=?1"),
     },
@@ -336,9 +413,37 @@ function store(db: Database) {
       ),
       pending: (now = Date.now()) => pending.all(now).map(approval),
     },
+    verifications: {
+      stage(id: string, details: Pick<Verification, "site" | "operation" | "description">) {
+        if (!stage(JSON.stringify(details), Date.now(), id))
+          throw Error("Missing dispatched action");
+      },
+      list: () => verifications.all(),
+      blocks: (site: string, operation: Verification["operation"]) =>
+        !!blockedSite.get(site, operation),
+      resolve: db.transaction(({ id, resolution }: Input<"verification_resolve">) => {
+        const row = resolveVerification.get(id);
+        if (!row) return;
+        const event: TaskEvent = {
+          taskId: row.taskId,
+          actionId: id,
+          at: Date.now(),
+          type: "state",
+          state: "outcome_unknown",
+          operation: "verification_resolve",
+          message: {
+            happened: "The owner confirmed it went through.",
+            did_not_happen: "The owner confirmed it did not go through.",
+            dismiss: "The owner dismissed verification.",
+          }[resolution],
+        };
+        append(row.taskId, event.at, JSON.stringify(event));
+        return event;
+      }),
+    },
     actions: {
       ...read(
-        "actions",
+        "(SELECT id, taskId, request, consequential, dispatchedAt, outcome FROM actions)",
         ({
           request,
           consequential,
