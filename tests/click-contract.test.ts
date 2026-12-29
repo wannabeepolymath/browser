@@ -9,6 +9,7 @@ import { reviewText } from "../apps/desktop/agent-model";
 import { driverClient } from "../apps/desktop/driver-client";
 import { fromDesktop, pipeReader } from "../apps/desktop/driver-pipe";
 import { startService } from "../apps/service";
+import { classifyClick } from "../apps/service/policy";
 import { type AgentSession, Runtime } from "../packages/browser-runtime";
 import { cleanTable } from "../packages/browser-runtime/isolated";
 import { Scheduler } from "../packages/core";
@@ -191,6 +192,55 @@ describe("agent clicks", () => {
       expect(String(back.text).split("\n")[0]).toBe(visible.map(() => "…").join("\t"));
       expect(back.snapshot.text).not.toContain(value);
       expect(back.table).toMatchObject({ rows: [visible.map(() => "…"), ordinary] });
+    });
+  }
+  const other = "http://localhost:43210";
+  for (const [source, label, href, expected, secret] of [
+    ["Ticket", "Delete", "", "delete"],
+    ["Ticket", "Delete", "/folder", "delete"],
+    ["Ticket", "Delete", `${other}/folder`, "delete"],
+    ["Send", "Inbox", "/folder", "send"],
+    ["Ticket", "Inbox", "", "browse"],
+    ["Buy", "Confirm", "/folder", "purchase", "private-493"],
+  ] as const) {
+    test(`drag policy for ${source} to ${label} ${href}`, async () => {
+      const tag = href ? "a" : "button";
+      const html = `<button draggable="true" data-testid="from">${source}</button>
+        <${tag} data-testid="to" href="${href}">${label}</${tag}>
+        <input type="password" value="${secret ?? ""}">`;
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: () => new Response(html, { headers: { "Content-Type": "text/html" } }),
+      });
+      const url = `${server.url.origin}/board${secret ? `?id=${secret}` : ""}`;
+      let decision: ReturnType<typeof classifyClick> | undefined;
+      const s = await runtime.session(agent, {
+        localOrigins: [server.url.origin, other],
+        classifyClick: (_, __, info) => (decision = classifyClick(info)),
+      });
+      session = s;
+      const c = client(s, await s.open(), agent);
+      await c.goto(url);
+      const ref = await c.observe();
+      // biome-ignore lint/complexity/useLiteralKeys: observe the original destination check
+      const allows = s["allows"];
+      const checked: string[] = [];
+      // biome-ignore lint/complexity/useLiteralKeys: keep this session's real policy in force
+      s["allows"] = async (address, navigation) => {
+        checked.push(address.href);
+        return allows(address, navigation);
+      };
+      const result = await c
+        .run({ kind: "drag", from: ref("from"), to: ref("to") })
+        .catch((e) => e.code);
+      const review = expected !== "browse";
+      expect([decision, checked, result, s.pending?.destination]).toEqual([
+        expected,
+        [hosted && secret ? server.url.href : url],
+        review ? "approval_required" : undefined,
+        review ? (secret ? url.replace(secret, "…") : url) : undefined,
+      ]);
     });
   }
 

@@ -119,12 +119,12 @@ export function actions(
   async function check(url: string) {
     if (!(await allows(new URL(url), true))) throw new Refusal("denied", "Destination blocked");
   }
-  function clickTarget(ref: string, checkPending?: () => void, deadline?: number) {
-    return preparation(checkPending, deadline).bounded(readTarget(ref));
+  function clickTarget(ref: string, checkPending?: () => void, deadline?: number, drag = false) {
+    return preparation(checkPending, deadline).bounded(readTarget(ref, drag));
   }
-  async function readTarget(ref: string) {
+  async function readTarget(ref: string, drag = false) {
     const { session, frameId, executionContextId, backendNodeId, submit, editable, role, ...info } =
-      await elements.resolve(ref);
+      await elements.resolve(ref, undefined, drag);
     if (!/^https?:/.test(info.destination)) throw new Refusal("denied", "External protocol");
     if (
       info.area &&

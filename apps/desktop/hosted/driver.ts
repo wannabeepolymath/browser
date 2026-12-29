@@ -203,11 +203,12 @@ async function adapt(
             bound?.ref ?? ref,
             checkPending,
             deadline,
+            typeof target !== "string",
           );
           const review =
             typeof target === "string"
               ? facts
-              : dragFacts(await page.driver.clickTarget(target.from, checkPending, deadline), facts);
+              : dragFacts(await page.driver.clickTarget(target.from, checkPending, deadline, true), facts);
           check(generation);
           elements.retain(ref, facts.url, review, node);
           return policyFacts(review);
@@ -227,12 +228,12 @@ async function adapt(
           else if (expected?.submit) throw new Refusal("stale", "Observe the page again");
           elements.main(ref);
           const deadline = performance.now() + actionTimeout;
-          const target = await page.driver.clickTarget(ref, checkPending, deadline);
+          const target = await page.driver.clickTarget(ref, checkPending, deadline, typeof inputRef !== "string");
           check(generation);
           if (typeof inputRef !== "string") {
             if (!retained?.facts) throw new Refusal("stale", "Observe the page again");
             const { area, implicit, ...to } = target;
-            const from = await page.driver.clickTarget(inputRef.from, checkPending, deadline);
+            const from = await page.driver.clickTarget(inputRef.from, checkPending, deadline, true);
             const latest = dragFacts(from, to);
             checkClassification(retained.facts, latest);
             if (expected && latest.details !== expected.details)

@@ -138,13 +138,14 @@ export class Elements {
   inspector(node: ElementHandle<Element>, ref: string, signal: AbortSignal, submit = false) {
     // A sibling navigation expires agent refs, but this click still owns its node.
     const refs = this.#refs;
-    return (recheck = false) => this.#clickTarget(node, ref, refs, recheck, signal, submit);
+    return (mode: "playwright" | "recheck" | "dragReview") =>
+      this.#clickTarget(node, ref, refs, mode, signal, submit);
   }
   async #clickTarget(
     node: ElementHandle<Element>,
     ref: string,
     refs: Map<string, Locator>,
-    recheck: boolean,
+    mode: "playwright" | "recheck" | "dragReview",
     signal: AbortSignal,
     submit: boolean,
   ) {
@@ -162,13 +163,7 @@ export class Elements {
     // any new agent refs. A renamed element may receive a new Playwright id.
     await this.page.ariaSnapshotJSON({ mode: "ai", signal });
     if (refs.get(ref) !== locator) throw stale();
-    const key = submit
-      ? recheck
-        ? "submitRecheck"
-        : "submitReview"
-      : recheck
-        ? "recheck"
-        : "playwright";
+    const key = submit ? (mode === "recheck" ? "submitRecheck" : "submitReview") : mode;
     const result = await node.$(`browzernode=${key}`);
     if (!result) throw new Refusal("stale", "Observe the page again");
     let target: ReviewTarget;

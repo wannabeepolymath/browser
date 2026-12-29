@@ -21,8 +21,9 @@ export type ClickFacts = ClickInfo & {
 
 type TargetRef = string | Extract<Action, { kind: "drag" }>;
 
-// Classify the drop like a click and bind both ends to the same one-shot approval.
+// Follow classifyName precedence across both ends, including privately masked names.
 export function dragFacts(from: ClickFacts, to: ClickFacts): ClickFacts {
+  const order = ["purchase", "send", "delete", "submit"] as const;
   const name = `Drag ${from.name} to ${to.name}`;
   const digest = createHash("sha256")
     .update(JSON.stringify([from.details, to.details]))
@@ -31,7 +32,8 @@ export function dragFacts(from: ClickFacts, to: ClickFacts): ClickFacts {
     ...to,
     name,
     nameMasked: from.nameMasked || to.nameMasked,
-    nameConsequence: to.nameConsequence ?? from.nameConsequence,
+    nameConsequence:
+      order.find((kind) => kind === from.nameConsequence || kind === to.nameConsequence) ?? null,
     ambiguous: from.ambiguous || to.ambiguous,
     details: JSON.stringify([`${name}\n${JSON.parse(to.details)[0]}`.slice(0, 4096), digest]),
   };
