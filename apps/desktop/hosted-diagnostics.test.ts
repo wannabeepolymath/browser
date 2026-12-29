@@ -152,7 +152,7 @@ for (const state of ["destroyed", "failed", "closed", "alive", "gone"]) {
   });
 }
 
-async function buttonFixture() {
+async function buttonFixture(selectId?: number) {
   const { window, emit } = (await pipe()).prepare();
   const wc = Object.assign(window.webContents, { getURL: () => url, getTitle: () => "Cart" });
   const replies: Record<string, object> = {
@@ -165,10 +165,69 @@ async function buttonFixture() {
     "DOM.resolveNode": { object: { objectId: "button" } },
     "Runtime.callFunctionOn": { result: { value: '{"tag":"button","testId":"keep"}' } },
   };
-  Object.assign(wc.debugger, { sendCommand: async (method: string) => replies[method] });
+  Object.assign(wc.debugger, {
+    async sendCommand(method: string, args: { backendNodeId: number }) {
+      if (method === "DOM.describeNode" && selectId)
+        return { node: { localName: args.backendNodeId === selectId ? "select" : "div" } };
+      return replies[method];
+    },
+  });
   const elements = observations(wc as unknown as WebContents);
   return { window, emit, elements, wc, replies };
 }
+
+test("hosted native selects list only option and group labels, keeping typed text private", async () => {
+  const { replies, elements } = await buttonFixture(2);
+  const ax = (id: number, role: string, name: string, ...children: number[]) => ({
+    nodeId: String(id),
+    backendDOMNodeId: id,
+    role: { value: role },
+    name: { value: name },
+    childIds: children.map(String),
+    value: { value: "typed value" },
+  });
+  const flag = (name: string) => ({ properties: [{ name, value: { value: true } }] });
+  replies["Runtime.evaluate"] = { result: { value: '["private-copy"]' } };
+  const snapshot = async (...nodes: object[]) => {
+    replies["Accessibility.getFullAXTree"] = { nodes };
+    return (await elements.snapshot()).text.replace(/ \[ref=[^\]]+\]/g, "");
+  };
+  expect(
+    await snapshot(
+      ax(1, "RootWebArea", "", 3, 2, 4, 5, 6),
+      { ...ax(2, "combobox", "Workshop", 7), ...flag("disabled") },
+      ax(3, "textbox", "Name", 8),
+      ax(4, "textbox", "Notes", 8),
+      ax(5, "combobox", "Search", 8, 9),
+      { ...ax(6, "listbox", "Custom", 10), value: undefined },
+      ax(7, "MenuListPopup", "", 11, 12),
+      ax(8, "StaticText", "typed value"),
+      ax(9, "option", "Suggestion"),
+      { ...ax(10, "option", "Custom choice"), value: undefined },
+      { ...ax(11, "option", "Choose"), ...flag("selected") },
+      ax(12, "group", "Morning", 15),
+      { ...ax(15, "none", "", 13, 14), ignored: true },
+      ax(13, "option", "Birds private-copy"),
+      ax(14, "option", "Plants"),
+    ),
+  ).toBe(
+    "textbox Name\ncombobox Workshop disabled\n option Choose selected\n group Morning\n  option Birds …\n  option Plants\ntextbox Notes\ncombobox Search\nlistbox Custom\noption Custom choice\n",
+  );
+  for (const count of [50, 51]) {
+    const ids = Array.from({ length: count }, (_, i) => i + 10);
+    const text = await snapshot(
+      ax(2, "listbox", "Multiple", 3),
+      { ...ax(3, "none", "", ...ids), ignored: true },
+      ...ids.map((id) =>
+        ax(id, "option", id === 10 ? `${"x".repeat(98)}private-copyEnd` : String(id)),
+      ),
+    );
+    expect(text.match(/^ option /gm)).toHaveLength(50);
+    expect(text).toMatch(/^ option x{98}…E$/m);
+    expect(text.includes("typed value")).toBe(false);
+    expect(text.split(" option 59\n")[1]).toBe(count === 51 ? " and 1 more options\n" : "");
+  }
+});
 
 for (const phase of ["inspection", "activation"]) {
   test(`hosted press deadline: stalled target lookup during ${phase}`, async () => {

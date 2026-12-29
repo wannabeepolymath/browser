@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { fakeAgent } from "./fixtures/fake";
 import { ChatProcess, MAX_LINE_BYTES, MAX_PENDING } from "./process";
@@ -248,4 +248,19 @@ test("duplicate pending ids and late answers never produce extra replies", async
     { id: 1, result: "yes" },
     { id: 2, error: { code: -32601 } },
   ]);
+});
+
+test("shutdown treats a group it may no longer signal as gone", async () => {
+  const agent = start("");
+  const kill = process.kill.bind(process);
+  const spy = spyOn(process, "kill").mockImplementation((pid, signal) => {
+    // macOS answers EPERM, not ESRCH, while only unreaped members of the group remain.
+    if (pid < 0 && signal === 0) throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+    return pid < 0 || kill(pid, signal);
+  });
+  try {
+    await agent.close();
+  } finally {
+    spy.mockRestore();
+  }
 });

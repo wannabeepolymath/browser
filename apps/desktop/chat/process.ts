@@ -179,7 +179,9 @@ export class ChatProcess {
         process.kill(-pid, signal);
         return true;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        // macOS answers EPERM, not ESRCH, while only unreaped members of the group remain.
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ESRCH" && code !== "EPERM") throw error;
         return false;
       }
     };
