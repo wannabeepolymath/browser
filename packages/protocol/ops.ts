@@ -692,7 +692,7 @@ export function description(name: Operation) {
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":
-      return 'Read recent console messages, errors and network activity for tabId. Headless and private hosted sessions include download records. If a result.downloads entry has state "in_progress", call diagnostics again. Use its downloadId for download_export only when state is "completed".';
+      return "Read recent console messages, errors and network activity for tabId. In headless and private hosted sessions, result.downloads entries include name, bytes, state (in_progress, completed or cancelled) and downloadId when completed. Trust the download state even if network shows the request as aborted (net::ERR_ABORTED). Poll diagnostics while in_progress. Use downloadId for download_export only when completed.";
     case "status":
       return "Check service health, engine availability, limits and usage. Check result.hostedAvailable before requesting a hosted session with session_create.";
     case "task_complete":

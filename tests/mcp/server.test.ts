@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // session_create, diagnostics and download_export now describe private hosted exports.
+    // diagnostics names the download fields and explains why network can show ERR_ABORTED.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "d0e016ecf8176f51ec2dfae7f8ad1a4c07510d7f546689b524d59dee902b3bb2",
+      "2dc11f899b904eb0b1a88eb6536719a4585d055e3858e6b8ac199de81a49603f",
     );
     const annotations = {
       session_create: "add",
@@ -110,6 +110,9 @@ test("modern tools describe every public operation and its identifiers before co
       expect(t.outputSchema?.type).toBe("object");
     }
     const tool = (name: string) => tools.find((t) => t.name === name);
+    expect(tool("diagnostics")?.description).toMatch(
+      /name, bytes, state .*in_progress.*completed.*cancelled.*downloadId.*Trust the download state.*network.*ERR_ABORTED/,
+    );
     const create = tool("session_create")?.description;
     expect(create).toMatch(/engine=headless.*status.*hostedAvailable.*engine=hosted/);
     expect(create).toContain("Browzer app");
@@ -668,6 +671,20 @@ test("shared navigation guidance over CLI and MCP", async () => {
       expect(result.structuredContent).toMatchObject(data);
       expect(rpcError.parse(result.structuredContent).message).toMatch(expected);
     }
+    const refused = { code: "permission_denied", message: "This file type cannot be exported." };
+    reply = { error: { data: refused } };
+    const file = { tabId: "t", generation: 0, downloadId: crypto.randomUUID() };
+    expect(await run("download_export", file)).toContain(refused.message);
+    expect(JSON.parse(await run("download_export", file, true)).error).toEqual(refused);
+    expect((await call(client, "download_export", file)).structuredContent).toEqual(refused);
+    const plain = await run();
+    expect(plain).toMatch(/Shared site access/);
+    expect(plain).not.toContain(refused.message);
+    expect(JSON.parse(await run("action_run", request, true)).error).toEqual({
+      code: refused.code,
+    });
+    reply = { error: { data: { code: "action_failed", message: "Private detail" } } };
+    expect(await run("download_export", file)).not.toContain("Private detail");
     const hints = { pending: "again", approved: "unchanged", denied: "Do not", consumed: "Verify" };
     for (const [status, advice] of Object.entries(hints)) {
       reply = { result: { status, id: approvalId, expiresAt: Date.now() + 15000 } };

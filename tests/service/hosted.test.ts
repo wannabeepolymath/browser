@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import {
   chmodSync,
   existsSync,
@@ -1810,6 +1811,68 @@ async function sample(name = "invoice.pdf", configured = true, idleNow = Date.no
   return { send, ask, approve, request, file, path, browzer, sessionId, tabId };
 }
 
+test.each(["pending", "approved"])(
+  "download export survives disconnect while %s",
+  async (status) => {
+    const { sessionId, ask, approve, send, browzer } = await sample();
+    const approvalId = status === "pending" ? await ask() : await approve();
+    c = await c.reconnect();
+    if (status === "pending") await human.approval_decide({ approvalId, decision: "approve_once" });
+    expect((await c.approval_status({ approvalId })).status).toBe("approved");
+    c = await c.reconnect();
+    await c.session_resume({ sessionId });
+    const saved = await send(approvalId);
+    expect(saved.path).toBe(join(browzer, "invoice.pdf"));
+    expect(readFileSync(saved.path, "utf8")).toBe("invoice\n");
+  },
+);
+
+test("download export is cancelled by an owner pause between commands", async () => {
+  const { sessionId, ask, send, browzer } = await sample();
+  const approvalId = await ask();
+  c = await c.reconnect();
+  expect((await c.approval_status({ approvalId })).status).toBe("pending");
+  await human.session_pause({ sessionId });
+  expect(await c.approval_status({ approvalId })).toMatchObject({
+    status: "denied",
+    reason: "cancelled",
+  });
+  await human.session_resume({ sessionId });
+  await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
+  expect(existsSync(browzer)).toBeFalse();
+});
+
+test("download export removes a partial file on disconnect during publication", async () => {
+  const { sessionId, approve, send, browzer, path } = await sample();
+  const approvalId = await approve();
+  const source = fs.createReadStream(path);
+  source._read = () => {};
+  source.push(Buffer.from("inv"));
+  const read = spyOn(fs, "createReadStream").mockReturnValueOnce(source);
+  try {
+    const done = send(approvalId).catch((error) => error.code);
+    await until(
+      () =>
+        existsSync(browzer) &&
+        readdirSync(browzer).some(
+          (name) => name.startsWith(".") && statSync(join(browzer, name)).size === 3,
+        ),
+    );
+    await c.close();
+    expect(await done).toBe("cancelled");
+    const events = async () =>
+      (await human.events_list({ taskId: sessionId })).filter(
+        (e) => e.operation === "download_export",
+      );
+    await until(async () => (await events()).length > 0);
+    expect(await events()).toMatchObject([{ approvalId, outcome: "cancelled" }]);
+    expect(readdirSync(browzer)).toEqual([]);
+  } finally {
+    source.destroy();
+    read.mockRestore();
+  }
+});
+
 test("download export binds one approved PDF and records the published basename", async () => {
   const { send, ask, request, file, browzer, path, sessionId } = await sample();
   const approvalId = await ask();
@@ -1869,18 +1932,23 @@ test.each([
 
 test("download export refuses missing, unsupported, empty, oversize, linked or changed files", async () => {
   const { file, path, request, send, approve, browzer } = await sample();
+  const denied = { code: "permission_denied", message: "permission_denied" };
   headless.files.delete(request.downloadId);
-  await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+  await expect(send()).rejects.toMatchObject(denied);
   headless.files.set(request.downloadId, file);
-  for (const name of ["invoice.pdf.command", "payload.dmg", "unnamed"]) {
+  for (const name of ["private.bin", "invoice.pdf.command", "payload.dmg", "unnamed"]) {
     file.name = name;
-    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(send()).rejects.toMatchObject({
+      code: "permission_denied",
+      message: "This file type cannot be exported.",
+    });
   }
+  expect(await human.approvals_list()).toEqual([]);
   file.name = "invoice.pdf";
   for (const bytes of [0, 100 * 1024 ** 2 + 1]) {
     file.bytes = bytes;
     truncateSync(path, bytes);
-    await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
+    await expect(send()).rejects.toMatchObject(denied);
   }
   file.bytes = 8;
   truncateSync(path, 8);
@@ -1897,6 +1965,18 @@ test("download export refuses missing, unsupported, empty, oversize, linked or c
   symlinkSync(target, path);
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
   expect(existsSync(browzer)).toBeFalse();
+});
+
+test("download export does not label unexpected filename errors as type refusals", async () => {
+  const { send } = await sample();
+  const filename = spyOn(downloads, "filename").mockImplementationOnce(() => {
+    throw Error("Unexpected failure");
+  });
+  try {
+    await expect(send()).rejects.toMatchObject({ code: "action_failed" });
+  } finally {
+    filename.mockRestore();
+  }
 });
 
 test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs and shared sessions", async () => {

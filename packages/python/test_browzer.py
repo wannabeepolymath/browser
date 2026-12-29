@@ -74,6 +74,8 @@ class ClientTests(unittest.TestCase):
             self.assertRegex(client.session_create.__doc__, r"headless.*status.*hostedAvailable.*hosted")
             self.assertRegex(client.session_create.__doc__, r"prompt\(\).*popup tab per click.*Download export.*private.*Shared.*iframe.*viewport")
             self.assertRegex(client.act.__doc__, r"scroll\(x, y, ref\?\).*relative.*CSS pixels")
+            self.assertRegex(client.diagnostics.__doc__, r"name, bytes, state .*in_progress.*completed.*cancelled.*downloadId")
+            self.assertRegex(client.diagnostics.__doc__, r"Trust the download state.*network.*ERR_ABORTED")
             for name in (
                 "approval_decide", "service_hold", "service_shutdown", "takeover",
                 "grant_create", "events_subscribe", "call",
@@ -99,6 +101,8 @@ class ClientTests(unittest.TestCase):
     def test_shared_guidance(self):
         self.assertIn("approval_status", str(BrowzerError("approval_required")))
         self.assertIn("Do not retry", str(BrowzerError("permission_denied")))
+        message = "This file type cannot be exported."
+        self.assertEqual(str(BrowzerError("permission_denied", message)), message)
         message = "Open Browzer to use your sign-ins, then try again."
         self.assertEqual(str(BrowzerError("mode_unavailable", message)), message)
         blocked = {"actionResult": None, "blockedOrigin": "https://example.com"}
