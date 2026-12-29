@@ -2584,9 +2584,8 @@ test("the rendered New permission picker excludes historical agents", async () =
   ];
   // Open collapsed controls in the server render, including New permission.
   const useState = React.useState;
-  const state = spyOn(React, "useState").mockImplementation((v) =>
-    useState(v === false ? true : v),
-  );
+  const showForms = (value?: unknown) => useState(value === false ? true : value);
+  const state = spyOn(React, "useState").mockImplementation(showForms as typeof useState);
   try {
     const picker = (await centreHtml(control)).match(/<select[^>]*name="agent".*?<\/select>/s)?.[0];
     expect(picker).toContain('value="active"');

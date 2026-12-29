@@ -89,7 +89,20 @@ test("agent list replies from older services default to disconnected", () => {
 });
 
 for (const [table, field, bad] of [
-  ["tabs", "observers", ["", "[", '["alt"]', "{}", "[{}]", "[null]", "[{id:'owner'}]"]],
+  [
+    "tabs",
+    "observers",
+    [
+      "",
+      "[",
+      '["alt"]',
+      "{}",
+      "[{}]",
+      "[null]",
+      "[{id:'owner'}]",
+      JSON.stringify(['{"id":"owner"}']),
+    ],
+  ],
   ["identities", "allowedAgents", ["", "[", "{}", "[42]", '["owner",]']],
   ["approvals", "review", ["", "[", '["alt"]', "{}", "{agentId:'owner'}"]],
 ] as const) {
