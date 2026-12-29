@@ -102,11 +102,29 @@ describe("agent clicks", () => {
     refuse = false,
     viewport?: { width: number; height: number },
   ) {
+    const started: string[] = [];
     server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
-      fetch(req) {
+      async fetch(req) {
         const path = new URL(req.url).pathname;
+        if (path.startsWith("/pause/")) {
+          started.push(path);
+          await Bun.sleep(Number(path.slice(7)));
+        }
+        if (path === "/stream")
+          return new Response(
+            new ReadableStream({
+              async start(c) {
+                const html = new TextEncoder();
+                c.enqueue(html.encode("<body>Loading"));
+                await Bun.sleep(300);
+                c.enqueue(html.encode("<h1>Final heading</h1>"));
+                c.close();
+              },
+            }),
+            { headers: { "Content-Type": "text/html" } },
+          );
         return new Response(path === "/" ? html : path === "/child" ? button : "Done", {
           headers: { "Content-Type": "text/html" },
         });
@@ -151,10 +169,116 @@ describe("agent clicks", () => {
       s.approve(review, Date.now() + 15000);
       expect(await observed()).toEqual({ events: [], handled: 0 });
     }
-    const click = (signal?: AbortSignal) =>
-      s.run(agent, { tabId: id, generation: 0, action: { kind: "click", ref } }, signal);
-    return { s, id, page, click, observed };
+    const action = { tabId: id, generation: 0, action: { kind: "click", ref } };
+    const click = (signal?: AbortSignal) => s.run(agent, action, signal);
+    const readClick = (signal?: AbortSignal) =>
+      s.run(agent, { ...action, observe: "snapshot" }, signal);
+    return { s, id, page, click, observed, readClick, started };
   }
+
+  const update = (ms: number) =>
+    `<button data-testid="go" onclick="fetch('/pause/${ms}').then(()=>this.textContent='Updated')">Old</button>`;
+
+  test("settle lets text waits match immediately while explicit text still waits", async () => {
+    const f = await visit(
+      `<button data-testid="go" onclick="this.textContent='Saved';
+      fetch('/pause/5000').then(()=>this.textContent='Finished')">Save</button>`,
+      "browse",
+    );
+    const c = client(f.s, f.id, agent);
+    await f.click();
+    await until(() => !!f.started.length);
+    const start = performance.now();
+    for (const absent of [false, true]) {
+      const text = absent ? "Saving" : "Saved";
+      expect(await c.run({ kind: "wait", text, absent, timeoutMs: 500 })).toEqual({ met: true });
+    }
+    expect(performance.now() - start).toBeLessThan(350);
+    expect(await c.text()).toContain("Saved");
+    expect(performance.now() - start).toBeGreaterThan(2200);
+  });
+
+  test("settle reads the same document after the response", async () => {
+    const f = await visit(update(300), "browse");
+    expect(await f.readClick()).toMatchObject({
+      observation: { text: expect.stringContaining("Updated") },
+    });
+    expect(f.started).toEqual(["/pause/300"]);
+  });
+
+  test("settle follows one response chain and ignores a third request", async () => {
+    const f = await visit(
+      `<button data-testid="go" onclick="fetch('/pause/150')
+      .then(()=>fetch('/pause/200')).then(()=>{this.textContent='Second';return fetch('/pause/900')})
+      .then(()=>this.textContent='Third')">Old</button>`,
+      "browse",
+    );
+    await f.click();
+    expect(await client(f.s, f.id, agent).text()).toContain("Second");
+  });
+
+  test("settle reads the final heading of streamed HTML", async () => {
+    const f = await visit('<a data-testid="go" href="/stream">Next</a>', "browse");
+    expect(await f.readClick()).toMatchObject({
+      observation: { text: expect.stringContaining("Final heading") },
+    });
+  });
+
+  test("settle ignores an earlier request and a click with no requests", async () => {
+    const f = await visit(
+      `<button data-testid="go">Idle</button><script>
+      fetch('/pause/1500').then(()=>document.body.textContent='Late')</script>`,
+      "browse",
+    );
+    await until(() => f.started.length === 1);
+    const probe = !hosted && spyOn(f.page, "evaluate");
+    try {
+      expect(await f.readClick()).toMatchObject({
+        observation: { text: expect.stringContaining("Idle") },
+      });
+      if (probe)
+        expect(probe.mock.calls.some(([fn]) => String(fn).includes("setTimeout"))).toBeFalse();
+    } finally {
+      if (probe) probe.mockRestore();
+    }
+  });
+
+  for (const interruption of ["abort", "takeover"]) {
+    test(`settle releases a read on ${interruption} after the action completed`, async () => {
+      const f = await visit(update(5000), "granted");
+      const cancel = new AbortController();
+      const result = f.readClick(cancel.signal);
+      await until(() => !!f.started.length);
+      await Bun.sleep(100);
+      if (interruption === "abort") cancel.abort();
+      else expect((await f.s.takeover(f.id)).settled).toBeTrue();
+      expect(await Promise.race([result, Bun.sleep(600)])).toMatchObject({
+        actionResult: null,
+        observation: null,
+        observationError: "cancelled",
+      });
+      expect(f.s.state).toBe("running");
+    });
+  }
+
+  test("settle does not delay unobserved activation and cleans up at the cap", async () => {
+    const f = await visit(update(5000), "granted");
+    // biome-ignore lint/complexity/useLiteralKeys: the real page exposes listener counts
+    const page = !hosted && f.s["context"].pages()[0];
+    const counts = () =>
+      page &&
+      ["request", "response", "requestfinished", "requestfailed"].map((name) =>
+        (page as unknown as NodeJS.EventEmitter).listenerCount(name),
+      );
+    const before = counts();
+    expect(await Promise.race([f.click(), Bun.sleep(1000).then(() => "stalled")])).toBeUndefined();
+    await until(() => !!f.started.length);
+    if (page) expect(counts()).not.toEqual(before);
+    const start = performance.now();
+    expect(await client(f.s, f.id, agent).text()).toContain("Old");
+    expect(performance.now() - start).toBeLessThan(3700);
+    expect(counts()).toEqual(before);
+  });
 
   test("observe follows document navigation with usable new refs", async () => {
     const { s, id } = await visit('<a href="/child" data-testid="go">Next</a>', "browse");
@@ -1232,7 +1356,7 @@ describe("transaction approval", () => {
       await server.stop(true);
     });
 
-    async function form(html: string) {
+    async function form(html: string, pause?: number) {
       const events: string[] = [],
         requests: string[] = [];
       // Synchronous fixture reports survive navigation and are visible even during approval.
@@ -1249,7 +1373,7 @@ describe("transaction approval", () => {
       server = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
-        fetch(req) {
+        async fetch(req) {
           const { pathname, search } = new URL(req.url);
           if (pathname.startsWith("/event/")) {
             events.push(pathname.slice(7));
@@ -1257,9 +1381,13 @@ describe("transaction approval", () => {
           }
           if (pathname === "/favicon.ico") return new Response(null);
           if (pathname !== "/") requests.push(`${req.method} ${pathname}${search}`);
-          return new Response(pathname === "/" ? watch + html : "Results for boots", {
-            headers: { "Content-Type": "text/html" },
-          });
+          if (pathname === "/register" && pause) await Bun.sleep(pause);
+          return new Response(
+            pathname === "/" ? (pause === undefined ? watch : "") + html : "Results for boots",
+            {
+              headers: { "Content-Type": "text/html" },
+            },
+          );
         },
       });
       const { origin } = server.url;
@@ -1293,7 +1421,7 @@ describe("transaction approval", () => {
         assert(pending && pending.id === result.approvalId);
         return pending;
       }
-      return { tabId, run, observe, ref, origin, events, requests, act, review };
+      return { sessionId, tabId, run, observe, ref, origin, events, requests, act, review };
     }
 
     const field = '<input data-testid="field" name="qty" value="1">';
@@ -1302,6 +1430,56 @@ describe("transaction approval", () => {
     const pressed = (id: string) => ["pointerdown", "pointerup", `click:${id}`, `submit:${id}`];
     const approve = (approvalId: string) =>
       human.approval_decide({ approvalId, decision: "approve_once" });
+
+    const registration = `<form action="/confirmed" method="post">${field}<button>Register</button></form>
+      <script>document.forms[0].onsubmit = async e => {
+        e.preventDefault(); await fetch('/register', {method: 'POST'}); location.assign('/confirmed');
+      }</script>`;
+
+    for (const ms of [0, 300, 1500, 5000]) {
+      test(`settle observes one approved submission after ${ms}ms`, async () => {
+        const f = await form(registration, ms);
+        await approve((await f.review()).id);
+        const start = performance.now();
+        const result = await caller.action_run({
+          tabId: f.tabId,
+          generation: 0,
+          action: { kind: "submit", ref: f.ref("field") },
+          observe: "snapshot",
+        });
+        const elapsed = performance.now() - start;
+        expect(f.requests.filter((r) => r.startsWith("POST"))).toEqual(["POST /register"]);
+        const events = await human.events_list({ taskId: f.sessionId });
+        expect(events.filter((e) => e.kind === "submit" && e.outcome === "completed")).toHaveLength(
+          1,
+        );
+        const capped = ms > 3000;
+        if (capped) {
+          expect(elapsed).toBeGreaterThan(2700);
+          expect(elapsed).toBeLessThan(3800);
+        }
+        expect(result).toMatchObject({
+          actionResult: null,
+          observation: {
+            url: f.origin + (capped ? "/" : "/confirmed"),
+            text: expect.stringContaining(capped ? "Register" : "Results for boots"),
+          },
+        });
+      });
+    }
+
+    test("settle preserves the completed submission when the session closes", async () => {
+      const f = await form(registration, 5000);
+      await approve((await f.review()).id);
+      expect(await f.act()).toBeNull();
+      await until(() => f.requests.length > 0);
+      await caller.session_close({ sessionId: f.sessionId });
+      const events = await human.events_list({ taskId: f.sessionId });
+      expect(events.filter((e) => e.kind === "submit" && e.outcome).map((e) => e.outcome)).toEqual([
+        "approval_required",
+        "completed",
+      ]);
+    });
 
     for (const kind of ["click", "submit"] as const) {
       test(`${kind} searches via the first associated button in tree order without approval`, async () => {

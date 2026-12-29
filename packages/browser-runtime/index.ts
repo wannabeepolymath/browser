@@ -26,8 +26,8 @@ import {
 import type { DriverAction, PageDriver, PageEvent, SessionDriver } from "./driver";
 import { type Identity, reserve } from "./identity";
 import type { FileRequest, HumanInput } from "./input";
-import { type ClickInfo, registered } from "./page";
-import { playwrightSession } from "./playwright";
+import type { ClickInfo } from "./page";
+import { playwrightSession, registered } from "./playwright";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { Diagnostics } from "./diagnostics";
@@ -850,7 +850,7 @@ export class AgentSession {
                 check();
                 const value = await page.execute(
                   generation,
-                  { kind: "text" },
+                  { kind: "text", poll: true },
                   check,
                   undefined,
                   polling,

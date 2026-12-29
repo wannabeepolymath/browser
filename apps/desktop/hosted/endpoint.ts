@@ -222,8 +222,11 @@ export function driverEndpoint(
       call.generation === page.generation + 1
     ) {
       page.generation++;
+      page.driver.stopSettling?.();
       if (call.human) page.driver.pauseDiagnostics?.(call.generation);
     }
+    if (page && call.op === "closePage" && page.sessionId === call.sessionId && page.generation === call.generation)
+      page.driver.stopSettling?.();
     let dispatched = false;
     function check(mark = true) {
       if (closed || cancelled.has(id)) throw new Refusal("closed", "Cancelled");

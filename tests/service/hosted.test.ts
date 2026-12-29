@@ -3514,7 +3514,7 @@ test("MCP publishes observe and reports a completed action separately from its r
     );
     const tool = (await client.listTools()).tools.find((t) => t.name === "action_run");
     expect(tool?.inputSchema.properties?.observe).toMatchObject({ const: "snapshot" });
-    expect(tool?.description).toMatch(/observe.*fresh refs.*delayed.*wait with text/);
+    expect(tool?.description).toMatch(/observe.*fresh refs.*waits up to 3 seconds.*wait with text/);
     expect(tool?.description).toContain("retry only the snapshot");
     expect(JSON.stringify(tool?.outputSchema)).toContain("observationError");
     const create = async (name: string, args: object) => {

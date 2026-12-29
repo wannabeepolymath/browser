@@ -41,6 +41,7 @@ export type HostedPageDriver = Omit<PageDriver, "activate"> & {
     scope?: Partial<HostedClickScope>,
   ): ReturnType<Activation>;
   discardClick?(): void;
+  stopSettling?(): void;
   pauseDiagnostics?(generation: number): void;
 };
 
@@ -48,11 +49,13 @@ async function adapt(
   page: Page,
   receive: Receive,
   logs: ReturnType<typeof hostedDiagnostics>,
+  shared: boolean,
   effect?: Effect,
 ): Promise<HostedPageDriver> {
   const checkPending = () => effect?.(false);
   const { webContents: wc, control, elements } = page;
   wc.once("destroyed", () => {
+    page.driver?.stopSettling?.();
     elements.discard();
     receive({ type: page.failure ? "lost" : "closed" });
   });
@@ -133,10 +136,17 @@ async function adapt(
       diagnostics?.pause(generation);
     },
     discardClick: elements.discard,
+    stopSettling: () => page.driver?.stopSettling?.(),
     async execute(generation, action, allowed, _acquireCapture, signal) {
       elements.discard();
       check(generation);
       if (action.kind === "snapshot" || action.kind === "table" || action.kind === "text") {
+        const settling = action.kind !== "table" && !action.poll && page.driver?.settledRead?.();
+        if (settling) {
+          await settling;
+          checkPending();
+          check(generation);
+        }
         const read = () => {
           if (action.kind === "snapshot") return page.snapshot(action.ref);
           if (action.kind === "table") return control.agent(elements.table, "read")(action.ref, action.offset);
@@ -184,6 +194,7 @@ async function adapt(
       })();
     },
     async setControl(generation, human) {
+      page.driver?.stopSettling?.();
       elements.discard();
       const old = control.owner().generation;
       if (generation === old && human === control.human()) return check(generation);
@@ -307,7 +318,7 @@ async function adapt(
                 effect?.();
                 beforeDispatch?.();
                 pressed = true;
-              });
+              }, () => !shared && !diagnostics?.networkActive());
               if (notify && point) notify(point.x, point.y);
             } finally {
               const popup = finish?.();
@@ -381,7 +392,7 @@ export function hostedDriver(directory: string, options: HostedOptions, owner?: 
           if (URL.parse(event.url)?.protocol !== "https:") event.preventDefault();
         });
       }
-      return adapt(page, receive, logs, effect);
+      return adapt(page, receive, logs, !!owner, effect);
     },
     stopDiagnostics: async () => logs.stop(),
     close: session.destroy,
