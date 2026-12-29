@@ -920,6 +920,9 @@ strong {
   --agent-header: 64px;
   overflow-wrap: anywhere;
 }
+.agents[data-grid="true"] {
+  max-width: 1100px;
+}
 .agents :focus-visible {
   scroll-margin-top: calc(var(--agent-header) + 8px);
 }

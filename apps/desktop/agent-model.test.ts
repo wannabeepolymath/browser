@@ -1933,3 +1933,133 @@ test("only shared sessions label the task, sidebar and action review and list ap
   }
   await control.close();
 });
+
+test("grid visibility is limited to the regular, visible Agents page", () => {
+  const control = new Control("", () => {}, "/unused");
+  const w = {
+    profile: { privateMode: false },
+    tabs: { active: { url: "browzer://agents/" } },
+    win: { isVisible: () => true, isMinimized: () => false },
+  };
+  expect(control.gridVisible(w)).toBeTrue();
+  w.win.isVisible = () => false;
+  expect(control.gridVisible(w)).toBeFalse();
+  w.win.isVisible = () => true;
+  w.win.isMinimized = () => true;
+  expect(control.gridVisible(w)).toBeFalse();
+  w.win.isMinimized = () => false;
+  w.profile.privateMode = true;
+  expect(control.gridVisible(w)).toBeFalse();
+  w.profile.privateMode = false;
+  w.tabs.active.url = "browzer://settings/";
+  expect(control.gridVisible(w)).toBeFalse();
+});
+
+test("grid rotates across windows, waits for teardown and yields to live watch", async () => {
+  const p = new Preview();
+  const calls: string[] = [],
+    frames: string[] = [];
+  const listeners = new Set<Parameters<Client["onPreview"]>[0]>();
+  const watching = Promise.withResolvers<void>();
+  const teardown = Promise.withResolvers<void>();
+  const client: Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscribe"> = {
+    onPreview(handler) {
+      listeners.add(handler);
+      return () => listeners.delete(handler);
+    },
+    async preview_subscribe({ tabId, priority }) {
+      if (priority === undefined && tabId === "c") watching.resolve();
+      calls.push(priority === -1 ? tabId : `live ${tabId}`);
+      return { subscriptionId: tabId };
+    },
+    async preview_unsubscribe({ subscriptionId }) {
+      calls.push(`end ${subscriptionId}`);
+      await teardown.promise;
+      return null;
+    },
+  };
+  const emit = (tabId: string) => {
+    const frame = {
+      tabId,
+      subscriptionId: tabId,
+      base64: "abcd",
+      timestamp: 1,
+      viewportWidth: 800,
+      viewportHeight: 600,
+    };
+    return Promise.all([...listeners].map((h) => h(frame)));
+  };
+  const owner = {},
+    other = {};
+  const card = {
+    state: "running",
+    live: true,
+    tabs: ["held", "live", "a", "b", "c"],
+  } as model.Card;
+  const data = { cards: [card], held: { held: 0 }, stale: false } as unknown as model.Centre;
+  const tick = (now: number, w = owner) =>
+    p.tick(client, w, (f) => frames.push(f.tabId), data, now);
+  p.open(client, {}, "live", () => {});
+  const first = tick(0);
+  await tick(300, other);
+  expect(calls).toEqual(["live live", "a"]);
+  await emit("a");
+  await emit("a");
+  expect(frames).toEqual(["a", "a"]);
+  await tick(350);
+  expect(calls).toEqual(["live live", "a", "end a"]);
+  teardown.resolve();
+  await first;
+  p.leave(other);
+  const capture = async (now: number, id: string) => {
+    const pending = tick(now);
+    await Promise.resolve();
+    await emit(id);
+    await pending;
+  };
+  await capture(400, "b");
+  await tick(649);
+  await capture(650, "c");
+  await tick(1999);
+  await capture(2000, "a");
+  expect(frames).toEqual(["a", "a", "b", "c", "a"]);
+  expect(p.current?.tabId).toBe("live");
+  data.stale = true;
+  await tick(3000);
+  data.stale = false;
+  const hidden = tick(3100);
+  await Promise.resolve();
+  p.leave(owner);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(calls.at(-1)).toBe("end b");
+  await emit("b");
+  await hidden;
+  expect(frames).toHaveLength(5);
+  expect(calls.slice(3)).toEqual(["b", "end b", "c", "end c", "a", "end a", "b", "end b"]);
+  const pending = tick(4000);
+  await Promise.resolve();
+  p.open(client, owner, "c", () => {});
+  await Promise.all([pending, watching.promise]);
+  expect(calls.slice(-4)).toEqual(["c", "end live", "end c", "live c"]);
+  await p.stop();
+  expect(listeners.size).toBe(0);
+  const closing = tick(6000);
+  await Promise.resolve();
+  expect(calls.at(-1)).toBe("live");
+  p.closedTab("live");
+  await emit("live");
+  await closing;
+  expect(frames).toHaveLength(5);
+  data.held = Object.fromEntries(card.tabs.map((id) => [id, 0]));
+  await tick(8000);
+  expect(calls.at(-1)).toBe("end live");
+  card.tabs.splice(1, 1);
+  expect(model.gridTabs([card]).map((t) => t.id)).toEqual(["held", "a", "b", "c"]);
+  expect(
+    model.gridTabs([
+      { ...card, live: false },
+      { ...card, state: "completed" },
+    ]),
+  ).toEqual([]);
+});

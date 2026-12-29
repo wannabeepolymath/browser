@@ -1,10 +1,12 @@
-import type { Output, ServiceEvent, Verification } from "@browzer/protocol";
+import type { Output, PreviewFrame, ServiceEvent, Verification } from "@browzer/protocol";
 import {
   Activity,
   Check,
   ChevronDown,
   CircleStop,
   Eye,
+  LayoutGrid,
+  List,
   Minus,
   MonitorOff,
   MousePointer2,
@@ -27,6 +29,7 @@ import {
   type Approval,
   activity,
   activityLog,
+  agentMark,
   agentName,
   approvalTab,
   type Card,
@@ -34,6 +37,7 @@ import {
   engineMessages,
   engineUnavailable,
   forwardInput,
+  gridTabs,
   group,
   orderedTasks,
   pageEvidence,
@@ -1741,6 +1745,102 @@ function Usage({ data }: { data: Centre }) {
   );
 }
 
+// Keep the view choice for this renderer session, including trips to other pages.
+let preferGrid = false;
+const views = { List, Grid: LayoutGrid };
+type Tiles = Map<string, (frame: PreviewFrame) => void>;
+
+function Tile({
+  tab,
+  data,
+  tiles,
+  open,
+}: {
+  tab: ReturnType<typeof gridTabs>[number];
+  data: Centre;
+  tiles: Tiles;
+  open: (id: string) => void;
+}) {
+  const { card, id, label } = tab;
+  const watch = useContext(WatchContext);
+  const live = watch?.selected === id;
+  const driving = data.held[id] !== undefined;
+  const status = taskStatus(card, data);
+  const mark = agentMark(status);
+  const [frame, show] = useState<PreviewFrame>();
+  useLayoutEffect(() => {
+    if (driving || live) {
+      show(undefined);
+      return;
+    }
+    tiles.set(id, show);
+    return () => {
+      tiles.delete(id);
+    };
+  }, [tiles, id, driving, live]);
+  const host = driving ? label : watchLabel(id, label, live ? watch.frame : frame);
+  return (
+    <button
+      type="button"
+      className="min-w-0 p-1 text-left"
+      data-tile={id}
+      onClick={() => open(id)}
+      aria-description={`Watch ${label.toLowerCase()}`}
+    >
+      <span className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-(--edge) bg-(--field) subtle">
+        {driving ? (
+          "You’re driving"
+        ) : live ? (
+          "Live"
+        ) : frame ? (
+          <img
+            alt=""
+            draggable={false}
+            className="size-full object-contain"
+            src={`data:image/jpeg;base64,${frame.base64}`}
+            onError={() => show(undefined)}
+          />
+        ) : (
+          "No preview yet"
+        )}
+      </span>
+      <span className="mt-2 flex items-center gap-2">
+        <span className="agent-icon" aria-hidden="true">
+          <Activity size={16} />
+          {mark && (
+            <span data-mark={mark} data-status={status}>
+              {mark === "cursor" && <MousePointer2 size={10} fill="currentColor" />}
+            </span>
+          )}
+        </span>
+        <bdi className="flex-1 truncate font-semibold">{agentName(data, card.agent.id)}</bdi>
+        <span className="agent-status" data-group={status}>
+          {status}
+        </span>
+      </span>
+      <bdi className="block truncate">{taskName(card, data)}</bdi>
+      <bdi className="subtle block truncate">{host}</bdi>
+    </button>
+  );
+}
+
+function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
+  const [tiles] = useState<Tiles>(() => new Map());
+  const tabs = gridTabs(orderedTasks(data));
+  const active = tabs.length > 0;
+  useLayoutEffect(() => {
+    if (active) return window.browzer.thumbnails((frame) => tiles.get(frame.tabId)?.(frame));
+  }, [tiles, active]);
+  if (!active) return <p className="subtle">No active tabs.</p>;
+  return (
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-3">
+      {tabs.map((tab) => (
+        <Tile key={tab.id} tab={tab} data={data} tiles={tiles} open={open} />
+      ))}
+    </div>
+  );
+}
+
 export function Agents({ state, privateMode }: { state: AgentState; privateMode?: boolean }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
@@ -1748,7 +1848,9 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const focused = watch?.stage
     ? data?.cards.find((c) => c.tabs.includes(watch.selected))
     : undefined;
-  const layout = focused ? `${watch?.selected}:${watch?.panel}` : "list";
+  const [showGrid, setGrid] = useState(preferGrid);
+  const grid = showGrid && !privateMode && !!data?.agents.length && status === "connected";
+  const layout = focused ? `${watch?.selected}:${watch?.panel}` : grid ? "grid" : "list";
   const arming = useArming(
     data && (data.approvals.length || data.verifications.length)
       ? layout +
@@ -1764,6 +1866,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const reveal = useCallback(
     (id: string | null) => {
       select("");
+      if (id) setGrid(false);
       setFilter("All tasks");
       requestAnimationFrame(() => {
         const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
@@ -1845,17 +1948,42 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   );
   const cards =
     data &&
-    orderedTasks(data).filter(
-      (t) =>
-        filter === "All tasks" ||
-        taskStatus(t, data) === filter ||
-        t.tabs.includes(selected) ||
-        t.tabs.some((tab) => data.held[tab] !== undefined),
+    orderedTasks(data).filter((t) =>
+      grid
+        ? t.tabs.includes(selected)
+        : filter === "All tasks" ||
+          taskStatus(t, data) === filter ||
+          t.tabs.includes(selected) ||
+          t.tabs.some((tab) => data.held[tab] !== undefined),
     );
+  const overview = (
+    <>
+      <Inbox state={state} reveal={reveal} />
+      {status === "connected" && data && <Usage data={data} />}
+    </>
+  );
   return (
-    <article className="agents">
+    <article className="agents" data-grid={grid}>
       <div className="agent-row agent-heading">
         <h1 className="mr-auto">Agents</h1>
+        {!privateMode && status === "connected" && !!data?.agents.length && (
+          <div className="flex rounded-lg bg-(--field) p-0.5">
+            {Object.entries(views).map(([name, Graphic]) => (
+              <button
+                type="button"
+                key={name}
+                className="flex items-center gap-1 rounded-md px-3 py-1 aria-pressed:bg-(--paper) aria-pressed:font-semibold aria-pressed:text-(--accent) aria-pressed:shadow-(--shadow)"
+                aria-pressed={grid === (name === "Grid")}
+                onClick={() => {
+                  preferGrid = name === "Grid";
+                  setGrid(preferGrid);
+                }}
+              >
+                <Graphic size={14} /> {name}
+              </button>
+            ))}
+          </div>
+        )}
         {status === "connected" && !data?.emergencyStopped && (
           <button
             type="button"
@@ -1937,8 +2065,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
           ))}
         </>
       )}
-      <Inbox state={state} reveal={reveal} />
-      {status === "connected" && data && <Usage data={data} />}
+      {!grid && overview}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
@@ -1958,6 +2085,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
               <div className="agent-row task-heading">
                 <h2 className="mr-auto">Tasks</h2>
                 <select
+                  hidden={grid}
                   aria-label="Filter tasks"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
@@ -1967,7 +2095,8 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                   ))}
                 </select>
               </div>
-              {!cards?.length && (
+              {grid && <Grid data={data} open={viewPage} />}
+              {!grid && !cards?.length && (
                 <p className="subtle">
                   {data.cards.length ? "No tasks match this filter." : "No tasks yet."}
                 </p>
@@ -1984,6 +2113,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                 />
               ))}
             </section>
+            {grid && overview}
             <Grants data={data} act={act} adding={adding} add={add} />
             {!!data.changes.length && (
               <details

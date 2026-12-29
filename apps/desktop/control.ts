@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { PreviewFrame } from "@browzer/protocol";
 import { BrowzerError, type Client, connect, defaultSocketPath } from "@browzer/sdk";
 import {
   type AgentState,
@@ -14,6 +15,7 @@ import {
   type Centre,
   cardGroup,
   engineUnavailable,
+  gridTabs,
   type ListedTask,
   type LiveEvent,
   pending,
@@ -95,8 +97,8 @@ type Stream = Pick<Client, "onPreview" | "preview_subscribe" | "preview_unsubscr
 
 // One stream across all windows. Invalidate delivery synchronously, even when
 // the old subscription has not returned its ID yet. Never put frames in Centre.
-export class Preview {
-  private idle = Promise.resolve();
+class Watch {
+  protected idle = Promise.resolve();
   current:
     | {
         owner: object;
@@ -129,7 +131,7 @@ export class Preview {
     await Promise.allSettled(pending);
   }
 
-  stop(owner?: object) {
+  clear(owner?: object) {
     const view = this.current;
     if (view && (!owner || view.owner === owner)) {
       void this.release(view.owner);
@@ -140,11 +142,11 @@ export class Preview {
   }
 
   closedTab(tabId: string) {
-    if (this.current?.tabId === tabId) void this.stop();
+    if (this.current?.tabId === tabId) void this.clear();
   }
 
-  open(c: Stream, owner: object, tabId: string, send: Deliver) {
-    void this.stop();
+  open(c: Stream, owner: object, tabId: string, send: Deliver, still = false) {
+    void this.clear();
     const done = Promise.withResolvers<void>();
     const view = {
       owner,
@@ -160,7 +162,10 @@ export class Preview {
     this.current = view;
     this.idle = this.idle.then(async () => {
       if (this.current !== view) return;
-      const start = c.preview_subscribe({ tabId });
+      const start = c.preview_subscribe({
+        tabId,
+        ...(still && { width: 480, height: 300, quality: 60, priority: -1 }),
+      });
       const off = c.onPreview(async (frame) => {
         // A static page may produce its only frame before the RPC returns.
         if (
@@ -183,6 +188,79 @@ export class Preview {
         off();
       }
     });
+    return this.idle;
+  }
+}
+
+type Receive = (frame: PreviewFrame) => void;
+
+// All visible grids share the second preview slot. Keep only timing and callbacks here.
+export class Preview extends Watch {
+  private still = new Watch();
+  private grids = new Map<object, Receive>();
+  private last = new Map<string, number>();
+  private next = 0;
+  private capturing: string | undefined;
+
+  leave(owner: object) {
+    this.grids.delete(owner);
+    if (!this.grids.size) void this.still.clear();
+  }
+
+  stop(owner?: object) {
+    if (owner) this.leave(owner);
+    else {
+      this.grids.clear();
+      void this.still.clear();
+    }
+    return this.clear(owner);
+  }
+
+  closedTab(tabId: string) {
+    this.last.delete(tabId);
+    this.still.closedTab(tabId);
+    super.closedTab(tabId);
+  }
+
+  open(c: Stream, owner: object, tabId: string, send: Deliver) {
+    if (this.capturing === tabId) {
+      const stopped = this.still.clear();
+      this.idle = this.idle.then(() => stopped);
+    }
+    return super.open(c, owner, tabId, send);
+  }
+
+  async tick(c: Stream, owner: object, send: Receive, data: Centre, now: number) {
+    this.grids.set(owner, send);
+    // ponytail: four starts/sec across windows, at most one per tile per 2s.
+    // For larger grids, prioritise visible tiles using IntersectionObserver.
+    if (this.capturing || now < this.next || data.stale) return;
+    const tabs = gridTabs(data.cards);
+    const at = (id: string) => this.last.get(id) ?? -Infinity;
+    const tab = tabs
+      .filter(({ id }) => id !== this.current?.tabId && data.held[id] === undefined)
+      .sort((a, b) => at(a.id) - at(b.id))[0];
+    if (!tab || now - at(tab.id) < 2000) return;
+    this.last.set(tab.id, now);
+    this.next = now + 250;
+    this.capturing = tab.id;
+    const timer = setTimeout(() => this.still.clear(), 1500);
+    try {
+      await this.still.open(
+        c,
+        owner,
+        tab.id,
+        (frame) => {
+          if (typeof frame === "string" || !("base64" in frame)) return;
+          void this.still.clear();
+          for (const receive of this.grids.values()) receive(frame);
+        },
+        true,
+      );
+    } finally {
+      clearTimeout(timer);
+      this.capturing = undefined;
+    }
   }
 }
 
@@ -583,6 +661,26 @@ export class Control {
       this.reading = false;
       if (this.again) this.refresh();
     }
+  }
+
+  gridVisible(
+    w: {
+      profile: { privateMode: boolean };
+      tabs: { active: { url: string } };
+      win: Pick<Electron.BrowserWindow, "isVisible" | "isMinimized">;
+    },
+    smoke = false,
+  ) {
+    return (
+      w.tabs.active.url === "browzer://agents/" &&
+      !w.profile.privateMode &&
+      (smoke || (w.win.isVisible() && !w.win.isMinimized()))
+    );
+  }
+
+  thumbnails(owner: object, receive: Receive) {
+    if (!this.client || this.status !== "connected") return this.preview.leave(owner);
+    void this.preview.tick(this.client, owner, receive, this.data, performance.now());
   }
 
   watch(owner: object, tabId: string, send: Deliver) {

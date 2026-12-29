@@ -267,6 +267,7 @@ export interface Bridge {
   ) => Promise<ImportReply>;
 
   remote: (...args: Remote) => Promise<number | boolean | Output<"human_input">>;
+  thumbnails: (receive: (frame: PreviewFrame) => void) => () => void;
   preview: (tabId: string, receive: (update: PreviewUpdate) => void) => () => void;
   send: (...args: Action) => void;
   agent: <A extends AgentAction>(
