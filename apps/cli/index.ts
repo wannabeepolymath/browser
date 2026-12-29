@@ -6,6 +6,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import {
   type ActionRequest,
+  agentText,
+  type ElementInfo,
   expiredAdvice,
   hostedLimits,
   type Input,
@@ -101,6 +103,22 @@ const options = {
   resumeToken: process.env.BROWZER_RESUME_TOKEN,
 };
 
+function compactOptions(text: string, elements: ElementInfo[]) {
+  // Headless snapshots put unreferenced options one level below a native select.
+  const selects = new Set(elements.filter((el) => el.tag === "select").map((el) => el.ref));
+  if (!selects.size) return text;
+  return text.replace(
+    /^(( *)combobox\b.*) \[ref=([^\]\n]+)\]((?:\n\2 option .*)+)/gm,
+    (block, control, indent, ref, rows: string) => {
+      if (!selects.has(ref) || rows.includes("[ref=")) return block;
+      const labels = rows.split(`\n${indent} option `).slice(1);
+      const shown = labels.slice(0, 12).map(agentText).join(" | ");
+      const more = labels.length > 12 ? ` and ${labels.length - 12} more` : "";
+      return `${control} (${shown}${more}) [ref=${ref}]`;
+    },
+  );
+}
+
 function printPage(value: Output<"action_run">, compact = false): boolean {
   if (typeof value === "string") {
     console.log(value);
@@ -125,13 +143,13 @@ function printPage(value: Output<"action_run">, compact = false): boolean {
       if (lines[index] !== undefined) lines[index] += ` [ref=${el.ref}]`;
       else console.log(`Line ${line + 1}: ${el.tag} ${el.label} [ref=${el.ref}]`);
     }
-    for (const line of lines) console.log(line);
+    if (lines.length) console.log(compactOptions(lines.join("\n"), elements));
     console.log(`id: ${value.id}\nurl: ${value.url}\ntitle: ${value.title}`);
     return true;
   }
   if (!("text" in value)) return false;
   const { text, elements, ...fields } = value;
-  console.log(text);
+  console.log(compact ? compactOptions(text, elements) : text);
   for (const [key, field] of Object.entries(fields)) console.log(`${key}: ${field}`);
   if (!compact) {
     for (const element of elements) console.log(`element: ${JSON.stringify(element)}`);

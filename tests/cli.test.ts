@@ -399,6 +399,30 @@ test("page commands remember only the current tab, preserve refs and never repla
         ...(!read && { observe: "snapshot" }),
       });
     }
+    const select = { ...element, tag: "select", label: "Workshop" };
+    for (const count of [12, 13]) {
+      const names = Array.from({ length: count }, (_, i) =>
+        i ? `Workshop ${i}` : "A".repeat(130),
+      );
+      const rows = names.map((name) => `  option ${name}`).join("\n");
+      const text = ` combobox Workshop [ref=r]\n${rows}\n button Next`;
+      const view = { ...snapshot, text, elements: [select] };
+      results.action_run = { ...observed, observation: view };
+      const shown = [`${"A".repeat(119)}…`, ...names.slice(1, 12)].join(" | ");
+      expect(await use(["click", "r"])).toStartWith(
+        ` combobox Workshop (${shown}${count === 13 ? " and 1 more" : ""}) [ref=r]\n button Next\n`,
+      );
+      expect(JSON.parse(await use(["click", "r", "--json"])).observation).toEqual(view);
+      results.action_run = { ...view, elements: [element, { ...select, ref: "other" }] };
+      expect(await use(["snapshot"])).toStartWith(text);
+    }
+    const referenced = "combobox Workshop [ref=r]\n option Birds [ref=o]";
+    results.action_run = {
+      ...snapshot,
+      text: referenced,
+      elements: [select, { ...element, ref: "o" }],
+    };
+    expect(await use(["snapshot"])).toStartWith(referenced);
     results.action_run = { ...snapshot, truncated: true };
     await invokeCli(path, ["--session", id, "snapshot"], 0, `--session ${id} text`);
     const blockedOrigin = "https://example.com";
