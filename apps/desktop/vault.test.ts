@@ -342,3 +342,22 @@ test("a stopped import reports only committed additions and does not expose secr
   );
   expect(result).toMatchObject({ code: "unavailable", stopped: true, imported: 1 });
 });
+
+test("old logins survive, setup stays encrypted, and downgrade deletion leaves no orphan on reopen", async () => {
+  const { vault, path, open } = fixture();
+  const { id } = await vault.save(login);
+  store.db.exec("DROP TABLE password_totp");
+  const upgraded = open();
+  expect(await upgraded.password(id)).toBe(login.password);
+  const key = "Zm9vYmFy";
+  await upgraded.setCode(id, { key, algorithm: "SHA1", period: 30, digits: 6 });
+  await expect(upgraded.remove(id)).rejects.toMatchObject({ code: "conflict" });
+  store.db.close();
+  store = new Store(path);
+  const code = await open().code(id);
+  expect(code).toBeDefined();
+  for (const value of [key, code?.code ?? ""])
+    expect(readFileSync(path).includes(value)).toBe(false);
+  store.db.exec("DELETE FROM passwords");
+  expect(open().hasCode(id)).toBe(false);
+});

@@ -42,13 +42,14 @@ export function example(
   name: Operation,
   kind?: string,
   sessionId = "SESSION",
-  tabId = "TAB",
-  generation = 0,
+  { tabId = "TAB", generation = 0, approvalId = "approvalId" } = {},
 ) {
-  const input = sample(schema(name), { sessionId, tabId, generation, ...(kind && { kind }) });
+  const values = { sessionId, tabId, generation, approvalId, x: 0, y: 600 };
+  const input = sample(schema(name), kind ? { ...values, kind } : values);
   if (name === "approval_status")
     input.waitMs = operations.approval_status.input.shape.waitMs.unwrap().maxValue;
-  const session = name === "session_create" || name === "status" ? "" : ` --session ${sessionId}`;
+  const session =
+    !sessionId || name === "session_create" || name === "status" ? "" : ` --session ${sessionId}`;
   return `browzer${session} call ${name} '${JSON.stringify(input).replaceAll("'", "\\u0027")}'`;
 }
 
@@ -74,6 +75,26 @@ function fields(s: Schema, prefix = ""): string[] {
   });
 }
 
+export const pauseHint =
+  "CLI disconnects pause the session between commands, and the next --session action tries to resume it, but only the owner can lift an owner pause.";
+
+function guidance(name: Operation, kind?: string) {
+  if (name === "session_status") return [pauseHint];
+  if (name !== "action_run") return [];
+  const tips = [];
+  if (!kind || kind === "snapshot")
+    tips.push("After a truncated snapshot, since returns a full snapshot with the same cap.");
+  if (!kind || kind === "scroll")
+    tips.push("Scroll in CSS pixels. Positive x goes right, positive y down. Negatives reverse.");
+  if (!kind || kind === "select")
+    tips.push("For select, value accepts the option label or its value attribute.");
+  if (!kind || ["click", "fill", "select", "submit"].includes(kind))
+    tips.push(
+      'Click, fill, select and submit return null on success. Add "observe":"snapshot" beside action to get the page immediately afterward.',
+    );
+  return tips;
+}
+
 export function operationHelp(name: Operation, json: boolean, kind?: string) {
   const input = schema(name);
   if (kind) {
@@ -87,6 +108,7 @@ export function operationHelp(name: Operation, json: boolean, kind?: string) {
   return [
     `${name}  ${description(name).split(/(?<=\.) /)[0]}`,
     ...fields(input),
+    ...guidance(name, kind),
     example(name, kind),
   ].join("\n");
 }

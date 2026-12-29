@@ -39,6 +39,7 @@ _OPERATIONS = """
 """.split()
 _MAX_REQUEST = 1024 * 1024
 _MAX_RESPONSE = 16 * _MAX_REQUEST
+_MAX_TABLE_PAGES = 100
 
 
 class BrowzerError(Exception):
@@ -125,6 +126,36 @@ class _Client:
             **({"since": since} if since is not None and kind != "snapshot" else {}),
             **({"observe": observe} if observe is not None else {}),
         )
+
+    def table(self, tab, ref=None, *, offset=None, all=False):
+        """List tables or read one page of rows from a table ref.
+        With all=True, follow nextOffset for up to 100 pages. Resume with
+        offset=result["nextOffset"] if the result still has a cursor.
+        """
+        def read(**fields):
+            result = self.act(tab, "table", **fields)
+            return result.get("actionResult", result)
+
+        if ref is None:
+            return read()
+        result = read(ref=ref, **({"offset": offset} if offset is not None else {}))
+        if not all:
+            return result
+        start = result["offset"]
+        rows = list(result["rows"])
+        for _ in range(1, _MAX_TABLE_PAGES):
+            if "nextOffset" not in result:
+                break
+            result = read(ref=ref, offset=result["nextOffset"])
+            rows.extend(result["rows"])
+        return {**result, "offset": start, "rows": rows}
+
+    def paste(self, tab, ref):
+        """Paste the task clipboard into a focused ref and return the source and target origins."""
+        result = self.act(tab, "paste", ref=ref)
+        if "blockedOrigin" in result:
+            return {**result["actionResult"], "blockedOrigin": result["blockedOrigin"]}
+        return result
 
     def _read(self, deadline):
         start = 0

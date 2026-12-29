@@ -250,7 +250,7 @@ function PasswordSection() {
   const [q, search] = useState("");
   const [message, report] = useState<React.ReactNode>("");
   const [busy, wait] = useState(false);
-  const [edit, select] = useState<{ id: string; op: "update" | "remove" }>();
+  const [edit, select] = useState<{ id: string; op: "update" | "remove" | "setup" }>();
   const hide = useRef<() => void>(undefined);
   // A reveal belongs only to the current render of Settings.
   useLayoutEffect(() => () => hide.current?.());
@@ -272,6 +272,7 @@ function PasswordSection() {
     select(undefined);
     const result = await passwordRequest(action);
     if ("error" in result) report(passwordErrors[result.error]);
+    if ("invalidSetup" in result) report(result.invalidSetup);
     if ("imported" in result) {
       search("");
       report(
@@ -286,6 +287,8 @@ function PasswordSection() {
       return;
     }
     if ("omitted" in result) report(<span className="warning">{exportMessage(result)}</span>);
+    else if ("ok" in result && action.op === "setup")
+      report(action.key ? "One-time code saved." : "One-time code removed.");
     else if ("ok" in result)
       report(
         action.op === "export"
@@ -332,13 +335,14 @@ function PasswordSection() {
           </button>
         </div>
         <p className="subtle mt-2">
-          Exported CSV files are unencrypted. Anyone with the file can read your passwords.
+          Exported CSV files are unencrypted. Anyone with the file can read your passwords. CSV
+          import and export exclude one-time code setup keys.
         </p>
         <div aria-live="polite">{message && <p className="mt-3">{message}</p>}</div>
         {matches?.length === 0 && (
           <p className="subtle mt-3">{term ? "No matching logins." : "No saved passwords."}</p>
         )}
-        {matches?.map(({ id, origin, username }) => (
+        {matches?.map(({ id, origin, username, hasCode }) => (
           <div key={id} className="row flex-wrap">
             <div className="min-w-0 flex-1">
               <strong className="block truncate" title={origin}>
@@ -350,32 +354,48 @@ function PasswordSection() {
             </div>
             {edit?.id === id ? (
               <>
-                {edit.op === "update" ? (
+                {edit.op !== "remove" ? (
                   <form
-                    className="flex gap-2"
+                    className="flex max-w-sm flex-wrap gap-2"
                     onSubmit={(e) => {
                       e.preventDefault();
-                      void run({
-                        op: "update",
-                        id,
-                        password: String(new FormData(e.currentTarget).get("password")),
-                      });
+                      const password = String(new FormData(e.currentTarget).get("password"));
+                      void run(
+                        edit.op === "setup"
+                          ? { op: "setup", id, key: password }
+                          : { op: "update", id, password },
+                      );
                     }}
                   >
+                    {edit.op === "setup" && !hasCode && (
+                      <p className="subtle w-full">
+                        Keeping the setup key with your password offers less protection than a
+                        separate authenticator app.
+                      </p>
+                    )}
                     <input
                       required
                       name="password"
                       type="password"
                       className="field"
                       autoComplete="new-password"
-                      placeholder="New password"
-                      aria-label="New password"
+                      placeholder={edit.op === "setup" ? "Setup key or address" : "New password"}
+                      aria-label={edit.op === "setup" ? "Setup key" : "New password"}
                     />
                     <button type="submit">Save</button>
+                    {edit.op === "setup" && hasCode && (
+                      <button
+                        type="button"
+                        className="warning"
+                        onClick={() => run({ op: "setup", id, key: null })}
+                      >
+                        Remove code
+                      </button>
+                    )}
                   </form>
                 ) : (
                   <>
-                    Delete this login?
+                    Delete this login{hasCode && " and its one-time code"}?
                     <button
                       type="button"
                       className="warning"
@@ -392,6 +412,10 @@ function PasswordSection() {
             ) : (
               <>
                 <RevealPassword id={id} hide={hide} />
+                {hasCode && <RevealPassword id={id} hide={hide} otp />}
+                <button type="button" onClick={() => select({ op: "setup", id })}>
+                  {hasCode ? "Edit" : "Add"} one-time code
+                </button>
                 <button type="button" onClick={() => select({ op: "update", id })}>
                   Edit password
                 </button>
@@ -426,12 +450,21 @@ function PasswordSection() {
 function RevealPassword({
   id,
   hide,
+  otp,
 }: {
+  otp?: boolean;
   id: string;
   hide: React.RefObject<(() => void) | undefined>;
 }) {
+  const [seconds, count] = useState(0);
   const [password, show] = useState<string>();
   const [error, report] = useState("");
+  async function copy(code: string) {
+    await navigator.clipboard.writeText(code).then(
+      () => report("Copied"),
+      () => report("Copy failed"),
+    );
+  }
   async function reveal() {
     hide.current?.();
     let timer: number | undefined;
@@ -442,9 +475,20 @@ function RevealPassword({
       hide.current = undefined;
     }
     hide.current = close;
-    const result = await passwordRequest({ op: "reveal", id });
+    const result = await passwordRequest({ op: otp ? "code" : "reveal", id });
     if (hide.current !== close) return;
     if ("error" in result) report(passwordErrors[result.error]);
+    if ("remaining" in result) {
+      show(result.code);
+      const end = Date.now() + result.remaining;
+      const tick = () => {
+        const left = end - Date.now();
+        if (left <= 0) return close();
+        count(Math.ceil(left / 1000));
+        timer = window.setTimeout(tick, left % 1000 || 1000);
+      };
+      tick();
+    }
     if ("password" in result) {
       show(result.password);
       timer = window.setTimeout(close, 30000);
@@ -453,7 +497,7 @@ function RevealPassword({
   return password === undefined ? (
     <>
       <button type="button" onClick={reveal}>
-        Show
+        {otp ? "Show code" : "Show"}
       </button>
       {error && (
         <p className="order-last w-full" role="alert">
@@ -462,12 +506,18 @@ function RevealPassword({
       )}
     </>
   ) : (
-    <>
-      <code className="max-w-48 whitespace-pre-wrap break-all">{password}</code>
+    <div className={otp ? "order-last flex w-full items-center gap-3" : "contents"}>
+      <code className="max-w-48 text-base whitespace-pre-wrap break-all">{password}</code>
+      {otp && <span className="subtle tabular-nums">{seconds}s left</span>}
+      {otp && (
+        <button type="button" onClick={() => copy(password)}>
+          {error || "Copy"}
+        </button>
+      )}
       <button type="button" onClick={() => hide.current?.()}>
         Hide
       </button>
-    </>
+    </div>
   );
 }
 

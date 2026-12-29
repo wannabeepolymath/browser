@@ -189,6 +189,7 @@ const control = new Control(
   app.isPackaged ? process.resourcesPath : undefined,
   () => regular.session,
   () => regular.prefs.agentPreset,
+  () => regular.store,
 );
 let mode: Mode = "needed";
 const records: Notice[] = [];
@@ -535,9 +536,9 @@ class Shell {
           this.fillRow = { generate: token };
           return this.paint();
         }
-        const accounts = await fillAccounts({ vault, pending }, binding);
+        const accounts = await fillAccounts({ vault, pending }, binding, probe.data.otp);
         if (!current()) return finish("stale");
-        if (!accounts.length) return finish("unavailable");
+        if (!accounts.length) return finish(probe.data.otp ? "none" : "unavailable");
         this.fillRow = accounts;
         return this.paint();
       }
@@ -2120,7 +2121,11 @@ function passwordAccess(w: Shell, active: () => boolean) {
     (app as { smokeCrypto?: VaultCrypto }).smokeCrypto,
   );
   if (hidden && !smoke) throw new Error("unavailable");
-  passwords ??= openVault(w.profile.store.db, smoke ? smoke.provider : safeStorage, Date.now);
+  passwords ??= openVault(
+    w.profile.store.db,
+    smoke ? smoke.provider : safeStorage,
+    smoke && process.env.BROWZER_TOTP_SMOKE ? () => 30000 : Date.now,
+  );
   const canAuth = () =>
     !!smoke || (process.platform === "darwin" && systemPreferences.canPromptTouchID());
   async function auth(reason: string) {
@@ -2493,6 +2498,7 @@ void app.whenReady().then(() => {
   if (
     !hidden ||
     !(
+      process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||

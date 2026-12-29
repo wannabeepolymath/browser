@@ -141,11 +141,15 @@ export type State = WindowState & {
   prompt: Prompt | null;
   login?: LoginOffer;
   canFill?: boolean;
-  fill?: { id: string; username: string }[] | { generate: string } | FillError;
+  fill?: { id: string; username: string; otp?: boolean }[] | { generate: string } | FillError;
 };
 export const id = z.string().uuid();
 type FillError = "stale" | "none" | "unavailable";
-export const fillProbe = z.strictObject({ token: id, length: z.number().optional() });
+export const fillProbe = z.strictObject({
+  token: id,
+  length: z.number().optional(),
+  otp: z.boolean().optional(),
+});
 export const loginMessage = z.strictObject({
   username: z.string(),
   password: z.string(),
@@ -153,6 +157,8 @@ export const loginMessage = z.strictObject({
 });
 export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
+  z.tuple([z.literal("display"), z.enum(["pin", "unpin", "archive", "restore"]), id]),
+  z.tuple([z.literal("display"), z.literal("archive_all")]),
   z.tuple([z.literal("usage"), operations.agent_usage.input]),
   z.tuple([z.literal("verification_resolve"), operations.verification_resolve.input]),
   z.tuple([z.enum(["restart", "replace", "refresh", "emergency_stop", "emergency_resume"])]),

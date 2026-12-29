@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { z } from "zod";
 import { exportPasswordCsv, importPasswords, parsePasswordCsv } from "./password-csv";
+import { parseSetup } from "./totp";
 import { type Login, type Vault, type VaultCrypto, type VaultEntry, vaultOrigin } from "./vault";
 
 const request = z.union([
@@ -13,15 +14,18 @@ const request = z.union([
     origin: z.string().refine((origin) => vaultOrigin(origin) === origin),
   }),
   z.strictObject({ op: z.literal("list"), q: z.string().optional() }),
-  z.strictObject({ op: z.enum(["reveal", "remove"]), id: z.uuid() }),
+  z.strictObject({ op: z.enum(["reveal", "remove", "code"]), id: z.uuid() }),
+  z.strictObject({ op: z.literal("setup"), id: z.uuid(), key: z.string().max(4096).nullable() }),
   z.strictObject({ op: z.literal("update"), id: z.uuid(), password: z.string().min(1) }),
   z.strictObject({ op: z.enum(["import", "export"]) }),
 ]);
 export type PasswordRequest = z.infer<typeof request>;
-export type PasswordEntry = Omit<VaultEntry, "createdAt">;
+export type PasswordEntry = Omit<VaultEntry, "createdAt"> & { hasCode?: boolean };
 type PasswordResult =
   | { entries: PasswordEntry[] }
   | { origins: string[] }
+  | { code: string; remaining: number }
+  | { invalidSetup: string }
   | { password: string }
   | { ok: true }
   | { cancelled: true }
@@ -52,9 +56,22 @@ export function passwordsHandler({ vault, canAuth, auth, pickCsv, saveCsv }: Opt
     const parsed = request.safeParse(input);
     if (!parsed.success) return { error: "invalid_request" };
     const action = parsed.data;
-    if (action.op === "reveal" || action.op === "update" || action.op === "export") {
+    const protectedLogin = action.op === "remove" && vault.hasCode(action.id);
+    const setup = action.op === "setup" && action.key !== null ? parseSetup(action.key) : null;
+    if (typeof setup === "string") return { invalidSetup: setup };
+    if (
+      action.op === "reveal" ||
+      action.op === "update" ||
+      action.op === "export" ||
+      action.op === "setup" ||
+      action.op === "code" ||
+      (action.op === "remove" && protectedLogin)
+    ) {
       if (canAuth?.() === false) return { error: "auth_unavailable" };
       const reasons = {
+        setup: "Change a one-time code in Browzer",
+        code: "Show a one-time code in Browzer",
+        remove: "Delete a login and its one-time code in Browzer",
         reveal: "Show a saved password in Browzer",
         update: "Change a saved password in Browzer",
         export: "Export all saved passwords from Browzer",
@@ -75,19 +92,26 @@ export function passwordsHandler({ vault, canAuth, auth, pickCsv, saveCsv }: Opt
               ({ origin, username }) =>
                 origin.toLowerCase().includes(q) || username.toLowerCase().includes(q),
             )
-            .map(({ id, origin, username, modifiedAt }) => ({ id, origin, username, modifiedAt }));
+            .map(({ id, origin, username, modifiedAt }) => {
+              const entry = { id, origin, username, modifiedAt };
+              return vault.hasCode(id) ? { ...entry, hasCode: true } : entry;
+            });
           return { entries };
         }
+        case "code":
+          return (await vault.code(action.id)) ?? { error: "not_found" };
         case "reveal": {
           const password = await vault.password(action.id);
           return password === undefined ? { error: "not_found" } : { password };
         }
+        case "setup":
         case "update":
         case "remove":
           if (!(await vault.list()).some(({ id }) => id === action.id))
             return { error: "not_found" };
           if (action.op === "update") await vault.update(action.id, action.password);
-          else await vault.remove(action.id);
+          else if (action.op === "setup") await vault.setCode(action.id, setup);
+          else await vault.remove(action.id, protectedLogin);
           return { ok: true };
         case "import": {
           const text = await pickCsv().catch(() => null);

@@ -141,7 +141,7 @@ try {
   assert.equal(await control.act(["reject", denied]), true);
   assert.match(
     await call("approval_status", { approvalId: denied }, false, false),
-    /Approval was not granted. Do not retry/,
+    /The owner refused\. Do not retry/,
   );
   assert.equal((await action(second, true)).code, "permission_denied");
   console.log("PASS second site card, rejection guidance and session denial");

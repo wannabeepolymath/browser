@@ -407,3 +407,25 @@ test("export distinguishes cancellation from a save error without exposing file 
   expect(reasons).toHaveLength(2);
   expect(files).toHaveLength(2);
 });
+
+test("setup, replacement, reveal, removal and protected deletion require owner approval", async () => {
+  const { id, handle, state, vault, files } = await fixture();
+  const setup = { op: "setup", id, key: "JBSWY3DPEHPK3PXP" };
+  const replace = { ...setup, key: "MZXW6YTBOI" };
+  const clear = { ...setup, key: null };
+  for (const action of [setup, replace, { op: "code", id }, clear, setup, { op: "remove", id }]) {
+    state.auth = false;
+    expect(await handle(action)).toEqual({ error: "auth_required" });
+    state.auth = true;
+    const result = await handle(action);
+    if (action.op === "code") expect(result).toHaveProperty("remaining");
+    else expect(result).toEqual({ ok: true });
+    if ("key" in action) expect(vault.hasCode(id)).toBe(!!action.key);
+    if (action === setup) {
+      await handle({ op: "export" });
+      expect(files.join("")).not.toContain(setup.key);
+    }
+  }
+  expect(vault.hasCode(id)).toBe(false);
+  expect(await vault.password(id)).toBeUndefined();
+});

@@ -192,6 +192,88 @@ class ClientTests(unittest.TestCase):
                 "tabId": "cart", "generation": 3, "observe": "snapshot", "action": action,
             })
 
+    def test_table_list_and_single_page(self):
+        tab = {"id": "orders", "ownership": {"generation": 3}}
+        listing = {"tables": [{"ref": "xt1", "caption": "Orders", "total": 5}]}
+        page = {"columns": ["Name"], "rows": [["…"]], "total": 5, "offset": 0,
+                "truncated": True, "nextOffset": 1}
+        replies = [welcome(1), frame(2, result=listing), frame(3, result=page), frame(4, result=page)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.table(tab), listing)
+            self.assertEqual(client.table(tab, "xt1"), page)
+            self.assertEqual(client.table(tab, "xt1", offset=0), page)
+        self.assertEqual([r["params"]["action"] for r in requests[1:]], [
+            {"kind": "table"},
+            {"kind": "table", "ref": "xt1"},
+            {"kind": "table", "ref": "xt1", "offset": 0},
+        ])
+
+    def test_table_all_single_page(self):
+        tab = {"id": "orders", "ownership": {"generation": 3}}
+        page = {"columns": ["Name"], "rows": [["Ada"]], "total": 1, "offset": 0, "truncated": False}
+        with service([welcome(1), frame(2, result=page)]) as (path, _), connect("reader", path) as client:
+            self.assertEqual(client.table(tab, "xt1", all=True), page)
+
+    def test_table_all_stops_without_cursor(self):
+        tab = {"id": "orders", "ownership": {"generation": 3}}
+        base = {"columns": ["Name"], "total": 7, "truncated": True}
+        first = {**base, "offset": 2, "rows": [["Ada"], ["…"]], "nextOffset": 4}
+        middle = {**base, "offset": 4, "rows": [["  B "]], "nextOffset": 6}
+        blocked = {"actionResult": middle, "blockedOrigin": "https://other.test"}
+        for truncated in (True, False):
+            last = {**base, "offset": 6, "rows": [["Z"]], "truncated": truncated}
+            replies = [welcome(1), frame(2, result=first), frame(3, result=blocked), frame(4, result=last)]
+            with self.subTest(truncated=truncated), service(replies) as (path, requests):
+                with connect("reader", path) as client:
+                    self.assertEqual(client.table(tab, "xt1", offset=2, all=True), {
+                        **last, "offset": 2, "rows": [["Ada"], ["…"], ["  B "], ["Z"]],
+                    })
+                self.assertEqual([r["params"] for r in requests[1:]], [
+                    {"tabId": "orders", "generation": 3,
+                     "action": {"kind": "table", "ref": "xt1", "offset": offset}}
+                    for offset in (2, 4, 6)
+                ])
+
+    def test_table_all_leaves_cursor_after_100_pages(self):
+        tab = {"id": "orders", "ownership": {"generation": 3}}
+        base = {"columns": ["ID"], "total": 101, "truncated": True}
+        rows = [[str(i)] for i in range(100)]
+        replies = [welcome(1)] + [
+            frame(i + 2, result={**base, "rows": [row], "offset": i, "nextOffset": i + 1})
+            for i, row in enumerate(rows)
+        ]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.table(tab, "xt1", all=True), {
+                **base, "rows": rows, "offset": 0, "nextOffset": 100,
+            })
+        self.assertEqual(len(requests) - 1, 100)
+
+        # A service error on page 100 must still reach the caller.
+        error = {"code": -32000, "message": "stale_snapshot", "data": {"code": "stale_snapshot"}}
+        replies[-1] = frame(101, error=error)
+        with service(replies) as (path, _), connect("reader", path) as client:
+            with self.assertRaises(BrowzerError) as raised:
+                client.table(tab, "xt1", all=True)
+            self.assertEqual(raised.exception.code, "stale_snapshot")
+
+    def test_paste_ref_and_origins(self):
+        tab = {"id": "orders", "ownership": {"generation": 3}}
+        origins = {"sourceOrigin": "https://source.test", "targetOrigin": "https://target.test"}
+        blocked = {"actionResult": origins, "blockedOrigin": "https://other.test"}
+        error = {"code": -32000, "message": "approval_required",
+                 "data": {"code": "approval_required", "approvalId": "review"}}
+        replies = [welcome(1), frame(2, result=origins), frame(3, result=blocked), frame(4, error=error)]
+        with service(replies) as (path, requests), connect("reader", path) as client:
+            self.assertEqual(client.paste(tab, "field"), origins)
+            self.assertEqual(client.paste(tab, "field"), {**origins, "blockedOrigin": "https://other.test"})
+            with self.assertRaises(BrowzerError) as raised:
+                client.paste(tab, "field")
+            self.assertEqual(raised.exception.code, "approval_required")
+            self.assertEqual(raised.exception.approvalId, "review")
+        self.assertEqual([r["params"] for r in requests[1:]], [
+            {"tabId": "orders", "generation": 3, "action": {"kind": "paste", "ref": "field"}},
+        ] * 3)
+
     def test_snapshot_delta(self):
         from browzer import _Client
         from unittest.mock import Mock

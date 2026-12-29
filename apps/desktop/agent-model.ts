@@ -8,6 +8,8 @@ import {
   type TaskState,
   type Verification,
 } from "@browzer/protocol";
+import type { AgentAction } from "./contract";
+import type { taskDisplay } from "./model";
 import type { InboxEntry } from "./notify";
 
 export const labels = {
@@ -445,6 +447,7 @@ export type Card = ListedTask & {
 export const cardGroup = (card: Card) =>
   card.handoffs.length ? "Waiting on you" : group(card.state);
 export type Centre = {
+  display?: ReturnType<typeof taskDisplay.parse>;
   emergencyStopped: boolean;
   verifications: Verification[];
   stale: boolean;
@@ -579,6 +582,70 @@ export function orderedTasks(data: Centre) {
     ...activeStatuses.flatMap((status) => groups.get(status) ?? []),
     ...(groups.get("history") ?? []).sort((a, b) => b.lastAt - a.lastAt),
   ];
+}
+
+export function canArchive(card: Card, data: Centre) {
+  return (
+    !card.live &&
+    data.display?.[card.id] !== "pinned" &&
+    ["Done", "Stopped"].includes(taskStatus(card, data)) &&
+    !data.verifications.some((v) => v.taskId === card.id) &&
+    // The service lists at most 100 pending verifications and keeps the state after resolution.
+    (card.state !== "outcome_unknown" || !!card.facts?.decisions.length)
+  );
+}
+
+type DisplayEdit = Extract<AgentAction, ["display", ...unknown[]]>;
+export function editTasks(data: Centre, edit?: DisplayEdit) {
+  const display = { ...data.display };
+  if (!edit) {
+    if (!Object.keys(display).length) return display;
+    const cards = new Map(data.cards.map((card) => [card.id, card]));
+    for (const id of Object.keys(display)) {
+      const card = cards.get(id);
+      if (!card || (display[id] === "archived" && !canArchive(card, data))) delete display[id];
+    }
+  } else if (edit[1] === "archive_all") {
+    for (const card of data.cards) if (canArchive(card, data)) display[card.id] = "archived";
+  } else {
+    const [, action, id] = edit;
+    const card = data.cards.find((c) => c.id === id);
+    if (!card) return;
+    if (action === "pin" && !display[id]) display[id] = "pinned";
+    else if (action === "archive" && canArchive(card, data)) display[id] = "archived";
+    else if (action === "restore" && display[id] === "archived") delete display[id];
+    else if (action === "unpin" && display[id] === "pinned") delete display[id];
+    else return;
+  }
+  return display;
+}
+
+export function taskList(data: Centre, filter: string, query: string, selected = "", grid = false) {
+  const pinned = new Map<string, Card>();
+  let archivedMatches = 0;
+  const rest = orderedTasks(data).filter((card) => {
+    const watching = card.tabs.includes(selected);
+    if (grid) return watching;
+    const mark = data.display?.[card.id];
+    if (mark === "archived") {
+      const match = matchesTask(card, data, "All tasks", query);
+      if (filter !== "Archived" && query.trim() && match) archivedMatches++;
+      return filter === "Archived" && match;
+    }
+    if (filter === "Archived") return false;
+    if (
+      !watching &&
+      !card.tabs.some((id) => data.held[id] !== undefined) &&
+      !matchesTask(card, data, filter, query)
+    )
+      return false;
+    if (mark !== "pinned") return true;
+    pinned.set(card.id, card);
+    return false;
+  });
+  // UUID keys retain insertion order, independent of the service's task order.
+  const top = Object.keys(data.display ?? {}).flatMap((id) => pinned.get(id) ?? []);
+  return { cards: [...top, ...rest], pinned: top.length, archivedMatches };
 }
 
 // The sidebar gets no review details, grants, sign-ins, generations or event history.

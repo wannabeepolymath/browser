@@ -1,15 +1,20 @@
 import type { Output, PreviewFrame, ServiceEvent, Verification } from "@browzer/protocol";
 import {
   Activity,
+  Archive,
+  ArchiveRestore,
   Check,
   ChevronDown,
   CircleStop,
+  Ellipsis,
   Eye,
   LayoutGrid,
   List,
   Minus,
   MonitorOff,
   MousePointer2,
+  Pin,
+  PinOff,
   Plus,
   Search,
   ShieldCheck,
@@ -35,12 +40,12 @@ import {
   approvalTab,
   type Card,
   type Centre,
+  canArchive,
   engineMessages,
   engineUnavailable,
   forwardInput,
   gridTabs,
   group,
-  matchesTask,
   orderedTasks,
   pageEvidence,
   pending,
@@ -54,6 +59,7 @@ import {
   statuses,
   taskDestination,
   taskEffects,
+  taskList,
   taskName,
   taskStatus,
   watchLabel,
@@ -1000,6 +1006,7 @@ function Effects({ card, compact }: { card: Card; compact?: boolean }) {
 }
 
 function Task({
+  heading,
   privateMode,
   reviews,
   card,
@@ -1013,6 +1020,7 @@ function Task({
   data: Centre;
   act: Act;
   now: number;
+  heading?: string | undefined;
   reviews?: React.ReactNode[] | undefined;
   privateMode?: boolean | undefined;
   selected: string;
@@ -1066,8 +1074,12 @@ function Task({
   const stopped = ["Failed", "Finished"].includes(group(state));
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const status = taskStatus(card, data);
+  const mark = data.display?.[id];
+  const pinned = mark === "pinned";
+  const edit = (action: "pin" | "unpin" | "archive" | "restore") => act("display", action, id);
   return (
     <section className="agent-card" data-task={id}>
+      {heading && <h3 className="subtle mb-3 font-semibold">{heading}</h3>}
       <div className="agent-row">
         <strong>
           <bdi>{taskName(card, data)}</bdi>
@@ -1076,6 +1088,23 @@ function Task({
         <span className="agent-status" data-group={status}>
           {status}
         </span>
+        <div className="ml-auto flex">
+          {mark === "archived" ? (
+            <Icon icon={ArchiveRestore} label="Restore task" click={() => edit("restore")} />
+          ) : (
+            <>
+              <Icon
+                icon={pinned ? PinOff : Pin}
+                active={pinned}
+                label={pinned ? "Unpin task" : "Pin task"}
+                click={() => edit(pinned ? "unpin" : "pin")}
+              />
+              {canArchive(card, data) && (
+                <Icon icon={Archive} label="Archive task" click={() => edit("archive")} />
+              )}
+            </>
+          )}
+        </div>
       </div>
       <p className="subtle mt-1">
         {card.objective && (
@@ -1859,6 +1888,41 @@ function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
   );
 }
 
+function TaskOptions({ act }: { act: Act }) {
+  return (
+    <>
+      <button type="button" className="icon" aria-label="Task options" popoverTarget="task-options">
+        <Ellipsis size={16} />
+      </button>
+      <div
+        id="task-options"
+        popover="auto"
+        className="m-0 p-3 text-(--ink) [position-area:bottom_span-left]"
+        onBeforeToggle={(e) => e.currentTarget.querySelector("details")?.removeAttribute("open")}
+      >
+        <details>
+          <summary className="cursor-pointer font-medium">Archive all finished</summary>
+          <p className="mt-2">Archive finished tasks across all filters?</p>
+          <p className="subtle">Pinned tasks and tasks that need you will stay.</p>
+          <div className="agent-row mt-2">
+            <button type="button" className="secondary" popoverTarget="task-options">
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="primary"
+              popoverTarget="task-options"
+              onClick={() => act("display", "archive_all")}
+            >
+              Archive
+            </button>
+          </div>
+        </details>
+      </div>
+    </>
+  );
+}
+
 export function Agents({ state, privateMode }: { state: AgentState; privateMode?: boolean }) {
   const { status, centre: data } = state;
   const engine = status === "connected" ? (data?.engine ?? "running") : "running";
@@ -1887,13 +1951,13 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       select("");
       if (id) setGrid(false);
       setQuery("");
-      setFilter("All tasks");
+      setFilter(id && data?.display?.[id] === "archived" ? "Archived" : "All tasks");
       requestAnimationFrame(() => {
         const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
         document.querySelector(target)?.scrollIntoView({ block: id ? "center" : "start" });
       });
     },
-    [select],
+    [select, data?.display],
   );
   useLayoutEffect(() => {
     if (!state.reveal || state.reveal.token === revealed.current) return;
@@ -1966,15 +2030,11 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const activeTasks = data?.cards.some(
     (card) => card.live && ["Working", "Needs you", "Paused"].includes(taskStatus(card, data)),
   );
-  const cards =
-    data &&
-    orderedTasks(data).filter((t) =>
-      grid
-        ? t.tabs.includes(selected)
-        : matchesTask(t, data, filter, query) ||
-          t.tabs.includes(selected) ||
-          t.tabs.some((tab) => data.held[tab] !== undefined),
-    );
+  const list = data && taskList(data, filter, query, selected, grid);
+  const matches = list?.archivedMatches ?? 0;
+  const headings: Record<number, string> = list?.pinned
+    ? { 0: "Pinned", [list.pinned]: "Other tasks" }
+    : {};
   const overview = (
     <>
       <Inbox state={state} reveal={reveal} />
@@ -2127,13 +2187,26 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
                 >
-                  {["All tasks", ...statuses].map((f) => (
+                  {["All tasks", ...statuses, "Archived"].map((f) => (
                     <option key={f}>{f}</option>
                   ))}
                 </select>
+                {!grid &&
+                  filter !== "Archived" &&
+                  data.cards.some((c) => !data.display?.[c.id] && canArchive(c, data)) && (
+                    <TaskOptions act={act} />
+                  )}
               </div>
               {grid && <Grid data={data} open={viewPage} />}
-              {!grid && !cards?.length && (
+              {!grid && !list?.cards.length && !!matches && (
+                <p role="status">
+                  No results. {matches} archived {matches === 1 ? "task matches" : "tasks match"}.{" "}
+                  <button type="button" className="underline" onClick={() => setFilter("Archived")}>
+                    Show archived
+                  </button>
+                </p>
+              )}
+              {!grid && !list?.cards.length && !matches && (
                 <p className="subtle">
                   {query.trim()
                     ? "No tasks match."
@@ -2142,9 +2215,10 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                       : "No tasks yet."}
                 </p>
               )}
-              {cards?.map((card) => (
+              {list?.cards.map((card, index) => (
                 <Task
                   key={card.id}
+                  heading={headings[index]}
                   privateMode={privateMode}
                   card={card}
                   data={data}

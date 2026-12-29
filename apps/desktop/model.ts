@@ -103,6 +103,7 @@ export const sleepMinutes = {
   "2 hours": 120,
   Never: Infinity,
 };
+export const taskDisplay = z.record(z.uuid(), z.enum(["pinned", "archived"]));
 export const preferences = z.strictObject({
   agentPreset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
   reader: z
