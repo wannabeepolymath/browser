@@ -543,6 +543,7 @@ test.skipIf(!Bun.which("python3"))(
 import json
 from browzer import connect, BrowzerError
 with connect("reader") as client:
+    assert not hasattr(client, "events_list") and not hasattr(client, "events_subscribe")
     assert client.session_create(mode="private")["mode"] == "private"
     expected = input()
     assert client.session_create(mode="profile", profile="Travel")["identityId"] == expected
@@ -1634,6 +1635,9 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
       new StdioClientTransport({ command: process.execPath, args: [cli, "mcp"], env }),
     );
     const tools = (await client.listTools()).tools;
+    expect(JSON.stringify(tools)).not.toMatch(
+      /events_list|events_subscribe|actionOrigin|consequence"|reviewDecision|savedName/,
+    );
     const description = tools.find((t) => t.name === "session_create")?.description;
     expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/i);
     expect(description).not.toMatch(/omit[^.]*viewport/);
@@ -1703,7 +1707,7 @@ async function sample(name = "invoice.pdf", configured = true, idleNow = Date.no
   return { send, ask, approve, request, file, path, browzer, sessionId, tabId };
 }
 
-test("download export binds one approved PDF, preserves collisions and records only ids", async () => {
+test("download export binds one approved PDF and records the published basename", async () => {
   const { send, ask, request, file, browzer, path, sessionId } = await sample();
   const approvalId = await ask();
   expect(existsSync(browzer)).toBeFalse();
@@ -1737,9 +1741,9 @@ test("download export binds one approved PDF, preserves collisions and records o
   await expect(send(approvalId)).rejects.toMatchObject({ code: "permission_denied" });
   const events = await human.events_list({ taskId: sessionId });
   expect(events.filter((e) => e.operation === "download_export")).toMatchObject([
-    { approvalId, outcome: "completed" },
+    { approvalId, outcome: "completed", savedName: "invoice (2).pdf" },
   ]);
-  expect(JSON.stringify(events)).not.toMatch(/invoice|agent-task-|Browzer\//);
+  expect(JSON.stringify(events)).not.toMatch(/agent-task-|Browzer\//);
   await c.session_close({ sessionId });
   expect(existsSync(path)).toBeFalse();
   expect(existsSync(result.path)).toBeTrue();
@@ -1753,8 +1757,9 @@ test.each([
   ["../sub/final.v2.csv", "final_v2.csv"],
   [".pdf", "download.pdf"],
 ])("download export safe name %s", async (raw, expected) => {
-  const { send, approve, browzer } = await sample(raw);
+  const { send, approve, browzer, sessionId } = await sample(raw);
   expect((await send(await approve())).name).toBe(expected);
+  expect((await human.events_list({ taskId: sessionId })).at(-1)?.savedName).toBe(expected);
   expect(readdirSync(browzer)).toEqual([expected]);
   expect(statSync(browzer).mode & 0o777).toBe(0o700);
 });
@@ -1850,6 +1855,10 @@ test.each(["takeover", "pause", "close", "stop", "session", "reject", "expire", 
       else if (method === "session") await c.session_close({ sessionId });
       else if (method === "reject") await human.approval_decide({ approvalId, decision: "reject" });
       expect((await c.approval_status({ approvalId })).status).toBe("denied");
+      const events = await human.events_list({ taskId: sessionId });
+      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual([
+        method === "reject" ? "rejected" : method === "pending pause" ? "cancelled" : "allowed",
+      ]);
       await expect(send(approvalId)).rejects.toMatchObject({
         code:
           method === "takeover"
@@ -2077,6 +2086,14 @@ test.each(["approve_once", "reject", "close", "expire"] as const)(
     expect(await first).toEqual(expected);
     expect(await second).toEqual(expected);
     expect(await c.approval_status(query, abort)).toEqual(expected);
+    const decisions = {
+      approve_once: "allowed",
+      reject: "rejected",
+      close: "cancelled",
+      expire: "expired",
+    };
+    const events = await human.events_list({ taskId: sessionId });
+    expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual([decisions[reason]]);
   },
 );
 
@@ -2128,6 +2145,60 @@ test("approval wait ignores a newer pending review in the same session", async (
 describe("owner step details", () => {
   const secret = "canary-private";
   const request = `http://canary-user:canary-pass@127.0.0.1:9000/canary-path?q=${secret}#canary-fragment`;
+
+  test.each(["private", "shared"] as const)(
+    "owner summary fields stay private in %s sessions",
+    async (mode) => {
+      await start();
+      const { id: taskId } = await c.session_create({ ...hosted, mode });
+      const { id: tabId } = await c.tab_create({ sessionId: taskId });
+      const page = desktop.lastPage?.page;
+      if (!page) throw Error("Missing page");
+      const info = await page.inspectClick(0, "book");
+      page.inspectClick = async () => ({
+        ...info,
+        site: request,
+        submits: false,
+        destination: "https://1.1.1.1/pay",
+      });
+      const run = () =>
+        c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } });
+      await expect(run()).rejects.toMatchObject({ code: "approval_required" });
+      const approval = await c.approval_request({ sessionId: taskId });
+      await human.approval_decide({ ...approval, decision: "approve_once" });
+      expect(await run()).toBeNull();
+      const events = await human.events_list({ taskId });
+      expect(events.filter((e) => e.consequence || e.actionOrigin)).toMatchObject([
+        { outcome: "completed", consequence: "purchase", actionOrigin: url },
+      ]);
+      expect(events.flatMap((e) => e.reviewDecision ?? [])).toEqual(["allowed"]);
+      await expect(c.events_list({ taskId })).rejects.toMatchObject({ code: "unauthorized" });
+      await expect(c.events_subscribe({ taskId }).next()).rejects.toMatchObject({
+        code: "unauthorized",
+      });
+      const replies = [
+        await c.session_list(),
+        await c.session_status({ sessionId: taskId }),
+        await c.tab_list({ sessionId: taskId }),
+        await c.approval_status(approval),
+        await c.status(),
+      ];
+      expect(JSON.stringify(replies)).not.toMatch(
+        /actionOrigin|consequence"|reviewDecision|savedName/,
+      );
+      for (const method of ["events_list", "events_subscribe"]) {
+        const proc = Bun.spawn(
+          [process.execPath, cli, "--json", "call", method, JSON.stringify({ taskId })],
+          { env: { BROWZER_SOCKET: service.socketPath }, stderr: "pipe", stdout: "pipe" },
+        );
+        expect(await proc.exited).toBe(1);
+        expect(await new Response(proc.stderr).json()).toMatchObject({
+          error: { code: "unauthorized" },
+        });
+        expect(await new Response(proc.stdout).text()).toBe("");
+      }
+    },
+  );
 
   async function task(label = "Checkout") {
     const { id: taskId } = await c.session_create({ localOrigins: [url] });
