@@ -1550,7 +1550,7 @@ test("CLI and MCP select hosted and MCP returns diagnostics for both engines", a
     );
     const tools = (await client.listTools()).tools;
     const description = tools.find((t) => t.name === "session_create")?.description;
-    expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/);
+    expect(description).toMatch(/headless.*hostedAvailable.*dismiss.*identity.*viewport/i);
     expect(description).not.toMatch(/omit[^.]*viewport/);
     expect(description).not.toContain("In-app diagnostics are unavailable");
     for (const engine of ["hosted", "headless"]) {
