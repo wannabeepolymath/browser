@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // session_create now names both engines and points to status for hosted availability.
+    // session_create explains hosted dialogs and approval_status distinguishes unanswered reviews.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "44f2c4e596d8a623eeecf89a8dd1fba23f8b83d4d24541696438bc28db8c0de0",
+      "b91cc6e333656fd66cc4f21e6356db11344a267117b3486c1403b1cd413d14c2",
     );
     const annotations = {
       session_create: "add",
@@ -117,7 +117,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(create).toMatch(/result.id.*sessionId.*result.task.id.*taskId/);
     expect(create?.split(/\s+/).length).toBeLessThan(80);
     expect(create).toMatch(
-      /headless.*clicks and fills.*frames.*saved sign-ins.*download export.*popup tabs.*automatic dialog acceptance.*viewport/i,
+      /headless.*dialogs=dismiss.*profile.*identity.*prompt\(\) throws.*popup tabs.*download export.*clicks and fills.*iframes.*viewport/i,
     );
     expect(tool("tab_create")?.description).toMatch(
       /result.id.*tabId.*result.ownership.generation/,
@@ -382,9 +382,11 @@ describe("MCP over stdio", () => {
       if (mode === "reject") await human.approval_decide({ approvalId, decision: "reject" });
       else await Bun.sleep(new Date(pending.result.expiresAt));
       expect((await status()).structuredContent).toMatchObject({
-        result: { status: "denied" },
+        result: { status: "denied", reason: mode === "expire" ? "expired" : "rejected" },
         notice: expect.stringMatching(
-          /Do not retry.*session_close.*person.*declined.*timed out.*automatic.*guess/,
+          mode === "expire"
+            ? /owner did not answer in time.*Do not retry/
+            : /Do not retry.*session_close/,
         ),
       });
     },
@@ -649,7 +651,7 @@ test("shared navigation guidance over CLI and MCP", async () => {
       const output = JSON.parse(await run("action_run", request, true));
       if (data.code === "approval_required")
         expect(output.hint).toMatch(
-          /has not run.*reviewed tab.*new tabs.*other tabs.*browzer call approval_status.*review.*30000/i,
+          /has not run.*repeat.*earlier approval.*expired.*reviewed tab.*new tabs.*other tabs.*browzer call approval_status.*review.*30000/i,
         );
       else expect(output).not.toHaveProperty("hint");
       expect(output.error).toEqual(data);
@@ -673,16 +675,28 @@ test("shared navigation guidance over CLI and MCP", async () => {
       const result = JSON.parse(await run("approval_status", { approvalId }, true));
       if (status === "pending")
         expect(result.next).toMatch(/1[0-5] seconds.*again.*approval_status/);
+      else if (status === "approved")
+        expect(result.next).toMatch(/unchanged.*1[0-5] seconds remaining/);
       else expect(result.next ?? "").not.toContain("seconds");
+      const mcp = (await call(client, "approval_status", { approvalId })).structuredContent;
+      if (status === "denied")
+        expect(mcp).toMatchObject({ notice: expect.stringMatching(/Do not retry.*guess/) });
+      else expect(mcp).not.toHaveProperty("notice");
     }
     for (const [reason, words] of Object.entries({
       rejected: /owner refused.*Do not retry/i,
-      expired: /nobody answered.*not performed/i,
+      expired: /owner did not answer in time.*not performed.*Do not retry/i,
       cancelled: /withdrawn/,
     })) {
       reply = { result: { status: "denied", reason, id: approvalId, expiresAt: Date.now() } };
       expect(await run("approval_status", { approvalId })).toMatch(words);
       expect(JSON.parse(await run("approval_status", { approvalId }, true)).next).toMatch(words);
+      const mcp = (await call(client, "approval_status", { approvalId })).structuredContent;
+      expect(mcp).toMatchObject({
+        notice: expect.stringMatching(
+          reason === "expired" ? words : /Do not retry.*session_close.*guess/,
+        ),
+      });
     }
     const snapshot = { id: "s", url: "", title: "", text: "Book", truncated: true, elements: [] };
     for (const result of [

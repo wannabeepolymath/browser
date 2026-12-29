@@ -11,7 +11,9 @@ function start(controlToken: string) {
     secrets: identitySecrets(process.env),
     hosted: desktop,
     downloads: process.env.BROWZER_DOWNLOADS,
-    ...(process.env.BROWZER_SMOKE_DIR ? { approvalMs: 5000 } : {}),
+    ...(process.env.BROWZER_SMOKE_DIR
+      ? { approvalMs: Number(process.env.BROWZER_SMOKE_APPROVAL_MS) || 5000 }
+      : {}),
   };
   service = startService(options);
   void service.then(
