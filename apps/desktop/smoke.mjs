@@ -1006,9 +1006,77 @@ try {
     assert.equal(await button("Dismiss notice").count(), 0);
     await button("Stop response").click();
     await dock.getByText("Stopped", { exact: true }).waitFor();
-    const opened = app.waitForEvent("window", { timeout: 5000 });
+    const attach = button("Attach this page");
+    const remove = button("Remove attached page");
+    assert.ok(await attach.isDisabled());
+    await send("navigate", `${url}books?private=1#fragment`);
+    await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
+    const owner = await app.evaluateHandle(
+      ({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].contentView.children.at(-1).webContents,
+    );
+    await owner.evaluate(async (wc) => {
+      const read = wc.executeJavaScriptInIsolatedWorld.bind(wc);
+      wc.reads = 0;
+      wc.executeJavaScriptInIsolatedWorld = (...args) => {
+        if (++wc.reads === 1) throw Error("Read failed");
+        return read(...args);
+      };
+      await wc.executeJavaScript(`document.body.insertAdjacentHTML("beforeend",
+        '<input value="secret-text"><input type="password" value="secret-password"><textarea>secret-note</textarea><div contenteditable>secret-editor</div><span hidden>hidden</span>')`);
+    });
+    const win = await app.browserWindow(page);
+    const widths = async (name) => {
+      for (const width of [1250, 760]) {
+        await win.evaluate((w, width) => w.setSize(width, 850), width);
+        await page.waitForFunction((width) => innerWidth === width, width);
+        await shot(`${name}-${width}`);
+      }
+    };
+    await input.fill("Summarize the reading list.");
+    await attach.click();
+    await remove.click();
+    await attach.click();
+    await owner.evaluate((wc) => wc.executeJavaScript('location.hash = "fragment2"'));
+    await button("Dismiss page change").waitFor();
+    assert.ok(await button("Send").isDisabled());
+    await attach.click();
+    await cmd("previous");
+    await button("Dismiss page change").waitFor();
+    await cmd("next");
+    await attach.click();
+    await remove.waitFor();
+    await widths("attached");
+    const reads = () => owner.evaluate((wc) => wc.reads);
+    assert.equal(await reads(), 0);
+    await button("Send").click();
+    await dock.getByText(/Couldn’t read this page/).waitFor();
+    assert.equal(await input.inputValue(), "Summarize the reading list.");
+    assert.equal(await reads(), 1);
+    await input.press("Enter");
+    await dock.getByText("Page received.", { exact: true }).first().waitFor();
+    await dock.getByText(`Page attached: Local library — ${new URL(url).host}`).waitFor();
+    assert.equal(await remove.count(), 0);
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await dock.getByText("Local reading list", { exact: false }).count(), 0);
+    await widths("sent");
+    await attach.click();
+    await owner.evaluate((wc) =>
+      wc.executeJavaScript(`{
+      const node = document.querySelector("p").firstChild;
+      getSelection().setBaseAndExtent(node, 6, node, 13);
+    }`),
+    );
+    await input.fill("Explain the selection.");
+    await input.press("Enter");
+    await dock.getByText("Selection received.", { exact: true }).first().waitFor();
+    assert.equal(await reads(), 3);
     await cmd("private");
-    const priv = await opened;
+    const privateChrome = () =>
+      app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
+    for (let i = 0; i < 100 && !privateChrome(); i++) await delay(50);
+    const priv = privateChrome();
+    assert.ok(priv);
     await priv.getByRole("button", { name: "Chat with agents", exact: true }).click();
     await priv
       .getByText("Chat with agents is unavailable in private windows.", { exact: true })

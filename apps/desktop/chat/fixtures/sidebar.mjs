@@ -56,6 +56,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "turn/start":
       reply({ turn: { id: String(++turn) } });
+      if (turn > 2) {
+        const prompt = params.input[0].text;
+        assert.match(prompt, /^> URL: http:\/\/127\.0\.0\.1:\d+\/books$/m);
+        assert.doesNotMatch(prompt, /private|fragment|hidden|secret/);
+        if (turn === 3) assert.match(prompt, /Page text:\n> Local reading list/);
+        else assert.match(prompt, /Selection:\n> reading\n--- End page content ---/);
+        text(turn === 3 ? "Page received." : "Selection received.");
+        finish("completed");
+        break;
+      }
       if (turn > 1) {
         text("Checking the latest changes…");
         break;

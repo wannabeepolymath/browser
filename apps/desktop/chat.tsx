@@ -3,6 +3,7 @@ import {
   FilePen,
   FolderOpen,
   MessageSquare,
+  Paperclip,
   RotateCw,
   Square,
   SquarePen,
@@ -82,8 +83,17 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           : null;
   const { status, folder, nextFolder, items, tools } = chat;
   const working = status === "running" || status === "stopping";
-  const ready = status === "ready";
+  const ready = status === "ready" && !chat.reading;
+  const [attached, attach] = useState<string>();
+  const page = attached && chat.page?.key === attached ? chat.page : undefined;
+  const changed = attached && !page;
   const [draft, write] = useState("");
+  useLayoutEffect(() => {
+    if (chat.sent) {
+      write("");
+      attach(undefined);
+    }
+  }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
@@ -101,13 +111,14 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
     if (ready) send("chat", "close");
     send("chat", "start", cwd);
     write("");
+    attach(undefined);
     focus.current = true;
     follow.current = true;
   }
   function submit() {
-    if (!ready || !draft.trim()) return;
-    send("chat", "send", draft);
-    write("");
+    if (!ready || !draft.trim() || changed) return;
+    if (attached) send("chat", "send", draft, attached);
+    else send("chat", "send", draft);
   }
   const stopped = status === "closed" || chat.message === "Stopped";
   const idle = status === "starting" ? "Starting…" : stopped ? "Stopped" : "Ready";
@@ -125,7 +136,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
         <Icon
           label="New conversation"
           icon={SquarePen}
-          disabled={!!setup || working || status === "starting"}
+          disabled={!!setup || working || chat.reading || status === "starting"}
           click={start}
         />
         <Icon label="Close chat" icon={X} click={close} />
@@ -188,6 +199,12 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
               : "Browser tools unavailable — chat continues without them"}
           </p>
         )}
+        {ready && !items.length && (
+          <p className="subtle">
+            Codex can’t see your page unless you attach it to a message. Select text to share just
+            that part.
+          </p>
+        )}
         {items.map((item, index) => (
           <Entry
             item={item}
@@ -197,7 +214,7 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
         {chat.permissions.map((p) => (
           <Request key={p.requestId} request={p} />
         ))}
-        {!setup && chat.message && chat.message !== "Stopped" && (
+        {!setup && !changed && chat.message && chat.message !== "Stopped" && (
           <p role="status" className="warning">
             {chat.message}
           </p>
@@ -223,7 +240,45 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
           <Icon label="Dismiss notice" icon={X} click={dismiss} />
         </div>
       )}
+      {(page || changed) && (
+        <div className="mx-3 mt-3 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
+          {page ? (
+            <>
+              {page.icon && (
+                <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />
+              )}
+              <span className="truncate" title={page.title}>
+                {page.title}
+              </span>
+              <span className="subtle ml-auto max-w-1/2 truncate">{page.host}</span>
+            </>
+          ) : (
+            <span className="mr-auto" role="status">
+              Page changed. Reattach or dismiss.
+            </span>
+          )}
+          <Icon
+            label={page ? "Remove attached page" : "Dismiss page change"}
+            icon={X}
+            disabled={chat.reading}
+            click={() => attach(undefined)}
+          />
+        </div>
+      )}
       <div className="chat-compose field m-3 flex items-end gap-2">
+        <button
+          type="button"
+          className="grid size-[30px] shrink-0 place-items-center subtle"
+          title="Attach this page"
+          aria-label="Attach this page"
+          disabled={!ready || !chat.page || !!page}
+          onClick={() => {
+            attach(chat.page?.key);
+            field.current?.focus();
+          }}
+        >
+          <Paperclip size={16} />
+        </button>
         <textarea
           className="flex-1 min-w-0 resize-none outline-none"
           aria-label="Message Codex"
@@ -249,7 +304,12 @@ function Conversation({ chat, close, waiting, review, prefs }: Context & { chat:
             disabled={status === "stopping"}
           />
         ) : (
-          <Icon label="Send" icon={ArrowUp} click={submit} disabled={!ready || !draft.trim()} />
+          <Icon
+            label="Send"
+            icon={ArrowUp}
+            click={submit}
+            disabled={!ready || !!changed || !draft.trim()}
+          />
         )}
       </div>
     </>
@@ -279,6 +339,11 @@ function Entry({ item }: { item: ChatState["items"][number] }) {
   if (item.type === "user")
     return (
       <p className="ml-auto w-fit max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
+        {item.page && (
+          <span className="block subtle truncate text-xs" title={item.page}>
+            {item.page}
+          </span>
+        )}
         {item.text}
       </p>
     );
