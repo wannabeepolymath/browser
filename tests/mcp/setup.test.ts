@@ -58,7 +58,7 @@ test("dry run creates nothing, --all installs and removes under the override", (
 const explanation =
   "The client skips per-call confirmations, and Browzer still asks the owner before consequential actions.";
 const hints = {
-  codex: `Optional — For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml. To uninstall later, remove this customized entry by hand. ${explanation}`,
+  codex: `Optional — For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml. ${explanation}`,
   claude: `Optional — For Claude Code, add "mcp__browzer__*" to permissions.allow in settings.json. ${explanation}`,
 };
 
@@ -133,7 +133,7 @@ for (const [client, path] of Object.entries(paths)) {
     expect(parse(read())).toEqual(parse(original));
     if (toml) expect(read()).toBe(original);
     const custom = toml
-      ? `${installed}default_tools_approval_mode = "approve"\n`
+      ? `${installed}default_tools_approval_mode = "approve"\nenabled = true\n`
       : installed.replace('"type": "stdio"', '"type": "stdio", "env": {}');
     writeFileSync(file, custom);
     for (const result of [setup(client), setup("--remove", client)]) {
@@ -155,6 +155,21 @@ for (const [client, path] of Object.entries(paths)) {
     expect(read()).toBe("[invalid");
   });
 }
+
+test("CLI preserves the suggested Codex approval until explicit removal", () => {
+  const file = join(root, paths.codex);
+  const read = () => readFileSync(file, "utf8");
+  expect(setup("codex").code).toBe(0);
+  const fresh = read();
+  const approved = `${fresh}default_tools_approval_mode = "approve"\n`;
+  writeFileSync(file, fresh.replace("mcp_servers.browzer", "mcp_servers.pool") + approved);
+  expect(setup("codex").code).toBe(0);
+  expect(read()).toBe(approved);
+  expect(setup("--remove", "codex", "--dry-run").output).toContain("Would remove");
+  expect(read()).toBe(approved);
+  expect(setup("--remove", "codex").code).toBe(0);
+  expect(read()).toBe("");
+});
 
 const app = { command: "/New App/service/bun", args: ["--no-install", "/New App/service/mcp.js"] };
 for (const client of ["codex", "claude", "cursor"] as const) {

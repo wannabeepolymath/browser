@@ -18,7 +18,7 @@ export const checkout = mcpLauncher({ command, cli });
 export function setupHint(client: "codex" | "claude") {
   const hint =
     client === "codex"
-      ? 'For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml. To uninstall later, remove this customized entry by hand.'
+      ? 'For Codex, set default_tools_approval_mode = "approve" under [mcp_servers.browzer] in config.toml.'
       : 'For Claude Code, add "mcp__browzer__*" to permissions.allow in settings.json.';
   return `Optional — ${hint} The client skips per-call confirmations, and Browzer still asks the owner before consequential actions.`;
 }
@@ -53,7 +53,7 @@ export function update(
   const remove = action === "Remove";
   const old = servers.browzer;
   const approved =
-    desktop && toml && isDeepStrictEqual(old, { ...entry, default_tools_approval_mode: "approve" });
+    toml && isDeepStrictEqual(old, { ...entry, default_tools_approval_mode: "approve" });
   const connected = approved || isDeepStrictEqual(old, entry);
   const current = !exists ? "Connect" : connected ? "Remove" : "Repair";
   if (desktop) {
@@ -72,9 +72,9 @@ export function update(
     if (action !== current) return current;
   }
   const legacy = desktop ? [] : ["browser", "pool"].filter(matches);
-  const conflict = [...legacy, ...(exists ? ["browzer"] : [])].find(
-    (name) => !isDeepStrictEqual(servers[name], entry),
-  );
+  const conflict =
+    legacy.find((name) => !isDeepStrictEqual(servers[name], entry)) ??
+    (exists && !connected ? "browzer" : undefined);
   if (!desktop && conflict) {
     console.error(
       matches(conflict)
@@ -89,7 +89,7 @@ export function update(
   }
   for (const name of legacy) delete servers[name];
   if (remove) delete servers.browzer;
-  else servers.browzer = entry;
+  else if (!approved) servers.browzer = entry;
   // Keep TOML comments, table order and unrelated values byte-for-byte intact.
   const fresh = block(launcher);
   let next = `${JSON.stringify(config, null, 2)}\n`;
