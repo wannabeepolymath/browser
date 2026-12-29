@@ -387,6 +387,14 @@ function watchLogins() {
   });
 }
 async function exerciseLogins(page, cmd) {
+  const touchID = page.getByRole("checkbox", { name: "Ask for Touch ID before filling" });
+  if (process.env.BROWZER_FILL_TOUCH_ID_SMOKE) {
+    await cmd("settings");
+    await page.getByText("Touch ID isn’t available on this Mac right now.").waitFor();
+    assert.ok(await touchID.isDisabled());
+    await cmd("close");
+    await touchID.waitFor({ state: "detached" });
+  }
   await smokePasswords();
   await page.evaluate(watchLogins);
   const tray = page.locator(".tray.login-row");
@@ -579,6 +587,35 @@ async function exerciseLogins(page, cmd) {
     await tray.waitFor({ state: "detached" });
     await cmd("settings");
     await page.getByRole("region", { name: "Passwords" }).getByText(username).waitFor();
+    if (process.env.BROWZER_FILL_TOUCH_ID_SMOKE) {
+      assert.ok(!(await touchID.isChecked()));
+      await page.getByText("Applies to saved passwords and one-time codes.").waitFor();
+      await touchID.click();
+      await page.locator('input[aria-labelledby="fill-touch-id"]:checked:enabled').waitFor();
+      for (const mode of ["light", "dark"]) {
+        await page.getByLabel("Appearance").selectOption(mode);
+        await page.locator(`[data-theme="${mode}"]`).waitFor();
+        await touchID.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await capture(`${mode}-touch-id`);
+      }
+      await touchID.click();
+      await page.getByText(/Touch ID is required/).waitFor();
+      assert.ok(await touchID.isChecked());
+      await cmd("close");
+      await open();
+      await picker.getByText(username).click();
+      await changed.waitFor();
+      assert.ok(await empty());
+      await button("Dismiss").click();
+      await closed();
+      await owner("yes");
+      await open();
+      await picker.getByText(username).click();
+      await closed();
+      assert.equal(await site.locator("input[type=password]").inputValue(), "fake-canary-first");
+      console.log("PASS unavailable, enabled, denied disable, denied fill and approved fill");
+      return;
+    }
     if (process.env.BROWZER_TOTP_SMOKE) {
       await owner("yes");
       const section = page.getByRole("region", { name: "Passwords" });

@@ -31,6 +31,8 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  assert.equal(s.historyRevision,3)
  s.grant("https://example.com","camera","allow")
  s.grant("file:///tmp","camera","allow")
+ assert.equal(s.fillTouchID,false)
+ s.fillTouchID=true
  s.set("session",["test"])
  s.set("exemptHosts",["news.example"])
  s.transfer({id:"one",name:"one",path:"/tmp/one",state:"progressing",received:3,total:5})
@@ -46,6 +48,7 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  reopened.grant("https://example.com","camera")
  assert.equal(reopened.grants.length,0)
  reopened.clear()
+ assert.equal(reopened.fillTouchID,true)
  assert.equal(reopened.historyRevision,1)
  assert.equal(reopened.search("").length,0)
  assert.equal(reopened.downloads.length,0)

@@ -126,6 +126,7 @@ export type State = WindowState & {
   agents: AgentState & { presetFailed?: boolean };
   update: UpdateState;
   defaultBrowser?: boolean;
+  fillTouchID?: { enabled: boolean; available: boolean };
   connections?: Connections | "busy" | "failed";
   notifications: Mode;
   blocking: { available: boolean; blocked: number; exempt: boolean };

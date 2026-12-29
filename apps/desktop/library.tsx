@@ -260,7 +260,7 @@ function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
   return window.browzer.passwords(request).catch(() => ({ error: "unavailable" as const }));
 }
 
-function PasswordSection() {
+function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"]>) {
   const [entries, setEntries] = useState<PasswordEntry[]>();
   const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
@@ -297,6 +297,10 @@ function PasswordSection() {
           : `${result.imported} imported · ${result.duplicates} ${result.duplicates === 1 ? "duplicate" : "duplicates"} · ${result.skipped} skipped`,
       );
     }
+    if (action.op === "fill-touch-id") {
+      wait(false);
+      return;
+    }
     if ("ok" in result && action.op === "allow-saving") {
       setSites((sites) => sites.filter((origin) => origin !== action.origin));
       wait(false);
@@ -324,6 +328,24 @@ function PasswordSection() {
   return (
     <section aria-label="Passwords">
       <h2>Passwords</h2>
+      <label className="row mb-3">
+        <span>
+          <span id="fill-touch-id">Ask for Touch ID before filling</span>
+          <small id="fill-touch-help" className="block">
+            {available
+              ? "Applies to saved passwords and one-time codes."
+              : "Touch ID isn’t available on this Mac right now."}
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          aria-labelledby="fill-touch-id"
+          aria-describedby="fill-touch-help"
+          disabled={busy || !available}
+          checked={enabled}
+          onChange={(e) => run({ op: "fill-touch-id", enabled: e.target.checked })}
+        />
+      </label>
       <fieldset disabled={busy || !entries}>
         <div className="flex flex-wrap gap-2">
           <input
@@ -844,7 +866,7 @@ function Settings({ state: s }: { state: State }) {
         </div>
       )}
       {!s.private && <ImportSection />}
-      {!s.private && <PasswordSection />}
+      {s.fillTouchID && <PasswordSection {...s.fillTouchID} />}
       <h2>Site permissions</h2>
       {!s.grants.length && (
         <p className="subtle">Sites must ask for permission before they get access.</p>

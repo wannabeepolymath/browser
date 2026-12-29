@@ -19,6 +19,9 @@ export function pendingLogins<T>(now: () => number) {
       return id;
     },
     take(id: string | ((value: T) => boolean), binding: Binding) {
+      return this.claim(id, binding)?.value;
+    },
+    claim(id: string | ((value: T) => boolean), binding: Binding) {
       const key = tabKey(binding);
       const item = pending.get(key);
       if (
@@ -29,7 +32,8 @@ export function pendingLogins<T>(now: () => number) {
       )
         return;
       pending.delete(key);
-      return now() < item.expires ? item.value : undefined;
+      const valid = () => now() < item.expires;
+      return valid() ? { value: item.value, valid } : undefined;
     },
     discard(tab: Tab) {
       pending.delete(tabKey(tab));
@@ -143,9 +147,15 @@ export async function fillLogin(
   id: string,
   binding: Binding,
   stillCurrent: () => boolean,
+  touchID?: { enabled: boolean; auth: LoginDeps["auth"] },
 ) {
-  const account = pending.take((choices) => choices.has(id), binding)?.get(id);
-  if (!account) return { error: "not_found" } as const;
+  const choice = pending.claim((choices) => choices.has(id), binding);
+  const account = choice?.value.get(id);
+  if (!choice || !account) return { error: "not_found" } as const;
+  if (touchID?.enabled) {
+    const approved = await touchID.auth("Fill a saved login in Browzer").catch(() => false);
+    if (!approved || !choice.valid() || !stillCurrent()) return { error: "stale" } as const;
+  }
   try {
     const password = account.otp
       ? (await vault.code(account.id))?.code

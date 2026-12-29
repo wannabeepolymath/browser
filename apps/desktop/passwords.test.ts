@@ -20,6 +20,7 @@ async function fixture(options: { canAuth?: () => boolean } = {}) {
   const reasons: string[] = [];
   const files: string[] = [];
   const state = {
+    fillTouchID: false,
     auth: true as boolean | "throw",
     picked: undefined as string | undefined,
     save: true as boolean | "throw",
@@ -45,6 +46,7 @@ async function fixture(options: { canAuth?: () => boolean } = {}) {
   const { id } = await vault.save(login);
   const handle = passwordsHandler({
     ...options,
+    store: state,
     vault: {
       ...vault,
       list(...args: Parameters<typeof vault.list>) {
@@ -428,4 +430,26 @@ test("setup, replacement, reveal, removal and protected deletion require owner a
   }
   expect(vault.hasCode(id)).toBe(false);
   expect(await vault.password(id)).toBeUndefined();
+});
+
+test("enabling fill protection is prompt-free and disabling requires one owner approval", async () => {
+  let available = false;
+  const { handle, calls, state } = await fixture({ canAuth: () => available });
+  const set = (enabled: boolean) => handle({ op: "fill-touch-id", enabled });
+  expect(await set(true)).toEqual({ error: "auth_unavailable" });
+  expect(state.fillTouchID).toBeFalse();
+  available = true;
+  expect(await set(true)).toEqual({ ok: true });
+  expect(state.fillTouchID).toBeTrue();
+  expect(calls).toEqual([]);
+  for (const refusal of [false, "throw"] as const) {
+    state.auth = refusal;
+    expect(await set(false)).toEqual({ error: "auth_required" });
+    expect(state.fillTouchID).toBeTrue();
+    expect(calls.splice(0)).toEqual(["auth"]);
+  }
+  state.auth = true;
+  expect(await set(false)).toEqual({ ok: true });
+  expect(state.fillTouchID).toBeFalse();
+  expect(calls).toEqual(["auth", "approved"]);
 });
