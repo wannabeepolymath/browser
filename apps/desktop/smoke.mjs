@@ -1321,18 +1321,25 @@ try {
         await task;
         // Exercise real extraction and Reader with a synthetic public location, entirely offline.
         await wc.executeJavaScript(`document.body.insertAdjacentHTML('beforeend',
-          '<textarea>secret</textarea><span hidden>hidden</span><div contenteditable>draft</div>')`);
+          '<textarea>secret</textarea><span hidden>hidden</span><div contenteditable>draft</div>' +
+          '<p><span style="display:contents">Visible note</span></p>' +
+          '<div hidden><span style="display:contents">hidden note</span></div>')`);
         shell.front.url = "https://news.example/a?q=x#top";
         wc.getURL = () => shell.front.url;
         shell.paint();
         const page = { enabled: view.enabled, items: context() };
         const item = app.linkItems.find((i) => i.label === view.label);
         const rendered = [];
+        const restored = [];
         for (const command of [view, item]) {
           command.click();
           await task;
           rendered.push(await shell.displayed.executeJavaScript("document.body.innerText"));
-          shell.run("reader");
+          shell.paint();
+          const label = view.label;
+          view.click();
+          await task;
+          restored.push([label, shell.displayed === wc]);
         }
         shell.front.url = "https://other.example/";
         item.click();
@@ -1342,17 +1349,54 @@ try {
         shell.translate = translate;
         shell.runTranslation = originalRunner;
         shell.paint();
-        return { local, page, calls, rendered, label: view.label, loaded: wc.getURL() };
+        return { local, page, calls, rendered, restored, label: view.label, loaded: wc.getURL() };
       }, theme);
       assert.equal(result.loaded, url);
       assert.equal(result.label, "Translate Page on This Mac");
       assert.ok(!result.local.enabled && !result.local.items.includes(result.label));
       assert.ok(result.page.enabled && result.page.items.includes(result.label));
-      assert.deepEqual(result.calls, Array(2).fill(["Local reading list", "Another page"]));
+      assert.deepEqual(
+        result.calls,
+        Array(2).fill(["Local reading list", "Another page", "Visible note"]),
+      );
+      assert.deepEqual(result.restored, Array(2).fill(["Show Original Page", true]));
       for (const text of result.rendered) assert.match(text, /Lecture <img>/);
       assert.equal(await visible(), false);
       console.log("PASS translation menus", theme, JSON.stringify(result));
     }
+    const preview = await app.evaluate(async ({ app }) => {
+      const shell = app.translateShell;
+      const original = shell.page;
+      const path = original.getURL();
+      const show = async () => {
+        shell.peekLink(shell.front, path);
+        const wc = shell.page;
+        await new Promise((resolve) => wc.once("did-finish-load", resolve));
+        const state = { translated: true, ready: false };
+        shell.readers.set(shell.front, state);
+        shell.showReader(shell.front, wc, state, "<p>Lecture</p>");
+        await shell.displayed.executeJavaScript("document.body.innerText");
+        return wc;
+      };
+      await show();
+      shell.displayed.emit(
+        "before-input-event",
+        { preventDefault() {} },
+        { type: "keyDown", key: "Escape" },
+      );
+      if (shell.page !== original) return "still open";
+      const wc = await show();
+      shell.finishPeek("tab");
+      const probe = shell.probe;
+      let checked = false;
+      shell.probe = async (tab) => {
+        checked = tab === shell.front && shell.displayed === wc;
+      };
+      await shell.toggleReader(shell.front, wc);
+      shell.probe = probe;
+      return checked;
+    });
+    assert.equal(preview, true);
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
