@@ -259,6 +259,11 @@ test("only chrome main frame and structured messages", () => {
   expect(trusted(owner, owner, frame, frame, url)).toBeFalse();
   const id = crypto.randomUUID();
   for (const [good, bad] of [
+    [["connections"], ["connections", "other", "Repair"]],
+    [
+      ["connections", "codex", "Repair"],
+      ["connections", "cursor", "Connect", "/tmp/home"],
+    ],
     [
       ["command", "new"],
       ["command", "execute"],

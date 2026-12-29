@@ -6,6 +6,7 @@ import {
   type ServiceEvent,
 } from "@browzer/protocol";
 import { z } from "zod";
+import type { Connections } from "../cli/connections";
 import type { AgentState } from "./agent-model";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
@@ -89,6 +90,7 @@ export type State = WindowState & {
   agents: AgentState;
   update: UpdateState;
   defaultBrowser?: boolean;
+  connections?: Connections | "busy" | "failed";
   notifications: Mode;
   blocking: { available: boolean; blocked: number; exempt: boolean };
   prefs: Preferences;
@@ -137,6 +139,12 @@ export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
   z.tuple([z.literal("command"), z.enum(commands)]),
+  z.tuple([z.literal("connections")]),
+  z.tuple([
+    z.literal("connections"),
+    z.enum(["codex", "claude", "cursor"]),
+    z.enum(["Connect", "Repair", "Remove"]),
+  ]),
   z.tuple([z.enum(["select", "close", "tabsMenu", "space"]), id]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
