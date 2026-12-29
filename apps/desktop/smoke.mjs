@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { createServer } from "node:http";
 import { createServer as https } from "node:https";
 import { tmpdir } from "node:os";
-import { dirname, join, sep } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -22,7 +22,8 @@ assert.doesNotMatch(
 delete process.env.ELECTRON_RUN_AS_NODE;
 const dir = mkdtempSync(join(tmpdir(), "browzer-hidden-"));
 const socketPath = join(dir, "agents", "browzer.sock");
-const folder = mkdtempSync(join(dir, "downloads-"));
+const folder = join(dir, process.env.BROWZER_CAPTURE_DEFAULT ? "Downloads" : "Saved pages");
+mkdirSync(folder);
 const fixture = join(dir, "Google", "Chrome", "Default");
 mkdirSync(fixture, { recursive: true });
 const leaf = (name) => ({ type: "url", name, url: `https://example.org/${name}` });
@@ -1155,6 +1156,59 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
+  if (timelineShots) {
+    await app.evaluate(({ app }) => {
+      const id = crypto.randomUUID();
+      const agent = { id: crypto.randomUUID(), name: "Reading assistant" };
+      const task = { id, agent, state: "completed", objective: "Check library hours" };
+      const rows = [
+        { type: "state", taskId: id, at: Date.now(), state: "running", message: "Checking hours" },
+      ];
+      const empty = async () => [];
+      const replies = [null, rows, null, []];
+      app.control.client = {
+        status: async () => ({}),
+        agents_list: async () => [agent],
+        tasks_list: async () => [task],
+        session_list: empty,
+        approvals_list: empty,
+        grants_list: empty,
+        identity_list: empty,
+        agent_usage: empty,
+        close() {},
+        events_list: async ({ from }) => {
+          if (from !== undefined) return rows;
+          const reply = replies.shift();
+          if (!reply) throw Error("busy");
+          return reply;
+        },
+      };
+      app.control.refresh();
+    });
+    const card = page.locator(".agent-card[data-task]");
+    const log = card.getByRole("list", { name: "Task activity" });
+    for (const theme of ["light", "dark"]) {
+      await cmd("settings");
+      await page.getByLabel("Appearance").selectOption(theme);
+      await page.locator(`[data-theme="${theme}"]`).waitFor();
+      await cmd("agents");
+      await card.getByText("Full activity log").click();
+      const notice = card.getByRole("alert").filter({ hasText: "Couldn’t load the activity log." });
+      await notice.waitFor();
+      assert.equal(await log.count(), 0);
+      await card.screenshot({ path: join(timelineShots, `${theme}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await log.getByText(/Task ID/).waitFor();
+      if (theme === "light") await log.getByText("Checking hours").waitFor();
+      else assert.equal(await log.getByRole("listitem").count(), 1);
+    }
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS activity log failure, retry, events and empty history");
+    process.exit(0);
+  }
   if (readerShots) {
     const enter = page.getByLabel("Reader", { exact: true });
     const leave = page.getByLabel("Exit Reader");
@@ -1186,6 +1240,30 @@ try {
       await read.evaluate(() => window.browzer || document.body.id || document.body.dataset.script),
       undefined,
     );
+    const attachment = () => app.evaluate(({ app }) => app.readPage());
+    await source.evaluate(() => getSelection().selectAllChildren(document.querySelector("h2")));
+    const whole = await attachment();
+    assert.equal(whole.selection, "");
+    assert.match(whole.text, /Before sunrise/);
+    assert.match(whole.text, /From the/);
+    await read.evaluate(() => {
+      document.title = "Reader title";
+      const node = document.querySelector("p").firstChild;
+      getSelection().setBaseAndExtent(node, 7, node, 14);
+    });
+    assert.deepEqual(await attachment(), {
+      url: article,
+      title: "A morning on the estuary",
+      selection: "sunrise",
+      text: "",
+    });
+    // A selection containing only excluded content must never become a whole-page attachment.
+    await read.evaluate(() => document.querySelector("p").setAttribute("role", "textbox"));
+    await assert.rejects(attachment(), /Try again or turn off Reader/);
+    await read.evaluate(() => {
+      document.querySelector("p").removeAttribute("role");
+      getSelection().removeAllRanges();
+    });
     const win = await app.browserWindow(page);
     for (const width of [1250, 760]) {
       await win.evaluate((w, width) => w.setContentSize(width, 850), width);
@@ -1202,6 +1280,7 @@ try {
     await leave.click();
     await enter.waitFor();
     assert.equal(await source.evaluate(() => scrollY), 140);
+    assert.equal((await attachment()).selection, "At low tide");
     const linked = await open();
     await linked.waitForLoadState();
     assert.deepEqual(photos.at(-1), [undefined, undefined]);
@@ -1372,13 +1451,13 @@ try {
     });
     assert.equal(before.y, 120);
     await menu("Shift+E", "Screenshot Visible Page");
-    await status("Screenshot saved");
+    await status(`Screenshot saved to ${basename(folder)}.`);
     await cmd("palette");
     await page.locator(".palette").getByText("Copy visible screenshot").click();
     await status("Screenshot copied");
     assert.ok(await app.evaluate(async ({ app }) => (await app.copied.getType("image/png")).size));
     await menu("Alt+Shift+E", "Screenshot Full Page");
-    await status("Screenshot saved");
+    await status(`Screenshot saved to ${basename(folder)}.`);
     await menu("Alt+Shift+P", "Save Page as PDF…");
     await status("PDF saved");
     await delay(100);

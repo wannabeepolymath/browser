@@ -17,6 +17,10 @@ type Dependencies = {
   publish(state: ChatState): void;
 };
 
+export const readerUnavailable = Error(
+  "Couldn’t read the selection. Try again or turn off Reader.",
+);
+
 type PageContent = { url: string; title: string; text: string; selection: string };
 export function pageBlock({ url, title, text, selection }: PageContent) {
   const { origin, pathname, host } = new URL(url);
@@ -296,10 +300,14 @@ export class ChatHost {
           this.publish("");
           try {
             page = pageBlock(await this.deps.readPage());
-          } catch {
+          } catch (error) {
             if (this.client === client) {
               this.state.reading = false;
-              this.publish("Couldn’t read this page. Try again or remove it.");
+              this.publish(
+                error === readerUnavailable
+                  ? readerUnavailable.message
+                  : "Couldn’t read this page. Try again or remove it.",
+              );
             }
             return;
           }

@@ -344,7 +344,7 @@ export interface Bridge {
           | ErrorCode
           | (A[0] extends "sign_in" | "save_sign_in" ? { signInError: string } : never)
   >;
-  timeline: (taskId: string) => Promise<ServiceEvent[]>;
+  timeline: (taskId: string) => Promise<ServiceEvent[] | null>;
   history: (q: string) => Promise<StoredVisit[]>;
   subscribe: (listener: (state: State, signal?: Signal) => void) => () => void;
 }

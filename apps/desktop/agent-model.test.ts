@@ -261,6 +261,25 @@ test("agent page and task states distinguish interruption, failure and a known o
   ).toBe("<b>waiting</b>");
 });
 
+test("timeline distinguishes unavailable history from empty history and recovers on retry", async () => {
+  const control = new Control("", () => {}, "/unused");
+  const taskId = crypto.randomUUID();
+  const rows = [
+    { type: "state", state: "running", at: 100, taskId, message: "Checking hours" } as const,
+  ];
+  const client = { events_list: async () => rows };
+  Object.assign(control, { status: "disconnected", client });
+  expect(await control.timeline(taskId)).toBeNull();
+  Object.assign(control, { status: "connected", client: undefined });
+  expect(await control.timeline(taskId)).toBeNull();
+  Object.assign(control, { client: { events_list: async () => Promise.reject(Error("busy")) } });
+  expect(await control.timeline(taskId)).toBeNull();
+  Object.assign(control, { client });
+  expect(await control.timeline(taskId)).toEqual(rows);
+  rows.length = 0;
+  expect(await control.timeline(taskId)).toEqual([]);
+});
+
 test("the activity timeline distinguishes agent changes from task actions", () => {
   const change = { agentId: "helper", at: 100 };
   for (const operation of ["connected", "disconnected", "reconnected"] as const) {

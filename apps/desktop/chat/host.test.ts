@@ -5,7 +5,14 @@ import { action, chatSelection, promptDelay } from "../contract";
 import { defaults, preferences, Tabs } from "../model";
 import type { ChatEvent } from "./codex";
 import type { Discovery } from "./discovery";
-import { ChatHost, type ChatState, MAX_CHARS, MAX_ITEMS, pageBlock } from "./host";
+import {
+  ChatHost,
+  type ChatState,
+  MAX_CHARS,
+  MAX_ITEMS,
+  pageBlock,
+  readerUnavailable,
+} from "./host";
 
 const folder = import.meta.dir;
 const agent: Discovery = {
@@ -394,6 +401,22 @@ test("only the loaded, current owner page can be shared, even after switching ba
   expect(p.state().page).toBeUndefined();
   expect(p.calls).toEqual([]);
   expect(a.calls.slice(2)).toEqual([]);
+});
+
+test("an unreadable Reader selection keeps the draft unsent and allows a retry", async () => {
+  const a = await started();
+  const key = a.key();
+  a.deps.readPage = async () => {
+    throw readerUnavailable;
+  };
+  await a.act(["chat", "send", "explain", key]);
+  expect(a.state().message).toContain("Try again or turn off Reader");
+  expect(a.state().sent).toBe(0);
+  expect(a.calls.slice(2)).toEqual([]);
+  a.deps.readPage = async () => ({ ...page, selection: "one passage" });
+  await a.act(["chat", "send", "explain", key]);
+  expect(a.calls[2]).toContain("> Selection:\n> one passage");
+  expect(a.calls[2]).not.toContain(page.text);
 });
 
 test("read failure, concurrent send, navigation or closing mid-read never accepts the draft", async () => {
