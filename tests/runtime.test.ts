@@ -117,10 +117,12 @@ test("dialogs, device permissions, external links and popups stay contained", as
   for (const id of ["confirm", "notifications", "location", "camera", "microphone"]) {
     await c.click(c.ref(id));
     let seen = "";
+    // Chromium takes up to several seconds to refuse the first camera request on a
+    // busy Mac (measured 0.2–3.3 s, once over 6 s). Nothing in the product waits on it.
     await until(async () => {
       seen = String(await c.run({ kind: "text", ref: c.ref(`${id}-result`) }));
       return /false|denied|Error/i.test(seen);
-    }).catch((cause) => {
+    }, 20000).catch((cause) => {
       // Earlier timeouts here could not be attributed to a control. Name it.
       throw new Error(`${id} still showed "${seen}"`, { cause });
     });
