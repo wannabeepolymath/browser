@@ -17,6 +17,7 @@ import {
   LoaderCircle,
   LockKeyhole,
   type LucideIcon,
+  MessageSquare,
   Minus,
   Moon,
   MousePointer2,
@@ -50,6 +51,7 @@ import {
   type WatchFrame,
   watchLabel,
 } from "./agent-model";
+import { ChatDock } from "./chat";
 import { type Command, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
@@ -488,6 +490,7 @@ const hints: Partial<Record<Command, [LucideIcon, string?]>> = {
   checkUpdates: [Download],
   agents: [Activity],
   stopAgents: [CircleStop, "⌥⇧⌘."],
+  chat: [MessageSquare],
   sidebar: [PanelLeft, "⌘S"],
   next: [ArrowRight, "⌥⌘→"],
   previous: [ArrowLeft, "⌥⌘←"],
@@ -536,6 +539,7 @@ const titles: Partial<Record<Command, string>> = {
   reopen: "Reopen closed tab",
   bar: "Toggle bookmarks bar",
   sidebar: "Toggle sidebar",
+  chat: "Toggle agent chat",
   tools: "Developer tools",
   source: "View page source",
   bookmark: "Bookmark this page",
@@ -617,7 +621,15 @@ function Browser() {
   const [selected, setSelected] = useState("");
   const [frame, setFrame] = useState<WatchFrame | null>(null);
   const [expanded, expand] = useState(false);
-  const [panel, setPanel] = useState(true);
+  // ponytail: dock visibility and width live only for this window's renderer session.
+  const [chat, setChat] = useState(false);
+  const [dockWidth, resizeDock] = useState(384);
+  const [watchPanel, showPanel] = useState(true);
+  const panel = watchPanel && !chat;
+  function setPanel(open: boolean) {
+    if (open) setChat(false);
+    showPanel(open);
+  }
   const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
   useEffect(() => {
     const query = matchMedia("(max-width: 1050px)");
@@ -661,6 +673,10 @@ function Browser() {
           return;
         }
         set(next);
+        if (signal === "chat") {
+          setChat((open) => !open);
+          return;
+        }
         if (signal) {
           const url = active?.url;
           setStill(
@@ -737,9 +753,9 @@ function Browser() {
     const node = content.current;
     if (!node) return;
     const measure = () => {
-      const { x, y } = node.getBoundingClientRect();
+      const { x, y, right } = node.getBoundingClientRect();
       // The native web view sits above the shell. A zero top inset hides it.
-      send("bounds", Math.round(x), palette ? 0 : Math.round(y));
+      send("bounds", Math.round(x), palette ? 0 : Math.round(y), Math.round(innerWidth - right));
     };
     const observer = new ResizeObserver(measure);
     measure();
@@ -794,7 +810,7 @@ function Browser() {
   const agentLabel = `Agents, ${summary}${unread ? `, ${unread} unread` : ""}`;
   const horizontal = s.prefs.layout === "horizontal";
   // Watching temporarily borrows the sidebar space without changing the saved layout.
-  const compactPanel = stage && panel && narrow;
+  const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const secure = tab.url.startsWith("https:") && !tab.error && !tab.crashed;
   const saved = s.bookmarks.some((b) => b.url === tab.url);
@@ -1138,6 +1154,12 @@ function Browser() {
               click={() => setPanel(!panel)}
             />
           )}
+          <Icon
+            label="Chat with agents"
+            icon={MessageSquare}
+            active={chat}
+            click={() => run("chat")}
+          />
           <Icon label="Command palette" icon={Search} click={() => run("palette")} />
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
@@ -1200,20 +1222,37 @@ function Browser() {
             <Icon label="Close find" icon={X} click={dismiss} />
           </div>
         )}
-        <main ref={content}>
-          {palette && still?.src && still.id === tab.id && still.url === tab.url && (
-            <img className="palette-still" alt="" src={still.src} />
+        <div
+          className="page-split"
+          style={
+            { "--chat-width": chat ? `min(${dockWidth}px, 50vw)` : "0px" } as React.CSSProperties
+          }
+        >
+          <main ref={content}>
+            {palette && still?.src && still.id === tab.id && still.url === tab.url && (
+              <img className="palette-still" alt="" src={still.src} />
+            )}
+            <WatchContext.Provider
+              value={
+                s.private
+                  ? null
+                  : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
+              }
+            >
+              <Library key={tab.id + tab.url} state={s} tab={tab} />
+            </WatchContext.Provider>
+          </main>
+          {chat && (
+            <ChatDock
+              review={agents}
+              waiting={waiting}
+              prefs={s.prefs}
+              width={dockWidth}
+              resize={resizeDock}
+              close={() => setChat(false)}
+            />
           )}
-          <WatchContext.Provider
-            value={
-              s.private
-                ? null
-                : { selected, select, stage, panel, setPanel, frame, setFrame, narrow, clipped }
-            }
-          >
-            <Library key={tab.id + tab.url} state={s} tab={tab} />
-          </WatchContext.Provider>
-        </main>
+        </div>
       </div>
     </div>
   );

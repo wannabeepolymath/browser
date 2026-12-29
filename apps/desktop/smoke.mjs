@@ -899,6 +899,129 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  const chatShots = process.env.BROWZER_CHAT_CAPTURES;
+  if (chatShots) {
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    const toolbar = page.getByRole("button", { name: "Chat with agents", exact: true });
+    const dock = page.getByRole("complementary", { name: "Agent chat" });
+    const button = (name) => dock.getByRole("button", { name, exact: true });
+    const shot = async (name) => {
+      for (const colorScheme of ["light", "dark"]) {
+        await page.emulateMedia({ colorScheme });
+        await delay(220);
+        assert.equal(await visible(), false);
+        await page.screenshot({ path: join(chatShots, `${colorScheme}-${name}.png`) });
+      }
+    };
+    await shot("closed");
+    await send("navigate", url);
+    await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
+    const native = () =>
+      app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()[0].contentView.children.at(-1).getBounds(),
+      );
+    const aligned = async () => {
+      const main = await page.locator("main").boundingBox();
+      for (let i = 0; i < 60; i++) {
+        const bounds = await native();
+        if (bounds.x === main.x && bounds.width === main.width) return bounds.width;
+        await delay(25);
+      }
+      assert.fail(`Native view and page differ: ${JSON.stringify([await native(), main])}`);
+    };
+    const full = await aligned();
+    await toolbar.click();
+    await dock.getByText("Not installed", { exact: true }).waitFor();
+    const open = await aligned();
+    assert.equal(full - open, 384);
+    const grip = await dock.getByRole("separator").boundingBox();
+    await page.mouse.move(grip.x + 3, grip.y + 24);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 45, grip.y + 24, { steps: 4 });
+    await page.mouse.up();
+    assert.equal(await aligned(), open - 48);
+    await cmd("chat");
+    await dock.waitFor({ state: "detached" });
+    assert.equal(await aligned(), full);
+    await cmd("new");
+    await page.locator("main h1").waitFor();
+    await toolbar.click();
+    await dock.getByText("Not installed", { exact: true }).waitFor();
+    assert.equal((await dock.boundingBox()).width, 432);
+    await shot("missing");
+    for (const file of ["codex", "claude"]) {
+      const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
+      const fixture = readFileSync(join(import.meta.dirname, "chat/fixtures/sidebar.mjs"), "utf8");
+      writeFileSync(join(bin, file), `#!${bun}\n${fixture}`, { mode: 0o700 });
+    }
+    for (const [fixture, label] of [
+      ["old", "Unsupported version"],
+      ["signedOut", "Signed out"],
+      ["installed", "Ready"],
+    ]) {
+      writeFileSync(join(bin, "state"), fixture);
+      await button("Retry").click();
+      await dock.getByText(label, { exact: true }).waitFor();
+      await dock.getByText("Detected — chat support is not available yet").waitFor();
+      await shot(fixture);
+    }
+    const project = join(dir, "Project");
+    mkdirSync(project);
+    await app.evaluate((_, path) => {
+      process.env.BROWZER_CHAT_FOLDER = path;
+    }, project);
+    const input = dock.getByRole("textbox", { name: "Message Codex" });
+    assert.ok(await input.isDisabled());
+    await button("Choose folder").click();
+    await dock.getByText("Browser tools connected (2 tools)").waitFor();
+    const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
+    assert.ok(pid > 1);
+    await shot("ready");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
+    await input.fill("Check the project for local changes and list the open tabs.");
+    await input.press("Enter");
+    const allow = button("Allow");
+    await allow.waitFor();
+    assert.ok(await allow.isDisabled());
+    await dock
+      .getByText("I’ll check the working tree before comparing it with the open page.")
+      .waitFor();
+    await page.waitForFunction(() => document.activeElement?.textContent === "Deny");
+    await shot("permission");
+    await allow.click();
+    await dock.getByText("Allowed · git status --short").waitFor();
+    const activity = dock.locator("summary").filter({ hasText: "tabs" });
+    await activity.click();
+    await dock.getByText("browzer", { exact: true }).waitFor();
+    await dock.getByText("The working tree is clean.", { exact: false }).first().waitFor();
+    await shot("completed");
+    await button("Dismiss notice").click();
+    await input.fill("Check again.");
+    await input.press("Enter");
+    await dock.getByText("Checking the latest changes…").waitFor();
+    await button("Close chat").click();
+    await toolbar.click();
+    await activity.waitFor();
+    assert.equal(await button("Dismiss notice").count(), 0);
+    await button("Stop response").click();
+    await dock.getByText("Stopped", { exact: true }).waitFor();
+    const opened = app.waitForEvent("window", { timeout: 5000 });
+    await cmd("private");
+    const priv = await opened;
+    await priv.getByRole("button", { name: "Chat with agents", exact: true }).click();
+    await priv
+      .getByText("Chat with agents is unavailable in private windows.", { exact: true })
+      .waitFor();
+    assert.equal(await visible(), false);
+    await (await app.browserWindow(page)).evaluate((w) => w.close());
+    await gone([pid]);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS hidden agent dock, native bounds, discovery and private mode");
+    process.exit(0);
+  }
   const defaultShots = process.env.BROWZER_DEFAULT_CAPTURES;
   if (defaultShots) {
     const deliver = (link) =>
