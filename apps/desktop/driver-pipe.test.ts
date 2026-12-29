@@ -139,6 +139,9 @@ test("the private pipe accepts unreviewed clicks and only supported session opti
   const point = { kind: "click", ref: "drawing", offset: { x: 80, y: 60 } };
   for (const op of ["inspectClick", "activate"]) {
     expect(accepts({ ...plain, op, ref: point })).toBe(true);
+    const submit = op === "inspectClick" ? { submit: true } : { expected: { ...expected, submit: true } };
+    expect(accepts({ ...plain, op, ...submit })).toBe(true);
+    expect(accepts({ ...plain, op, ...submit, ref: point })).toBe(false);
     expect(accepts({ ...plain, op, ref: { ...point, offset: { x: 80, y: -1 } } })).toBe(false);
   }
   expect(accepts({ ...plain, expected: { ...expected, method: 1 } })).toBe(false);

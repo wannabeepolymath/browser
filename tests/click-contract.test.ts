@@ -301,6 +301,22 @@ describe("agent clicks", () => {
     await c.click(next.ref);
   });
 
+  test("canvas points hide private dimensions after handback and keep short decimals", async () => {
+    const { s, id } = await visit(
+      `<input autofocus data-testid="go" oninput="document.querySelector('canvas').style.width=this.value+'px'">
+       <canvas style="width:240.125px;height:110.375px" aria-label="Chart"></canvas>`,
+      "browse",
+    );
+    const view = (await client(s, id, agent).run({ kind: "snapshot" })) as Observation;
+    expect(view.text).toContain("canvas 240.13×110.38");
+    const { generation } = await s.takeover(id);
+    await s.humanInput(id, { kind: "text", text: "317" }, generation);
+    const back = client(s, id, agent, await s.handback(id, generation));
+    const masked = (await back.run({ kind: "snapshot" })) as Observation;
+    expect(masked.text).toContain("canvas …×110.38");
+    expect(masked.text).not.toContain("317×");
+  });
+
   test("observe masks human input exactly like a standalone snapshot", async () => {
     const { s, id } = await visit(
       '<input autofocus data-testid="go" oninput="document.title=this.value; document.querySelector(\'p\').textContent=this.value"><p></p>',
@@ -1253,6 +1269,43 @@ describe("transaction approval", () => {
     expect(text).toContain("canvas 124,64 canvas 44,34 canvas 0,0");
   });
 
+  test("canvas points accept fractional coordinates on a translated CSS-sized drawing", async () => {
+    await using c = await fixture("/canvas?points&shape=translate");
+    expect(c.view.text).toContain("canvas 248×128");
+    await c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 44.5, y: 34 } });
+    expect(await c.run({ kind: "text" })).toContain("canvas 44.5,34");
+  });
+
+  for (const shape of ["scale", "matrix", "flip", "rotate", "zoom", "parent"])
+    test(`canvas points refuse transformed geometry for ${shape}, preserving centre clicks`, async () => {
+      await using c = await fixture("/canvas?points&shape=" + shape);
+      const ref = c.ref("canvas");
+      expect(c.view.text).not.toContain("CSS px");
+      await expect(c.run({ kind: "click", ref, offset: { x: 44, y: 34 } })).rejects.toMatchObject({
+        code: "invalid_request",
+        message: expect.stringMatching(/transform/i),
+      });
+      expect(await c.run({ kind: "text" })).not.toMatch(/canvas \d+,/);
+      await c.run({ kind: "click", ref });
+      expect(await c.run({ kind: "text" })).toMatch(/canvas \d+/);
+    });
+
+  test("canvas points distinguish owner reviews and keep approval usable", async () => {
+    await using c = await fixture("/canvas?points&shape=review");
+    for (const x of [44.5, 65]) {
+      const click = () => c.run({ kind: "click", ref: c.ref("canvas"), offset: { x, y: 34 } });
+      await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+      const [pending] = await human.approvals_list();
+      assert(pending);
+      const { text, digest } = reviewText(pending.review.details);
+      expect(text).toContain(`at ${x}, 34`);
+      expect(digest).toBeTruthy();
+      await human.approval_decide({ approvalId: pending.id, decision: "approve_once" });
+      await click();
+    }
+    expect(await c.run({ kind: "text" })).toContain("canvas 44.5,34 canvas 65,34");
+  });
+
   test("canvas points preserve popup capture on the original drawing", async () => {
     await using c = await fixture("/canvas?popup");
     await c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 80, y: 60 } });
@@ -1280,6 +1333,7 @@ describe("transaction approval", () => {
   for (const [change, y] of [
     ["a cover", 41],
     ["movement", 10],
+    ["vertical movement", 25],
   ] as const)
     test(`canvas points recheck ${change} at the chosen point after hover`, async () => {
       await using c = await fixture("/canvas?points");
@@ -1304,6 +1358,16 @@ describe("transaction approval", () => {
     ).toEqual(["clipboard", "custom", "read", "volume", "write"]);
     expect(c.view.text).not.toMatch(/time slider|mute|more options|fullscreen|timeline/i);
   });
+
+  if (hosted)
+    for (const guard of ["readonly", "disabled", "redirect", "locked"])
+      test(`media controls refuse a ${guard} slider before writing`, async () => {
+        await using c = await fixture("/media?controls&guard=" + guard);
+        await expect(
+          c.run({ kind: "fill", ref: c.ref("volume"), value: "75" }),
+        ).rejects.toMatchObject({ code: "permission_denied" });
+        expect(await c.run({ kind: "text" })).not.toContain("input=");
+      });
 
   test("media controls fill the page range with input and change, and still edit text", async () => {
     await using c = await fixture("/media?controls");

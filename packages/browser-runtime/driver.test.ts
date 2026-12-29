@@ -118,8 +118,8 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
     await expect(at(180, 3)).rejects.toMatchObject(invalid);
   }
   for (const [x, y] of [
-    [40, 3],
-    [2, 40],
+    [6, 3],
+    [2, 7],
   ] as const)
     await expect(at(x, y)).rejects.toMatchObject({ code: "stale" });
   expect(click).not.toHaveBeenCalled();

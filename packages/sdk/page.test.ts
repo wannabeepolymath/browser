@@ -40,6 +40,18 @@ function fake(overrides: Partial<Client> = {}) {
   return { client, calls };
 }
 
+test("invalid offsets reach the service instead of becoming centre clicks", async () => {
+  const { client, calls } = fake();
+  const page = await (await openSession(client, options)).newPage();
+  for (const offset of [null, false, 0, ""]) {
+    await page.click("canvas", { offset: offset as never });
+    expect(calls.at(-1)).toMatchObject({ action: { kind: "click", ref: "canvas", offset } });
+  }
+  await page.click("canvas", { offset: undefined });
+  expect(calls.at(-1)).toMatchObject({ action: { kind: "click", ref: "canvas" } });
+  expect(calls.at(-1)).not.toHaveProperty("action.offset");
+});
+
 test("page and session forward protocol fields and keep the tab generation", async () => {
   const { client, calls } = fake();
   const session = await openSession(client, { ...options, waitForApproval: true });

@@ -247,12 +247,22 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
             <button data-testid="button">Send</button><output id="events"></output>
             <script>
               canvas.style.cssText = "width:240px;height:120px;padding:4px;border:8px solid;display:block";
+              const shape = new URLSearchParams(location.search).get("shape");
+              if (shape === "parent") canvas.parentElement.style.transform = "skewX(5deg)";
+              if (shape === "zoom") canvas.style.zoom = "1.5";
+              if (shape === "rotate") canvas.style.rotate = "180deg";
+              if (shape === "flip") canvas.style.scale = "-1 1";
+              if (shape === "matrix") canvas.style.transform = "rotate(180deg)";
+              if (shape === "scale") canvas.style.transform = "scale(2)";
+              if (shape === "translate") canvas.style.transform = "translate(18px, -10px)";
+              if (shape === "review") canvas.setAttribute("aria-label", "Send");
               document.addEventListener("pointerdown", e => {
-                document.querySelector("#events").textContent += e.target.localName + " " + Math.round(e.offsetX) + "," + Math.round(e.offsetY) + " ";
+                document.querySelector("#events").textContent += e.target.localName + " " + Math.round(e.offsetX*10)/10 + "," + Math.round(e.offsetY) + " ";
               });
               canvas.onpointermove = e => {
                 if (e.offsetX < 160) return;
-                if (e.offsetY < 20) return canvas.style.marginLeft = "15px";
+                if (e.offsetY < 20) return canvas.style.marginLeft = "4px";
+                if (e.offsetY < 30) return canvas.style.transform = "translateY(4px)";
                 if (e.offsetY > 80) return canvas.style.width = "120px";
                 const cover = document.createElement("div");
                 cover.style.cssText = "position:fixed;width:20px;height:20px;left:" + (e.clientX-10) + "px;top:" + (e.clientY-10) + "px";
@@ -264,6 +274,11 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
             <label>Volume <input data-testid="volume" type="range" min="0" max="100" step="5"></label>
             <player-controls></player-controls><output id="events"></output>
             <script>
+              const guard = new URLSearchParams(location.search).get("guard");
+              if (guard === "readonly") get("volume").readOnly = true;
+              if (guard === "disabled") get("volume").setAttribute("aria-disabled", "true");
+              if (guard === "redirect") get("volume").onfocus = () => get("clipboard").focus();
+              if (guard === "locked") get("volume").onfocus = () => get("volume").readOnly = true;
               document.querySelector("player-controls").attachShadow({mode:"open"}).innerHTML =
                 '<button data-testid="custom">Custom play</button>';
               for (const type of ["input", "change"])
