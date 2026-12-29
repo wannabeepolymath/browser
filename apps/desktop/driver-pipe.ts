@@ -56,7 +56,10 @@ const request = z.discriminatedUnion("op", [
   session.extend({ op: z.literal("allowOrigin"), origin }),
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
   page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
-  page.extend({ op: z.literal("execute"), action }),
+  page.extend({
+    op: z.literal("execute"),
+    action: z.union([action, z.strictObject({ kind: z.literal("text"), poll: z.literal(true) })]),
+  }),
   page.extend({ op: z.literal("inspectClick"), ref: target, submit: bool.optional() }),
   page.extend({
     op: z.literal("activate"),

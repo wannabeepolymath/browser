@@ -22,6 +22,18 @@ export type ClickInfo = {
   payment: boolean;
 };
 
+export async function boundedFrame(frame: Promise<unknown>, ms = 250) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<void>((resolve) => {
+    timeout = setTimeout(resolve, ms);
+  });
+  try {
+    await Promise.race([frame, limit]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 // One click owns one window. Only the next read waits, never dispatch or its completion.
 export function settleRequests(
   frame: (grace: boolean) => Promise<unknown>,
@@ -68,19 +80,16 @@ export function settleRequests(
         drained = resolve;
       });
   }
-  async function settle() {
+  async function settle(frameSeen: boolean) {
     if (end.signal.aborted) return;
-    await frame(false).catch(() => {}); // Navigation can destroy the dispatch context.
+    if (!frameSeen) await boundedFrame(frame(false)).catch(() => {});
     if (!seen || end.signal.aborted) return;
     // Reopen just once for requests issued by the response handler.
     await drain();
     if (end.signal.aborted) return;
     accepting = !followed;
     followed = true;
-    await Promise.race([
-      frame(true).catch(() => {}),
-      new Promise((resolve) => setTimeout(resolve, 50)),
-    ]);
+    await boundedFrame(frame(true), 50).catch(() => {});
     await drain();
     if (navigation && !end.signal.aborted) await loaded(end.signal);
   }
@@ -91,8 +100,8 @@ export function settleRequests(
     stop,
     signal: end.signal,
     done: done.promise,
-    dispatched: () => {
-      void settle().then(stop, stop);
+    dispatched: (frameSeen = false) => {
+      void settle(frameSeen).then(stop, stop);
     },
   };
 }

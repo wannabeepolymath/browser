@@ -850,7 +850,7 @@ export class AgentSession {
                 check();
                 const value = await page.execute(
                   generation,
-                  { kind: "text" },
+                  { kind: "text", poll: true },
                   check,
                   undefined,
                   polling,

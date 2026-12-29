@@ -268,12 +268,20 @@ test("hosted press deadline: expiry after press still allows release", async () 
 });
 
 test("hosted idle clicks use the existing dispatch frame once", async () => {
-  const { elements, pointer, moves } = pointerFixture();
+  const { elements, wc } = pointerFixture();
+  const send = wc.debugger.sendCommand;
+  let frames = 0;
+  wc.debugger.sendCommand = (name, params, session) => {
+    if (name !== "Runtime.evaluate") return send(name, params, session);
+    frames++;
+    return new Promise(() => {});
+  };
   elements.call = async () => true;
-  const click = pointer("r", false);
+  const click = actions(wc, elements, async () => true).pointer("r", false);
   await click.hover();
-  await click.dispatch();
-  expect(moves.filter(m => m === "Runtime.evaluate")).toHaveLength(1);
+  const done = click.dispatch().then(() => true);
+  expect(await Promise.race([done, Bun.sleep(500)])).toBe(true);
+  expect(frames).toBe(1);
 });
 
 test("private clicks borrow Network only when diagnostics have stopped", async () => {
