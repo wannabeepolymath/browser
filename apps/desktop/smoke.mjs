@@ -1212,6 +1212,7 @@ try {
     assert.deepEqual(await read("shared"), ["who=shared", "shared"]);
     await cmd("new");
     await page.locator("main h1").waitFor();
+    await page.waitForFunction(() => document.activeElement.matches(".address-text input"));
     await create("Work", true);
     await navigate("work");
     assert.deepEqual(await read(), ["", null]);
@@ -1236,7 +1237,8 @@ try {
       await new Promise((done) => peek.once("did-finish-load", done));
       await peek.executeJavaScript(
         `document.body.innerHTML = "<textarea>unfinished</textarea>";
-         window.onbeforeunload = e => { e.preventDefault(); e.returnValue = true };`,
+         window.onbeforeunload = e => { e.preventDefault(); e.returnValue = true };
+         void 0;`,
         true,
       );
       await shell.deleteSpace(shell.tabs.current.id);
