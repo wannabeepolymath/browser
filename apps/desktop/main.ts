@@ -199,8 +199,8 @@ const control = new Control(
     const { centre, status } = control.state(true);
     if (centre) void savedTasks.observe(status, centre.emergencyStopped, centre.cards);
     if (centre && status === "connected") {
-      const cards = centre.cards.filter((card) => !savedTasks.isScheduled(card.id));
-      inbox.record(notify({ ...centre, cards }));
+      // Track every transition so an old result cannot replay when its quiet id expires.
+      inbox.record(notify(centre).filter((event) => !savedTasks.isScheduled(event.taskId)));
     }
     refresh();
   },
@@ -219,6 +219,7 @@ const notify = notifications({
   // ponytail: count the whole focused list as visible. Track card intersections
   // if users need alerts for filtered or scrolled-away tasks.
   watching: (id) =>
+    savedTasks.isScheduled(id) ||
     [...windows].some(
       (w) =>
         w.win.isFocused() &&
@@ -2435,12 +2436,7 @@ ipcMain.handle("savedResult", (e, ...args) => {
       : undefined,
   );
 });
-function canRunTask() {
-  const { status, centre } = control.state(true);
-  return (
-    !quitting && status === "connected" && !!centre && !centre.emergencyStopped && !centre.stale
-  );
-}
+const canRunTask = () => control.canRunTask(quitting);
 ipcMain.handle("saved", (e, ...args) => {
   const w = sender(e);
   if (!w || quitting || args.length !== 1) return "Couldn’t update saved tasks.";

@@ -828,3 +828,19 @@ test("editing keeps the same task form during a run and lets the owner retry sav
     Reflect.deleteProperty(globalThis, "window");
   }
 });
+
+test("a manual run on a rewound clock keeps its real time without reopening a completed slot", async () => {
+  const { act, add, tick, saved, clock, db } = routines();
+  const id = add();
+  act("schedule", id, "hourly");
+  tick();
+  await saved.stopAll();
+  clock.now = nine - minute;
+  expect(act("run", id)).toBe(true);
+  await saved.stopAll();
+  expect(saved.list()[0]?.last?.at).toBe(clock.now);
+  const restarted = routines(clock.now, db);
+  restarted.tick();
+  expect(restarted.runs).toHaveLength(0);
+  expect(restarted.saved.list()[0]?.next).toBe(nine + 3600000);
+});

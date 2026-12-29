@@ -2154,6 +2154,18 @@ function Schedule({ task, act }: { task: SavedRow; act: (...args: SavedAction) =
 
 function Saved({ tasks }: { tasks: SavedRow[] }) {
   const [editing, edit] = useState("");
+  return <SavedList tasks={tasks} editing={editing} edit={edit} />;
+}
+
+export function SavedList({
+  tasks,
+  editing,
+  edit,
+}: {
+  tasks: SavedRow[];
+  editing: string;
+  edit: (id: string) => void;
+}) {
   const [deleting, confirm] = useState("");
   const [error, show] = useState("");
   async function act(...args: SavedAction) {
@@ -2187,9 +2199,10 @@ function Saved({ tasks }: { tasks: SavedRow[] }) {
           const { id, name, mode, last, progress } = task;
           return (
             <div className="agent-card" key={id}>
-              {editing === id && !progress ? (
+              {editing === id && (
                 <TaskForm instructions={task.instructions} task={task} close={() => edit("")} />
-              ) : (
+              )}
+              {(editing !== id || progress) && (
                 <div className="agent-row">
                   <div className="flex-1 min-w-40">
                     <strong>

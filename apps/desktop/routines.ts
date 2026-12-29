@@ -1,11 +1,29 @@
 import { z } from "zod";
+import type { Centre, Status } from "./agent-model";
+
+export function canRunTask(
+  quitting: boolean,
+  hasClient: boolean,
+  status: Status,
+  centre: Pick<Centre, "stale" | "emergencyStopped" | "engine">,
+) {
+  return (
+    !quitting &&
+    hasClient &&
+    status === "connected" &&
+    !centre.stale &&
+    !centre.emergencyStopped &&
+    centre.engine !== "failed"
+  );
+}
 
 export const schedule = z.union([
   z.literal("hourly"),
   z.strictObject({ time: z.iso.time({ precision: -1 }), day: z.int().min(0).max(6).optional() }),
 ]);
 
-export function nextRun(slot: z.infer<typeof schedule>, now: number) {
+export function nextRun(slot: z.infer<typeof schedule>, timeNow: number, last = timeNow) {
+  const now = Math.max(timeNow, last);
   const date = new Date(now);
   // Hourly includes both fall-back hours. Calendar times use the first occurrence.
   if (slot === "hourly") return now - (now % 60_000) + (60 - date.getMinutes()) * 60_000;

@@ -38,6 +38,7 @@ const saved = fields
     last: z
       .strictObject({
         at: z.int().nonnegative(),
+        latestAt: z.int().nonnegative().optional(),
         outcome: z.enum(["Done", "Stopped", "Failed", "Timed out"]),
         message: z.string().max(160).optional(),
       })
@@ -46,6 +47,7 @@ const saved = fields
   .refine(validSite);
 const records = z.array(saved).max(50);
 type Saved = z.infer<typeof saved>;
+const latestStart = ({ last }: Saved) => Math.max(last?.at ?? 0, last?.latestAt ?? 0);
 const eligible = (task: Saved) =>
   task.mode === "shared" ? { ...task, schedule: undefined } : task;
 export type SavedRow = Omit<Saved, "result"> & {
@@ -76,7 +78,7 @@ export class SavedTasks {
   private items: Saved[];
   private active = new Map<string, RunHandle>();
   private routine: RunHandle | undefined;
-  private quiet = new Set<string>();
+  private quiet: string[] = [];
   private cancel: (() => void) | undefined;
   private sleeping = false;
 
@@ -91,7 +93,7 @@ export class SavedTasks {
   }
 
   isScheduled(sessionId: string) {
-    return this.routine?.sessionId === sessionId || this.quiet.has(sessionId);
+    return this.routine?.sessionId === sessionId || this.quiet.includes(sessionId);
   }
 
   suspend() {
@@ -113,7 +115,7 @@ export class SavedTasks {
     let id = "";
     for (const task of this.items) {
       if (!task.schedule) continue;
-      const at = nextRun(task.schedule, now);
+      const at = nextRun(task.schedule, now, latestStart(task));
       if (at < due) {
         due = at;
         id = task.id;
@@ -124,12 +126,17 @@ export class SavedTasks {
     const wake = now + ((due - now) % 60_000 || 60_000);
     const offset = new Date(wake).getTimezoneOffset();
     this.cancel = this.options.after(() => {
-      const late = this.options.now() - wake;
-      const jump = Math.abs(late) >= 5000 || new Date(wake).getTimezoneOffset() !== offset;
-      if (wake === due && late >= 0 && !jump && !this.active.size && this.options.available())
-        this.act(["run", id], { privateMode: false, agents: true, available: true }, true);
-      this.arm();
-      if (wake === due || jump) this.changed();
+      try {
+        const late = this.options.now() - wake;
+        const jump = Math.abs(late) >= 5000 || new Date(wake).getTimezoneOffset() !== offset;
+        if (wake === due && late >= 0 && !jump && !this.active.size && this.options.available())
+          this.act(["run", id], { privateMode: false, agents: true, available: true }, true);
+        if (wake === due || jump) this.changed();
+      } catch {
+        // A failed check skips this slot. Never retry it in the background.
+      } finally {
+        this.arm();
+      }
     }, wake - now);
   }
 
@@ -141,7 +148,9 @@ export class SavedTasks {
       const run = this.active.get(task.id);
       return {
         ...task,
-        ...(task.schedule && { next: nextRun(task.schedule, this.options.now()) }),
+        ...(task.schedule && {
+          next: nextRun(task.schedule, this.options.now(), latestStart(task)),
+        }),
         ...(result && { resultAt: result.at }),
         ...(run && { progress: run.progress }),
       };
@@ -179,7 +188,8 @@ export class SavedTasks {
   private finish(id: string, at: number, { outcome, message, answer }: RunResult) {
     if (this.routine) {
       // The service can report completion after the local handle has closed.
-      if (this.routine.sessionId) this.quiet.add(this.routine.sessionId);
+      if (this.routine.sessionId) this.quiet.push(this.routine.sessionId);
+      if (this.quiet.length > 100) this.quiet.shift();
       this.routine = undefined;
     }
     this.active.delete(id);
@@ -187,7 +197,7 @@ export class SavedTasks {
       if (t.id !== id) return t;
       const result = outcome === "Done" ? writtenResult(answer) : t.result;
       if (outcome === "Done" && !result) message = "No result was written.";
-      return { ...t, last: { at, outcome, message }, result };
+      return { ...t, last: { ...t.last, at, outcome, message }, result };
     });
     try {
       this.write(next);
@@ -232,10 +242,11 @@ export class SavedTasks {
           if (this.active.size >= 2) return "You can run two saved tasks at a time.";
           if (this.routine) return "A scheduled task is running.";
           const at = this.options.now();
+          // A manual run after a clock rewind must not reopen an earlier slot.
+          const latestAt = latestStart(task);
+          const last = { at, outcome: "Stopped" as const, ...(latestAt > at && { latestAt }) };
           // Only a live handle can claim a task is running, including after a restart.
-          this.write(
-            this.items.map((t) => (t.id === id ? { ...t, last: { at, outcome: "Stopped" } } : t)),
-          );
+          this.write(this.items.map((t) => (t.id === id ? { ...t, last } : t)));
           const { name: label, instructions, mode, address, kind } = task;
           const handle = this.run({ label, instructions, mode, address, kind });
           this.active.set(id, handle);
@@ -246,7 +257,13 @@ export class SavedTasks {
           );
         }
       }
-      if (action[0] === "schedule" || action[0] === "edit" || action[0] === "delete") this.arm();
+      if (
+        action[0] === "schedule" ||
+        action[0] === "edit" ||
+        action[0] === "delete" ||
+        (action[0] === "run" && !automatic)
+      )
+        this.arm();
       this.changed();
       return true;
     } catch {
