@@ -187,8 +187,30 @@ startup.close();
 let homepageUserAgent;
 const blockingSmoke = process.env.BROWZER_BLOCKING_SMOKE;
 const peekShots = process.env.BROWZER_PEEK_CAPTURES;
+const readerShots = process.env.BROWZER_READER_CAPTURES;
+const photos = [];
 let trackerHits = 0;
 const server = createServer((req, res) => {
+  if (req.url === "/photo") {
+    photos.push([req.headers.cookie, req.headers.referer]);
+    res.writeHead(200, {
+      "Content-Type": "image/svg+xml",
+      "Set-Cookie": "image=yes; SameSite=None; Secure",
+    });
+    return res.end(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="840" height="180"><path fill="#b8d6db" d="M0 0H840V180H0z"/><path fill="#598688" d="M0 95Q420 190 840 65V180H0z"/><circle fill="#fff3d6" cx="650" cy="60" r="30"/></svg>',
+    );
+  }
+  if (req.url === "/article") {
+    res.writeHead(200, { "Content-Type": "text/html", "Set-Cookie": "owner=yes" });
+    return res.end(`<!doctype html><meta charset="utf-8"><title>A morning on the estuary</title><meta name="author" content="Mira Wells">
+      <article><h1>A morning on the estuary</h1>
+      <figure><img src="/photo" onload="document.body.id='ran'"><figcaption>The tide turns at seven.</figcaption></figure>
+      <script>document.body.dataset.script='ran'</script><form><input></form><iframe></iframe>
+      <img src="data:,bad"><img src="/tiny" width="1"><img hidden src="/hidden">
+      <a href="javascript:alert(1)">From the</a> <a href="data:,bad">coastal survey</a> · <a href="/notes">Notes</a>
+      <h2>At low tide</h2>${"<p>Before sunrise the mudflats stretch all the way to the far bank. A curlew moves along the edge of the water, stopping every few steps to probe the sand. At this hour the only other sound is the knock of boats against the pier.</p>".repeat(9)}</article>`);
+  }
   if (req.url === "/notes" || req.url === "/reading") {
     const notes = req.url === "/notes";
     const title = notes ? "Field notes" : "Reading list";
@@ -481,6 +503,7 @@ async function exerciseLogins(page, cmd) {
     async function excluded(chrome) {
       await chrome.evaluate(() => window.browzer.send("fill", "open"));
       await delay(200);
+      assert.equal(await chrome.getByLabel("Reader", { exact: true }).count(), 0);
       assert.equal(await key(chrome).count(), 0);
       assert.equal(await chrome.locator(".login-row").count(), 0);
       assert.ok(!(await chrome.evaluate(() => window.offered)));
@@ -985,6 +1008,96 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (readerShots) {
+    const enter = page.getByLabel("Reader", { exact: true });
+    const leave = page.getByLabel("Exit Reader");
+    const article = `${url}article`;
+    const open = async () => {
+      await enter.waitFor();
+      const next = app.waitForEvent("window", {
+        timeout: 5000,
+        predicate: (p) => p.url().startsWith("article:"),
+      });
+      await menu("Shift+R", "Toggle Reader");
+      await leave.waitFor();
+      return next;
+    };
+    assert.equal(await enter.count(), 0);
+    await page.keyboard.press("Escape");
+    await send("navigate", article);
+    await enter.waitFor();
+    const source = app.windows().find((p) => p.url() === article);
+    await source.evaluate(() => scrollTo(0, 140));
+    const read = await open();
+    await read.waitForLoadState();
+    const unsafe = read.locator("script,form,input,iframe,[onload],[style],svg,math");
+    assert.equal(await unsafe.count(), 0);
+    assert.equal(await read.locator("a[href]").getAttribute("href"), `${url}notes`);
+    assert.equal(await read.locator("img").getAttribute("src"), `${url}photo`);
+    assert.deepEqual(photos.at(-1), [undefined, undefined]);
+    assert.equal(
+      await read.evaluate(() => window.browzer || document.body.id || document.body.dataset.script),
+      undefined,
+    );
+    const win = await app.browserWindow(page);
+    for (const width of [1250, 760]) {
+      await win.evaluate((w, width) => w.setContentSize(width, 850), width);
+      for (const colorScheme of ["light", "dark"]) {
+        await read.emulateMedia({ colorScheme });
+        await delay(160);
+        await read.screenshot({ path: join(readerShots, `${width}-${colorScheme}.png`) });
+      }
+      if (width === 1250) await page.getByLabel("Serif type").click();
+    }
+    await page.getByLabel("Text size").selectOption("Large");
+    await cmd("new");
+    await cmd("close");
+    await leave.click();
+    await enter.waitFor();
+    assert.equal(await source.evaluate(() => scrollY), 140);
+    const linked = await open();
+    await linked.waitForLoadState();
+    assert.deepEqual(photos.at(-1), [undefined, undefined]);
+    await linked.getByText("Notes", { exact: true }).click({ timeout: 5000 });
+    await source.waitForURL(`${url}notes`, { timeout: 5000 });
+    await delay(200);
+    assert.equal((await enter.count()) + (await leave.count()), 0);
+    await send("navigate", article);
+    await enter.waitFor();
+    // Bypass extraction, then hold a second reply across a navigation.
+    await app.evaluate(({ app, webContents }, url) => {
+      const wc = webContents.getAllWebContents().find((w) => w.getURL() === url);
+      wc.executeJavaScriptInIsolatedWorld = async () => {
+        wc.executeJavaScriptInIsolatedWorld = () =>
+          new Promise((resolve) => {
+            app.release = resolve;
+          });
+        return "<title>Safe</title><script>document.title='Ran'</script>";
+      };
+    }, article);
+    const raw = await open();
+    assert.equal(await raw.title(), "Safe");
+    assert.equal(await raw.locator("script").count(), 1);
+    await source.reload();
+    await enter.waitFor();
+    assert.ok(raw.isClosed());
+    await cmd("reader");
+    await send("navigate", url);
+    await source.waitForURL(url, { timeout: 5000 });
+    await app.evaluate(({ app }) => app.release("<title>Stale</title>"));
+    await delay(200);
+    assert.ok(!app.windows().some((p) => p.url().startsWith("article:")));
+    assert.equal(await visible(), false);
+    await exit();
+    const db = new DatabaseSync(join(dir, "browser.sqlite"));
+    const prefs = db.prepare("SELECT value FROM kv WHERE key='prefs'").get();
+    assert.deepEqual(JSON.parse(prefs.value).reader, { size: "Large", serif: false });
+    db.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS Reader isolation, navigation, stale reply, scroll and preferences");
+    process.exit(0);
+  }
   const recentShots = process.env.BROWZER_RECENT_CAPTURES;
   if (recentShots) {
     const shot = async (name) => {
@@ -1257,6 +1370,7 @@ try {
         p.setDefaultTimeout(5000);
         await p.waitForURL(reading);
         await chrome.getByRole("dialog", { name: "Link preview" }).waitFor();
+        assert.equal(await chrome.getByLabel("Reader", { exact: true }).count(), 0);
         return p;
       };
       const destroyed = async (p) => {

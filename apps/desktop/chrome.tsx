@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Bookmark,
+  BookOpen,
   Camera,
   Check,
   ChevronDown,
@@ -513,6 +514,7 @@ const hints: Partial<Record<Command | "pair", [LucideIcon, string?]>> = {
   close: [X, "⌘W"],
   back: [ArrowLeft, "⌘["],
   forward: [ArrowRight, "⌘]"],
+  reader: [BookOpen, "⇧⌘R"],
   reload: [RotateCw, "⌘R"],
   stop: [CircleStop],
   address: [Search, "⌘L"],
@@ -1053,6 +1055,7 @@ function Browser() {
             });
         }
       const options = commands
+        .filter((c) => c !== "reader" || s.reader)
         .filter((c) => !!pair || (c !== "split" && c !== "otherPane"))
         .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
         .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
@@ -1312,6 +1315,14 @@ function Browser() {
                   )
                 : editor}
             </div>
+            {s.reader && (
+              <Icon
+                label={s.reader === "active" ? "Exit Reader" : "Reader"}
+                active={s.reader === "active"}
+                icon={BookOpen}
+                click={() => run("reader")}
+              />
+            )}
             {s.zoom !== 1 && (
               <button type="button" onClick={() => run("zoomReset")}>
                 {Math.round(s.zoom * 100)}%
@@ -1471,6 +1482,33 @@ function Browser() {
           </nav>
         )}
         {mode === "workspace" && <Create close={dismiss} />}
+        {s.reader === "active" && (
+          <div className="tray justify-center">
+            <strong>Reader</strong>
+            <select
+              aria-label="Text size"
+              value={s.prefs.reader.size}
+              onChange={(e) =>
+                send("reading", {
+                  ...s.prefs.reader,
+                  size: e.target.value as typeof s.prefs.reader.size,
+                })
+              }
+            >
+              {["Small", "Medium", "Large"].map((size) => (
+                <option key={size}>{size}</option>
+              ))}
+            </select>
+            <button
+              type="button"
+              aria-label="Serif type"
+              aria-pressed={s.prefs.reader.serif}
+              onClick={() => send("reading", { ...s.prefs.reader, serif: !s.prefs.reader.serif })}
+            >
+              {s.prefs.reader.serif ? "Serif" : "Sans"}
+            </button>
+          </div>
+        )}
         {mode === "find" && (
           <div className="tray justify-end">
             <input

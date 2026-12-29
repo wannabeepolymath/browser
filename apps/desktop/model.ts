@@ -105,6 +105,9 @@ export const sleepMinutes = {
 };
 export const preferences = z.strictObject({
   agentPreset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
+  reader: z
+    .object({ size: z.enum(["Small", "Medium", "Large"]), serif: z.boolean() })
+    .default({ size: "Medium", serif: true }),
   blocking: z.boolean().default(true),
   httpsFirst: z.boolean().default(true),
   sleep: z.enum(Object.keys(sleepMinutes) as (keyof typeof sleepMinutes)[]).default("2 hours"),
@@ -119,6 +122,7 @@ export const preferences = z.strictObject({
 export type Preferences = z.infer<typeof preferences>;
 export const defaults: Preferences = {
   agentPreset: "balanced",
+  reader: { size: "Medium", serif: true },
   blocking: true,
   httpsFirst: true,
   sleep: "2 hours",

@@ -50,6 +50,7 @@ export const commands = [
   "back",
   "forward",
   "reload",
+  "reader",
   "stop",
   "address",
   "palette",
@@ -112,6 +113,7 @@ export type Transfer = {
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
+  reader?: "available" | "active";
   split?: Split;
   peek?: Tab;
   backdrop?: string;
@@ -207,6 +209,7 @@ export const action = z.union([
   z.tuple([z.literal("inbox"), z.enum(["read", "dismiss"]), id]),
   z.tuple([z.literal("inbox"), z.enum(["readAll", "clear"])]),
   z.tuple([z.literal("watchingTask"), id.nullable()]),
+  z.tuple([z.literal("reading"), preferences.shape.reader.removeDefault()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
   z.tuple([z.literal("deleteVisit"), storedVisit]),

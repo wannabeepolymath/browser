@@ -10,6 +10,14 @@ export async function copyLists(source: string, target: string) {
 if (import.meta.main) {
   await mkdir("dist", { recursive: true });
   await copyLists(".", "dist");
+  const extractor = await Bun.build({
+    entrypoints: ["reader.ts"],
+    target: "browser",
+    format: "iife",
+    minify: true,
+  });
+  if (!extractor.success || !extractor.outputs[0]) throw new AggregateError(extractor.logs);
+  const reader = await extractor.outputs[0].text();
   for (const target of ["node", "browser"] as const) {
     const main = target === "node";
     const result = await Bun.build({
@@ -20,7 +28,10 @@ if (import.meta.main) {
       naming: main ? "[name].cjs" : "[name].js",
       external: ["electron"],
       minify: true,
-      define: { "process.env.NODE_ENV": JSON.stringify("production") },
+      define: {
+        READER_CODE: JSON.stringify(`${reader}\nextract()`),
+        "process.env.NODE_ENV": JSON.stringify("production"),
+      },
     });
     if (!result.success) throw new AggregateError(result.logs);
   }
