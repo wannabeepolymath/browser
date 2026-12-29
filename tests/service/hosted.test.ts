@@ -1899,16 +1899,17 @@ test("download export refuses missing, unsupported, empty, oversize, linked or c
   expect(existsSync(browzer)).toBeFalse();
 });
 
-test("download export requires desktop destination, headless engine, owned tab and exact generation", async () => {
+test("download export requires desktop destination, owned tab and generation, and rejects foreign IDs and shared sessions", async () => {
   const { request, send } = await sample("sales.csv", false);
   await expect(send()).rejects.toMatchObject({ code: "permission_denied" });
   await expect(human.download_export(request)).rejects.toMatchObject({ code: "tab_not_found" });
-  const other = await c.session_create(hosted);
-  const { id: tabId } = await c.tab_create({ sessionId: other.id });
-  await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
-    code: "permission_denied",
-    message: expect.stringContaining("headless"),
-  });
+  for (const mode of ["private", "shared"] as const) {
+    const other = await c.session_create({ ...hosted, mode });
+    const { id: tabId } = await c.tab_create({ sessionId: other.id });
+    await expect(c.download_export({ ...request, tabId })).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+  }
   await expect(c.download_export({ ...request, generation: 1 })).rejects.toMatchObject({
     code: "stale_snapshot",
   });

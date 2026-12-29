@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { text } from "node:stream/consumers";
-import { maxRequestBytes, maxResponseBytes } from "@browzer/protocol";
+import { maxDownloads, maxRequestBytes, maxResponseBytes } from "@browzer/protocol";
 import { fromDesktop, fromService, pipeReader, pipeWriter } from "./driver-pipe";
 
 const call = {
@@ -49,7 +49,15 @@ test("diagnostics replies admit only bounded logs with sanitized network URLs", 
     expect(accepts({ ...log, [key]: Array(100).fill(rows[0]) })).toBe(true);
     expect(accepts({ ...log, [key]: Array(101).fill(rows[0]) })).toBe(false);
   }
-  expect(accepts({ ...log, downloads: [] })).toBe(false);
+  const item = {
+    state: "completed",
+    name: "report.csv",
+    bytes: 42,
+    downloadId: crypto.randomUUID(),
+  };
+  expect(accepts({ ...log, downloads: Array(maxDownloads).fill(item) })).toBe(true);
+  expect(accepts({ ...log, downloads: Array(maxDownloads + 1).fill(item) })).toBe(false);
+  expect(accepts({ ...log, downloads: [{ ...item, path: "/private" }] })).toBe(false);
   expect(accepts({ ...log, errors: [`${text}!`] })).toBe(false);
   for (const extra of [{ args: [] }, { text: `${text}!` }])
     expect(accepts({ ...log, console: [{ ...line, ...extra }] })).toBe(false);

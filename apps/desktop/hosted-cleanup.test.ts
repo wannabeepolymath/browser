@@ -1,12 +1,30 @@
-import { afterAll, afterEach, expect, type Mock, mock, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type Mock,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as files from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
+import { maxDownloads } from "@browzer/protocol";
+import { type Client, connect } from "@browzer/sdk";
 import type { Session, WebContents } from "electron";
+import { Runtime } from "../../packages/browser-runtime";
+import { startService } from "../service";
+import { driverClient } from "./driver-client";
+import { fromDesktop, fromService, pipeReader } from "./driver-pipe";
 import * as clipboard from "./hosted/clipboard";
+import { driverEndpoint } from "./hosted/endpoint";
 import { ownerHandlers, type PageHandlers } from "./request-router";
 
 const clearData = mock(async () => {});
@@ -36,6 +54,7 @@ mock.module("electron", () => ({
         isAttached: () => false,
         sendCommand: mock(async () => ({ frameTree: { frame: { id: 1 } } })),
       }),
+      getURL: () => "https://reports.example.org/",
       loadURL: noop,
       setWindowOpenHandler: mock(noop),
       isDestroyed: () => false,
@@ -178,7 +197,7 @@ test("a hosted native request needs a live trusted main-frame click in the match
 
 function report() {
   return Object.assign(new EventEmitter(), {
-    setSavePath: mock(noop),
+    setSavePath: mock((_path: string) => {}),
     getFilename: () => "report.csv",
     getURL: () => "https://reports.example.org/export",
     getState: () => "progressing",
@@ -485,4 +504,210 @@ test("shared documents use live per-session origins, including subframes and red
   } finally {
     await Promise.all([a.close(), b.close()]);
   }
+});
+
+describe("private hosted downloads", () => {
+  let dir: string, folder: string, tabId: string, sessionId: string;
+  let agent: Client, owner: Client;
+  let service: Awaited<ReturnType<typeof startService>>;
+  let endpoint: ReturnType<typeof driverEndpoint>;
+  let wc: WebContents, receive: PageHandlers["download"];
+  const denied = { code: "permission_denied" };
+  const read = async () => (await agent.diagnostics({ tabId })).downloads;
+  const send = (downloadId: string, approvalId?: string, generation = 0) =>
+    agent.download_export({ tabId, generation, downloadId, approvalId });
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(join(tmpdir(), "exports-"));
+    folder = join(dir, "Browzer");
+    const socketPath = join(dir, "service.sock");
+    const controlToken = crypto.randomUUID();
+    const requests = new PassThrough(),
+      replies = new PassThrough();
+    const hosted = driverClient(requests);
+    const fail = () => hosted.close();
+    const { hostedDriver } = await import("./hosted/driver");
+    endpoint = driverEndpoint(replies, fail, hostedDriver);
+    requests.on("data", pipeReader(fromService, noop, endpoint.receive, fail));
+    replies.on("data", pipeReader(fromDesktop, noop, hosted.receive, fail));
+    requests.write("ready\n");
+    replies.write("token\n");
+    spyOn(Runtime, "start").mockResolvedValue({
+      onDisconnect: noop,
+      close: async () => {},
+    } as unknown as Runtime);
+    service = await startService({ socketPath, controlToken, hosted, downloads: dir });
+    agent = await connect({ name: "agent", socketPath });
+    owner = await connect({ name: "owner", socketPath, controlToken });
+    const register = spyOn(clipboard, "registerClipboard");
+    const on = spyOn(partition, "on");
+    sessionId = (await agent.session_create({ engine: "hosted" })).id;
+    tabId = (await agent.tab_create({ sessionId })).id;
+    const page = register.mock.calls[0]?.[0];
+    const listener = on.mock.calls.find(([event]) => event === "will-download")?.[1];
+    if (!page || !listener) throw Error("Missing download listener");
+    wc = page;
+    receive = listener;
+  });
+  afterEach(async () => {
+    await agent?.close();
+    await owner?.close();
+    await service?.close();
+    await endpoint?.close();
+    fs.rmSync(dir, { force: true, recursive: true });
+  });
+
+  function begin(bytes = 42) {
+    const item = Object.assign(report(), {
+      cancel: () => item.emit("done", {}, "cancelled"),
+      getReceivedBytes: () => bytes,
+      getFilename: () => "report.v1.csv",
+    });
+    receive({} as Electron.Event, item as unknown as Electron.DownloadItem, wc);
+    const path = item.setSavePath.mock.calls[0]?.[0];
+    if (!path) throw Error("Missing private path");
+    fs.writeFileSync(path, "x".repeat(42));
+    fs.truncateSync(path, bytes);
+    item.emit("updated", {}, "progressing");
+    return { path, item };
+  }
+  async function complete(bytes = 42) {
+    const { path, item } = begin(bytes);
+    item.emit("done", {}, "completed");
+    const log = await agent.diagnostics({ tabId });
+    const downloadId = log.downloads?.at(-1)?.downloadId;
+    if (!downloadId) throw Error("Expected completion ID");
+    expect(log.downloads?.at(-1)).toEqual({
+      downloadId,
+      state: "completed",
+      name: "report.v1.csv",
+      bytes,
+    });
+    expect(JSON.stringify(log)).not.toContain(basename(path));
+    expect(downloadId).not.toBe(basename(path));
+    return { path, downloadId };
+  }
+  async function review(downloadId: string, decision: "approve_once" | "reject") {
+    await expect(send(downloadId)).rejects.toMatchObject({ code: "approval_required" });
+    const { approvalId } = await agent.approval_request({ sessionId });
+    await owner.approval_decide({ approvalId, decision });
+    return approvalId;
+  }
+
+  test("a reviewed file uses the safe name and never replaces an existing file", async () => {
+    const { downloadId } = await complete();
+    const approvalId = await review(downloadId, "approve_once");
+    fs.mkdirSync(folder);
+    fs.writeFileSync(join(folder, "report_v1.csv"), "old");
+    const saved = await send(downloadId, approvalId);
+    expect(saved.path).toBe(join(folder, "report_v1 (2).csv"));
+    expect(fs.readFileSync(saved.path, "utf8")).toBe("x".repeat(42));
+    expect(fs.readFileSync(join(folder, "report_v1.csv"), "utf8")).toBe("old");
+  });
+
+  test("without approval nothing is published", async () => {
+    const { downloadId } = await complete();
+    await expect(send(downloadId)).rejects.toMatchObject({ code: "approval_required" });
+    await expect(send(downloadId, crypto.randomUUID())).rejects.toMatchObject(denied);
+    expect(fs.existsSync(folder)).toBeFalse();
+  });
+
+  test("a refused review cannot publish", async () => {
+    const { downloadId } = await complete();
+    await expect(send(downloadId, await review(downloadId, "reject"))).rejects.toMatchObject(
+      denied,
+    );
+    expect(fs.existsSync(folder)).toBeFalse();
+  });
+
+  for (const other of ["session", "tab"])
+    test(`another ${other} cannot see or export an ID`, async () => {
+      const { downloadId } = await complete();
+      if (other === "session") sessionId = (await agent.session_create({ engine: "hosted" })).id;
+      tabId = (await agent.tab_create({ sessionId })).id;
+      expect(await read()).toBeUndefined();
+      await expect(send(downloadId)).rejects.toMatchObject(denied);
+    });
+
+  test("handback retires old IDs and skips downloads during takeover", async () => {
+    const { downloadId } = await complete();
+    const { generation } = await owner.takeover({ tabId });
+    const item = report();
+    receive(
+      { preventDefault: noop } as Electron.Event,
+      item as unknown as Electron.DownloadItem,
+      wc,
+    );
+    item.emit("done", {}, "completed");
+    const back = await owner.handback({ tabId, generation });
+    await expect(send(downloadId, undefined, back.generation)).rejects.toMatchObject(denied);
+    expect(await read()).toBeUndefined();
+    await complete();
+  });
+
+  test("a closed tab loses its ID and its files", async () => {
+    const { downloadId, path } = await complete();
+    await agent.tab_close({ tabId });
+    expect(fs.existsSync(dirname(path))).toBeFalse();
+    await expect(send(downloadId)).rejects.toMatchObject({ code: "tab_not_found" });
+  });
+
+  for (const state of ["progressing", "cancelled", "interrupted"])
+    test(`${state} has no export ID`, async () => {
+      const { item, path } = begin();
+      if (state !== "progressing") item.emit("done", {}, state);
+      expect(await read()).toEqual([
+        {
+          name: "report.v1.csv",
+          state: state === "progressing" ? "in_progress" : "cancelled",
+          bytes: 42,
+        },
+      ]);
+      await expect(send(basename(path))).rejects.toMatchObject(denied);
+    });
+
+  for (const kind of ["symlink", "moved", "directory link", "replacement", "hardlink"])
+    test(`refuses a ${kind} after review`, async () => {
+      const { path, downloadId } = await complete();
+      const approvalId = await review(downloadId, "approve_once");
+      const outside = join(dir, "outside");
+      if (kind === "directory link") {
+        fs.renameSync(dirname(path), outside);
+        fs.symlinkSync(outside, dirname(path));
+      } else if (kind === "hardlink") fs.linkSync(path, outside);
+      else {
+        fs.renameSync(path, outside);
+        if (kind === "symlink") fs.symlinkSync(outside, path);
+        if (kind === "replacement") fs.writeFileSync(path, "z".repeat(42));
+      }
+      await expect(send(downloadId, approvalId)).rejects.toMatchObject(denied);
+      expect(fs.existsSync(folder)).toBeFalse();
+    });
+
+  test("refuses more than 100 MiB", async () => {
+    await expect(send((await complete(100 * 1024 ** 2 + 1)).downloadId)).rejects.toMatchObject(
+      denied,
+    );
+  });
+
+  test("evicts old evidence and files even before the next diagnostics read", async () => {
+    const { downloadId, path } = await complete();
+    for (let i = 0; i < maxDownloads; i++) begin().item.emit("done", {}, "completed");
+    await expect(send(downloadId)).rejects.toMatchObject(denied);
+    expect(fs.existsSync(path)).toBeFalse();
+    expect(await read()).toHaveLength(maxDownloads);
+  });
+
+  test("an unattributed download yields no record", async () => {
+    const preventDefault = mock(noop);
+    const item = report();
+    receive(
+      { preventDefault } as unknown as Electron.Event,
+      item as unknown as Electron.DownloadItem,
+      {} as WebContents,
+    );
+    item.emit("done", {}, "completed");
+    expect(preventDefault).toHaveBeenCalled();
+    expect(await read()).toBeUndefined();
+  });
 });

@@ -170,7 +170,7 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
       if (engine === "hosted") {
         expect(output.limits).toHaveLength(3);
         expect(output.limits.join(" ")).toMatch(
-          /dismiss.*prompt\(\).*popup tab per click.*download export.*iframes.*viewport/i,
+          /dismiss.*prompt\(\).*popup tab per click.*download export.*private.*shared.*iframe.*viewport/i,
         );
         expect(plain.split(output.limits.join("\n"))).toHaveLength(2);
       } else {
