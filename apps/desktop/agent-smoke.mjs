@@ -541,8 +541,10 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       const request = await agent.approval_request({ sessionId });
       await approvals.getByText("Press “Checkout”").waitFor();
       if (fromPanel) {
+        await approvals.getByText("Tab 1 of 2").waitFor();
         await button("View page", approvals).click();
         await panel.waitFor();
+        assert.equal(await row.getAttribute("aria-current"), "page");
         assert.equal(await button("Review", dock).count(), 0);
         assert.ok(
           await button("Take over", dock).evaluate((b) => b.classList.contains("secondary")),
@@ -597,7 +599,16 @@ export async function exerciseAgents(page, app, socketPath, menu) {
         assert.equal((await agent.approval_status(request)).status, "consumed");
       }
     }
+    const sibling = await agent.tab_create({ sessionId });
+    await agent.action_run({
+      tabId: sibling.id,
+      generation: 0,
+      action: { kind: "goto", url: `${site}/shop` },
+    });
+    await group.locator(`[data-watch="${sibling.id}"]`).click();
+    await panel.waitFor();
     const ref = await checkout(true);
+    await agent.tab_close({ tabId: sibling.id });
     console.log("PASS full approval card in task panel authorizes synthetic checkout");
     for (const [name, value] of Object.entries({
       card: "4242424242424242",
