@@ -89,6 +89,7 @@ export function updater(
   changed: () => void,
   control: Pick<Control, "canRestart" | "cancelRestart" | "state">,
   downloading: () => boolean,
+  closePages: () => Promise<boolean>,
 ) {
   const enabled = !!version && !hidden;
   const state: UpdateState = {
@@ -247,6 +248,9 @@ export function updater(
           changed();
         }
         try {
+          const closed = await closePages();
+          if (id !== restartId || state.status !== "waiting") return changed();
+          if (!closed) return show("ready");
           installer.quitAndInstall();
         } catch {
           show("install");

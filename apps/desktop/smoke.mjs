@@ -1553,6 +1553,83 @@ try {
     );
     process.exit(0);
   }
+  {
+    await cmd("private");
+    const chrome = () => app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
+    for (let i = 0; i < 100 && !chrome(); i++) await delay(50);
+    const owner = chrome();
+    assert.ok(owner);
+    owner.setDefaultTimeout(5000);
+    await owner.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+    const act = (...args) => owner.evaluate((a) => window.browzer.send(...a), args);
+    const win = await app.browserWindow(owner);
+    const setting = join(dir, "leave-site");
+    const questions = () => app.evaluate(({ app }) => app.leaveQuestions ?? 0);
+    try {
+      writeFileSync(setting, "Stay");
+      await act("command", "new");
+      await act("navigate", `${url}plain`);
+      await owner.getByTitle("Local library", { exact: true }).waitFor();
+      await act("command", "close");
+      await owner.locator(".tab").nth(1).waitFor({ state: "detached" });
+      assert.equal(await questions(), 0);
+
+      await act("command", "new");
+      await act("navigate", `${url}draft`);
+      await owner.getByTitle("Local library", { exact: true }).waitFor();
+      const draft = await win.evaluateHandle((w) => w.contentView.children.at(-1).webContents);
+      // Electron's userGesture flag activates the hidden fixture without desktop input.
+      assert.ok(
+        await draft.evaluate((wc) =>
+          wc.executeJavaScript(
+            `
+      document.body.innerHTML = "<textarea></textarea>";
+      document.querySelector("textarea").value = "unfinished";
+      window.onbeforeunload = e => { e.preventDefault(); e.returnValue = true };
+      navigator.userActivation.hasBeenActive`,
+            true,
+          ),
+        ),
+      );
+      async function stayed(count) {
+        for (let i = 0; i < 100 && (await questions()) < count; i++) await delay(20);
+        assert.equal(await questions(), count);
+        assert.equal(
+          await draft.evaluate((wc) =>
+            wc.executeJavaScript('document.querySelector("textarea").value'),
+          ),
+          "unfinished",
+        );
+      }
+      await act("command", "close");
+      await stayed(1);
+      await win.evaluate((w) => w.close());
+      await stayed(2);
+      await owner.locator(".tab").nth(1).waitFor({ state: "detached" });
+      await draft.evaluate((wc) => wc.reload());
+      await stayed(3);
+      await draft.evaluate((wc) => wc.executeJavaScript('location.assign("/next")'));
+      await stayed(4);
+      if (process.env.BROWZER_LEAVE_SMOKE) {
+        await app.evaluate(({ app }) => app.quit());
+        await stayed(5);
+      }
+      writeFileSync(setting, "Leave");
+      await Promise.all([owner.waitForEvent("close"), act("command", "close")]);
+      assert.equal(await questions(), process.env.BROWZER_LEAVE_SMOKE ? 6 : 5);
+    } finally {
+      rmSync(setting, { force: true });
+    }
+    console.log(
+      "PASS hidden draft survives tab, window, reload and navigation vetoes, Leave closes",
+    );
+    if (process.env.BROWZER_LEAVE_SMOKE) {
+      await exit();
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+      process.exit(0);
+    }
+  }
   const sleepShots = process.env.BROWZER_SLEEP_CAPTURES;
   await send("navigate", url);
   await page.getByTitle("Local library", { exact: true }).waitFor();
