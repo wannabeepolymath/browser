@@ -11,11 +11,18 @@ import { resolve } from "./model";
 
 for (const status of ["connected", "external", "starting", "disconnected"]) {
   test(`emergency stop while ${status}`, async () => {
-    let stops = 0;
+    const calls: string[] = [];
     const control = new Control("", () => {}, "/unused");
-    Object.assign(control, { status, client: { stop_all: async () => stops++ } });
+    const client = {
+      emergency_stop: async () => calls.push("persistent"),
+      stop_all: async () => calls.push("once"),
+    };
+    Object.assign(control, { status, client, refresh: () => {} });
     await control.stopAll();
-    expect(stops).toBe(status === "connected" || status === "external" ? 1 : 0);
+    expect(calls).toEqual(
+      status === "connected" ? ["persistent"] : status === "external" ? ["once"] : [],
+    );
+    expect(await control.act(["emergency_resume"])).toBeFalse();
   });
 }
 
@@ -255,6 +262,8 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["replace"],
     ["restart"],
     ["refresh"],
+    ["emergency_stop"],
+    ["emergency_resume"],
     ["usage", { days: 1 }],
     ["usage", { days: 7 }],
   ])
@@ -277,6 +286,7 @@ test("agent IPC accepts only the scoped operations, ids and grant fields", () =>
     ["save_sign_in", "arbitrary"],
     [...grant, Infinity],
     ["restart", 1],
+    ["emergency_resume", id],
     ["replace", id],
     ["action_run", id],
     ["hello", {}],
@@ -707,6 +717,38 @@ async function centreHtml(control: Control) {
     Reflect.deleteProperty(globalThis, "window");
   }
 }
+
+test("emergency controls stay available with no agents and follow service status", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    let stopped = false;
+    Object.assign(client, {
+      agents_list: async () => [],
+      tasks_list: async () => [],
+      session_list: async () => [],
+      status: async () => ({ pid: 1, emergencyStopped: stopped }),
+      emergency_stop: async () => {
+        stopped = true;
+      },
+      emergency_resume: async () => {
+        stopped = false;
+      },
+    });
+    await refresh();
+    expect(await centreHtml(control)).toContain("Stop all agents");
+    await control.stopAll();
+    await Bun.sleep(0);
+    const banner = await centreHtml(control);
+    expect(banner).toContain("All agents are stopped");
+    expect(banner).toContain("Resume");
+    expect(banner).not.toContain("Stop all agents");
+    expect(await control.act(["emergency_resume"])).toBeTrue();
+    await Bun.sleep(0);
+    expect(await centreHtml(control)).toContain("Stop all agents");
+  } finally {
+    await control.close();
+  }
+});
 
 test("revoke warns only about tasks using this agent’s sign-in", async () => {
   const { control, client, refresh } = await connected();
