@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lines } from "../packages/protocol";
 import { openSession } from "../packages/sdk";
-import { recordedAgent } from "./efficiency";
+import { recordedAgent, type Sample } from "./efficiency";
+import { compare, markdown, summarize } from "./efficiency-report";
 import { tasks } from "./efficiency-tasks";
 
 const hello = { connectionId: "c", agentId: "a", resumeToken: "r" };
@@ -270,3 +271,73 @@ for (const total of [10, 11]) {
     );
   });
 }
+
+const typical: Sample = {
+  calls: 9,
+  actionCalls: 6,
+  responseBytes: 1330,
+  resultBytes: 1000,
+  estimatedTokens: 251,
+  wallMs: 100,
+};
+function series(change: Partial<Sample> = {}, center = typical) {
+  return summarize("cart", [center, center, { ...center, ...change }, center, center]);
+}
+
+test("medians keep original order and tolerate both byte and time boundaries", () => {
+  const samples = [150, 100, 50, 110, 90].map((wallMs, i) => ({
+    ...typical,
+    wallMs,
+    resultBytes: i === 0 ? 980 : 1020,
+  }));
+  samples[1] = { ...typical };
+  samples[2] = { ...typical, wallMs: 50 };
+  const result = summarize("cart", samples);
+  expect(result.median).toEqual(typical);
+  expect(result.samples.map((s) => s.wallMs)).toEqual([150, 100, 50, 110, 90]);
+  expect(result.noisy).toBe(false);
+  expect(() => summarize("cart", samples.slice(1))).toThrow();
+});
+
+test("flags each noisiness criterion and uses the larger time allowance", () => {
+  expect(series({ calls: 10, actionCalls: 7, resultBytes: 979, wallMs: 151 }).flags).toEqual([
+    "calls",
+    "action calls",
+    "result bytes",
+    "wall time",
+  ]);
+  const slow = { ...typical, wallMs: 1000 };
+  expect(series({ wallMs: 1150 }, slow).noisy).toBe(false);
+  expect(series({ wallMs: 849 }, slow).flags).toEqual(["wall time"]);
+  expect(series({ responseBytes: 2000, estimatedTokens: 300 }).noisy).toBe(false);
+});
+
+test("comparison uses signed candidate minus baseline medians and keeps noise visible", () => {
+  const base = {
+    commit: "a",
+    bun: "1.5",
+    browser: "Chromium",
+    preset: "balanced",
+    loadBefore: [],
+    loadAfter: [],
+    results: [series()],
+    noisy: false,
+  };
+  const candidate = {
+    ...base,
+    commit: "b",
+    results: [
+      series(
+        { calls: 10 },
+        { ...typical, calls: 8, actionCalls: 5, resultBytes: 990, wallMs: 170 },
+      ),
+    ],
+    noisy: true,
+  };
+  expect(markdown(candidate)).toContain("noisy (calls)");
+  expect(markdown(candidate)).toContain("Estimated tokens");
+  expect(compare(base, candidate)).toContain(
+    "| cart | -1 | -1 | 0 | -10 | 0 | +70.0 | calls, action calls, wall time, noisy candidate |",
+  );
+  expect(compare(base, base)).toContain("within tolerance");
+});
