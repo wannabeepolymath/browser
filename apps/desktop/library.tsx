@@ -69,7 +69,13 @@ function ImportSection() {
   const [busy, start] = useState("");
   const [percent, progress] = useState(0);
   const [retry, failed] = useState<ImportRequest>();
-  const { browsers, profiles, counts, runs, error } = data;
+  const { browsers, profiles, counts, runs, error, file } = data;
+  const summary = file && (
+    <>
+      {file.added.toLocaleString()} {file.added === 1 ? "bookmark" : "bookmarks"} added,{" "}
+      {file.duplicates.toLocaleString()} already there, {file.skipped.toLocaleString()} skipped
+    </>
+  );
   function reset() {
     set({ browsers, profiles, runs });
     failed(undefined);
@@ -171,7 +177,7 @@ function ImportSection() {
             {choice("Bookmarks", bookmarks, save)}
             {choice("History", history, visits)}
             {!busy && !error && (
-              <div className="flex gap-3 items-center mt-3">
+              <div className="inline-flex gap-3 items-center mt-3 mr-3">
                 <button className="primary" type="button" disabled={disabled} onClick={review}>
                   {counts ? "Import" : "Review import"}
                 </button>
@@ -185,8 +191,12 @@ function ImportSection() {
             )}
           </>
         ) : null}
+        <button type="button" className="secondary mt-3" onClick={() => request({ op: "file" })}>
+          Import bookmarks from a file…
+        </button>
       </fieldset>
       <div aria-live="polite">
+        {!busy && file?.added === 0 && <p className="subtle mt-3">{summary}</p>}
         {busy && (
           <div className="flex gap-3 items-center mt-3">
             {busy === "import" ? "Importing…" : busy === "undo" ? "Undoing import…" : "Checking…"}
@@ -215,7 +225,13 @@ function ImportSection() {
           <div key={r.id} className="row">
             <span className="truncate">{r.label}</span>
             <span className="ml-auto subtle">
-              {r.imported.toLocaleString()} imported · {r.skipped.toLocaleString()} skipped
+              {file?.added && r === runs.at(-1) ? (
+                summary
+              ) : (
+                <>
+                  {r.imported.toLocaleString()} imported · {r.skipped.toLocaleString()} skipped
+                </>
+              )}
             </span>
             <button
               disabled={!!busy}

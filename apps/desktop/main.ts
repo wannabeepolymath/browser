@@ -2265,6 +2265,14 @@ ipcMain.handle("browser-import", async (e, ...args) => {
           throw new DOMException("Cancelled", "AbortError");
         if (percent) e.sender.send("import-progress", percent);
       },
+      async () => {
+        if (hidden) return join(hidden, "bookmarks.html");
+        const result = await dialog.showOpenDialog(w.win, {
+          properties: ["openFile"],
+          filters: [{ name: "Bookmarks", extensions: ["html", "htm"] }],
+        });
+        return result.filePaths[0];
+      },
     );
     if (result.runs || before !== w.profile.store.historyRevision) refresh();
     return result;
@@ -2521,6 +2529,7 @@ void app.whenReady().then(() => {
     !(
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
+      process.env.BROWZER_IMPORT_CAPTURES ||
       process.env.BROWZER_FILTER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||
