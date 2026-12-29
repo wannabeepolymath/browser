@@ -120,6 +120,7 @@ import { desktopVersion } from "./version";
 
 delete process.env.BROWZER_CONTROL_TOKEN;
 const hidden = process.env.BROWZER_SMOKE_DIR;
+const spaceSmoke = hidden && !app.isPackaged && process.env.BROWZER_SPACE_CAPTURES;
 // Keep the native page inside the same frame as the toolbar (--frame in style.css).
 const pageInset = 8;
 if (hidden) {
@@ -1536,11 +1537,14 @@ class Shell {
     if (!background && url === home) this.paint("address");
   }
   closing = false;
-  async closePages(targets = this.tabs.all) {
+  async closePages(targets = this.tabs.all, protectPeek = false) {
     if (this.closing) return false;
     this.closing = true;
-    if (this.peek && targets.includes(this.peek.owner)) this.finishPeek("close");
     try {
+      if (this.peek && targets.includes(this.peek.owner)) {
+        if (protectPeek && !(await closeInOrder(this, [this.peek.tab]))) return false;
+        this.finishPeek("close");
+      }
       const closed = await closeInOrder(this, targets);
       if (!closed) {
         syncRecent();
@@ -1563,7 +1567,7 @@ class Shell {
     // WebContents cannot switch sessions. Respect unsaved edits and keep only URLs,
     // never the old page state (including form data in sleeping navigation entries).
     const moving = [...source.tabs];
-    if (!(await this.closePages(moving))) return;
+    if (!(await this.closePages(moving, true))) return;
     if (this.win.isDestroyed()) return;
     // A shortcut or an incoming link can change the workspace while pages unload.
     if (
@@ -2024,7 +2028,9 @@ class Shell {
     profile.store.clear();
     profile.exemptHosts.clear();
     refresh();
-    await profile.clearData();
+    await profile.clearData(
+      [...windows].flatMap((w) => (w.profile === profile ? w.tabs.state.spaces : [])),
+    );
   }
   act(a: Action) {
     const { store } = this.profile;
@@ -2092,8 +2098,14 @@ class Shell {
       }
       case "verification_open": {
         const site = verificationTarget(this.tabs.active.url, control.state(true), a[1]);
-        if (site) this.open(site);
-        return;
+        if (!site) return;
+        const space = this.tabs.verificationSpace;
+        if (!space) {
+          new Shell(false, newWindow(site));
+          return;
+        }
+        if (space !== this.tabs.current) this.tabs.select(space.active);
+        return this.open(site);
       }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
@@ -2698,7 +2710,7 @@ void app.whenReady().then(() => {
       process.env.BROWZER_TOTP_SMOKE ||
       process.env.BROWZER_READER_CAPTURES ||
       process.env.BROWZER_PIP_SMOKE ||
-      process.env.BROWZER_SPACE_CAPTURES ||
+      spaceSmoke ||
       process.env.BROWZER_TRANSLATE_SMOKE ||
       process.env.BROWZER_IMPORT_CAPTURES ||
       process.env.BROWZER_FILTER_CAPTURES ||
@@ -2725,8 +2737,16 @@ void app.whenReady().then(() => {
   updateChanged();
   const states = regular.prefs.startup === "restore" ? restore(regular.store.get("session")) : [];
   const restored = states.map((state) => new Shell(false, state));
+  // A window may have been discarded or a previous deletion interrupted. Failed
+  // clears remain registered for the next launch or Clear browsing data.
+  void regular
+    .clearData(
+      states.flatMap((w) => w.spaces),
+      "orphans",
+    )
+    .catch(() => console.warn("Couldn’t clear unused workspace data."));
   if (!restored.length && !pendingLinks.length) new Shell();
-  if (hidden && process.env.BROWZER_SPACE_CAPTURES) Object.assign(app, { spaceShell: focused() });
+  if (spaceSmoke) Object.assign(app, { spaceShell: focused() });
   if (hidden && process.env.BROWZER_TRANSLATE_SMOKE)
     Object.assign(app, { translateShell: focused() });
   // Restored windows can finish loading out of order. Keep the incoming tab in front.

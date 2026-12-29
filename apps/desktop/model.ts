@@ -248,18 +248,20 @@ export function snapshot(state: WindowState) {
 export function restore(raw: unknown): WindowState[] {
   const result = z.array(savedWindow).safeParse(raw);
   if (!result.success) return [];
+  const restored = new Set<string>();
   return result.data.filter((w) => {
     const ids = new Set<string>();
-    const unique = (id: string) => !ids.has(id) && ids.add(id);
-    return (
+    const unique = (id: string) => !restored.has(id) && !ids.has(id) && ids.add(id);
+    const valid =
       w.spaces.some((s) => s.id === w.current) &&
       w.spaces.every(
         (s) =>
           unique(s.id) &&
           s.tabs.some((t) => t.id === s.active) &&
           s.tabs.every((t) => unique(t.id)),
-      )
-    );
+      );
+    if (valid) for (const id of ids) restored.add(id);
+    return valid;
   });
 }
 export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
@@ -381,6 +383,12 @@ export class Tabs {
   }
   get active() {
     return this.current.tabs.find((t) => t.id === this.current.active) as Tab;
+  }
+  get verificationSpace() {
+    // Shared agents always use the default sign-ins.
+    return this.current.separateLogins
+      ? this.state.spaces.find((s) => !s.separateLogins)
+      : this.current;
   }
   spaceFor(t: Tab) {
     // Peek is the only unsaved tab. It belongs to the current workspace.

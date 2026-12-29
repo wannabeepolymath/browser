@@ -78,18 +78,24 @@ export class Profile {
       this.clearing.delete(pending);
     }
   }
-  async clearData() {
-    await Promise.all([
-      this.clear(this.session),
-      ...Array.from(this.partitions, (key) => this.clear(this.spaceSession(key))),
-    ]);
+  async clearData(open: Space[], mode: "all" | "orphans" = "all") {
+    const live = new Set(open.map((space) => space.id));
+    const pending = mode === "all" ? [this.clear(this.session)] : [];
+    for (const id of this.partitions) {
+      if (!live.has(id)) pending.push(this.deletePartition({ id }));
+      else if (mode === "all") pending.push(this.clear(this.spaceSession(id)));
+    }
+    await Promise.all(pending);
   }
-  async deletePartition(space: Space) {
+  async deletePartition(space: Pick<Space, "id">) {
     if (!this.partitions.has(space.id)) return;
     await this.clear(this.spaceSession(space.id));
+    this.store.set(
+      "spacePartitions",
+      [...this.partitions].filter((id) => id !== space.id),
+    );
     this.sessions.delete(space.id);
     this.partitions.delete(space.id);
-    this.store.set("spacePartitions", [...this.partitions]);
   }
   private configure(name: string) {
     const ses = session.fromPartition(name);
