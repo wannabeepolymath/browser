@@ -1,4 +1,4 @@
-import { startService } from "@browzer/service";
+import { identitySecrets, startService } from "@browzer/service";
 import { MigrationError } from "../../packages/storage/rename";
 import { driverClient } from "./driver-client";
 import { fromDesktop, pipeReader } from "./driver-pipe";
@@ -8,6 +8,7 @@ let service: ReturnType<typeof startService> | undefined;
 function start(controlToken: string) {
   const options = {
     controlToken,
+    secrets: identitySecrets(process.env),
     hosted: desktop,
     downloads: process.env.BROWZER_DOWNLOADS,
     ...(process.env.BROWZER_SMOKE_DIR ? { approvalMs: 5000 } : {}),

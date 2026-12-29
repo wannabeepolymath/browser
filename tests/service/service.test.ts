@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { startService } from "../../apps/service";
 import { Runtime } from "../../packages/browser-runtime";
+import { unseal } from "../../packages/browser-runtime/identity-crypt";
 import {
   type Action,
   type ErrorCode,
@@ -30,6 +31,7 @@ describe("service", () => {
   let service: Awaited<ReturnType<typeof startService>>;
   let site: Awaited<ReturnType<typeof startFixtureServer>>;
   let human: Client;
+  const identityKey = Buffer.alloc(32, 17);
   async function agent(extra: Partial<Parameters<typeof connect>[0]> = {}) {
     const client = await connect({ ...options, socketPath, ...extra });
     clients.push(client);
@@ -83,6 +85,7 @@ describe("service", () => {
       graceMs: 700,
       approvalMs: 700,
       downloads: dir,
+      secrets: { get: async () => identityKey.toString("hex"), set: async () => {} },
     });
     human = await connect({ ...options, socketPath, controlToken });
   });
@@ -1256,7 +1259,10 @@ describe("service", () => {
       // Wait for the form navigation to deliver the cookie.
       await until(async () => {
         await human.identity_save({ sessionId: session.id });
-        const state = await Bun.file(`${dir}/profiles/${identityId}/state.json`).json();
+        const file = Bun.file(`${dir}/profiles/${identityId}/state.enc`);
+        const state = JSON.parse(
+          unseal(identityKey, identityId, Buffer.from(await file.bytes())).toString(),
+        );
         return state.cookies.length > 0;
       });
       expect(JSON.stringify(await human.events_list({ taskId: session.id }))).not.toContain(
@@ -1478,6 +1484,8 @@ test("SIGKILL after dispatch leaves one booking and an unknown outcome on restar
   const env = {
     ...process.env,
     TMPDIR: dir,
+    BROWZER_SMOKE_DIR: dir,
+    BROWZER_TEST_IDENTITY_KEY: "22".repeat(32),
     BROWZER_SOCKET: socketPath,
     BROWZER_CONTROL_TOKEN: controlToken,
   };

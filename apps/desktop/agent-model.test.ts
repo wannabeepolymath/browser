@@ -626,6 +626,22 @@ test("after restart only agent takeovers appear in tasks and the waiting count",
   await control.close();
 });
 
+test("duplicate sign-in names reach the form separately from other failures", async () => {
+  const { control, client } = await connected();
+  for (const [message, result] of [
+    ["A saved sign-in already uses that name. Choose another name.", "invalid_request"],
+    ["Invalid URL", false],
+  ] as const) {
+    Object.assign(client, {
+      identity_create: async () => {
+        throw Object.assign(new BrowzerError("invalid_request"), { message });
+      },
+    });
+    expect(await control.act(["sign_in", "Station", "https://station.test/login"])).toBe(result);
+  }
+  await control.close();
+});
+
 test("cancel closes a provisional sign-in, save commits before close and stop drops the draft", async () => {
   for (const outcome of ["cancel_sign_in", "save_sign_in", "stop"] as const) {
     const { control, client, refresh } = await connected();

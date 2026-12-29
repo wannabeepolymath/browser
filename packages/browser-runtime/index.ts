@@ -20,13 +20,14 @@ import {
   intercept,
 } from "./destinations";
 import type { DriverAction, PageDriver, PageEvent, SessionDriver } from "./driver";
-import { reserve } from "./identity";
+import { type Identity, reserve } from "./identity";
 import type { FileRequest, HumanInput } from "./input";
 import { type ClickInfo, registered } from "./page";
 import { playwrightSession } from "./playwright";
 import { type FrameHandler, type PreviewOptions, Previews } from "./preview";
 
 export type { Diagnostics } from "./diagnostics";
+export { IdentityError, type IdentitySecrets } from "./identity-crypt";
 export type { FileRequest, HumanInput, SelectOption } from "./input";
 export type { ClickInfo } from "./page";
 export type { FrameHandler, PreviewFrame, PreviewOptions } from "./preview";
@@ -43,7 +44,7 @@ export type HostedDriver = {
 type Adapter = Awaited<ReturnType<typeof playwrightSession>>;
 export type Options = {
   localOrigins?: readonly string[];
-  identity?: { profileDir: string; allowedSites: readonly string[]; provisional?: boolean };
+  identity?: Identity & { allowedSites: readonly string[]; provisional?: boolean };
   checkWait?: () => void;
   onCancelTooLate?: (signal: AbortSignal) => void;
   onApprovalConsumed?: (nameMasked: boolean, signal?: AbortSignal) => void;
@@ -201,7 +202,7 @@ export class Runtime {
     const policy = destinations(options.localOrigins, options.identity?.allowedSites);
     const identity =
       headless && options.identity
-        ? await reserve(options.identity.profileDir, source.#identities)
+        ? await reserve(options.identity, source.#identities)
         : undefined;
     let slot: (() => void) | undefined;
     let released = false;

@@ -177,13 +177,18 @@ const unavailable = {
     "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
 };
 
-async function savedProfile(allowedAgents: string[] = [], grant = true) {
+async function savedProfile(
+  allowedAgents: string[] = [],
+  grant = true,
+  name = "Travel",
+  agentId = c.agentId,
+) {
   const id = crypto.randomUUID();
   const db = openStore(join(dir, "browzer.sqlite"));
   try {
     db.identities.create({
       id,
-      name: "Travel",
+      name,
       colour: "blue",
       allowedSites: [url],
       allowedAgents,
@@ -196,7 +201,7 @@ async function savedProfile(allowedAgents: string[] = [], grant = true) {
   }
   if (grant)
     await human.grant_create({
-      agentId: c.agentId,
+      agentId,
       resources: [id],
       operation: "identity",
       expiresAt: Date.now() + 60000,
@@ -270,9 +275,10 @@ test("login modes refuse conflicting choices and never downgrade shared", async 
   await expect(c.session_create({ mode: "profile" })).rejects.toMatchObject(
     invalid(/profile.*requires.*UUID/),
   );
-  await expect(c.session_create({ mode: "profile", profile: "Travel" })).rejects.toMatchObject(
-    invalid(/profile.*uuid/i),
-  );
+  await expect(c.session_create({ mode: "profile", profile: "Travel" })).rejects.toMatchObject({
+    code: "invalid_request",
+    message: 'No saved profile named "Travel" is available to this agent.',
+  });
   await expect(c.session_create({ mode: "unknown" } as never)).rejects.toMatchObject(
     invalid(/mode/),
   );
@@ -313,11 +319,18 @@ test("login modes respect existing identity restrictions, grants and purchase ap
   const grants = await human.grants_list();
   expect(await c.profile_list()).toEqual([{ id: profile, name: "Travel" }]);
   await expect(c.identity_list()).rejects.toMatchObject({ code: "unauthorized" });
+  await expect(c.session_create({ profile: "Draft" })).rejects.toMatchObject({
+    message: 'No saved profile named "Draft" is available to this agent.',
+  });
   for (const id of [draft.id, restricted, denied, crypto.randomUUID()])
     await expect(c.session_create({ mode: "profile", profile: id })).rejects.toMatchObject({
       code: "permission_denied",
     });
-  for (const choice of [{ mode: "profile", profile }, { mode: "private" }] as const) {
+  for (const choice of [
+    { mode: "profile", profile },
+    { profile: "Travel" },
+    { mode: "private" },
+  ] as const) {
     const { id: sessionId } = await c.session_create({ ...choice, localOrigins: [url] });
     const { id: tabId } = await c.tab_create({ sessionId });
     await expect(
@@ -332,12 +345,110 @@ test("login modes respect existing identity restrictions, grants and purchase ap
   expect(headless.clicks).toBe(0);
 });
 
+function updateProfile(id: string, changes: { name?: string; lastUsed?: number }) {
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    const row = db.identities.get(id);
+    if (!row) throw Error("Missing profile fixture");
+    return db.identities.update({ ...row, ...changes });
+  } finally {
+    db.close();
+  }
+}
+
+test("profile names resolve only within the agent’s grants and stay bound by ID", async () => {
+  await start();
+  const missing = {
+    code: "invalid_request",
+    message: 'No saved profile named "Travel" is available to this agent.',
+  };
+  await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject(missing);
+  await savedProfile([], false);
+  await savedProfile([human.agentId]);
+  await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject(missing);
+  const id = await savedProfile([c.agentId], true, " Café ");
+  for (const profile of ["   ", "x".repeat(257)])
+    await expect(c.session_create({ profile })).rejects.toMatchObject({
+      code: "invalid_request",
+      message: expect.stringMatching(/^profile:/),
+    });
+  await expect(
+    c.session_create({ profile: "Café", identity: crypto.randomUUID() }),
+  ).rejects.toMatchObject({ code: "invalid_request" });
+  const { id: sessionId } = await c.session_create({ profile: "  CAFE\u0301 ", identityId: id });
+  await expect(c.session_create({ profile: "Café" })).rejects.toMatchObject({ code: "busy" });
+  await expect(c.session_create({ profile: id })).rejects.toMatchObject({ code: "busy" });
+  await expect(c.session_create({ profile: "Cafe" })).rejects.toMatchObject({
+    code: "invalid_request",
+  });
+  expect(updateProfile(id, { name: "Work" })).toBeTrue();
+  await savedProfile([], true, "Café");
+  expect(await c.session_status({ sessionId })).toMatchObject({ identityId: id, mode: "profile" });
+  await expect(c.session_create({ profile: "Work" })).rejects.toMatchObject({ code: "busy" });
+  await c.session_close({ sessionId });
+  expect(await c.session_create({ profile: "work" })).toMatchObject({ identityId: id });
+});
+
+test("profile names keep long refusals within the RPC message limit", async () => {
+  await start();
+  const profile = "\u0001".repeat(100);
+  await expect(c.session_create({ profile })).rejects.toMatchObject({
+    message: "No saved profile with that name is available to this agent.",
+  });
+  for (let i = 0; i < 13; i++) await savedProfile();
+  await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject({
+    message: "Saved profile name is ambiguous. Use profile_list to choose an ID.",
+  });
+});
+
+test("profile names reject duplicate creates and renames but allow case-only edits", async () => {
+  await start();
+  const id = await savedProfile([], false, "Café");
+  const fields = { colour: "blue", allowedSites: [url], allowedAgents: [] };
+  const duplicate = {
+    code: "invalid_request",
+    message: "A saved sign-in already uses that name. Choose another name.",
+  };
+  await expect(human.identity_create({ ...fields, name: " CAFE\u0301 " })).rejects.toMatchObject(
+    duplicate,
+  );
+  await human.identity_create({ ...fields, name: "Work" });
+  await expect(human.identity_create({ ...fields, name: "work" })).rejects.toMatchObject(duplicate);
+  expect(updateProfile(id, { name: "CAFÉ" })).toBeTrue();
+  expect(updateProfile(id, { name: " wOrK " })).toBeFalse();
+  expect(await human.identity_list()).toMatchObject([{ id, name: "CAFÉ" }]);
+});
+
+test("profile names disambiguate legacy duplicates by ID and reserve UUID-shaped selectors", async () => {
+  await start();
+  const first = await savedProfile();
+  const second = await savedProfile([], true, " TRAVEL ");
+  await savedProfile([], false);
+  const shadow = await savedProfile([], true, first);
+  expect(updateProfile(first, { lastUsed: 1 })).toBeTrue();
+  const uuid = "12345678-1234-1234-1234-123456789012";
+  const shaped = await savedProfile([], true, uuid);
+  await expect(c.session_create({ profile: "Travel" })).rejects.toMatchObject({
+    code: "invalid_request",
+    message: `Saved profile "Travel" is ambiguous. Choose an ID: ${first}, ${second}.`,
+  });
+  await expect(c.session_create({ profile: uuid })).rejects.toMatchObject({
+    code: "permission_denied",
+  });
+  for (const profile of [first, second, shadow, shaped]) {
+    const session = await c.session_create({ profile });
+    expect(session.identityId).toBe(profile);
+    await c.session_close({ sessionId: session.id });
+  }
+});
+
 test("login clients SDK and parallel tasks carry profile, private and shared without fallback", async () => {
   await start();
   const profile = await savedProfile();
   const session = await openSession(c, { mode: "profile", profile });
   expect(session.mode).toBe("profile");
   await session.complete();
+  await (await openSession(c, { profile: "Travel" })).complete();
   await expect(openSession(c, { mode: "shared" })).rejects.toMatchObject(unavailable);
   const results = await runParallel(c, [
     { objective: "Work", mode: "profile", profile, run: (_, s) => s.mode },
@@ -369,7 +480,7 @@ test("login clients MCP publishes both fields and reports unavailable shared log
     const tool = (await client.listTools()).tools.find((t) => t.name === "session_create");
     expect(tool?.inputSchema.properties).toMatchObject({
       mode: { enum: ["shared", "profile", "private"] },
-      profile: { format: "uuid" },
+      profile: { type: "string", description: expect.stringMatching(/name or ID/i) },
     });
     expect(tool?.description).toMatch(/private.*profile.*shared.*unavailable.*never grant/i);
     const create = (mode: string) =>
@@ -381,6 +492,16 @@ test("login clients MCP publishes both fields and reports unavailable shared log
     expect((await create("private")).structuredContent).toMatchObject({
       result: { mode: "private" },
     });
+    const agent = (await human.agents_list()).find(
+      (a) => a.id !== c.agentId && a.id !== human.agentId,
+    );
+    if (!agent) throw Error();
+    const identityId = await savedProfile([], true, "Travel", agent.id);
+    const opened = await client.callTool({
+      name: "session_create",
+      arguments: { profile: "Travel" },
+    });
+    expect(opened.structuredContent).toMatchObject({ result: { mode: "profile", identityId } });
   } finally {
     await client.close();
   }
@@ -395,12 +516,8 @@ import json
 from browzer import connect, BrowzerError
 with connect("reader") as client:
     assert client.session_create(mode="private")["mode"] == "private"
-    try:
-        client.session_create(mode="profile", profile="Travel")
-    except BrowzerError as exc:
-        assert exc.code == "invalid_request" and "uuid" in exc.message
-    else:
-        raise AssertionError()
+    expected = input()
+    assert client.session_create(mode="profile", profile="Travel")["identityId"] == expected
     try:
         client.session_create(mode="shared")
     except BrowzerError as exc:
@@ -409,12 +526,21 @@ with connect("reader") as client:
     const child = Bun.spawn(["python3", "-B", "-c", script], {
       cwd: join(import.meta.dir, "../../packages/python"),
       env: { BROWZER_SOCKET: service.socketPath },
+      stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
     });
+    try {
+      const reader = async () => (await human.agents_list()).find((a) => a.name === "reader");
+      await until(async () => !!(await reader()));
+      child.stdin.write(await savedProfile([], true, "Travel", (await reader())?.id));
+      child.stdin.write("\n");
+    } finally {
+      child.stdin.end();
+    }
     expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
     expect(await new Response(child.stdout).json()).toEqual(unavailable);
-    expect(await human.session_list()).toHaveLength(1);
+    expect(await human.session_list()).toHaveLength(2);
   },
 );
 
@@ -466,13 +592,40 @@ test("login CLI syntax, helpful profile IDs and no shared fallback", async () =>
   const profile = await savedProfile();
   const forbidden = await savedProfile([], false);
   await c.close();
-  const list = await command(["session", "start", "--profile", "Travel", "Check"], c.resumeToken);
+  const list = await command(["session", "start", "--profile", "Unknown", "Check"], c.resumeToken);
   expect(list.code).toBe(1);
-  expect(list.error).toMatch(/UUID.*Travel/);
+  expect(list.error).toMatch(/No saved profile named "Unknown".*Available profiles: "Travel"/);
   expect(list.error).toContain(profile);
   expect(list.error).not.toContain(forbidden);
   expect(await human.session_list()).toEqual([]);
 });
+
+test.each([false, true])(
+  "login CLI uses names and lists authorized choices on ambiguity (%s)",
+  async (ambiguous) => {
+    await start();
+    const id = await savedProfile();
+    const hidden = await savedProfile([], false);
+    const denied = await command(["session", "start", "--profile", hidden, "Book", "--json"]);
+    expect(JSON.parse(denied.error)).toEqual({ error: { code: "permission_denied" } });
+    const other = ambiguous ? await savedProfile() : null;
+    await c.close();
+    const result = await command(
+      ["session", "start", "--profile", " Travel ", "Book"],
+      c.resumeToken,
+    );
+    if (other) {
+      expect(result.code).toBe(1);
+      expect(result.error).toContain("ambiguous");
+      expect(result.error).toContain("Available profiles:");
+      expect(result.error).toContain(other);
+      expect(result.error).not.toContain(hidden);
+    } else {
+      expect(result.code).toBe(0);
+      expect(await human.session_list()).toMatchObject([{ identityId: id }]);
+    }
+  },
+);
 
 test("login CLI opens only an already granted profile by UUID", async () => {
   await start();
@@ -1026,8 +1179,9 @@ test("default admission preserves balanced capacity and rejects unknown presets"
     await expect(startService({ socketPath: service.socketPath, preset })).rejects.toThrow(
       "BROWZER_PRESET must be battery-saver, balanced or performance.",
     );
+  const env = { ...process.env, BROWZER_TEST_SERVICE: "1" };
   const child = Bun.spawn([process.execPath, "apps/service/index.ts"], {
-    env: { ...process.env, BROWZER_SOCKET: service.socketPath, BROWZER_PRESET: "turbo" },
+    env: { ...env, BROWZER_SOCKET: service.socketPath, BROWZER_PRESET: "turbo" },
     stderr: "pipe",
   });
   expect(await child.exited).toBe(1);

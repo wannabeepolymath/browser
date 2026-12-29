@@ -899,7 +899,20 @@ export class Control {
       return true;
     } catch (error) {
       const failure = this.engineFailed(c, error);
+      if (
+        a[0] === "sign_in" &&
+        error instanceof BrowzerError &&
+        error.message === "A saved sign-in already uses that name. Choose another name."
+      )
+        return "invalid_request";
       if (a[0] === "delete_identity" && error instanceof BrowzerError) return error.code;
+      if (
+        (a[0] === "sign_in" || a[0] === "save_sign_in") &&
+        error instanceof BrowzerError &&
+        error.code === "permission_denied" &&
+        error.message !== error.code
+      )
+        return { signInError: error.message };
       return failure;
     } finally {
       if (this.status === "connected") this.refresh();

@@ -1110,7 +1110,9 @@ function Task({
 type SignInForm = { adding: boolean; add: (show: boolean) => void };
 function Identities({ data, act, adding, add }: { data: Centre; act: Act } & SignInForm) {
   const name = useRef<HTMLInputElement>(null);
+  const [addError, setAddError] = useState("");
   useLayoutEffect(() => {
+    setAddError("");
     if (adding) name.current?.focus();
   }, [adding]);
   const [active, watch] = useState(false);
@@ -1163,9 +1165,19 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             e.preventDefault();
             const fields = new FormData(e.currentTarget);
             wait(true);
-            if (await act("sign_in", String(fields.get("name")), String(fields.get("url")))) {
+            setAddError("");
+            const result = await window.browzer
+              .agent("sign_in", String(fields.get("name")), String(fields.get("url")))
+              .catch(() => false);
+            if (result === true) {
               watch(true);
               add(false);
+            } else if (!engineUnavailable(result)) {
+              setAddError(
+                result === "invalid_request"
+                  ? "A saved sign-in already uses that name. Choose another name."
+                  : "Browzer couldn’t open this sign-in. Check the URL and try again.",
+              );
             }
             wait(false);
           }}
@@ -1175,11 +1187,17 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             <input
               className="field block mt-1 w-full"
               ref={name}
+              onChange={() => setAddError("")}
               required
               maxLength={80}
               name="name"
             />
           </label>
+          {addError && (
+            <p role="alert" className="warning">
+              {addError}
+            </p>
+          )}
           <label>
             Start URL
             <input
@@ -1698,7 +1716,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   }, [focused?.id]);
   const [now, setNow] = useState(Date.now);
   const live = data?.cards.some((card) => card.live);
-  const [error, setError] = useState<AgentAction[0] | null>(null);
+  const [error, setError] = useState<AgentAction[0] | { signInError: string } | null>(null);
   useEffect(() => {
     void window.browzer.agent("refresh");
   }, []);
@@ -1715,7 +1733,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       !engineUnavailable(result) &&
       !["approve_once", "reject"].includes(args[0])
     )
-      setError(args[0]);
+      setError(typeof result === "object" && "signInError" in result ? result : args[0]);
     return result === true;
   }
   function viewPage(card: Card) {
@@ -1820,7 +1838,9 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       )}
       {error && !(error === "save_sign_in" && data?.signIn?.saved) && (
         <p role="alert" className="warning">
-          Browzer couldn’t make that change. Check the task and try again.
+          {typeof error === "object"
+            ? error.signInError
+            : "Browzer couldn’t make that change. Check the task and try again."}
         </p>
       )}
       {data?.stale && (

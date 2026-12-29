@@ -4,7 +4,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync } from "node:fs";
 import { createServer, type Socket } from "node:net";
 import os, { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import type { HostedDriver } from "@browzer/browser-runtime";
+import { type HostedDriver, IdentityError, type IdentitySecrets } from "@browzer/browser-runtime";
 import { Scheduler, UnknownPreset } from "@browzer/core";
 import {
   type ActionRequest,
@@ -38,7 +38,27 @@ export function checkServiceRuntime(version: string) {
     );
 }
 
+const item = { service: "Browzer", name: "saved-sign-ins" };
+function keychain(): IdentitySecrets {
+  return { get: () => Bun.secrets.get(item), set: (value) => Bun.secrets.set({ ...item, value }) };
+}
+export const identityStores = { keychain, memory: memorySecrets };
+export function identitySecrets(env: NodeJS.ProcessEnv): IdentitySecrets {
+  // Only process entry points opt into the Keychain. No request can choose the store.
+  if (!env.BROWZER_SMOKE_DIR && env.BROWZER_TEST_SERVICE !== "1") return identityStores.keychain();
+  return identityStores.memory(env.BROWZER_TEST_IDENTITY_KEY);
+}
+function memorySecrets(key: string | null = null): IdentitySecrets {
+  return {
+    get: async () => key,
+    set: async (value) => {
+      key = value;
+    },
+  };
+}
+
 type Options = {
+  secrets?: IdentitySecrets;
   limits?: { tasks?: number; pages?: number };
   preset?: string;
   sampleLoad?: () => number;
@@ -65,6 +85,7 @@ const loadPerCore = () => (os.loadavg()[0] ?? 0) / os.availableParallelism();
 
 export async function startService({
   limits,
+  secrets = identityStores.memory(),
   preset = process.env.BROWZER_PRESET ?? "balanced",
   // ponytail: background jobs can keep load high indefinitely. Measure foreground
   // latency before using this signal to limit parallel work in the other presets.
@@ -288,7 +309,11 @@ export async function startService({
           cancelTooLate: tasks.late.has(signal) ? method : undefined,
         });
       } catch (error) {
-        write(failure(id, codeOf(error), -32000, error instanceof Fault ? error : undefined));
+        const fault =
+          error instanceof IdentityError
+            ? new Fault("permission_denied", { message: error.message })
+            : error;
+        write(failure(id, codeOf(fault), -32000, fault instanceof Fault ? fault : undefined));
       } finally {
         clearTimeout(timer);
         requests.delete(id);
@@ -389,6 +414,7 @@ export async function startService({
       count,
       track,
       scheduler,
+      secrets,
       hosted,
       downloads,
     );
@@ -408,7 +434,7 @@ if (import.meta.main) {
   const controlToken = process.env.BROWZER_CONTROL_TOKEN;
   delete process.env.BROWZER_CONTROL_TOKEN;
   try {
-    const service = await startService({ controlToken });
+    const service = await startService({ controlToken, secrets: identitySecrets(process.env) });
     const stop = () => {
       void service.close().catch(() => {
         process.exitCode = 1;

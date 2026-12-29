@@ -270,7 +270,7 @@ test("service releases its socket and lock on loss of the parent before or after
   try {
     for (const early of [true, false]) {
       const child = spawn(process.execPath, [join(import.meta.dir, "service-child.ts")], {
-        env: { ...process.env, BROWZER_SOCKET: socket, TMPDIR: dir },
+        env: { ...process.env, BROWZER_TEST_SERVICE: "1", BROWZER_SOCKET: socket, TMPDIR: dir },
         stdio: ["pipe", "pipe", "inherit"],
       });
       console.log("service child", child.pid, dir);

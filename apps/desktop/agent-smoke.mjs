@@ -35,8 +35,9 @@ export async function gone(pids) {
 }
 
 export async function external(socketPath, launch) {
+  const env = { ...process.env, BROWZER_SMOKE_DIR: dirname(socketPath) };
   const service = spawn(bun, ["../service/index.ts"], {
-    env: { ...process.env, BROWZER_SOCKET: socketPath, BROWZER_CONTROL_TOKEN: "" },
+    env: { ...env, BROWZER_SOCKET: socketPath, BROWZER_CONTROL_TOKEN: "" },
     stdio: "ignore",
   });
   let pids = [service.pid];

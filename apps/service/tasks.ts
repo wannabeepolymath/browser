@@ -6,6 +6,7 @@ import {
   type ClickInfo,
   type HostedDriver,
   type HumanInput,
+  type IdentitySecrets,
   Runtime,
 } from "@browzer/browser-runtime";
 import { Refusal, type Scheduler, transition } from "@browzer/core";
@@ -68,21 +69,25 @@ export function grantableOrigin(frameUrl: string, info: ClickInfo) {
 // The first advertised mode is the default. Add shared first once its runtime is ready.
 const availableModes: [LoginMode, ...LoginMode[]] = ["private", "profile"];
 
-function login(input: Input<"session_create">) {
-  const ids = [input.profile, input.identity, input.identityId].filter(Boolean);
-  const identityId = ids[0] ?? null;
-  const mode = input.mode ?? (identityId ? "profile" : availableModes[0]);
-  if (identityId && mode !== "profile")
+function login(input: Input<"session_create">, resolve: (profile: string) => string) {
+  const selected = input.profile ?? input.identity ?? input.identityId;
+  const mode = input.mode ?? (selected ? "profile" : availableModes[0]);
+  if (selected && mode !== "profile")
     throw new Fault("invalid_request", {
       message: `${mode} mode cannot be combined with profile, identity or identityId.`,
     });
+  const ids = [input.profile && resolve(input.profile), input.identity, input.identityId].filter(
+    Boolean,
+  );
+  const identityId = ids[0] ?? null;
   if (new Set(ids).size > 1)
     throw new Fault("invalid_request", {
       message: "profile, identity and identityId must refer to the same saved identity.",
     });
   if (mode === "profile" && !identityId)
     throw new Fault("invalid_request", {
-      message: "profile mode requires a saved identity UUID in profile, identity or identityId.",
+      message:
+        "profile mode requires a saved name or UUID in profile, or a UUID in identity or identityId.",
     });
   if (!availableModes.includes(mode))
     throw new Fault("mode_unavailable", {
@@ -125,6 +130,7 @@ export async function createHost(
   connections: () => number,
   track: (work: Promise<void>) => void,
   scheduler: Scheduler,
+  secrets: IdentitySecrets,
   hosted?: HostedDriver,
   downloads?: string,
 ) {
@@ -583,9 +589,28 @@ export async function createHost(
       store.grants.lookup(agentId, "identity", identity.id).length > 0
     );
   }
+  function resolveProfile(agentId: string, profile: string) {
+    if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(profile)) return profile;
+    const matches = store.identities.named(profile).filter((i) => canUseProfile(agentId, i));
+    if (matches.length === 1 && matches[0]) return matches[0].id;
+    // Keep quoted control characters and large legacy duplicate sets within the RPC error limit.
+    const name = JSON.stringify(profile);
+    const message = matches.length
+      ? `Saved profile ${name} is ambiguous. Choose an ID: ${matches.map((i) => i.id).join(", ")}.`
+      : `No saved profile named ${name} is available to this agent.`;
+    throw new Fault("invalid_request", {
+      message:
+        message.length <= 512
+          ? message
+          : matches.length
+            ? "Saved profile name is ambiguous. Use profile_list to choose an ID."
+            : "No saved profile with that name is available to this agent.",
+    });
+  }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
     const { dialogs, viewport, localOrigins, engine = "headless" } = input;
-    const { mode, identityId } = login(input);
+    const agent = ctx.principal.agent;
+    const { mode, identityId } = login(input, (profile) => resolveProfile(agent.id, profile));
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
       if (mode === "profile")
@@ -597,7 +622,6 @@ export async function createHost(
       owner = { session: Runtime.createSession.bind(Runtime, scheduler, hosted) };
     }
     const identity = identityId ? store.identities.get(identityId) : null;
-    const agent = ctx.principal.agent;
     const signal = AbortSignal.any([ctx.signal, stop.signal]);
     admit(scheduler.tasks);
     if (identityId) {
@@ -618,7 +642,7 @@ export async function createHost(
           dialogs: dialogs ?? "dismiss",
           localOrigins: localOrigins ?? [],
           ...(viewport && { viewport }),
-          ...(identity && { identity }),
+          ...(identity && { identity: { ...identity, secrets } }),
           // Taking over a sibling tab also suspends reads across this session.
           checkWait: () => running(s),
           onCancelTooLate: (signal) => late.add(signal),
@@ -656,7 +680,7 @@ export async function createHost(
         if (identity && !humanOnly && !permissions.use(agent.id, "identity", identity.id))
           throw new Fault("permission_denied");
         store.tasks.createWithSession(task, humanOnly, identityId);
-        if (identity) store.identities.update({ ...identity, lastUsed: Date.now() });
+        if (identity) store.identities.touch(Date.now(), identity.id);
         event(task);
         change(task, "queued");
         change(task, "running");
@@ -981,6 +1005,10 @@ export async function createHost(
     },
     grants_list: () => store.grants.list().filter((g) => g.expiresAt > Date.now()),
     identity_create(input) {
+      if (store.identities.named(input.name).length)
+        throw new Fault("invalid_request", {
+          message: "A saved sign-in already uses that name. Choose another name.",
+        });
       const id = uuid();
       const identity = {
         ...input,

@@ -365,7 +365,13 @@ export const operations = {
     z.strictObject({
       engine: sessionEngine.optional(),
       mode: loginMode.optional(),
-      profile: z.uuid().optional().describe("Saved identity UUID for profile mode, not a name."),
+      profile: z
+        .string()
+        .trim()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe("Saved profile name or ID. UUID-shaped names require the profile’s ID."),
       objective: note,
       identityId: id.optional(),
       identity: id.optional(),
