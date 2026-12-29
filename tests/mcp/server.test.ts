@@ -123,6 +123,12 @@ test("modern tools describe every public operation and its identifiers before co
     });
     const action = tool("action_run");
     expect(action?.description).toMatch(/session.*no snapshots.*approval_status/);
+    expect(action?.description).toMatch(
+      /other tabs.*snapshot, text, table or wait with text.*Other actions wait/,
+    );
+    expect(action?.description).toMatch(
+      /retry the reviewed action unchanged.*before starting another consequential action/,
+    );
     expect(action?.description).toMatch(/fill.*filtering.*wait.*absent: true/);
     expect(action?.description).toMatch(/disabled.*result\.text.*without replacing.*refs/);
     expect(action?.inputSchema.properties?.generation).toMatchObject({

@@ -11,6 +11,12 @@ Omit mode for the service default. For a saved sign-in use
 client.session_create(mode="profile", profile="Travel") with a name or ID
 from client.profile_list(). Shared login raises BrowzerError with code
 "mode_unavailable". Modes never grant site access or action permissions.
+
+On approval_required, call client.approval_status(approvalId=error.approvalId).
+The ID may belong to another tab. While pending, use only snapshot, text,
+table or wait with text on other tabs in the session. Other actions wait.
+If approved, retry the reviewed action unchanged once before starting
+another consequential action. For an export, include approvalId.
 """
 
 import json

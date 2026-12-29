@@ -173,7 +173,8 @@ function store(db: Database) {
     "INSERT INTO actions(id, taskId, request, consequential) VALUES (?, ?, ?, ?)",
   );
   const dispatch = write(`UPDATE actions SET dispatchedAt=? WHERE id=? AND dispatchedAt IS NULL
-    AND EXISTS (SELECT 1 FROM tasks WHERE id=actions.taskId AND state='running')`);
+    AND EXISTS (SELECT 1 FROM tasks WHERE id=actions.taskId
+      AND (state='running' OR (state='waiting_approval' AND NOT actions.consequential)))`);
   const recordedUnknown = "json_extract(outcome, '$.code')='outcome_unknown'";
   const unresolved = `consequential AND dispatchedAt IS NOT NULL AND (outcome IS NULL OR ${recordedUnknown})`;
   const blocked = db.query<{ id: string }, string>(

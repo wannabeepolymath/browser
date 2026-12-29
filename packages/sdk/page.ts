@@ -3,6 +3,11 @@ import { BrowzerError, type Client } from "@browzer/sdk";
 
 /** profile accepts a saved name or ID from profile_list(). UUID-shaped names require the ID. */
 type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mode" | "profile"> & {
+  /**
+   * Wait for approval and retry the same action once. Let it finish before starting
+   * another consequential action. While pending, other pages in this session still
+   * support snapshot, text, table and wait with text. Other actions must wait.
+   */
   waitForApproval?: boolean;
 };
 type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
