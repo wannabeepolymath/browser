@@ -1,7 +1,7 @@
 import type { Action, Input, Observation } from "@browzer/protocol";
 import { BrowzerError, type Client } from "@browzer/sdk";
 
-type Options = Pick<Input<"session_create">, "objective" | "localOrigins"> & {
+type Options = Pick<Input<"session_create">, "objective" | "localOrigins" | "mode" | "profile"> & {
   waitForApproval?: boolean;
 };
 type Fields<K extends Action["kind"]> = Omit<Extract<Action, { kind: K }>, "kind">;
@@ -9,10 +9,11 @@ type Wait = { ms: number } | Omit<Extract<Action, { text: string }>, "kind">;
 type Query = { role?: string; name?: string; text?: string };
 
 export async function openSession(client: Client, { waitForApproval, ...options }: Options) {
-  const { id, task } = await client.session_create(options);
+  const { id, task, mode } = await client.session_create(options);
   const taskId = task.id;
   return {
     id,
+    mode,
     taskId,
     async newPage() {
       const tab = await client.tab_create({ sessionId: id });

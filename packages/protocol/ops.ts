@@ -4,6 +4,7 @@ import { z } from "zod";
 export const errorCode = z.enum([
   "action_failed",
   "engine_unavailable",
+  "mode_unavailable",
   "emergency_stopped",
   "pending_verification",
   "session_not_found",
@@ -145,7 +146,9 @@ const note = z
   .optional();
 const task = z.object({ id, agent, state, objective: note, result: note });
 const sessionEngine = z.enum(["headless", "hosted"]);
-const session = z.object({ id, task, identityId: id.nullable() });
+const loginMode = z.enum(["shared", "profile", "private"]);
+export type LoginMode = z.infer<typeof loginMode>;
+const session = z.object({ id, task, identityId: id.nullable(), mode: loginMode });
 const ownership = z.object({
   controller: z.union([agent, z.literal("human")]),
   observers: z.array(agent),
@@ -262,6 +265,8 @@ export type Verification = z.infer<typeof verification>;
 const status = z.object({
   verifications: verification.array().max(100).optional(),
   healthy: z.boolean(),
+  availableModes: loginMode.array(),
+  defaultMode: loginMode,
   emergencyStopped: z.boolean().default(false),
   hostedAvailable: z.boolean().default(false),
   engine,
@@ -359,6 +364,8 @@ export const operations = {
     "agent",
     z.strictObject({
       engine: sessionEngine.optional(),
+      mode: loginMode.optional(),
+      profile: z.uuid().optional().describe("Saved identity UUID for profile mode, not a name."),
       objective: note,
       identityId: id.optional(),
       identity: id.optional(),
@@ -496,6 +503,7 @@ export const operations = {
     z.object({ session, tab }),
   ),
   identity_save: op("human", bySession, ok, "consequential"),
+  profile_list: op("agent", empty, identity.pick({ id: true, name: true }).array(), "readOnly"),
   identity_list: op("human", empty, identity.array(), "readOnly"),
   identity_delete: op("human", z.strictObject({ identityId: id }), ok, "consequential"),
 
