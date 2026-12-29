@@ -60,6 +60,7 @@ import {
   statuses,
   taskDestination,
   taskEffects,
+  taskHighlights,
   taskList,
   taskName,
   taskStatus,
@@ -549,7 +550,7 @@ function WatchDock({
           </h2>
         )}
         {task.reviews}
-        <Effects card={card} />
+        <Effects effects={taskEffects(card)} />
         <Timeline card={card} steps />
       </div>
       {driving && <p className="subtle px-4 py-2 text-xs">{handback}</p>}
@@ -1028,8 +1029,31 @@ function RecentActivity({ card }: { card: Card }) {
   );
 }
 
-function Effects({ card, compact }: { card: Card; compact?: boolean }) {
-  const { unknown, text } = taskEffects(card);
+function TaskSummary({ card }: { card: Card }) {
+  const rows = taskHighlights(card);
+  if (!rows.length) return null;
+  return (
+    <dl aria-label="Task summary" className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
+      {rows.map(([label, text]) => (
+        <Fragment key={label}>
+          <dt className="subtle">{label}</dt>
+          <dd>
+            <bdi>{text}</bdi>
+          </dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
+function Effects({
+  effects,
+  compact,
+}: {
+  effects: ReturnType<typeof taskEffects>;
+  compact?: boolean;
+}) {
+  const { unknown, text } = effects;
   if (!text) return null;
   return (
     <p className={`mt-2 ${unknown ? "warning" : ""} ${compact ? "truncate" : ""}`}>
@@ -1105,6 +1129,7 @@ function Task({
     );
   const site = taskDestination(card, data);
   const stopped = ["Failed", "Finished"].includes(group(state));
+  const effects = taskEffects(card, "card");
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const status = taskStatus(card, data);
   const mark = data.display?.[id];
@@ -1168,8 +1193,8 @@ function Task({
           ))}
         </div>
       )}
-      {!privateMode && (open || stopped) && <Effects card={card} compact={!open} />}
-      {card.result && (
+      {!privateMode && (open || stopped) && <Effects effects={effects} compact={!open} />}
+      {privateMode && card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
         </p>
@@ -1178,7 +1203,7 @@ function Task({
       {state === "failed" && <p className="warning">Task failed.</p>}
       {(privateMode
         ? state === "outcome_unknown" && !card.recent[0]?.resolved
-        : taskEffects(card).unknown) && (
+        : effects.unknown) && (
         <p className="warning">
           Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
@@ -1224,6 +1249,7 @@ function Task({
           task={docked ? { card, data, act } : null}
         />
       )}
+      {!privateMode && <TaskSummary card={card} />}
       <div className="agent-row mt-3">
         <button
           type="button"

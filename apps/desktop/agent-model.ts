@@ -314,6 +314,8 @@ export function watchSteps(events: ServiceEvent[]) {
 // Fold only the new events. The service may prune the beginning of a task's history.
 type Facts = {
   submitted: number;
+  hosts: string[];
+  unanswered: string[];
   sites: Record<string, Record<string, number>>;
   reviews: Record<NonNullable<TaskEvent["reviewDecision"]>, number>;
   saved: number;
@@ -344,6 +346,8 @@ export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
     ? { ...old, sites: { ...old.sites }, reviews: { ...old.reviews }, files: [...old.files] }
     : {
         submitted: 0,
+        hosts: [],
+        unanswered: [],
         sites: {},
         reviews: { allowed: 0, rejected: 0, expired: 0, cancelled: 0 },
         saved: 0,
@@ -356,13 +360,36 @@ export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
         pending: [],
         finished: false,
       };
+  const hosts = new Set(facts.hosts);
+  const unanswered = new Set(facts.unanswered);
   const pending = new Set(facts.pending);
   const unknown = new Set(facts.unknown);
   const decisions = new Set(facts.decisions);
   for (const e of events) {
     const { operation, outcome, kind, actionId } = e;
     facts.finished = e.state === "completed";
-    if (e.human || e.state === "human_controlled") facts.readsOnly = false;
+    const human = e.human || e.state === "human_controlled";
+    if (human) facts.readsOnly = false;
+    else {
+      if (operation === "action_run" && kind === "goto" && outcome === "completed" && e.host) {
+        const host = URL.parse(`https://${e.host}`)?.hostname;
+        if (host && host === e.host.toLowerCase()) hosts.add(host);
+      }
+      const site = e.actionOrigin && URL.parse(e.actionOrigin)?.hostname;
+      if (site) hosts.add(site);
+      if (operation === "approval_request" && e.approvalId) unanswered.add(e.approvalId);
+      if (
+        e.reviewDecision &&
+        (operation === "approval_approved" || operation === "approval_denied")
+      ) {
+        if (e.approvalId) unanswered.delete(e.approvalId);
+        facts.reviews[e.reviewDecision]++;
+      }
+      if (operation === "download_export" && outcome === "completed") {
+        facts.saved++;
+        if (e.savedName && facts.files.length < 5) facts.files.push(e.savedName);
+      }
+    }
     if (!operation || ["tab_create", "tab_close", "task_progress"].includes(operation)) continue;
     if (
       operation === "action_run" &&
@@ -389,12 +416,6 @@ export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
       if (outcome === "outcome_unknown") unknown.add(actionId ?? "");
     }
     if (operation === "takeover") facts.takeover = true;
-    if (e.reviewDecision && (operation === "approval_approved" || operation === "approval_denied"))
-      facts.reviews[e.reviewDecision]++;
-    if (operation === "download_export" && outcome === "completed") {
-      facts.saved++;
-      if (e.savedName && facts.files.length < 3) facts.files.push(e.savedName);
-    }
     if (operation === "verification_resolve" && actionId) {
       // Match the fixed service wording. Never reuse a progress or result message.
       const decision = confirmed.find((label) => label === e.message);
@@ -407,10 +428,45 @@ export function taskFacts(events: TaskEvent[], old?: Facts): Facts {
       }
     }
   }
-  return { ...facts, pending: [...pending], unknown: [...unknown], decisions: [...decisions] };
+  return {
+    ...facts,
+    hosts: [...hosts],
+    unanswered: [...unanswered],
+    pending: [...pending],
+    unknown: [...unknown],
+    decisions: [...decisions],
+  };
 }
 
-export function taskEffects({ facts, state }: Pick<Card, "facts" | "state">) {
+function names(items: string[], limit: number, total = items.length) {
+  const shown = items.slice(0, limit).map(agentText);
+  const more = total - shown.length;
+  return shown.join(", ") + (more ? ` and ${more} more` : "");
+}
+
+export function taskHighlights({ facts, state, result }: Pick<Card, "facts" | "state" | "result">) {
+  const rows: [string, string][] = [];
+  if (facts) {
+    if (facts.hosts.length) rows.push(["Sites", names(facts.hosts, 6)]);
+    const totals = Object.entries(facts.reviews).filter(([, n]) => n);
+    const count = totals.reduce((sum, [, n]) => sum + n, facts.unanswered.length);
+    if (count) {
+      const decisions = totals.map(([outcome, n]) => `${n} ${outcome}`);
+      rows.push([
+        "Reviews",
+        [`${count} review${count === 1 ? "" : "s"}`, ...decisions].join(" · "),
+      ]);
+    }
+    if (facts.files.length) rows.push(["Saved files", names(facts.files, 5, facts.saved)]);
+  }
+  if (state === "completed" && result) rows.push(["Result from agent", agentText(result)]);
+  return rows;
+}
+
+export function taskEffects(
+  { facts, state }: Pick<Card, "facts" | "state">,
+  view: "panel" | "card" = "panel",
+) {
   const unknown =
     !!facts?.unknown.length || (state === "outcome_unknown" && !facts?.decisions.length);
   const parts = [];
@@ -423,18 +479,19 @@ export function taskEffects({ facts, state }: Pick<Card, "facts" | "state">) {
       for (const [label, n] of Object.entries(counts))
         parts.push(`Submitted ${n === 1 ? `a ${label}` : `${n} ${label}s`}${site}`);
     }
-    const more = saved - facts.files.length;
-    if (facts.files.length)
-      parts.push(`Saved ${facts.files.join(", ")}${more ? ` and ${more} more` : ""}`);
-    else if (saved) parts.push(`Saved ${saved} ${saved === 1 ? "download" : "downloads"}`);
-    for (const [decision, n] of Object.entries(facts.reviews)) {
-      if (!n) continue;
-      const count = `${n} request${n === 1 ? "" : "s"}`;
-      parts.push(
-        decision === "allowed" || decision === "rejected"
-          ? `You ${decision} ${count}`
-          : `${count} ${decision}`,
-      );
+    if (saved && !facts.files.length)
+      parts.push(`Saved ${saved} ${saved === 1 ? "download" : "downloads"}`);
+    if (view === "panel") {
+      if (facts.files.length) parts.push(`Saved ${names(facts.files, 3, saved)}`);
+      for (const [decision, n] of Object.entries(facts.reviews)) {
+        if (!n) continue;
+        const count = `${n} request${n === 1 ? "" : "s"}`;
+        parts.push(
+          decision === "allowed" || decision === "rejected"
+            ? `You ${decision} ${count}`
+            : `${count} ${decision}`,
+        );
+      }
     }
     if (takeover) parts.push("You took control");
     parts.push(...decisions);
