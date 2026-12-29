@@ -53,6 +53,7 @@ import {
   siteGranted,
   statuses,
   taskDestination,
+  taskEffects,
   taskName,
   taskStatus,
   watchLabel,
@@ -528,6 +529,7 @@ function WatchDock({
           </h2>
         )}
         {task.reviews}
+        <Effects card={card} />
         <Timeline card={card} steps />
       </div>
       {driving && <p className="subtle px-4 py-2 text-xs">{handback}</p>}
@@ -987,7 +989,18 @@ function RecentActivity({ card }: { card: Card }) {
   );
 }
 
+function Effects({ card, compact }: { card: Card; compact?: boolean }) {
+  const { unknown, text } = taskEffects(card);
+  if (!text) return null;
+  return (
+    <p className={`mt-2 ${unknown ? "warning" : ""} ${compact ? "truncate" : ""}`}>
+      <strong>Recorded activity</strong> · {text}
+    </p>
+  );
+}
+
 function Task({
+  privateMode,
   reviews,
   card,
   data,
@@ -1001,6 +1014,7 @@ function Task({
   act: Act;
   now: number;
   reviews?: React.ReactNode[] | undefined;
+  privateMode?: boolean | undefined;
   selected: string;
   select: (tabId: string) => void;
 }) {
@@ -1092,6 +1106,7 @@ function Task({
           ))}
         </div>
       )}
+      {!privateMode && (open || stopped) && <Effects card={card} compact={!open} />}
       {card.result && (
         <p className="mt-2">
           Result from agent · <bdi>{card.result}</bdi>
@@ -1099,7 +1114,9 @@ function Task({
       )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "failed" && <p className="warning">Task failed.</p>}
-      {state === "outcome_unknown" && !card.recent[0]?.resolved && (
+      {(privateMode
+        ? state === "outcome_unknown" && !card.recent[0]?.resolved
+        : taskEffects(card).unknown) && (
         <p className="warning">
           Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
@@ -2128,6 +2145,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
               {cards?.map((card) => (
                 <Task
                   key={card.id}
+                  privateMode={privateMode}
                   card={card}
                   data={data}
                   act={act}

@@ -2116,3 +2116,102 @@ test("task search uses only displayed destination hosts", async () => {
   Object.assign(data.approvals[0]?.review ?? {}, { operation: "download_export" });
   expect(model.matchesTask(card, data, "All tasks", "orders.test")).toBeFalse();
 });
+
+const eventBase = { type: "state", taskId: "t", at: 1, state: "running" } as const;
+const result = (events: Parameters<typeof model.taskFacts>[0]) =>
+  model.taskEffects({ state: events.at(-1)?.state ?? "running", facts: model.taskFacts(events) });
+
+test("recorded activity agrees with the log and excludes claims, page labels and refusals", () => {
+  const submit = { ...eventBase, operation: "action_run", kind: "submit", actionId: "1" };
+  const saved = { ...eventBase, operation: "download_export" };
+  const done = { outcome: "completed" } as const;
+  const ignored = [
+    { ...eventBase, operation: "task_progress", message: "Submitted 9 forms. You took control" },
+    { ...submit, outcome: "approval_required" as const },
+    { ...submit, ...done, kind: "click", controlLabel: "Buy /?token=secret" },
+    { ...saved, outcome: "cancelled" as const },
+    { ...submit, operation: "cancel_too_late", ...done },
+    { ...eventBase, operation: "approval_denied" },
+    { ...eventBase, operation: "handoff_request" },
+    { ...eventBase, state: "completed" as const, message: "Saved 3 downloads" },
+  ];
+  expect(result(ignored).text).toBe("");
+  const events = [
+    submit,
+    { ...submit, ...done },
+    { ...saved, ...done },
+    { ...eventBase, operation: "takeover" },
+  ];
+  const { text } = result(events);
+  expect(text).toBe("Submitted 1 form · Saved 1 download · You took control");
+  expect(model.activityLog(events).map((r) => r.text)).toEqual([
+    "Submitted a form",
+    "Saved a download",
+    "You took control",
+  ]);
+  const facts = model.taskFacts(events, model.taskFacts(events));
+  expect(model.taskEffects({ facts, state: "completed" }).text).toBe(
+    "Submitted 2 forms · Saved 2 downloads · You took control",
+  );
+});
+
+test("recorded activity keeps uncertain actions separate from confirmations and dismissal", () => {
+  const action = {
+    ...eventBase,
+    operation: "action_run",
+    kind: "submit",
+    actionId: "a",
+    outcome: "outcome_unknown",
+  } as const;
+  const resolve = {
+    ...eventBase,
+    state: "outcome_unknown",
+    operation: "verification_resolve",
+    actionId: "a",
+  } as const;
+  expect(result([action])).toEqual({ unknown: true, text: "Outcome unknown" });
+  expect(model.activityLog([action])[0]?.text).toContain("result unknown");
+  for (const message of [
+    "The owner confirmed it went through.",
+    "The owner confirmed it did not go through.",
+  ]) {
+    const decision = { ...resolve, message };
+    expect(result([action, decision])).toEqual({ unknown: false, text: message });
+    expect(result([action, { ...decision, actionId: "b" }]).unknown).toBeTrue();
+    expect(result([action, { ...decision, operation: "task_progress" }]).text).toBe(
+      "Outcome unknown",
+    );
+  }
+  expect(result([{ ...action, kind: "text" }]).unknown).toBeTrue();
+  const message = "The owner dismissed verification.";
+  expect(result([{ ...resolve, message }]).unknown).toBeTrue();
+  expect(result([action, { ...resolve, message }])).toEqual({
+    unknown: true,
+    text: `Outcome unknown · ${message}`,
+  });
+  expect(result([{ ...resolve, operation: "restart" }]).unknown).toBeTrue();
+  expect(result([{ ...resolve, message: "untrusted" }]).text).toBe("Outcome unknown");
+});
+
+test("recorded activity requires a complete read history before saying only pages were read", () => {
+  const start = { ...eventBase, state: "created" } as const;
+  const end = { ...eventBase, state: "completed" } as const;
+  const read = { ...eventBase, operation: "action_run", actionId: "r", kind: "text" };
+  const done = { ...read, outcome: "completed" } as const;
+  const history = [start, { ...eventBase, operation: "tab_create" }, read, done];
+  expect(result([...history, end]).text).toBe("Only page reads were recorded.");
+  for (const rows of [
+    history,
+    [read, done, end],
+    [start, end],
+    [start, done, end],
+    [...history, { ...read, actionId: "b" }, end],
+    [...history, { ...read, kind: "fill" }, end],
+    [start, { ...read, kind: "wait" }, { ...done, kind: "wait" }, end],
+    [...history, { ...eventBase, operation: "tab_create", human: true }, end],
+    [...history, { ...eventBase, state: "human_controlled" as const }, end],
+    [...history, { ...eventBase, operation: "restart" }, end],
+    [start, read, { ...done, outcome: "cancelled" as const }, end],
+  ])
+    expect(result(rows).text).toBe("");
+});
