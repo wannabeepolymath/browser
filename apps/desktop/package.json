@@ -15,6 +15,7 @@
     "@browzer/protocol": "workspace:*",
     "@browzer/sdk": "workspace:*",
     "@browzer/service": "workspace:*",
+    "@ghostery/adblocker": "2.20.3",
     "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
