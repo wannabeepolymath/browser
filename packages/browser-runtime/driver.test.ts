@@ -7,12 +7,12 @@ import { playwrightPage } from "./playwright";
 import { Previews } from "./preview";
 
 afterEach(() => mock.restore());
-test("headless markers follow dispatch, never preparation or unwatched drag reads", async () => {
+test("headless markers follow dispatch, never preparation or unwatched reads", async () => {
   const points: number[][] = [];
   const previews = new Previews();
   const noop = () => {};
   const url = () => "https://shop.test/";
-  const page = { on: noop, once: noop, url, isClosed: () => false } as never;
+  const page = { on: noop, once: noop, url, isClosed: () => false, mainFrame: noop } as never;
   let reads = 0;
   const node = {
     ownerFrame: () => Promise.resolve({ url, parentFrame: () => null, isDetached: () => false }),
@@ -20,34 +20,72 @@ test("headless markers follow dispatch, never preparation or unwatched drag read
     hover: noop,
     click: noop,
     fill: noop,
+    selectOption: noop,
     evaluate: noop,
     dispose: async () => {},
     $: async (key: string) => ({
+      dispose: async () => {},
       textContent: async () => {
         if (key === "browzernode=hit") return '[32,64,{"x":2,"y":3}]';
         reads++;
+        if (key === "browzernode=hoverPoint") return '[15,25,{"x":5,"y":6}]';
+        if (key === "browzernode=center") return "[20,30]";
         return key === "browzernode=dragPoint" ? "[40,50]" : "true";
       },
     }),
   };
   spyOn(Elements.prototype, "get").mockResolvedValue(node as never);
-  spyOn(Elements.prototype, "inspector").mockReturnValue(
-    async () => ({ url: url(), details: "[]" }) as never,
-  );
+  const facts = { url: url(), details: "[]", destination: url(), method: "get" };
+  spyOn(Elements.prototype, "inspector").mockReturnValue(async () => facts as never);
   const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
   const { driver } = playwrightPage(page, noop as never, owner, previews, false, noop, noop);
   const drag = { kind: "drag", from: "a", to: "b" } as const;
-  async function act(target: string | typeof drag, before = noop) {
+  async function act(target: string | typeof drag, before = noop, submit = false) {
     const scope = { signal: new AbortController().signal, check: noop, defer: noop };
-    await driver.inspectClick(0, target, scope);
-    await driver.activate(0, target, undefined, before, scope);
+    await driver.inspectClick(0, target, scope, submit);
+    await driver.activate(0, target, submit ? { ...facts, submit } : undefined, before, scope);
   }
+  const actions = [
+    { kind: "hover", ref: "a" },
+    { kind: "fill", ref: "a", value: "hello" },
+    { kind: "select", ref: "a", value: "birds" },
+    { kind: "scroll", ref: "a", x: 0, y: 30 },
+  ] as const;
+  const query = spyOn(node, "$");
   await act(drag);
+  for (const action of actions) expect(await driver.execute(0, action)).toBeUndefined();
   expect(reads).toBe(0);
-  previews.pointer = () => (x, y) => points.push([x, y]);
-  await driver.execute(0, { kind: "hover", ref: "a" });
-  await driver.execute(0, { kind: "fill", ref: "a", value: "hello" });
-  await driver.execute(0, { kind: "scroll", ref: "a", x: 0, y: 30 });
+  expect(query).not.toHaveBeenCalledWith("browzernode=watchHover");
+  const onPointer = (...point: number[]) => points.push(point);
+  previews.pointer = () => onPointer;
+  for (const action of actions) expect(await driver.execute(0, action)).toBeUndefined();
+  expect(query).toHaveBeenCalledWith("browzernode=watchHover");
+  expect(points.splice(0)).toEqual([
+    [15, 25],
+    [20, 30],
+    [20, 30],
+  ]);
+  query.mockResolvedValueOnce(node as never);
+  await act("a", noop, true);
+  const frame = await node.ownerFrame();
+  const translated = { textContent: async () => "[60,90]", dispose: node.dispose };
+  const ownerFrame = spyOn(node, "ownerFrame");
+  for (const marker of [translated, null]) {
+    ownerFrame.mockResolvedValueOnce({
+      ...frame,
+      parentFrame: () => frame,
+      frameElement: async () => ({ $: async () => marker, dispose: node.dispose }),
+    } as never);
+    await driver.execute(0, actions[2]);
+  }
+  expect(points.splice(0)).toEqual([[60, 90]]);
+  query.mockResolvedValueOnce(null as never).mockResolvedValueOnce(null as never);
+  await driver.execute(0, actions[2]);
+  spyOn(node, "fill").mockImplementationOnce(() => {
+    throw Error("disabled");
+  });
+  await expect(driver.execute(0, actions[1])).rejects.toThrow("disabled");
+  expect(points).toEqual([]);
   await expect(act("a", () => expect.unreachable())).rejects.toThrow();
   await act("a");
   await act(drag);

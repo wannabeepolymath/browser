@@ -245,6 +245,55 @@ for (const read of ["diagnostics", "snapshot"]) {
   });
 }
 
+test("hosted actions mark only successful watched targets and return no coordinates", async () => {
+  const { wc, elements, replies } = await buttonFixture();
+  const contents = wc as unknown as WebContents;
+  Object.assign(wc, { isLoading: () => false });
+  replies["DOM.getContentQuads"] = { quads: [[10, 20, 40, 20, 40, 80, 10, 80]] };
+  const { act, pointer } = actions(contents, elements, async () => true);
+  const [button] = (await elements.snapshot()).elements;
+  if (!button) throw Error("missing button");
+  const { ref } = button;
+  let reads = 0;
+  elements.call = async (_, _fn, value) => {
+    if (value !== "center") return true;
+    reads++;
+    return "[34,56]";
+  };
+  const steps = [
+    { kind: "hover", ref },
+    { kind: "fill", ref, value: "Ada" },
+    { kind: "type", ref, text: " Lovelace" },
+    { kind: "select", ref, value: "birds" },
+    { kind: "press", ref, key: "Backspace" },
+    { kind: "scroll", ref, x: 0, y: 5 },
+  ] as const;
+  const points: number[][] = [];
+  for (const step of steps) expect(await act(step)).toBeUndefined();
+  expect(reads).toBe(0);
+  const options = { width: 640, height: 480, quality: 70 };
+  const stop = await preview(
+    contents,
+    { ...options, onPointer: (...p) => points.push(p) },
+    () => false,
+    () => {},
+  );
+  try {
+    await pointer(ref, false).hover();
+    expect(points).toEqual([]);
+    for (const step of steps) expect(await act(step)).toBeUndefined();
+    expect(points).toEqual([[25, 50], ...Array(4).fill([34, 56])]);
+    elements.call = async (_, _fn, key) => (key === "center" ? null : true);
+    await act(steps[3]);
+    elements.call = async () => false;
+    await expect(act(steps[1])).rejects.toMatchObject({ code: "denied" });
+    expect(reads).toBe(4);
+    expect(points).toHaveLength(5);
+  } finally {
+    await stop();
+  }
+});
+
 test("only masked destinations cross the pipe, including changes after hover", async () => {
   const { page, window, replies } = await pipe();
   let wire = "";
