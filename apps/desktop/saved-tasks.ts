@@ -1,6 +1,6 @@
 import { agentText } from "@browzer/protocol";
 import { z } from "zod";
-import type { Card, Status } from "./agent-model";
+import { type Card, type Centre, canArchive, type Status } from "./agent-model";
 import { newId, web } from "./model";
 import { clock, nextRun, schedule } from "./routines";
 import type { RunHandle, RunInput, RunResult } from "./runner";
@@ -79,6 +79,7 @@ export class SavedTasks {
   private active = new Map<string, RunHandle>();
   private routine: RunHandle | undefined;
   private quiet: string[] = [];
+  private archived = new Set<string>();
   private cancel: (() => void) | undefined;
   private sleeping = false;
 
@@ -94,6 +95,17 @@ export class SavedTasks {
 
   isScheduled(sessionId: string) {
     return this.routine?.sessionId === sessionId || this.quiet.includes(sessionId);
+  }
+
+  archiveFinished(data: Centre, archive: (id: string) => void) {
+    if (data.stale) return;
+    for (const card of data.cards) {
+      if (card.state === "outcome_unknown" || this.archived.has(card.id)) continue;
+      if (!this.isScheduled(card.id) || !canArchive(card, data)) continue;
+      // Mark before the display edit triggers another snapshot. Respect later restores.
+      this.archived.add(card.id);
+      archive(card.id);
+    }
   }
 
   suspend() {
@@ -189,7 +201,7 @@ export class SavedTasks {
     if (this.routine) {
       // The service can report completion after the local handle has closed.
       if (this.routine.sessionId) this.quiet.push(this.routine.sessionId);
-      if (this.quiet.length > 100) this.quiet.shift();
+      if (this.quiet.length > 100) this.archived.delete(this.quiet.shift() ?? "");
       this.routine = undefined;
     }
     this.active.delete(id);

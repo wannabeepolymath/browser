@@ -809,6 +809,11 @@ export function taskSummary(
   };
 }
 
+export function permissionAgents(data: Centre) {
+  const now = Date.now();
+  return data.agents.filter((a) => a.connected || (a.resumeUntil ?? 0) > now);
+}
+
 export function permissionReady(agent: string, resource: string, busy: boolean) {
   return !busy && !!agent && !!resource;
 }
