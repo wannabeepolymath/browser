@@ -8,6 +8,51 @@ import { playwrightPage } from "./playwright";
 import { Previews } from "./preview";
 
 afterEach(() => mock.restore());
+
+for (const kind of ["scroll", "forward", "back"] as const) {
+  test(`headless keeps the pending click across ${kind} until the document changes`, async () => {
+    const request = { resourceType: () => "fetch" };
+    const url = () => "http://127.0.0.1/";
+    const page = Object.assign(new EventEmitter(), {
+      url,
+      isClosed: () => false,
+      evaluate: async () => {},
+      innerText: async () => "Ready",
+      goForward: async () => null,
+      goBack: async () => ({}),
+    });
+    const node = {
+      ownerFrame: async () => ({ url, isDetached: () => false }),
+      dispatchEvent: async () => page.emit("request", request),
+    };
+    spyOn(Elements.prototype, "get").mockResolvedValue(node as never);
+    spyOn(Elements.prototype, "inspector").mockReturnValue(
+      async () => ({ area: true, url: url(), details: "[]" }) as never,
+    );
+    const noop = () => {};
+    const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
+    const { driver } = playwrightPage(
+      page as never,
+      noop as never,
+      owner,
+      new Previews(),
+      false,
+      noop,
+      noop,
+    );
+    const scope = { signal: new AbortController().signal, check: noop, defer: noop };
+    await driver.inspectClick(0, "r", scope);
+    await driver.activate(0, "r", undefined, noop, scope);
+    await driver.execute(0, kind === "scroll" ? { kind, x: 0, y: 10 } : { kind });
+    const read = driver.execute(0, { kind: "text" });
+    const early = await Promise.race([read, Bun.sleep(20)]);
+    page.emit("requestfinished", request);
+    expect(early).toBe(kind === "back" ? "Ready" : undefined);
+    expect(await read).toBe("Ready");
+    expect(page.listenerCount("request")).toBe(0);
+  });
+}
+
 test("failed navigation releases the request listeners immediately", async () => {
   const page = Object.assign(new EventEmitter(), {
     url: () => "about:blank",

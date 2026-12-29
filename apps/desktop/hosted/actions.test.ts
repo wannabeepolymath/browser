@@ -1,4 +1,5 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { runInNewContext } from "node:vm";
 import type { WebContents } from "electron";
 import { actionTimeout } from "../../../packages/browser-runtime/containment";
@@ -282,6 +283,38 @@ test("hosted idle clicks use the existing dispatch frame once", async () => {
   const done = click.dispatch().then(() => true);
   expect(await Promise.race([done, Bun.sleep(500)])).toBe(true);
   expect(frames).toBe(1);
+});
+
+test("overlapping hosted click and scroll share temporary Network until both finish", async () => {
+  const events = new EventEmitter();
+  const start = (requestId: string) =>
+    events.emit("message", {}, "Network.requestWillBeSent", { requestId, type: "Fetch" });
+  const { wc, elements, moves } = pointerFixture(type => {
+    if (type === "mouseReleased") start("click");
+  });
+  Object.assign(wc, { isDestroyed: () => false, debugger: Object.assign(events, {
+    sendCommand: wc.debugger.sendCommand,
+  }) });
+  elements.call = async (_node, _fn, action, _ref, before) => {
+    before?.();
+    if ((action as { kind: string }).kind === "scroll") start("scroll");
+    return true;
+  };
+  const driver = actions(wc, elements, async () => true);
+  const click = driver.pointer("r", false);
+  await click.hover();
+  await click.dispatch(undefined, () => true);
+  await driver.act({ kind: "scroll", ref: "r", x: 0, y: 20 }, undefined, () => true);
+  const read = driver.settledRead()?.then(() => "ready");
+  events.emit("message", {}, "Network.loadingFinished", { requestId: "scroll" });
+  const early = await Promise.race([read, Bun.sleep(20)]);
+  const network = () => moves.filter(m => m.startsWith("Network."));
+  const during = network();
+  events.emit("message", {}, "Network.loadingFinished", { requestId: "click" });
+  expect(early).toBeUndefined();
+  expect(during).toEqual(["Network.enable"]);
+  expect(await read).toBe("ready");
+  expect(network()).toEqual(["Network.enable", "Network.disable"]);
 });
 
 test("private clicks, navigation and scroll borrow Network only when diagnostics have stopped", async () => {

@@ -272,6 +272,63 @@ describe("agent clicks", () => {
   const update = (ms: number) =>
     `<button data-testid="go" onclick="fetch('/pause/${ms}').then(()=>this.textContent='Updated')">Old</button>`;
 
+  for (const action of [{ kind: "scroll", x: 0, y: 400 }, { kind: "forward" }] as const) {
+    test(`settle keeps the pending click across an idle ${action.kind}`, async () => {
+      const f = await visit(update(1500), "browse");
+      const c = client(f.s, f.id, agent);
+      await f.click();
+      await until(() => !!f.started.length);
+      const start = performance.now();
+      await c.run(action);
+      expect(performance.now() - start).toBeLessThan(700);
+      expect(await c.text()).toContain("Updated");
+    });
+  }
+
+  test("settle waits for the scroll's own request alongside the click", async () => {
+    const f = await visit(
+      `${update(200)}<div style="height:3000px"></div><script>
+      addEventListener("scroll", () => fetch("/pause/600").then(() => document.body.append("More")),
+        { once: true });
+    </script>`,
+      "browse",
+    );
+    await f.click();
+    const result = await f.s.run(agent, {
+      tabId: f.id,
+      generation: 0,
+      action: { kind: "scroll", x: 0, y: 400 },
+      observe: "snapshot",
+    });
+    expect(result).toMatchObject({
+      observation: { text: expect.stringMatching(/Updated[\s\S]*More/) },
+    });
+  });
+
+  test("settle drops the pending click on a real navigation", async () => {
+    const f = await visit(update(5000), "browse");
+    const c = client(f.s, f.id, agent);
+    await f.click();
+    await until(() => !!f.started.length);
+    const start = performance.now();
+    await c.goto(`${server.url.origin}/next`);
+    expect(await c.text()).toContain("Done");
+    expect(performance.now() - start).toBeLessThan(800);
+  });
+
+  test("settle keeps the click's original deadline through a later scroll", async () => {
+    const f = await visit(update(5000), "browse");
+    const c = client(f.s, f.id, agent);
+    const start = performance.now();
+    await f.click();
+    await until(() => !!f.started.length);
+    await Bun.sleep(1100);
+    await c.run({ kind: "scroll", x: 0, y: 5 });
+    expect(await c.text()).toContain("Old");
+    expect(performance.now() - start).toBeGreaterThan(2700);
+    expect(performance.now() - start).toBeLessThan(3800);
+  });
+
   test("settle lets text waits match immediately while explicit text still waits", async () => {
     const f = await visit(
       `<button data-testid="go" onclick="this.textContent='Saved';
