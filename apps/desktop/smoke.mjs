@@ -1156,6 +1156,61 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.BROWZER_PIP_SMOKE) {
+    const toggle = () => menu("Shift+P", "Picture in Picture");
+    const missing = page.getByText("No video to show in Picture in Picture.", { exact: true });
+    await toggle();
+    assert.equal(await page.locator("main h1").textContent(), "Browzer");
+    assert.equal(await missing.count(), 0);
+
+    await send("navigate", url);
+    await page.getByTitle("Local library", { exact: true }).waitFor();
+    const owner = await app.evaluateHandle(
+      ({ webContents }, url) => webContents.getAllWebContents().find((wc) => wc.getURL() === url),
+      url,
+    );
+    const run = (code) => owner.evaluate((wc, code) => wc.executeJavaScript(code), code);
+    // A native always-on-top window can escape a hidden BrowserWindow. Stop at the request.
+    const active = await run(`(async () => {
+      window.requests = [];
+      HTMLVideoElement.prototype.requestPictureInPicture = async function () {
+        requests.push([this.id, navigator.userActivation.isActive]);
+        throw new DOMException("Hidden smoke", "NotAllowedError");
+      };
+      const canvas = document.createElement("canvas");
+      const stream = canvas.captureStream();
+      const playing = ["small", "large"].map((id, i) => {
+        const video = document.createElement("video");
+        video.id = id;
+        video.width = 160 * (i + 1);
+        video.muted = true;
+        video.srcObject = stream;
+        document.body.append(video);
+        return video.play();
+      });
+      canvas.getContext("2d").fillRect(0, 0, 100, 80);
+      await Promise.race([Promise.all(playing), new Promise((_, reject) =>
+        setTimeout(() => reject(Error("Canvas video did not start")), 5000))]);
+      return navigator.userActivation.isActive;
+    })()`);
+    assert.equal(active, false);
+    await toggle();
+    await page.getByText("Couldn’t toggle Picture in Picture.", { exact: true }).waitFor();
+    assert.deepEqual(await run("window.requests"), [["large", true]]);
+
+    const notes = `${url}notes`;
+    await owner.evaluate((wc, notes) => wc.loadURL(notes), notes);
+    await toggle();
+    await missing.waitFor();
+    assert.equal(await run("location.href"), notes);
+    assert.equal(await run("document.pictureInPictureElement"), null);
+    assert.equal(await visible(), false);
+    await exit();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    console.log("PASS internal page, no video, and Picture in Picture request with user gesture");
+    process.exit(0);
+  }
   const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
   if (timelineShots) {
     await app.evaluate(({ app }) => {

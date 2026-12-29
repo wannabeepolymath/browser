@@ -43,6 +43,43 @@ export function captureFits(width: number, height: number) {
 export function canCapture(url: string, committed: string, visible: boolean, loading: boolean) {
   return visible && !loading && web(url) && url === committed;
 }
+export function canPictureInPicture(
+  page: { getURL(): string; isLoadingMainFrame(): boolean },
+  owner: object | undefined,
+  displayed: object | undefined,
+  url: string,
+) {
+  return (
+    page === owner &&
+    page === displayed &&
+    web(url) &&
+    page.getURL() === url &&
+    !page.isLoadingMainFrame()
+  );
+}
+
+// Sent to the top frame as source. Keep this function self-contained.
+export function pictureInPictureTarget<
+  T extends Pick<
+    HTMLVideoElement,
+    "paused" | "ended" | "videoWidth" | "videoHeight" | "disablePictureInPicture"
+  > & { getBoundingClientRect(): { width: number; height: number } },
+>(active: Element | null, videos: Iterable<T>) {
+  if (active) return "exit";
+  let best: T | undefined;
+  let area = 0;
+  for (const video of videos) {
+    if (video.disablePictureInPicture || video.ended || !video.videoWidth || !video.videoHeight)
+      continue;
+    const { width, height } = video.getBoundingClientRect();
+    const size = width * height;
+    if (!best || (best.paused !== video.paused ? best.paused : size > area)) {
+      best = video;
+      area = size;
+    }
+  }
+  return best;
+}
 export const commands = [
   "new",
   "close",
@@ -53,6 +90,7 @@ export const commands = [
   "forward",
   "reload",
   "reader",
+  "pictureInPicture",
   "stop",
   "address",
   "palette",
