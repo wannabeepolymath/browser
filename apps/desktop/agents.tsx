@@ -1,4 +1,4 @@
-import type { Output, ServiceEvent } from "@browzer/protocol";
+import type { Output, ServiceEvent, Verification } from "@browzer/protocol";
 import {
   Activity,
   Check,
@@ -75,6 +75,87 @@ function elapsed(card: Card, now: number) {
 function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+const uncertain = {
+  purchase: "A purchase may have gone through.",
+  send: "A message may have been sent.",
+  delete: "Something may have been deleted.",
+  submit: "A form may have been submitted.",
+};
+
+const resolutions = [
+  ["dismiss", "Dismiss"],
+  ["did_not_happen", "It did not"],
+  ["happened", "It went through"],
+] as const;
+
+function VerificationCard({
+  record,
+  name,
+  act,
+  arming,
+}: {
+  record: Verification;
+  name: string;
+  act: Act;
+  arming: ReturnType<typeof useArming>;
+}) {
+  const { id, taskId, site, operation, description } = record;
+  const [busy, setBusy] = useState(false);
+  async function resolve(resolution: (typeof resolutions)[number][0]) {
+    setBusy(true);
+    if (!(await act("verification_resolve", { id, resolution }))) setBusy(false);
+  }
+  return (
+    <section
+      className="agent-card review"
+      aria-label="Pending verification"
+      data-review-task={taskId}
+    >
+      <div className="agent-row">
+        <TriangleAlert className="review-icon" size={17} />
+        <strong>Pending verification</strong>
+        <time className="subtle ml-auto">{new Date(record.at).toLocaleString()}</time>
+      </div>
+      <div className="agent-row mt-3">
+        <strong className="review-action">{uncertain[operation]}</strong>
+        <bdi>{site}</bdi>
+      </div>
+      <p className="subtle mt-1">
+        <bdi>{name}</bdi>
+        {description && (
+          <>
+            {" "}
+            · “<bdi>{description}</bdi>”
+          </>
+        )}
+      </p>
+      <p className="mt-2">Check the site first. Each decision clears this block for all agents.</p>
+      <div className="agent-row justify-end mt-3">
+        <button
+          type="button"
+          className="link mr-auto"
+          onClick={() => send("verification_open", id)}
+        >
+          Open site
+        </button>
+        {resolutions.map(([resolution, label]) => (
+          <button
+            type="button"
+            key={resolution}
+            data-resolution={resolution}
+            className={resolution === "dismiss" ? "link subtle" : "secondary"}
+            disabled={busy || !arming.armed}
+            {...arming.guard}
+            onClick={() => resolve(resolution)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 function Review({
@@ -951,7 +1032,7 @@ function Task({
       )}
       {!controlled && state !== "human_controlled" && <RecentActivity card={card} />}
       {state === "failed" && <p className="warning">Task failed.</p>}
-      {state === "outcome_unknown" && (
+      {state === "outcome_unknown" && !card.recent[0]?.resolved && (
         <p className="warning">
           Browzer could not confirm whether this went through. Check the site before retrying.
         </p>
@@ -1585,8 +1666,9 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     : undefined;
   const layout = focused ? `${watch?.selected}:${watch?.panel}` : "list";
   const arming = useArming(
-    data?.approvals.length
-      ? layout + [...data.approvals, ...data.grants].map((a) => a.id).join(",")
+    data && (data.approvals.length || data.verifications.length)
+      ? layout +
+          [...data.approvals, ...data.verifications, ...data.grants].map((a) => a.id).join(",")
       : "",
   );
   const [adding, add] = useState(false);
@@ -1767,8 +1849,21 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
           </button>
         </>
       )}
-      {status === "connected" && !!data?.approvals.length && <h2>Needs you</h2>}
-      {status === "connected" && reviews}
+      {status === "connected" && data && !!(data.approvals.length || data.verifications.length) && (
+        <>
+          <h2>Needs you</h2>
+          {reviews}
+          {data.verifications.map((record) => (
+            <VerificationCard
+              key={record.id}
+              record={record}
+              name={agentName(data, record.agentId)}
+              act={act}
+              arming={arming}
+            />
+          ))}
+        </>
+      )}
       <Inbox state={state} reveal={reveal} />
       {status === "connected" && data && <Usage data={data} />}
       {status === "connected" &&

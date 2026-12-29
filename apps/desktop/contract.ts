@@ -117,6 +117,7 @@ export const loginMessage = z.strictObject({
 export const loginAnswer = z.tuple([id, z.enum(["save", "update", "never", "dismiss"])]);
 export const agentAction = z.union([
   z.tuple([z.literal("usage"), operations.agent_usage.input]),
+  z.tuple([z.literal("verification_resolve"), operations.verification_resolve.input]),
   z.tuple([z.enum(["restart", "replace", "refresh", "emergency_stop", "emergency_resume"])]),
   z.tuple([
     z.literal("sign_in"),
@@ -155,6 +156,7 @@ export const action = z.union([
   z.tuple([z.literal("move"), id, id]),
   z.tuple([z.literal("create"), z.string().trim().min(1).max(40), z.enum(colours)]),
   z.tuple([z.literal("navigate"), text.trim().min(1)]),
+  z.tuple([z.literal("verification_open"), id]),
   z.tuple([z.literal("continueHttp"), id, z.string()]),
   z.tuple([z.literal("exemptSite"), id, text.min(1), z.boolean()]),
   z.tuple([z.literal("notifications"), z.enum(["everything", "needed", "off"])]),
@@ -201,6 +203,11 @@ export function takeoverReady(
   held: boolean,
 ) {
   return status === "Live" && generation === null && !busy && !held;
+}
+export function verificationTarget(url: string, state: AgentState, recordId: string) {
+  if (url !== "browzer://agents/") return;
+  const record = state.centre?.verifications.find((item) => item.id === recordId);
+  if (record && web(record.site)) return record.site;
 }
 export function takeoverTarget(
   view: { owner: object; tabId: string; generation: number | null } | undefined,

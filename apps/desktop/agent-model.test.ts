@@ -5,7 +5,15 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as model from "./agent-model";
 import { activation, activity, group, labels, pending, point, reviewText } from "./agent-model";
-import { agentAction, promptDelay, remote, takeoverReady, takeoverTarget } from "./contract";
+import {
+  action,
+  agentAction,
+  promptDelay,
+  remote,
+  takeoverReady,
+  takeoverTarget,
+  verificationTarget,
+} from "./contract";
 import { Control, Preview } from "./control";
 import { resolve } from "./model";
 
@@ -728,6 +736,65 @@ async function centreHtml(control: Control) {
     Reflect.deleteProperty(globalThis, "window");
   }
 }
+
+test("pending verification is counted and only the record ID is accepted to open the site", async () => {
+  const { control, client, refresh } = await connected();
+  try {
+    const agentId = (await client.agents_list())[0]?.id;
+    const id = crypto.randomUUID();
+    const record = {
+      id,
+      agentId,
+      site: "https://shop.test",
+      taskId: crypto.randomUUID(),
+      operation: "purchase",
+      description: "Buy <tea>",
+      at: Date.now(),
+    };
+    const calls: unknown[] = [];
+    const before = control.state(false).waiting;
+    Object.assign(client, {
+      status: async () => ({ pid: 1, verifications: calls.length ? [] : [record] }),
+      verification_resolve: async (choice: unknown) => calls.push(choice),
+    });
+    await refresh();
+    expect(control.state(false).waiting).toBe(before + 1);
+    const markup = await centreHtml(control);
+    for (const label of [
+      "Needs you",
+      "Pending verification",
+      "A purchase may have gone through.",
+      record.site,
+      "Survey",
+      "Buy &lt;tea&gt;",
+      "Open site",
+      "It went through",
+      "It did not",
+      "Dismiss",
+    ])
+      expect(markup).toContain(label);
+    const state = control.state(true);
+    expect(verificationTarget("browzer://agents/", state, id)).toBe(record.site);
+    expect(verificationTarget("browzer://new/", state, id)).toBeUndefined();
+    expect(verificationTarget("browzer://agents/", state, crypto.randomUUID())).toBeUndefined();
+    expect(action.safeParse(["verification_open", id]).success).toBeTrue();
+    expect(action.safeParse(["verification_open", record.site]).success).toBeFalse();
+    expect(
+      agentAction.safeParse(["verification_resolve", { id, resolution: "approve" }]).success,
+    ).toBeFalse();
+    const choice = { id, resolution: "did_not_happen" } as const;
+    const request = agentAction.parse(["verification_resolve", choice]);
+    expect(await control.act(request)).toBeTrue();
+    await refresh();
+    expect(calls).toEqual([choice]);
+    expect(control.state(false).waiting).toBe(before);
+    expect(await centreHtml(control)).not.toContain("Pending verification");
+    record.site = "file:///private";
+    expect(verificationTarget("browzer://agents/", state, id)).toBeUndefined();
+  } finally {
+    await control.close();
+  }
+});
 
 test("emergency controls stay available with no agents and follow service status", async () => {
   const { control, client, refresh } = await connected();

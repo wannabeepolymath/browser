@@ -6,6 +6,7 @@ import {
   type ServiceEvent,
   type TaskEvent,
   type TaskState,
+  type Verification,
 } from "@browzer/protocol";
 import type { InboxEntry } from "./notify";
 
@@ -208,6 +209,7 @@ export type Recent = {
   at: number;
   text: string;
   agent: boolean;
+  resolved?: boolean;
   actionId?: string | undefined;
   request?: { tabId: string; reason: string };
 };
@@ -218,7 +220,7 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   const transfer = operation === "takeover" || operation === "handback";
   if (!transfer && (e.state === "human_controlled" || e.state === "paused")) return;
   const agent = operation === "task_progress";
-  let text = operations.get(operation);
+  let text = operation === "verification_resolve" ? e.message : operations.get(operation);
   const tabId = operation === "handoff_request" ? e.tabId : undefined;
   let reason = "";
   if (agent || tabId) {
@@ -249,6 +251,7 @@ export function recordActivity(recent: Recent[], e: TaskEvent) {
   }
   if (!text) return;
   const row: Recent = { at: e.at, text, agent, actionId };
+  if (operation === "verification_resolve") row.resolved = true;
   if (tabId) row.request = { tabId, reason };
   recent.unshift(row);
   if (recent.length > 8) recent.pop();
@@ -298,6 +301,7 @@ export const cardGroup = (card: Card) =>
   card.handoffs.length ? "Waiting on you" : group(card.state);
 export type Centre = {
   emergencyStopped: boolean;
+  verifications: Verification[];
   stale: boolean;
   held: Record<string, number>;
   agents: Output<"agents_list">;
