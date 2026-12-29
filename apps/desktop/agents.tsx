@@ -1703,15 +1703,27 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     <article className="agents">
       <div className="agent-row agent-heading">
         <h1 className="mr-auto">Agents</h1>
-        {status === "connected" && !!data?.agents.length && (
+        {status === "connected" && !data?.emergencyStopped && (
           <button
             type="button"
             className={activeTasks ? "secondary warning agent-row" : "link subtle agent-row"}
             title="Command or Control + Option or Alt + Shift + ."
-            onClick={() => run("stopAgents")}
+            onClick={() => act("emergency_stop")}
           >
             <CircleStop size={16} /> Stop all agents <kbd>⌘⌥⇧.</kbd>
           </button>
+        )}
+        {status === "connected" && data?.emergencyStopped && (
+          <div className="agent-row agent-notice w-full" role="status">
+            <CircleStop size={16} />
+            <div className="flex-1">
+              <strong>All agents are stopped</strong>
+              <p>Resuming allows new work. Stopped tasks won’t restart.</p>
+            </div>
+            <button type="button" className="secondary" onClick={() => act("emergency_resume")}>
+              Resume
+            </button>
+          </div>
         )}
       </div>
       {engine !== "running" && (

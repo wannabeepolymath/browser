@@ -974,6 +974,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       assert.equal((await agent.session_list()).length, 0);
       await button("Add sign-in").waitFor();
       assert.equal(await identities.getByText("Unfinished").count(), 0);
+      const banner = page.getByRole("status").filter({ hasText: "All agents are stopped" });
+      await banner.waitFor();
+      await assert.rejects(agent.session_create(), { code: "emergency_stopped" });
+      await button("Resume", banner).click();
+      await banner.waitFor({ state: "detached" });
+      assert.deepEqual(await agent.session_list(), []);
     }
     console.log(
       "PASS grant creation and revocation, filter, pause, resume, stop, stop all and shortcut",

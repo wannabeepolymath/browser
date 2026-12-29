@@ -297,6 +297,7 @@ export type Card = ListedTask & {
 export const cardGroup = (card: Card) =>
   card.handoffs.length ? "Waiting on you" : group(card.state);
 export type Centre = {
+  emergencyStopped: boolean;
   stale: boolean;
   held: Record<string, number>;
   agents: Output<"agents_list">;

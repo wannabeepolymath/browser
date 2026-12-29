@@ -13,7 +13,6 @@ import {
   type Card,
   type Centre,
   cardGroup,
-  type Engine,
   engineUnavailable,
   type ListedTask,
   type LiveEvent,
@@ -39,6 +38,7 @@ import { servicePaths } from "./service-paths";
 const handingBack = Symbol();
 const name = "Browzer desktop";
 const empty = (): Centre => ({
+  emergencyStopped: false,
   stale: false,
   held: {},
   agents: [],
@@ -429,14 +429,9 @@ export class Control {
     const dirty = this.dirty;
     this.dirty = new Set();
     try {
-      // Read once per subscription. A live event during this read takes precedence.
-      if (!this.data.engine) {
-        const snapshot: { pid: number; engine?: Engine } = await c.status();
-        if (this.client !== c) return;
-        this.data.engine ??= snapshot.engine ?? "running";
-      }
       const signIn = this.signIn;
-      const [approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
+      const [status, approvals, grants, agents, sessions, tasks, identities] = await Promise.all([
+        c.status(),
         c.approvals_list(),
         c.grants_list(),
         c.agents_list(),
@@ -510,7 +505,9 @@ export class Control {
           ...i,
           taskId: sessions.find((s) => s.identityId === i.id)?.id,
         })),
-        ...(this.data.engine && { engine: this.data.engine }),
+        // A live engine event takes precedence over the snapshot.
+        engine: this.data.engine ?? status.engine ?? "running",
+        emergencyStopped: status.emergencyStopped,
         changes: this.data.changes,
         cards: cards.reverse(),
         grants,
@@ -546,7 +543,7 @@ export class Control {
             };
           }),
       };
-      this.seen ||= !!people.length || !!cards.length;
+      this.seen ||= status.emergencyStopped || !!people.length || !!cards.length;
       this.status = "connected";
       clearTimeout(this.expiry);
       const next = [...approvals, ...grants].reduce((at, a) => Math.min(at, a.expiresAt), Infinity);
@@ -707,7 +704,10 @@ export class Control {
   }
 
   async stopAll() {
-    if (this.status === "connected" || this.status === "external") await this.client?.stop_all();
+    // A standalone service has no desktop control token. Only one-shot stop is available.
+    if (this.status === "external") await this.client?.stop_all();
+    else if (this.status === "connected" && (await this.act(["emergency_stop"])) !== true)
+      throw Error("Could not stop all agents");
   }
 
   async canRestart({ allowDisconnected = false } = {}): Promise<boolean> {
@@ -838,6 +838,10 @@ export class Control {
           if (this.signIn?.identityId === a[1] || !this.data.identities.some((i) => i.id === a[1]))
             return false;
           await c.identity_delete({ identityId: a[1] });
+          break;
+        case "emergency_stop":
+        case "emergency_resume":
+          await c[a[0]]();
           break;
         case "refresh":
           clearTimeout(this.retry);

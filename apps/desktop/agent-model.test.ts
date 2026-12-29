@@ -15,6 +15,7 @@ for (const status of ["connected", "external", "starting", "disconnected"]) {
     const control = new Control("", () => {}, "/unused");
     const client = {
       emergency_stop: async () => calls.push("persistent"),
+      emergency_resume: async () => calls.push("resume"),
       stop_all: async () => calls.push("once"),
     };
     Object.assign(control, { status, client, refresh: () => {} });
@@ -22,7 +23,17 @@ for (const status of ["connected", "external", "starting", "disconnected"]) {
     expect(calls).toEqual(
       status === "connected" ? ["persistent"] : status === "external" ? ["once"] : [],
     );
-    expect(await control.act(["emergency_resume"])).toBeFalse();
+    expect(await control.act(["emergency_resume"])).toBe(status === "connected");
+    expect(calls.includes("resume")).toBe(status === "connected");
+    expect((await centreHtml(control)).includes("Stop all agents")).toBe(status === "connected");
+    if (status === "connected") {
+      Object.assign(client, {
+        emergency_stop: async () => {
+          throw Error();
+        },
+      });
+      await expect(control.stopAll()).rejects.toThrow("Could not stop all agents");
+    }
   });
 }
 
@@ -722,6 +733,7 @@ test("emergency controls stay available with no agents and follow service status
   const { control, client, refresh } = await connected();
   try {
     let stopped = false;
+    Object.assign(control, { seen: false });
     Object.assign(client, {
       agents_list: async () => [],
       tasks_list: async () => [],
@@ -738,10 +750,14 @@ test("emergency controls stay available with no agents and follow service status
     expect(await centreHtml(control)).toContain("Stop all agents");
     await control.stopAll();
     await Bun.sleep(0);
+    expect(control.state(false).visible).toBeTrue();
     const banner = await centreHtml(control);
     expect(banner).toContain("All agents are stopped");
     expect(banner).toContain("Resume");
     expect(banner).not.toContain("Stop all agents");
+    Object.assign(control, { status: "disconnected" });
+    expect(await centreHtml(control)).not.toContain("All agents are stopped");
+    Object.assign(control, { status: "connected" });
     expect(await control.act(["emergency_resume"])).toBeTrue();
     await Bun.sleep(0);
     expect(await centreHtml(control)).toContain("Stop all agents");
