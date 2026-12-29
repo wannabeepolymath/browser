@@ -706,7 +706,7 @@ describe("transaction approval", () => {
             if (generated)
               return new Response(
                 `<button onclick="const a=document.createElement('a');
-              a.download='${name}'; a.href=${kind === "blob" ? "URL.createObjectURL(new Blob(['blob']))" : "'data:text/plain,data'"}; a.click()">Report</button>`,
+              a.download='${name}'; a.href=${kind === "blob" ? "window.URL.createObjectURL(new Blob(['blob']))" : "'data:text/plain,data'"}; a.click()">Report</button>`,
                 { headers: { "Content-Type": "text/html" } },
               );
             if (new URL(req.url).pathname === "/")
@@ -741,6 +741,7 @@ describe("transaction approval", () => {
           const ref = view.elements.find((e) => e.label === "Report")?.ref;
           assert(ref);
           await run({ kind: "click", ref });
+          expect((await caller.diagnostics({ tabId })).errors).toEqual([]);
           const read = async () => (await caller.diagnostics({ tabId })).downloads?.[0];
           if (!generated) {
             await until(async () => (await read())?.state === "in_progress");
