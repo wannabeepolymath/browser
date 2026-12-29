@@ -1,14 +1,21 @@
-import type { Session, WebContents } from "electron";
+import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { installClipboard } from "../../../packages/browser-runtime/containment.ts";
 
-const clips = new WeakMap<Session, { origin: string; text: string }>();
+type Clipboard = { value?: { origin: string; text: string } };
+const clipboards = new WeakMap<WebContents, Clipboard>();
 
-export function clearClipboard(session: Session) {
-  clips.delete(session);
+export function registerClipboard(wc: WebContents, clipboard: Clipboard) {
+  clipboards.set(wc, clipboard);
+}
+
+export function clearClipboard(clipboard: Clipboard) {
+  delete clipboard.value;
 }
 
 export async function watchClipboard(wc: WebContents, human: () => boolean) {
+  const clipboard = clipboards.get(wc);
+  if (!clipboard) throw Error("Missing hosted clipboard");
   const client = wc.debugger;
   const send = client.sendCommand.bind(client);
   const key = `__write_${crypto.randomUUID().replaceAll("-", "")}`;
@@ -34,7 +41,7 @@ export async function watchClipboard(wc: WebContents, human: () => boolean) {
       main.id === data.executionContextId
     ) {
       const allowed = !human();
-      if (allowed) clips.set(wc.session, { origin: main.origin, text: data.payload });
+      if (allowed) clipboard.value = { origin: main.origin, text: data.payload };
       void send("Runtime.evaluate", {
         contextId: main.id,
         expression: `window["${key}"](${allowed})`,
@@ -80,7 +87,7 @@ export async function paste(
   backendNodeId: number,
   before?: () => void,
 ) {
-  const clip = clips.get(wc.session);
+  const clip = clipboards.get(wc)?.value;
   const denied = Error("Paste requires task text and a focused editable target");
   if (!clip) throw denied;
   const send = wc.debugger.sendCommand.bind(wc.debugger);

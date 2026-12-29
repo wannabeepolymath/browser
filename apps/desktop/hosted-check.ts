@@ -924,6 +924,127 @@ async function check() {
   assert(url);
   const create = (options?: import("./hosted/network").NetworkOptions) =>
     createHostedSession(join(root, crypto.randomUUID()), options);
+  if (process.argv.includes("--shared-host")) {
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { ownerHandlers } = await import("./request-router.ts");
+    // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+    const { paste } = await import("./hosted/clipboard.ts");
+    const owner = new BrowserWindow({
+      show: false,
+      focusable: false,
+      skipTaskbar: true,
+      hiddenInMissionControl: true,
+      webPreferences: { partition: "persist:shared-smoke", sandbox: true },
+    });
+    const wc = owner.webContents;
+    const { session } = wc;
+    assert(session.isPersistent());
+    const handlers = ownerHandlers(session);
+    let requested = false;
+    handlers.check = (page, kind) => {
+      if (!page) return false;
+      assert.equal(page, wc);
+      return kind === "persistent-storage";
+    };
+    handlers.request = (page, kind, done) => {
+      assert.equal(page, wc);
+      if (kind === "persistent-storage") requested = true;
+      done(kind === "persistent-storage");
+    };
+    const path = join(root, "owner.txt");
+    let completed = 0;
+    handlers.download = (_, item, page) => {
+      assert.equal(page, wc);
+      item.setSavePath(path);
+      item.once("done", (_, state) => {
+        assert.equal(state, "completed");
+        completed++;
+      });
+    };
+    await signIn(wc, "member");
+    await wc.executeJavaScript("localStorage.test = 'owner'");
+    const host = () =>
+      createHostedSession(join(root, crypto.randomUUID()), { localOrigins: [url] }, session);
+    const a = host(),
+      b = host();
+    const left = (await a.openPage()).webContents,
+      right = (await b.openPage()).webContents;
+    const signedIn = async (page: WebContents) => {
+      await page.loadURL(`${url}/auth/account`);
+      assert.equal(
+        await page.executeJavaScript("get('identity').textContent"),
+        "Signed in as member",
+      );
+    };
+    await signedIn(left);
+    for (const page of [wc, left, right]) {
+      const human = page === wc;
+      const run = (code: string) => page.executeJavaScript(code, true);
+      assert.equal(page.session, session);
+      assert.equal(page.audioMuted, !human);
+      const win = BrowserWindow.fromWebContents(page);
+      assert(win && !win.isVisible() && !win.isFocusable() && !win.isFocused());
+      await page.loadURL(`${url}/files`);
+      assert.equal(
+        await run("navigator.permissions.query({name:'persistent-storage'}).then(p=>p.state)"),
+        human ? "granted" : "denied",
+      );
+      assert.equal(await run("navigator.storage.persist()"), human);
+      assert.equal(await run("document.pictureInPictureEnabled"), human);
+      assert.deepEqual(await run("['usb','hid','serial'].map(k=>k in navigator)"), [
+        human,
+        human,
+        human,
+      ]);
+      assert.equal(await run("document.featurePolicy.allowsFeature('display-capture')"), human);
+      assert.equal(
+        await run("typeof Object.getOwnPropertyDescriptor(Navigator.prototype,'clipboard').get"),
+        human ? "function" : "undefined",
+      );
+      await run("get('attachment').click()");
+    }
+    assert(requested, "owner permission request reached its handler");
+    await until(
+      () =>
+        completed === 1 &&
+        [a, b].every((h) => h.downloads.length === 1 && h.downloads[0]?.state === "completed"),
+    );
+    for (const page of [left, right]) {
+      await page.loadURL(`${url}/media`);
+      assert(await page.executeJavaScript("Object.isFrozen(navigator.clipboard)"));
+      await page.executeJavaScript(`navigator.clipboard.writeText('${page.id}')`);
+    }
+    const checkPaste = async (page: WebContents) => {
+      const { result } = await page.debugger.sendCommand("Runtime.evaluate", {
+        expression: "clipboard.value=''; clipboard.focus(); clipboard",
+      });
+      const { node } = await page.debugger.sendCommand("DOM.describeNode", {
+        objectId: result.objectId,
+      });
+      await paste({ webContents: page }, node.backendNodeId);
+      assert.equal(await page.executeJavaScript("clipboard.value"), String(page.id));
+    };
+    await checkPaste(left);
+    await assert.rejects(paste({ webContents: wc }, 1), /focused editable/);
+    await left.loadURL(`${url}/popup`);
+    assert(await left.executeJavaScript("window.open('/article') === null", true));
+    await left.executeJavaScript("get('beforeunload').click()", true);
+    await navigate(left, "get('leave').click()");
+    assert.equal(left.getURL(), `${url}/article`);
+    await a.destroy();
+    assert(left.isDestroyed() && !right.isDestroyed());
+    await checkPaste(right);
+    await b.destroy();
+    assert(right.isDestroyed() && !wc.isDestroyed());
+    await signedIn(wc);
+    assert.equal(await wc.executeJavaScript("localStorage.test"), "owner");
+    assert.equal(readFileSync(path, "utf8"), "Station report\n");
+    assert.deepEqual(readdirSync(root), ["owner.txt"]);
+    assert.deepEqual(readdirSync(fallback), []);
+    owner.destroy();
+    console.log("PASS shared login, owner data, permissions, downloads, headers and clipboards");
+    return;
+  }
   if (process.argv.includes("--request-router")) {
     // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
     const { filterRequests } = await import("./request-router.ts");

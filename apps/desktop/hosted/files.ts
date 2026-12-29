@@ -1,7 +1,7 @@
 import { lstatSync, mkdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import type { DownloadItem, Session, WebContents } from "electron";
+import type { DownloadItem, WebContents } from "electron";
 import type { FileRequest } from "../../../packages/browser-runtime/input";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
@@ -119,11 +119,10 @@ export function cleanup(run: () => Promise<void>) {
       }));
 }
 
-export function downloads(partition: Session, directory: string) {
+export function downloads(directory: string) {
   // Only take ownership of a fresh directory. Never remove a caller's existing files.
   if (!isAbsolute(directory)) throw Error("Expected an absolute download directory");
   mkdirSync(directory, { mode: 0o700 });
-  partition.setDownloadPath(directory);
   const records: {
     path: string;
     name: string;
@@ -133,7 +132,7 @@ export function downloads(partition: Session, directory: string) {
   }[] = [];
   const active = new Map<DownloadItem, Promise<void>>();
   let closed = false;
-  partition.on("will-download", (event, item) => {
+  function download(event: Electron.Event, item: DownloadItem) {
     if (closed) return event.preventDefault();
     const path = join(directory, crypto.randomUUID());
     item.setSavePath(path);
@@ -153,7 +152,7 @@ export function downloads(partition: Session, directory: string) {
       active.delete(item);
       resolve();
     });
-  });
+  }
   const remove = cleanup(async () => {
     const stopped = [...active.values()];
     for (const item of active.keys()) item.cancel();
@@ -162,6 +161,7 @@ export function downloads(partition: Session, directory: string) {
   });
   return {
     records,
+    download,
     destroy() {
       closed = true;
       return remove();
