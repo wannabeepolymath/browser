@@ -1014,8 +1014,13 @@ export async function createHost(
       }
       return tab(id, ctx).t;
     },
-    tab_list: ({ sessionId }, ctx) =>
-      session(sessionId, ctx.principal.human ? undefined : ctx).browser.tabs,
+    async tab_list({ sessionId }, ctx) {
+      const s = session(sessionId, ctx.principal.human ? undefined : ctx);
+      const hidden = () => ctx.principal.human || s.pausedBy === "human" || emergencyStopped;
+      if (hidden()) return s.browser.tabs;
+      const tabs = await s.browser.listTabs();
+      return hidden() ? s.browser.tabs : tabs;
+    },
     async tab_close({ tabId }, ctx) {
       const { s } = tab(tabId, ctx.principal.human ? undefined : ctx);
       checkClose(s, ctx);

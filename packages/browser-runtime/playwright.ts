@@ -29,7 +29,7 @@ import type { reserve } from "./identity";
 import { IdentityError } from "./identity-crypt";
 import type { Options } from "./index";
 import { clearMenu, sendInput } from "./input";
-import { isolated } from "./isolated";
+import { isolated, pageMetadata } from "./isolated";
 import { capture, Elements, redact, settleRequests } from "./page";
 import type { Previews } from "./preview";
 
@@ -165,6 +165,13 @@ export function playwrightPage(
   });
   page.once("crash", () => receive({ type: "lost" }));
   const driver: PageDriver = {
+    async metadata(generation) {
+      check(generation);
+      const url = page.url();
+      const [title, secrets] = await Promise.all([page.title(), elements.privateValues()]);
+      check(generation);
+      if (url === page.url()) return pageMetadata(url, title, secrets);
+    },
     async releaseInputs() {
       for (const key of keys) {
         await page.keyboard.up(key);

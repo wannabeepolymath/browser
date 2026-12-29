@@ -19,6 +19,9 @@ import { maxMessage, sanitized } from "../../packages/browser-runtime/diagnostic
 
 const id = actionRequest.shape.tabId;
 const generation = actionRequest.shape.generation;
+// Older peers reject unknown operations. Offer metadata in the opaque session
+// ID and wait for an explicit acknowledgement instead of probing a live page.
+export const metadataPrefix = "metadata:";
 const v = z.literal(1);
 const text = z.string();
 const bool = z.boolean();
@@ -56,7 +59,7 @@ const calls = z.discriminatedUnion("op", [
   }),
   session.extend({ op: z.literal("allowOrigin"), origin }),
   session.extend({ op: z.enum(["closeSession", "stopDiagnostics"]) }),
-  page.extend({ op: z.enum(["openPage", "closePage", "diagnostics"]) }),
+  page.extend({ op: z.enum(["openPage", "closePage", "diagnostics", "metadata"]) }),
   page.extend({
     op: z.literal("execute"),
     action: z.union([action, z.strictObject({ kind: z.literal("text"), poll: z.literal(true) })]),
@@ -99,6 +102,10 @@ const snapshot = z.strictObject({
   elements: z.array(z.strictObject({ ref: id, tag: text, label: text, testId: text.nullable() })),
 });
 const event = z.strictObject({ v, sequence: generation, pageId: id });
+const metadata = operations.tab_list.output.element
+  .pick({ url: true, title: true })
+  .required()
+  .strict();
 const reply = z.strictObject({ v, id, dispatched: bool });
 const changed = z.strictObject({ changed: facts });
 const screenshot = z.strictObject({ base64: text });
@@ -141,7 +148,17 @@ const response = z.union([
   }),
   reply.extend({
     dispatched: z.literal(false),
-    result: z.union([z.null(), text, snapshot, table, screenshot, facts, changed, diagnostics]),
+    result: z.union([
+      z.null(),
+      text,
+      snapshot,
+      metadata,
+      table,
+      screenshot,
+      facts,
+      changed,
+      diagnostics,
+    ]),
   }),
   reply.extend({
     dispatched: z.literal(true),

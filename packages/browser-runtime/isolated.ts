@@ -753,6 +753,13 @@ export function markFields(
   }
 }
 
+export function pageMetadata(url: string, title: string, secrets: string[]) {
+  return {
+    url: redact(url, secrets).slice(0, 2048),
+    title: redact(title, secrets).slice(0, 256),
+  };
+}
+
 export function describe(
   tree: Iterable<Aria | string>,
   url: string,
@@ -768,8 +775,7 @@ export function describe(
   layout?: { lines: string[]; refLines: number[] },
 ) {
   const observation: Omit<Observation, "id"> = {
-    url: redact(url, secrets).slice(0, 2048),
-    title: redact(title, secrets).slice(0, 256),
+    ...pageMetadata(url, title, secrets),
     text: "",
     truncated: false,
     elements: [],

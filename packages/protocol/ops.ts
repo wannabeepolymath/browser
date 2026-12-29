@@ -219,7 +219,11 @@ const ownership = z.object({
   generation: timestamp,
 });
 const tab = z.object({ id, sessionId: id, ownership });
-const listedTab = tab.extend({ blockedOrigin: siteOrigin.optional() });
+const listedTab = tab.extend({
+  blockedOrigin: siteOrigin.optional(),
+  url: z.string().max(2048).optional(),
+  title: z.string().max(256).optional(),
+});
 const bySession = z.strictObject({ sessionId: id });
 const byTab = z.strictObject({ tabId: id });
 const controlledTab = byTab.extend({ generation: timestamp });
@@ -705,7 +709,7 @@ export function description(name: Operation) {
     case "tab_create":
       return "Open a blank tab in sessionId. Pass result.id as tabId and result.ownership.generation as generation to action_run. Start with goto.";
     case "tab_list":
-      return "Find open tabs by sessionId, oldest first, so a tab opened by a click is last. For each tab you control, pass its id as tabId and ownership.generation as generation to action_run.";
+      return "Find open tabs by sessionId, oldest first, so a tab opened by a click is last. Use url and title when available to identify the page. For each tab you control, pass its id as tabId and ownership.generation as generation to action_run.";
     case "tab_close":
       return "Close one tab by tabId. Use tab_list to find remaining tabs or task_complete to finish verified work.";
     case "diagnostics":

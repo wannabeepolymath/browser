@@ -190,6 +190,15 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     expect(JSON.parse(await runCall("session_list", {}, true))).toEqual([
       { ...session, engine: "headless" },
     ]);
+    const by = { sessionId: "s" };
+    const ownership = { controller: task.agent, generation: 0, observers: [] };
+    const listed = { id: "t", ...by, ownership };
+    result = [listed];
+    expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
+    result = [{ ...listed, url: "http://localhost:8000/cart", title: "Cart" }];
+    expect(JSON.parse(await runCall("tab_list", by, true))).toEqual(result);
+    expect(await runCall("tab_list", by)).toContain("http://localhost:8000/cart");
+    expect(await runCall("tab_list", by)).toContain("Cart");
     for (const engine of ["hosted", "headless"]) {
       result = { ...session, id: crypto.randomUUID(), engine };
       const start = ["session", "start", "Read the survey"];

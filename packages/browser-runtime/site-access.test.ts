@@ -25,6 +25,7 @@ async function setup(available = true, ms = 60000, child?: { popup?: string }) {
   const events: unknown[] = [],
     loads: Action[] = [],
     allowed: string[] = [];
+  let latest!: Partial<PageDriver>;
   let send!: (event: PageEvent) => void;
   const execute = mock(() => {});
   const close = mock(async () => {});
@@ -56,6 +57,7 @@ async function setup(available = true, ms = 60000, child?: { popup?: string }) {
             },
             async setControl() {},
           };
+          latest = page;
           return page as PageDriver;
         },
       };
@@ -92,13 +94,91 @@ async function setup(available = true, ms = 60000, child?: { popup?: string }) {
       await expect(run(action, generation)).rejects.toMatchObject({ code: "approval_required" });
       return h.approval_request({ sessionId }, ctx);
     };
-    return { sessionId, tabId, run, ask };
+    const receive = send;
+    const navigate = (origin: string) => receive({ type: "navigation", origin });
+    return { sessionId, tabId, run, ask, driver: latest, navigate };
   }
   const approve = (id: { approvalId: string }) =>
     h.approval_decide({ ...id, decision: "approve_once" });
   const blocked = (target = origin) => send({ type: "siteBlocked", origin: target });
   return { h, create, page, facts, approve, loads, allowed, events, blocked, execute, close };
 }
+
+test("tab details require current site access and a matching main frame", async () => {
+  const { h, page, approve } = await setup();
+  const { sessionId, ask, run, tabId, driver, navigate } = await page();
+  const list = async () => operations.tab_list.output.parse(await h.tab_list({ sessionId }, ctx));
+  const before = await list();
+  expect(before.map((t) => t.id)).toEqual([tabId]); // Legacy driver.
+  const data = { url: `${origin}/order`, title: "Order" };
+  const read = mock(async () => data);
+  driver.metadata = read;
+  navigate(origin);
+  expect(await list()).toEqual(before);
+  expect(read).not.toHaveBeenCalled();
+  await approve(await ask());
+  await run();
+  expect(await list()).toMatchObject([{ id: tabId, ...data }]);
+  const owner = { ...ctx, principal: { agent, human: true } };
+  h.session_pause({ sessionId }, owner);
+  expect(await list()).toEqual(before);
+  h.session_resume({ sessionId }, owner);
+  data.url = `${origin}:8443/other`;
+  expect(await list()).toEqual(before);
+  await expect(h.tab_list({ sessionId }, other)).rejects.toMatchObject({
+    code: "session_not_found",
+  });
+});
+
+test("tab details recheck ownership after all reads, including takeover and handback", async () => {
+  const { h, page } = await setup();
+  const local = "http://127.0.0.1:8000";
+  const { id: sessionId } = await h.session_create(
+    { engine: "hosted", localOrigins: [local] },
+    ctx,
+  );
+  const { tabId, run, driver, navigate } = await page(sessionId);
+  const list = () => h.tab_list({ sessionId }, ctx);
+  const data = { url: `${local}/order`, title: "Order" };
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof data>();
+  driver.metadata = async () => {
+    started.resolve();
+    return pending.promise;
+  };
+  navigate("http://127.0.0.1:8001");
+  const browser = host.browserFor(tabId);
+  expect(await list()).toEqual(browser.tabs);
+  navigate(local);
+  const reading = list();
+  await started.promise;
+  const { generation } = await h.takeover({ tabId });
+  pending.resolve(data);
+  expect(await reading).toEqual(browser.tabs);
+  expect(await list()).toEqual(browser.tabs);
+  await h.handback({ tabId, generation });
+  expect(await list()).toEqual(browser.tabs);
+  await run({ kind: "snapshot" }, generation + 1);
+  expect(await list()).toMatchObject([{ id: tabId, ...data }]);
+
+  const second = await page(sessionId);
+  second.navigate(local);
+  const sibling = Promise.withResolvers<typeof data>();
+  const slow = Promise.withResolvers<void>();
+  second.driver.metadata = () => {
+    slow.resolve();
+    return sibling.promise;
+  };
+  const both = list();
+  await slow.promise;
+  await Bun.sleep(0);
+  const again = await h.takeover({ tabId });
+  const back = await h.handback({ tabId, generation: again.generation });
+  await run({ kind: "snapshot" }, back.generation);
+  expect(await both).toEqual(browser.tabs);
+  expect(await list()).toMatchObject([{ id: tabId, ...data }, { id: second.tabId }]);
+  sibling.resolve(data);
+});
 
 test("shared clicks open approved HTTPS sites only and report the blocked origin without retrying a click", async () => {
   const child = { popup: "" };
@@ -111,15 +191,15 @@ test("shared clicks open approved HTTPS sites only and report the blocked origin
   const click = { kind: "click", ref: "more" } as const;
   child.popup = `${origin}:8443/report?private`;
   expect(await run(click)).toMatchObject({ blockedOrigin: `${origin}:8443` });
-  expect(tabs()).toHaveLength(1);
+  expect(await tabs()).toHaveLength(1);
   child.popup = "http://1.1.1.1/report";
   expect(await run(click)).toBeNull();
-  expect(tabs()).toHaveLength(1);
+  expect(await tabs()).toHaveLength(1);
   child.popup = `${origin}/report`;
   await run({ kind: "submit", ref: "more" });
-  expect(tabs()).toHaveLength(1);
+  expect(await tabs()).toHaveLength(1);
   await run(click);
-  expect(tabs()).toHaveLength(2);
+  expect(await tabs()).toHaveLength(2);
   expect(loads).toEqual([goto(), goto(child.popup)]);
 });
 
@@ -394,8 +474,8 @@ test.each(["private", "shared"] as const)("blocked frame and redirect in %s", as
   if (mode === "shared") await approve(await ask());
   const blockedOrigin = `${origin}:8443`;
   const report = () => blocked(`${blockedOrigin}/secret?query#fragment`);
-  const tabs = () => operations.tab_list.output.parse(h.tab_list({ sessionId }, ctx));
-  const before = tabs();
+  const tabs = async () => operations.tab_list.output.parse(await h.tab_list({ sessionId }, ctx));
+  const before = await tabs();
   execute.mockImplementationOnce(report);
   const result = operations.action_run.output.parse(await run());
   const details = mode === "shared" ? { blockedOrigin } : {};
@@ -409,8 +489,8 @@ test.each(["private", "shared"] as const)("blocked frame and redirect in %s", as
   });
   const failure = await run().catch((e: Fault) => rpcError.parse({ code: e.code, ...e.details }));
   expect(failure).toEqual({ code: "outcome_unknown", ...details });
-  expect(JSON.stringify(tabs())).toBe(JSON.stringify([{ ...before[0], ...details }]));
+  expect(JSON.stringify(await tabs())).toBe(JSON.stringify([{ ...before[0], ...details }]));
   expect(await run({ kind: "text" })).toBe("sibling");
-  expect(tabs()).toEqual(before);
+  expect(await tabs()).toEqual(before);
   if (mode === "shared") await ask(goto(blockedOrigin));
 });
