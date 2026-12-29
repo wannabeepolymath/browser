@@ -20,7 +20,7 @@ type Tools =
   | { type: "browserTools"; status: "failed" | "notReported"; message: string };
 
 const statusPage = z.object({
-  nextCursor:z.string().nullish(),
+  nextCursor: z.string().nullish(),
   data: z.array(
     z.object({
       name: z.string(),
@@ -30,15 +30,23 @@ const statusPage = z.object({
     }),
   ),
 });
-type Handoff = {token:string;socketPath:string};
-const restrictedThread=z.object({
-  thread:z.object({ephemeral:z.literal(true)}),
-  approvalPolicy:z.literal("never"),
-  sandbox:z.object({type:z.literal("readOnly"),networkAccess:z.literal(false)}),
+type Handoff = { token: string; socketPath: string };
+const restrictedThread = z.object({
+  thread: z.object({ ephemeral: z.literal(true) }),
+  approvalPolicy: z.literal("never"),
+  sandbox: z.object({ type: z.literal("readOnly"), networkAccess: z.literal(false) }),
 });
 const disabledFeatures = {
-  shell_tool:false, unified_exec:false, shell_snapshot:false, js_repl:false, multi_agent:false,
-  apps:false, plugins:false, hooks:false, computer_use:false, browser_use:false,
+  shell_tool: false,
+  unified_exec: false,
+  shell_snapshot: false,
+  js_repl: false,
+  multi_agent: false,
+  apps: false,
+  plugins: false,
+  hooks: false,
+  computer_use: false,
+  browser_use: false,
 };
 
 export type ChatEvent =
@@ -105,19 +113,19 @@ export class CodexChat {
     cwd: string,
     private readonly emit: (event: ChatEvent) => void,
     launcher: Launcher,
-    task?:Handoff,
+    task?: Handoff,
   ) {
     this.rpc = new ChatProcess({
       file,
       cwd,
       args: ["app-server"],
-      ...(task && {taskToken:task.token}),
+      ...(task && { taskToken: task.token }),
       // Let the turn/start continuation set the id before processing coalesced notifications.
       onNotification: (method, params) => queueMicrotask(() => this.receive(method, params)),
       onRequest: (method, params, reply, wireId) => {
         queueMicrotask(() => {
           if (this.closed) return;
-          if(task) {
+          if (task) {
             reply();
             return;
           }
@@ -141,10 +149,10 @@ export class CodexChat {
         this.emit({ type: "closed" });
       },
     });
-    this.ready = this.start(cwd, launcher,task);
+    this.ready = this.start(cwd, launcher, task);
   }
 
-  private async start(cwd: string, { command, args }: Launcher, task?:Handoff) {
+  private async start(cwd: string, { command, args }: Launcher, task?: Handoff) {
     // Allow 30 seconds for a cold start including tool discovery, then free the sidebar for retry.
     const deadline = setTimeout(() => {
       void this.rpc.close(new Error(startupFailure));
@@ -167,43 +175,55 @@ export class CodexChat {
         cwd,
         ephemeral: true,
         // Same config shape as the 0.180.0 app-server mcp_server_status tests.
-        config: task ? {
-          web_search:"disabled",
-          features:disabledFeatures,
-          mcp_servers:{browzer:{
-            command, args:[...args,"--saved-task"],
-            env:{BROWZER_SOCKET:task.socketPath},
-            env_vars:["BROWZER_TASK_TOKEN"],
-            default_tools_approval_mode:"approve",
-          }},
-        } : { mcp_servers: { browzer: { command, args } } },
+        config: task
+          ? {
+              web_search: "disabled",
+              features: disabledFeatures,
+              mcp_servers: {
+                browzer: {
+                  command,
+                  args: [...args, "--saved-task"],
+                  env: { BROWZER_SOCKET: task.socketPath },
+                  env_vars: ["BROWZER_TASK_TOKEN"],
+                  default_tools_approval_mode: "approve",
+                },
+              },
+            }
+          : { mcp_servers: { browzer: { command, args } } },
         sandbox: "read-only",
         approvalsReviewer: "user",
-        approvalPolicy: task ? "never" : {
-          granular: {
-            sandbox_approval: true,
-            rules: false,
-            skill_approval: false,
-            request_permissions: true,
-            mcp_elicitations: true,
-          },
-        },
+        approvalPolicy: task
+          ? "never"
+          : {
+              granular: {
+                sandbox_approval: true,
+                rules: false,
+                skill_approval: false,
+                request_permissions: true,
+                mcp_elicitations: true,
+              },
+            },
       });
       this.threadId = z.object({ thread: identified }).parse(response).thread.id;
       if (task) {
         restrictedThread.parse(response);
-        const features = z.object({
-          data:z.array(z.object({name:z.string(),enabled:z.literal(false)})),
-          nextCursor:z.null(),
-        }).parse(await this.rpc.request("experimentalFeature/list",{
-          threadId:this.threadId,names:Object.keys(disabledFeatures),
-        }));
-        if (!features.data.some(f=>f.name==="shell_tool")) throw Error();
+        const features = z
+          .object({
+            data: z.array(z.object({ name: z.string(), enabled: z.literal(false) })),
+            nextCursor: z.null(),
+          })
+          .parse(
+            await this.rpc.request("experimentalFeature/list", {
+              threadId: this.threadId,
+              names: Object.keys(disabledFeatures),
+            }),
+          );
+        if (!features.data.some((f) => f.name === "shell_tool")) throw Error();
       }
-      const status = await this.browserTools(this.threadId,!!task);
+      const status = await this.browserTools(this.threadId, !!task);
       if (this.closed) return false;
-      if(task) {
-        if(status.status!=="connected") throw Error();
+      if (task) {
+        if (status.status !== "connected") throw Error();
         return true;
       }
       this.emit(status);
@@ -235,7 +255,7 @@ export class CodexChat {
     }
   }
 
-  private async browserTools(threadId: string, restricted:boolean): Promise<Tools> {
+  private async browserTools(threadId: string, restricted: boolean): Promise<Tools> {
     const unavailable = (reason: string): Tools => ({
       type: "browserTools",
       status: "failed",
@@ -253,12 +273,12 @@ export class CodexChat {
           timeout,
           this.rpc.request("mcpServerStatus/list", {
             threadId,
-            ...(!restricted && {serverName:"browzer"}),
+            ...(!restricted && { serverName: "browzer" }),
             detail: "toolsAndAuthOnly",
           }),
         ]);
         const page = statusPage.parse(result);
-        if(restricted && (page.nextCursor!==null || page.data.length!==1)) throw Error();
+        if (restricted && (page.nextCursor !== null || page.data.length !== 1)) throw Error();
         const server = page.data.find((s) => s.name === "browzer");
         if (!server)
           return {
@@ -269,8 +289,14 @@ export class CodexChat {
         if (server.runtimeStatus === "starting" || server.runtimeStatus === "notStarted") continue;
         if (server.toolsError) return unavailable("Codex could not list Browzer tools.");
         if (server.runtimeStatus !== "connected") return unavailable("Browzer did not connect.");
-        if(restricted && (!server.tools.action_run || !server.tools.tab_list || !server.tools.task_complete ||
-          Object.keys(server.tools).some(name=>!savedTools.has(name)))) throw Error();
+        if (
+          restricted &&
+          (!server.tools.action_run ||
+            !server.tools.tab_list ||
+            !server.tools.task_complete ||
+            Object.keys(server.tools).some((name) => !savedTools.has(name)))
+        )
+          throw Error();
         return {
           type: "browserTools",
           status: "connected",

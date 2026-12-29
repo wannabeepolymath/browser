@@ -528,6 +528,9 @@ for (const [name, failure] of [
   ["write access", "write"],
   ["network access", "network"],
   ["approval changes", "approval"],
+  ["persistent thread", "persistent"],
+  ["missing browser action", "missing"],
+  ["enabled unified execution", "exec"],
   ["extra server", "extra"],
   ["another page of servers", "pagination"],
   ["unrestricted launcher", "unrestricted"],
@@ -536,7 +539,7 @@ for (const [name, failure] of [
 ] as const) {
   test(`saved task checks effective policy and tools before sending: ${name}`, async () => {
     const token = crypto.randomUUID();
-    const {file,cwd}=fakeAgent(`
+    const { file, cwd } = fakeAgent(`
       import assert from "node:assert/strict";
       import {createInterface} from "node:readline";
       import {writeFileSync} from "node:fs";
@@ -558,17 +561,18 @@ for (const [name, failure] of [
           assert.equal(params.sandbox,"read-only");
           assert.equal(params.approvalPolicy,"never");
           assert(params.ephemeral);
-          reply({thread:{id:"t",ephemeral:true},approvalPolicy:failure==="approval"?"on-request":"never",
+          reply({thread:{id:"t",ephemeral:failure!=="persistent"},approvalPolicy:failure==="approval"?"on-request":"never",
             sandbox:{type:failure==="write"?"workspaceWrite":"readOnly",networkAccess:failure==="network"}});
         }
         if(method==="experimentalFeature/list") {
           assert.equal(params.threadId,"t");
-          reply({data:failure==="unknown"?[]:[{name:"shell_tool",enabled:failure==="shell"},{name:"unified_exec",enabled:false}],nextCursor:null});
+          reply({data:failure==="unknown"?[]:[{name:"shell_tool",enabled:failure==="shell"},{name:"unified_exec",enabled:failure==="exec"}],nextCursor:null});
         }
         if(method==="mcpServerStatus/list"){
           assert.equal(params.serverName,undefined);
           const tools={action_run:{},task_complete:{},tab_list:{}};
           if(failure==="unrestricted") tools.session_create={};
+          if(failure==="missing") delete tools.action_run;
           const server={name:"browzer",runtimeStatus:"connected",tools};
           reply({data:failure==="extra"?[server,{...server,name:"extra"}]:[server],nextCursor:failure==="pagination"?"next":null});
         }
@@ -577,11 +581,17 @@ for (const [name, failure] of [
           reply({turn:{id:"u"}});
         }
       }`);
-    const chat = new CodexChat(file,cwd,()=>{},{command:"/fake/bun",args:["mcp"]},{token,socketPath:"/test/s"});
+    const chat = new CodexChat(
+      file,
+      cwd,
+      () => {},
+      { command: "/fake/bun", args: ["mcp"] },
+      { token, socketPath: "/test/s" },
+    );
     chats.push(chat);
     expect(await chat.ready).toBe(!failure);
-    if(failure) await expect(chat.send("read")).rejects.toThrow();
+    if (failure) await expect(chat.send("read")).rejects.toThrow();
     else await chat.send("read");
-    expect(existsSync(join(cwd,"sent"))).toBe(!failure);
+    expect(existsSync(join(cwd, "sent"))).toBe(!failure);
   });
 }

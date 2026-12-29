@@ -7,7 +7,17 @@ export function mcpLauncher(location: string | { command: string; cli: string })
 }
 
 export const savedTools = new Set<string>([
-  "action_run", "approval_request", "approval_status", "control_status", "diagnostics",
-  "download_export", "handoff_request", "session_status", "tab_close", "tab_create",
-  "tab_list", "task_complete", "task_progress",
+  "action_run",
+  "approval_request",
+  "approval_status",
+  "control_status",
+  "diagnostics",
+  "download_export",
+  "handoff_request",
+  "session_status",
+  "tab_close",
+  "tab_create",
+  "tab_list",
+  "task_complete",
+  "task_progress",
 ]);
