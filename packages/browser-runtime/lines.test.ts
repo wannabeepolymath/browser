@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
-import { type Aria, describe, isolated } from "./isolated";
+import { type Aria, describe, isolated, type Marker, markInvalid } from "./isolated";
 
 function capture(tree: (Aria | string)[]) {
   const layout = { lines: [] as string[], refLines: [] as number[] };
@@ -53,6 +53,63 @@ test("truncation preserves the old budget and emits no partial marker", () => {
   expect(lines.join("\n")).toBe(view.text);
   expect(view.elements).toEqual([]);
   expect(refLines).toEqual([]);
+});
+
+test("only native user-invalid controls expose a fixed reason, never field data", () => {
+  class Node {
+    isConnected = true;
+    localName = "input";
+    value = "private-entry";
+    pattern = "private-pattern";
+    validationMessage = "private-message";
+    validity = {};
+    touched = false;
+    matches = (selector: string) => selector === ":user-invalid" && this.touched;
+    getAttribute = () => null;
+  }
+  class Input extends Node {}
+  const field = new Input();
+  const document = { createElement: () => ({}), activeElement: field, hasFocus: () => true };
+  const { query } = runInNewContext(`(${isolated.toString()})()`, {
+    document,
+    Element: Node,
+    HTMLElement: Node,
+    HTMLSelectElement: class {},
+    HTMLTextAreaElement: class {},
+    HTMLInputElement: Input,
+  });
+  const info = (el = field) => JSON.parse(query(el, "info").textContent);
+  expect(info(Object.assign(new Node(), { touched: true })).invalid).toBeUndefined();
+  const node = { role: "textbox", name: "Card", ref: "e1", text: field.value };
+  const fake = "Card invalid:other [ref=e1]";
+  const tree = [node, fake, { ...node, ref: "e2", name: "Name" }];
+  expect(info().invalid).toBeUndefined();
+  field.validity = { valueMissing: true };
+  expect(info().invalid).toBeUndefined();
+  field.touched = true;
+  for (const [why, flags] of Object.entries({
+    missing: ["valueMissing"],
+    format: ["patternMismatch", "typeMismatch"],
+    range: ["tooLong", "tooShort", "rangeUnderflow", "rangeOverflow", "stepMismatch"],
+    other: ["customError"],
+  })) {
+    for (const flag of flags) {
+      field.validity = { [flag]: true };
+      const data = info();
+      const markers: Marker[] = [];
+      const view = describe(tree, "", "", [], (_ref, _key, _el, at, line) =>
+        markers.push({ at, line, reason: data.invalid }),
+      );
+      markInvalid(view, markers);
+      const [a, b] = view.elements;
+      expect(view.text).toBe(
+        `textbox Card invalid:${why} [ref=${a?.ref}]\ntext ${fake}\ntextbox Name invalid:${why} [ref=${b?.ref}]\n`,
+      );
+      expect(JSON.stringify([data, view])).not.toContain("private-");
+    }
+  }
+  query(field, "mark");
+  expect(JSON.parse(query(field, "private").textContent)).toEqual([field.value]);
 });
 
 test("the isolated snapshot predicate reads sensitivity without changing human masking", () => {

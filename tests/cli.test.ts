@@ -99,8 +99,15 @@ test("help shows schema limits, table calls and how to verify a click or submit"
   calls.forEach(checkExample);
   expect(calls[0]).toContain('"kind":"table"}');
   expect(calls[1]).toContain('"kind":"table","ref":"REF"');
-  for (const kind of [undefined, "click", "submit"])
+  for (const kind of [undefined, "click", "submit"]) {
     expect(operationHelp("action_run", false, kind)).toMatch(verify);
+    expect(operationHelp("action_run", false, kind)).toMatch(
+      /nothing changes.*submit.*snapshot.*marked invalid.*repeating.*asking again/i,
+    );
+  }
+  expect(operationHelp("action_run", false, "fill")).toMatch(
+    /snapshots omit entered values.*visible page feedback.*submit.*marked invalid/i,
+  );
   expect(operationHelp("action_run", false)).toContain("Without ref, table lists tables");
   expect(operationHelp("action_run", false, "fill")).not.toMatch(verify);
 });

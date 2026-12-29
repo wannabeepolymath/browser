@@ -109,7 +109,15 @@ function guidance(name: Operation, kind?: string) {
     tips.push(
       'Click, fill, select and submit return null on success. Add "observe":"snapshot" beside action to get the page immediately afterward.',
     );
-  if (!kind || kind === "click" || kind === "submit") tips.push(verifyHint);
+  if (!kind || kind === "fill")
+    tips.push(
+      "Snapshots omit entered values, so check visible page feedback and, after submitting, look for fields marked invalid.",
+    );
+  if (!kind || kind === "click" || kind === "submit")
+    tips.push(
+      verifyHint,
+      "If nothing changes after a submit, take a snapshot and look for fields marked invalid before repeating the action or asking again.",
+    );
   return tips;
 }
 
