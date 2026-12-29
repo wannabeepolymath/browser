@@ -633,6 +633,7 @@ function Connections({ rows }: { rows: State["connections"] }) {
       ) : (
         (Object.keys(clients) as (keyof typeof clients)[]).map((client) => {
           const row = rows && rows !== "busy" ? rows[client] : undefined;
+          const detail = row && ("error" in row ? row.error : row.hint);
           return (
             <div key={client}>
               <div className="row">
@@ -654,8 +655,8 @@ function Connections({ rows }: { rows: State["connections"] }) {
                   <span className="subtle">Manual setup</span>
                 )}
               </div>
-              {row && "error" in row && (
-                <p className="subtle select-text whitespace-pre-wrap break-all">{row.error}</p>
+              {detail && (
+                <p className="subtle select-text whitespace-pre-wrap break-all">{detail}</p>
               )}
             </div>
           );
