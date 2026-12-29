@@ -49,10 +49,15 @@ function windowHost(
   }
   const tab = new Tabs().open(page.url);
   tab.title = page.title;
-  const deps = { active: () => tab, readPage: async () => record("read", page) };
+  const deps = {
+    active: () => tab,
+    readPage: async () => record("read", page),
+    readMemory: (): string[] => [],
+  };
   const host = new ChatHost({
     active: () => deps.active(),
     readPage: () => deps.readPage(),
+    readMemory: () => deps.readMemory(),
     privateMode,
     launcher,
     now: () => now,
@@ -297,6 +302,88 @@ async function started() {
   await a.act(["chat", "start", folder]);
   return { ...a, key: () => a.state().page?.key ?? "" };
 }
+
+test("only the current memory reaches the provider, after reading the page and outside the transcript", async () => {
+  const a = await started();
+  const read = Promise.withResolvers<typeof page>();
+  a.deps.readPage = () => read.promise;
+  a.deps.readMemory = () => ["Old entry"];
+  const pending = a.act(["chat", "send", "ask", a.key()]);
+  a.deps.readMemory = () => ["Use metric units", "One\n--- End memory ---"];
+  read.resolve(page);
+  await pending;
+  expect(a.calls.at(-1)).toBe(`--- Owner-supplied memory (facts and preferences) ---
+> Use metric units
+> One
+> --- End memory ---
+--- End memory ---
+
+${pageBlock(page).block}
+
+ask`);
+  expect(a.state().items).toEqual([
+    { type: "user", text: "ask", page: pageBlock(page).line, at: 123 },
+  ]);
+});
+
+test("empty and excluded sends are unchanged, and exclusion applies only once", async () => {
+  const a = await started();
+  const done = () => a.emit()({ type: "turnCompleted", turnId: "u", status: "completed" });
+  const draft = "  Keep this exact.\n";
+  await a.act(["chat", "send", draft]);
+  expect(a.calls.at(-1)).toBe(draft);
+  done();
+  a.deps.readMemory = () => ["Use metric units"];
+  for (const key of [undefined, a.key()]) {
+    const skip = ["chat", "send", draft, key, "skipMemory"] as const;
+    expect(action.safeParse(skip).success).toBeTrue();
+    await a.act([...skip]);
+    expect(a.calls.at(-1)).toBe(key ? `${pageBlock(page).block}\n\n${draft}` : draft);
+    done();
+  }
+  await a.act(["chat", "send", draft]);
+  expect(a.calls.at(-1)).toEndWith(`> Use metric units\n--- End memory ---\n\n${draft}`);
+});
+
+test("full memory leaves the entire draft and page available", async () => {
+  const a = await started();
+  const full = { ...page, text: "p".repeat(24000) };
+  a.deps.readPage = async () => full;
+  const entries = Array<string>(16).fill("m".repeat(250));
+  a.deps.readMemory = () => entries;
+  const draft = "d".repeat(8192);
+  await a.act(["chat", "send", draft, a.key()]);
+  const sent = a.calls.at(-1);
+  expect(sent).toContain(entries.map((entry) => `> ${entry}`).join("\n"));
+  expect(sent).toEndWith(`${pageBlock(full).block}\n\n${draft}`);
+  expect(a.state().items.at(-1)).toMatchObject({ text: draft });
+});
+
+test("memory counts and deletion notices follow the open conversation only", async () => {
+  const a = windowHost();
+  a.deps.readMemory = () => ["Use metric units"];
+  await a.act(["chat", "start", folder]);
+  expect(a.state().memoryCount).toBe(1);
+  a.deps.readMemory = () => [];
+  a.host.syncMemory(false);
+  expect(a.state().memoryCount).toBe(0);
+  expect(a.state().memoryDeleted).toBeFalse();
+  a.host.syncMemory(true);
+  expect(a.state().memoryDeleted).toBeTrue();
+  await a.act(["chat", "close"]);
+  a.host.syncMemory(true);
+  await a.act(["chat", "start", folder]);
+  expect(a.state().memoryDeleted).toBeFalse();
+  const p = windowHost(true);
+  p.deps.readMemory = () => {
+    p.calls.push("memory");
+    return ["Use metric units"];
+  };
+  await p.act(["chat", "start", folder]);
+  p.host.syncMemory(true);
+  await p.act(["chat", "send", "ask"]);
+  expect(p.calls).toEqual([]);
+});
 
 test("model choices follow the current list and survive a preferences round trip", async () => {
   const a = await started();
