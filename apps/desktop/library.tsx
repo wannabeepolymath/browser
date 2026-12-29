@@ -18,7 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Agents } from "./agents";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
-import { maxEntries, maxEntryLength, type MemoryEntry, memorySpace } from "./memory";
+import { type MemoryEntry, maxEntries, maxEntryLength, memorySpace } from "./memory";
 import {
   engines,
   exportMessage,
