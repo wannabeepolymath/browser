@@ -21,7 +21,7 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
 import { version } from "../../package.json";
 import { savedTools } from "../cli/launcher";
-import { actionOutput, failure, reply, snapshotActions } from "./result";
+import { actionOutput, failure, reply, snapshotActions, tabResult } from "./result";
 
 async function open(info?: Implementation, resumeToken?: string) {
   const label = {
@@ -95,6 +95,10 @@ function build(getService: typeof open, bound?: string) {
       signal.throwIfAborted();
       if (bound && !(await permitted(client, name, args, signal)))
         return failure("permission_denied");
+      if (name === "tab_list" && "sessionId" in args)
+        return tabResult(
+          await client.tab_list({ sessionId: args.sessionId, details: true }, signal),
+        );
       if (name === "action_run" && "action" in args)
         return await runAction(args as Input<"action_run">, (input) =>
           client.action_run(input, signal),
@@ -167,10 +171,8 @@ function build(getService: typeof open, bound?: string) {
     const outputSchema = z.object({
       result: name === "action_run" ? actionOutput : op.output,
       notice: z.string().optional(),
-      ...(name === "action_run" && {
-        truncated: z.boolean().optional(),
-        nextOffset: z.int().nonnegative().optional(),
-      }),
+      ...((name === "action_run" || name === "tab_list") && { truncated: z.boolean().optional() }),
+      ...(name === "action_run" && { nextOffset: z.int().nonnegative().optional() }),
       ...(name === "handoff_request" && { pending: z.literal(true), tabId: z.string() }),
     });
     // Publish the exact schema, but carry parse failures to our tool handler.

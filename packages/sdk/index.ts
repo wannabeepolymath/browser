@@ -230,7 +230,19 @@ export async function connect(options: Options): Promise<Client> {
       Object.entries(operations).map(([name, op]) => [
         name,
         async (params: unknown = {}, signal?: AbortSignal) => {
-          const result = op.output.safeParse(await send(++sequence, name, params, signal));
+          const value = await send(++sequence, name, params, signal).catch((error) => {
+            // Older services reject the optional field on this read-only request.
+            if (
+              name !== "tab_list" ||
+              !(error instanceof BrowzerError) ||
+              error.code !== "invalid_request"
+            )
+              throw error;
+            const parsed = operations.tab_list.input.safeParse(params);
+            if (!parsed.success || !parsed.data.details) throw error;
+            return send(++sequence, name, { sessionId: parsed.data.sessionId }, signal);
+          });
+          const result = op.output.safeParse(value);
           if (!result.success) throw new BrowzerError("invalid_request");
           return result.data;
         },

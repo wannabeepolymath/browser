@@ -107,7 +107,8 @@ async function setup(available = true, ms = 60000, child?: { popup?: string }) {
 test("tab details require current site access and a matching main frame", async () => {
   const { h, page, approve } = await setup();
   const { sessionId, ask, run, tabId, driver, navigate } = await page();
-  const list = async () => operations.tab_list.output.parse(await h.tab_list({ sessionId }, ctx));
+  const list = async () =>
+    operations.tab_list.output.parse(await h.tab_list({ sessionId, details: true }, ctx));
   const before = await list();
   expect(before.map((t) => t.id)).toEqual([tabId]); // Legacy driver.
   const data = { url: `${origin}/order`, title: "Order" };
@@ -138,17 +139,18 @@ test("tab details recheck ownership after all reads, including takeover and hand
     ctx,
   );
   const { tabId, run, driver, navigate } = await page(sessionId);
-  const list = () => h.tab_list({ sessionId }, ctx);
+  const list = () => h.tab_list({ sessionId, details: true }, ctx);
   const data = { url: `${local}/order`, title: "Order" };
   const started = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<typeof data>();
-  driver.metadata = async () => {
+  driver.metadata = mock(async () => {
     started.resolve();
     return pending.promise;
-  };
+  });
   navigate("http://127.0.0.1:8001");
   const browser = host.browserFor(tabId);
   expect(await list()).toEqual(browser.tabs);
+  expect(driver.metadata).not.toHaveBeenCalled();
   navigate(local);
   const reading = list();
   await started.promise;
@@ -165,10 +167,13 @@ test("tab details recheck ownership after all reads, including takeover and hand
   second.navigate(local);
   const sibling = Promise.withResolvers<typeof data>();
   const slow = Promise.withResolvers<void>();
-  second.driver.metadata = () => {
+  second.driver.metadata = mock(() => {
     slow.resolve();
     return sibling.promise;
-  };
+  });
+  expect(await h.tab_list({ sessionId }, ctx)).toEqual(browser.tabs);
+  expect(second.driver.metadata).not.toHaveBeenCalled();
+  const start = performance.now();
   const both = list();
   await slow.promise;
   await Bun.sleep(0);
@@ -176,8 +181,46 @@ test("tab details recheck ownership after all reads, including takeover and hand
   const back = await h.handback({ tabId, generation: again.generation });
   await run({ kind: "snapshot" }, back.generation);
   expect(await both).toEqual(browser.tabs);
+  expect(performance.now() - start).toBeLessThan(2000);
   expect(await list()).toMatchObject([{ id: tabId, ...data }, { id: second.tabId }]);
   sibling.resolve(data);
+});
+
+test("a sibling takeover or agent pause suspends all tab details until reads resume", async () => {
+  const { h, page } = await setup();
+  const local = "http://127.0.0.1:8000";
+  const { id: sessionId } = await h.session_create(
+    { engine: "hosted", localOrigins: [local] },
+    ctx,
+  );
+  const first = await page(sessionId);
+  const second = await page(sessionId);
+  const browser = host.browserFor(first.tabId);
+  const list = () => h.tab_list({ sessionId, details: true }, ctx);
+  const data = { url: `${local}/account`, title: "Account" };
+  const started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<typeof data>();
+  first.navigate(local);
+  second.navigate(local);
+  first.driver.metadata = async () => data;
+  second.driver.metadata = mock(() => {
+    started.resolve();
+    return pending.promise;
+  });
+  const reading = list();
+  await started.promise;
+  const tabId = first.tabId;
+  const { generation } = await h.takeover({ tabId });
+  pending.resolve(data);
+  expect(await reading).toEqual(browser.tabs);
+  expect(await list()).toEqual(browser.tabs);
+  await h.handback({ tabId, generation });
+  h.session_pause({ sessionId }, ctx);
+  expect(await list()).toEqual(browser.tabs);
+  expect(second.driver.metadata).toHaveBeenCalledTimes(1);
+  h.session_resume({ sessionId }, ctx);
+  await first.run({ kind: "snapshot" }, generation + 1);
+  expect(await list()).toMatchObject([data, data]);
 });
 
 test("shared clicks open approved HTTPS sites only and report the blocked origin without retrying a click", async () => {

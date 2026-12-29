@@ -488,7 +488,12 @@ export const operations = {
   session_resume: op("agent", bySession, session),
   session_close: op("agent", bySession, ok, "consequential"),
   tab_create: op("agent", bySession, tab),
-  tab_list: op("agent", bySession, listedTab.array(), "readOnly"),
+  tab_list: op(
+    "agent",
+    bySession.extend({ details: z.literal(true).optional() }),
+    listedTab.array(),
+    "readOnly",
+  ),
   tab_close: op("agent", byTab, ok, "consequential"),
   diagnostics: op("agent", byTab, diagnostics, "readOnly"),
   download_export: op(

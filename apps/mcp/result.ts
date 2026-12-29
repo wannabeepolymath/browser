@@ -64,10 +64,22 @@ export const actionOutput = z.union([
   z.object({ width: z.int(), height: z.int(), reduced: z.boolean() }),
 ]);
 
+const urlLimit = 1024;
+const clipUrl = (url: string) => url.slice(0, urlLimit);
+
+export function tabResult(tabs: Output<"tab_list">) {
+  if (!tabs.some((tab) => tab.url && tab.url.length > urlLimit)) return reply({ result: tabs });
+  return reply({
+    result: tabs.map((tab) => (tab.url ? { ...tab, url: clipUrl(tab.url) } : tab)),
+    truncated: true,
+    notice: "One or more tab URLs were truncated.",
+  });
+}
+
 function snapshot(value: Observation) {
   const result: Observation = {
     id: value.id,
-    url: value.url.slice(0, 1024),
+    url: clipUrl(value.url),
     title: value.title.slice(0, 512),
     elements: [],
     text: value.text.slice(0, 6000),
@@ -182,7 +194,7 @@ export function snapshotActions() {
     if (
       view &&
       "lines" in view &&
-      (view.url.length > 1024 ||
+      (view.url.length > urlLimit ||
         view.lines.join("\n").length > 6000 ||
         JSON.stringify(view).length > limit)
     ) {
