@@ -800,10 +800,18 @@ export class AgentSession {
       tab.page.humanInput(tab.control.ownership.generation, input, tab.pending.signal),
     );
   }
-  answerFiles(id: string, requestId: string, paths: string[] | null, generation: number) {
-    return this.#human(id, generation, (tab) =>
-      tab.page.answerFiles(generation, requestId, paths, tab.pending.signal),
-    );
+  answerFiles(
+    id: string,
+    requestId: string,
+    paths: string[] | null,
+    generation: number,
+    request?: AbortSignal,
+  ) {
+    return this.#human(id, generation, (tab) => {
+      const signal = request ? AbortSignal.any([request, tab.pending.signal]) : tab.pending.signal;
+      signal.throwIfAborted();
+      return tab.page.answerFiles(generation, requestId, paths, signal);
+    });
   }
   reject(review: Review, explicit = true) {
     if (this.#state !== "waiting_approval" || !isDeepStrictEqual(this.pending, review))

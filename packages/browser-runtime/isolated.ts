@@ -545,6 +545,7 @@ export function isolated() {
     }
     const file = root instanceof HTMLInputElement && root.type === "file";
     if (key === "file") return file ? root : null;
+    if (key === "fileOrigin") return file ? metadata(window.origin) : null;
     if (key === "info") {
       // Validation tracks agent edits. Presence follows the live value, including autofill.
       let state: Marker["state"];

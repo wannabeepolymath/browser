@@ -10,8 +10,8 @@ import {
   type DownloadSource,
   type DriverRequest,
   type DriverResponse,
+  fileOriginPrefix,
   fromService,
-  metadataPrefix,
   pipeWriter,
 } from "./driver-pipe";
 
@@ -227,7 +227,7 @@ export function driverClient(output: Writable, lifecycleMs = 30_000) {
     viewport?: Options["viewport"],
     shared?: boolean,
   ): Promise<SessionDriver> {
-    const sessionId = metadataPrefix + crypto.randomUUID();
+    const sessionId = fileOriginPrefix + crypto.randomUUID();
     let metadata = false;
     const owned = new Set<string>();
     function end(failed: boolean) {

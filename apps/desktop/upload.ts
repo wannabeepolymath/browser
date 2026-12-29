@@ -1,5 +1,5 @@
 import { type BigIntStats, constants, createWriteStream, lstatSync, realpathSync } from "node:fs";
-import { mkdtemp, open } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { fileOrigin, suggestedFile } from "@browzer/protocol";
@@ -44,6 +44,7 @@ export async function stageUpload(
 ) {
   const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = constants;
   const file = await open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  let staging: string | undefined;
   try {
     async function check() {
       const stat = await file.stat({ bigint: true });
@@ -52,7 +53,8 @@ export async function stageUpload(
       signal.throwIfAborted();
     }
     await check();
-    const target = join(await mkdtemp(join(directory, "upload-")), basename(path));
+    staging = await mkdtemp(join(directory, "upload-"));
+    const target = join(staging, basename(path));
     await pipeline(
       file.createReadStream({ autoClose: false }),
       createWriteStream(target, { flags: "wx", mode: 0o600 }),
@@ -60,6 +62,9 @@ export async function stageUpload(
     );
     await check();
     return target;
+  } catch (error) {
+    if (staging) await rm(staging, { recursive: true, force: true });
+    throw error;
   } finally {
     await file.close();
   }

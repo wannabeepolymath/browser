@@ -36,6 +36,15 @@ import type { Previews } from "./preview";
 
 export const registered = selectors.register("browzernode", isolated, { contentScript: true });
 
+// Read the document's security origin in the isolated world. A sandboxed
+// frame can have a normal-looking URL but an opaque origin.
+async function chooserOrigin(chooser: FileChooser) {
+  const marker = await chooser.element().$("browzernode=fileOrigin");
+  if (!marker) return;
+  const value = await marker.textContent().finally(() => marker.dispose());
+  return value ? fileOrigin.safeParse(JSON.parse(value)).data : undefined;
+}
+
 async function previewPoint(node: ElementHandle<Element>, key: string) {
   const marker = await node.$(`browzernode=${key}`);
   if (!marker) return;
@@ -147,12 +156,12 @@ export function playwrightPage(
       .element()
       .ownerFrame()
       .catch(() => null);
+    const origin = frame ? await chooserOrigin(chooser).catch(() => undefined) : undefined;
     if (pending?.id !== id || page.isClosed() || frame?.isDetached()) return;
     if (frame) {
       pending.frame = frame;
       pending.url = frame.url();
     }
-    const origin = fileOrigin.safeParse(URL.parse(pending.url ?? "")?.origin).data;
     const extensions = (accept ?? "")
       .split(",")
       .map((s) => s.trim())
@@ -168,8 +177,8 @@ export function playwrightPage(
     receive({ type: "navigation", origin: /^https?:$/.test(url.protocol) ? url.origin : "null" });
   }
   navigated();
-  page.on("framedetached", () => {
-    pending = undefined;
+  page.on("framedetached", (frame) => {
+    if (pending?.frame === frame) pending = undefined;
   });
   page.on("framenavigated", (frame) => {
     pending = undefined;
@@ -225,7 +234,11 @@ export function playwrightPage(
       check(expected);
       if (pending?.id !== requestId) throw new Refusal("stale", "File chooser expired");
       const { chooser, frame, url } = pending;
-      if (paths && frame) {
+      if (!paths) {
+        pending = undefined;
+        return;
+      }
+      if (frame) {
         const owner = await chooser.element().ownerFrame();
         check(expected);
         signal?.throwIfAborted();
@@ -238,19 +251,17 @@ export function playwrightPage(
           throw new Refusal("stale", "File chooser expired");
       }
       if (
-        paths &&
-        (!paths.length ||
-          (!chooser.isMultiple() && paths.length > 1) ||
-          paths.some((p) => !isAbsolute(p) || !lstatSync(p, { throwIfNoEntry: false })?.isFile()))
+        !paths.length ||
+        (!chooser.isMultiple() && paths.length > 1) ||
+        paths.some((p) => !isAbsolute(p) || !lstatSync(p, { throwIfNoEntry: false })?.isFile())
       )
         throw new Refusal("invalid_request", "Choose individual files");
-      await chooser.setFiles(paths ?? []);
+      signal?.throwIfAborted();
+      await chooser.setFiles(paths);
       if (pending?.id === requestId) pending = undefined;
-      if (paths) {
-        onEdit();
-        // A change handler can already have navigated away from the edited document.
-        await elements.markInput(chooser.element()).catch(() => {});
-      }
+      onEdit();
+      // A change handler can already have navigated away from the edited document.
+      await elements.markInput(chooser.element()).catch(() => {});
     },
     download: (id) => log?.download(id),
     diagnostics: async () => log?.read(),

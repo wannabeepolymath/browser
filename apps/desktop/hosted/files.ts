@@ -45,7 +45,7 @@ export function watchFiles(
     if (
       method === "Page.frameNavigated" ||
       method === "Page.frameDetached" ||
-      method === "Page.navigatedWithinDocument"
+      (method === "Page.navigatedWithinDocument" && data.frameId === pending?.frameId)
     )
       clear();
     if (method !== "Page.fileChooserOpened") return;

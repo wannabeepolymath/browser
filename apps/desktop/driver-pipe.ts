@@ -23,6 +23,8 @@ const generation = actionRequest.shape.generation;
 // Older peers reject unknown operations. Offer metadata in the opaque session
 // ID and wait for an explicit acknowledgement instead of probing a live page.
 export const metadataPrefix = "metadata:";
+// Keep the older metadata handshake and opt in to extended chooser events.
+export const fileOriginPrefix = `${metadataPrefix}files:`;
 const v = z.literal(1);
 const text = z.string();
 const bool = z.boolean();

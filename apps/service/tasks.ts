@@ -1,5 +1,6 @@
 import { rmSync } from "node:fs";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   type AgentSession,
@@ -1156,14 +1157,22 @@ export async function createHost(
     },
     async files_answer({ tabId, requestId, paths, generation, fileId }, ctx) {
       const { s, t } = tab(tabId);
+      let staged: string | undefined;
       if (fileId) {
         if (t.ownership.controller !== "human" || generation !== t.ownership.generation)
           throw new Fault("stale_snapshot");
         if (paths?.length !== 1 || !paths[0]) throw new Fault("invalid_request");
-        paths = [await stageUpload(paths[0], fileId, s.browser.directory, ctx.signal)];
-        ctx.signal.throwIfAborted();
+        staged = await stageUpload(paths[0], fileId, s.browser.directory, ctx.signal);
+        paths = [staged];
       }
-      return s.browser.answerFiles(tabId, requestId, paths, generation);
+      try {
+        return await s.browser.answerFiles(tabId, requestId, paths, generation, ctx.signal);
+      } catch (error) {
+        // Chromium may still need the file if the dispatch outcome is unknown.
+        if (staged && codeOf(error) !== "outcome_unknown")
+          await rm(dirname(staged), { recursive: true, force: true });
+        throw error;
+      }
     },
     approval_request({ sessionId }, ctx) {
       const s = session(sessionId, ctx);

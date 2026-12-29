@@ -70,21 +70,32 @@ test("only a service advertising file origins receives the extended chooser even
       async stopDiagnostics() {},
     }));
     try {
-      const line = () => new Promise<Record<string, unknown>>((resolve) =>
-        output.once("data", (data) => resolve(JSON.parse(data.toString()))));
+      const line = () =>
+        new Promise<Record<string, unknown>>((resolve) =>
+          output.once("data", (data) => resolve(JSON.parse(data.toString()))),
+        );
       const opened = line();
-      endpoint.receive({v:1,op:"openSession",id:"open",sessionId,options:{}});
-      expect(await opened).toMatchObject({result:"metadata"});
+      endpoint.receive({ v: 1, op: "openSession", id: "open", sessionId, options: {} });
+      expect(await opened).toMatchObject({ result: "metadata" });
       const ready = line();
-      endpoint.receive({v:1,op:"openPage",id:"page",sessionId,pageId:"one",generation:0});
-      expect(await ready).toMatchObject({result:null});
+      endpoint.receive({
+        v: 1,
+        op: "openPage",
+        id: "page",
+        sessionId,
+        pageId: "one",
+        generation: 0,
+      });
+      expect(await ready).toMatchObject({ result: null });
       const sent = line();
       const fileOrigin = "https://docs.example";
-      emit({type:"chooser",request:{id:"f",multiple:false,extensions:[],fileOrigin}});
+      emit({ type: "chooser", request: { id: "f", multiple: false, extensions: [], fileOrigin } });
       const event = await sent;
       expect(event.event).toBe("chooser");
       expect(event.fileOrigin).toBe(sessionId.endsWith("current") ? fileOrigin : undefined);
-    } finally {await endpoint.close();}
+    } finally {
+      await endpoint.close();
+    }
   }
 });
 

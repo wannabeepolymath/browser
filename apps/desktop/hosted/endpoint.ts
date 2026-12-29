@@ -13,7 +13,7 @@ import { DestinationChanged } from "../../../packages/browser-runtime/destinatio
 import { Refusal } from "../../../packages/core/index.ts";
 import type { DriverRequest, DriverResponse } from "../driver-pipe";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { fromDesktop, metadataPrefix, pipeWriter } from "../driver-pipe.ts";
+import { fileOriginPrefix, fromDesktop, metadataPrefix, pipeWriter } from "../driver-pipe.ts";
 import type { hostedDriver, HostedPageDriver } from "./driver";
 
 type Call = Exclude<DriverRequest, { op: "cancel" | "ack" }>;
@@ -111,8 +111,11 @@ export function driverEndpoint(
           if (!current) return;
           const base = { v: 1, pageId, sequence: ++sequence } as const;
           if (event.type === "chooser") {
-            const { id: requestId, ...rest } = event.request;
-            emit({ ...base, event: "chooser", generation: current.applied, requestId, ...rest });
+            const { id: requestId, fileOrigin, ...rest } = event.request;
+            emit({
+              ...base, event: "chooser", generation: current.applied, requestId, ...rest,
+              ...(sessionId.startsWith(fileOriginPrefix) && fileOrigin && { fileOrigin }),
+            });
           } else if (event.type === "navigation" || event.type === "siteBlocked")
             emit({ ...base, event: event.type, origin: event.origin });
           else {
