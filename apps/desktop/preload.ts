@@ -17,6 +17,20 @@ const bridge: Bridge = {
       ipcRenderer.off("chat-state", receive);
     };
   },
+  thumbnails(receive) {
+    const update = (_: unknown, frame: Parameters<typeof receive>[0]) => receive(frame);
+    const tick = () => ipcRenderer.send("thumbnails", !document.hidden);
+    ipcRenderer.on("thumbnails", update);
+    document.addEventListener("visibilitychange", tick);
+    const timer = setInterval(tick, 250);
+    tick();
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+      ipcRenderer.off("thumbnails", update);
+      ipcRenderer.send("thumbnails", false);
+    };
+  },
   preview(tabId, receive) {
     const key = crypto.randomUUID();
     const update = (_: unknown, token: string, value: PreviewUpdate) => {

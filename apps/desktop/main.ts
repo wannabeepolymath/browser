@@ -1758,6 +1758,14 @@ ipcMain.handle("remote", (e, ...args) => {
     })
   );
 });
+ipcMain.on("thumbnails", (e, enabled) => {
+  const w = sender(e);
+  if (!w) return;
+  if (enabled !== true || !control.gridVisible(w, !!hidden)) return control.preview.leave(w);
+  control.thumbnails(w, (frame) => {
+    if (sender(e) === w && control.gridVisible(w, !!hidden)) e.reply("thumbnails", frame);
+  });
+});
 ipcMain.on("preview", (e, ...args) => {
   const w = sender(e);
   if (w?.tabs.active.url !== "browzer://agents/" || args.length !== 2) return;

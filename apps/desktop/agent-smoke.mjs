@@ -80,6 +80,10 @@ export async function external(socketPath, launch) {
 export async function exerciseWatchHost(page, agent, capture) {
   for (const engine of ["headless", "hosted"]) {
     const change = Promise.withResolvers();
+    let frames = 0;
+    const off = agent.onPreview(() => {
+      frames++;
+    });
     const first = createServer(async (req, res) => {
       if (req.url === "/next") return res.end(await change.promise);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
@@ -112,7 +116,12 @@ export async function exerciseWatchHost(page, agent, capture) {
       const { id: tabId } = await agent.tab_create({ sessionId });
       await agent.action_run({ tabId, generation: 0, action: { kind: "goto", url: start } });
       const row = page.locator(`[data-watch="${tabId}"]`);
-      await row.click();
+      await assert.rejects(agent.preview_subscribe({ tabId }), { code: "unauthorized" });
+      await page.getByRole("button", { name: "Grid", exact: true }).click();
+      const tile = page.locator(`[data-tile="${tabId}"]`);
+      await tile.getByText(new URL(start).host, { exact: true }).waitFor();
+      await tile.locator("img").evaluate((img) => img.decode());
+      await tile.click();
       const label = page.locator("#watch-label");
       const preview = page.getByRole("region", { name: "Page preview" });
       await preview.getByText("Live", { exact: true }).waitFor();
@@ -148,8 +157,14 @@ export async function exerciseWatchHost(page, agent, capture) {
       await back.waitFor({ state: "detached" });
       await agent.session_close({ sessionId });
       await label.waitFor({ state: "detached" });
-      console.log("PASS", engine, "watch and takeover", start, "→", host, "private and cleared");
+      await page.locator('article.agents[data-grid="true"]').waitFor();
+      assert.equal(await tile.count(), 0);
+      assert.equal(frames, 0);
+      assert.ok(!JSON.stringify(events).includes("base64"));
+      await page.getByRole("button", { name: "List", exact: true }).click();
+      console.log("PASS", engine, "grid, watch and takeover", start, "→", host);
     } finally {
+      off();
       change.resolve("");
       for (const server of [first, second]) {
         server.close();
