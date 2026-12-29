@@ -869,7 +869,7 @@ test.each(["takeover", "stop", "pause", "close", "abort", "timeout"])(
 );
 
 test.each(["before poll", "during read"])(
-  "text wait rechecks policy when approval is requested %s",
+  "text wait on a sibling tab keeps reading when approval is requested %s",
   async (stage) => {
     await start();
     const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
@@ -890,8 +890,9 @@ test.each(["before poll", "during read"])(
       c.action_run({ tabId: other.id, generation: 0, action: { kind: "click", ref: "book" } }),
     ).rejects.toMatchObject({ code: "approval_required" });
     pending.resolve("Booked");
-    expect(await waiting).toBe("cancelled");
-    expect(read).toHaveBeenCalledTimes(1);
+    // Other tabs stay readable while one tab waits for the owner.
+    expect(await waiting).toEqual({ met: stage === "during read" });
+    if (stage === "during read") expect(read).toHaveBeenCalledTimes(1);
   },
 );
 
