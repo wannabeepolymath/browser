@@ -36,7 +36,7 @@ export function chooseRelease(value: unknown, running: string): Update | "curren
   const order = compare(next, running);
   if (order === undefined) return "unusable";
   if (order <= 0) return "current";
-  const matches = parsed.data.assets.filter((a) => a.name === `Browzer-${next}-mac-arm64.zip`);
+  const matches = parsed.data.assets.filter((a) => a.name === `Browzer-${next}-mac-arm64.dmg`);
   const file = asset.safeParse(matches[0]);
   if (matches.length !== 1 || !file.success) return "unusable";
   return { ...file.data, version: next };

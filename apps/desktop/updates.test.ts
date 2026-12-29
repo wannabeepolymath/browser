@@ -3,7 +3,7 @@ import { chooseRelease, github, matchesDigest } from "./updates";
 
 const file = {
   id: 45,
-  name: "Browzer-0.10.0-mac-arm64.zip",
+  name: "Browzer-0.10.0-mac-arm64.dmg",
   digest: `sha256:${"ab".repeat(32)}`,
   size: 123456,
 };
@@ -11,7 +11,7 @@ const release = {
   tag_name: "v0.10.0",
   prerelease: false,
   draft: false,
-  assets: [file, { name: "SHA256SUMS" }],
+  assets: [file],
 };
 const update = { id: file.id, size: file.size, digest: file.digest, version: "0.10.0" };
 
@@ -32,13 +32,13 @@ test("anonymous latest release uses the pinned API and numeric version order", a
   expect(matchesDigest(update, "ba".repeat(32))).toBe(false);
 });
 
-test("only one exact, digest-bearing ZIP from a stable release is usable", () => {
+test("only one exact, digest-bearing DMG from a stable release is usable", () => {
   for (const patch of [
     { draft: true },
     { prerelease: true },
     ...["v0.10.0-rc.1", "0.10.0", "v01.0.0", "v1.0", "v1.0.0+4"].map((tag_name) => ({ tag_name })),
     { assets: [] },
-    { assets: [{ ...file, name: "Browzer-0.10.0-mac-arm64.dmg" }] },
+    { assets: [{ ...file, name: "Browzer-0.10.0-mac-arm64.zip" }] },
     { assets: [file, { ...file, id: 46 }] },
     { assets: [{ ...file, digest: null }] },
     { assets: [{ ...file, digest: "sha256:123" }] },
@@ -76,7 +76,7 @@ test("asset redirects keep credentials on the API and cannot downgrade to HTTP",
     const client = github(async (url, options) => {
       calls.push([url, new Headers(options.headers).get("Authorization"), options.redirect]);
       if (calls.length === 1) return Response.redirect(`${protocol}://cdn.example/file`);
-      return new Response("zip");
+      return new Response("dmg");
     }, "secret");
     const reply = await client.download(update);
     expect(calls[0]).toEqual([

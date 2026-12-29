@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { version } from "../package.json";
 import { answerPrompt } from "./notary-prompt";
@@ -12,8 +11,6 @@ const ref = `refs/tags/${tag}`;
 const base = `${out}/Browzer-${version}-mac-arm64`;
 const zip = `${base}.zip`;
 const dmg = `${base}.dmg`;
-const sums = `${out}/SHA256SUMS`;
-const files = [dmg, zip, sums];
 type Release = {
   id: number;
   tag_name: string;
@@ -25,7 +22,6 @@ export async function release(
   mode: string,
   exec: Run,
   env: NodeJS.ProcessEnv,
-  write = writeFileSync,
   log = console.log,
   prompt = answerPrompt,
 ) {
@@ -140,13 +136,18 @@ export async function release(
       throw Error(`FAIL ${name} — ${reason}`);
     }
   }
-  const sha = (file: string) => exec("shasum", "-a", "256", file).slice(0, 64);
-  const archive = () => exec("ditto", "-c", "-k", "--keepParent", app, zip);
+  const ghRelease = (action: string, ...args: string[]) =>
+    exec("gh", "release", action, tag, ...args, "-R", repo);
+  function validate(file: string) {
+    verify(file);
+    const type = file === app ? ["execute"] : ["open", "--context", "context:primary-signature"];
+    exec("spctl", "--assess", "--type", ...type, file);
+    exec("xcrun", "stapler", "validate", file);
+  }
   if (!draft) {
-    step("Zip app for Apple", archive);
+    step("Zip app for Apple", () => exec("ditto", "-c", "-k", "--keepParent", app, zip));
     await notarize(zip, "Notarize app");
     step("Staple app", () => exec("xcrun", "stapler", "staple", app));
-    step("Recreate updater archive", archive);
     step("Create disk image", () => {
       const dir = exec("mktemp", "-d", `${out}/disk.XXXXXX`);
       try {
@@ -160,38 +161,35 @@ export async function release(
     step("Sign disk image", () => sign(dmg, id, exec));
     await notarize(dmg, "Notarize disk image");
     step("Staple disk image", () => exec("xcrun", "stapler", "staple", dmg));
-    for (const file of [app, dmg])
-      step(`Validate ${basename(file)}`, () => {
-        verify(file);
-        const type =
-          file === app ? ["execute"] : ["open", "--context", "context:primary-signature"];
-        exec("spctl", "--assess", "--type", ...type, file);
-        exec("xcrun", "stapler", "validate", file);
-      });
-    step("Write SHA256SUMS", () =>
-      write(sums, [dmg, zip].map((file) => `${sha(file)}  ${basename(file)}\n`).join("")),
+    step("Validate Browzer.app", () => validate(app));
+  }
+  if (!draft?.assets.length) {
+    step(
+      `Validate ${dmg} (if invalid, restore the original signed and stapled DMG and retry)`,
+      () => validate(dmg),
     );
     clean();
     if (remote) step("Confirm the tag still matches HEAD", () => remoteTag() === head);
     else step(`Push ${tag}`, () => git("push", "origin", `${head}:${ref}`));
-    const ghRelease = (action: string, ...args: string[]) =>
-      exec("gh", "release", action, tag, ...args, "-R", repo);
-    step("Create draft", () => ghRelease("create", "--draft", "--verify-tag", "--generate-notes"));
-    step("Confirm GitHub created a draft", () => Boolean(drafts()));
-    step("Upload assets", () => ghRelease("upload", ...files));
+    if (!draft) {
+      step("Create draft", () =>
+        ghRelease("create", "--draft", "--verify-tag", "--generate-notes"),
+      );
+      step("Confirm GitHub created a draft", () => Boolean(drafts()));
+    }
+    step("Upload disk image", () => ghRelease("upload", dmg));
   }
-  const ready = step("Compare all three draft digests with original local assets", () => {
+  const ready = step("Compare the draft disk image with the original local DMG", () => {
     const current = drafts();
     if (remoteTag() !== head) throw Error("Check the remote tag before publishing");
     if (
       !current ||
       (draft && current.id !== draft.id) ||
-      current.assets.length !== files.length ||
-      !files.every((file) =>
-        current.assets.some((a) => a.name === basename(file) && a.digest === `sha256:${sha(file)}`),
-      )
+      current.assets.length !== 1 ||
+      current.assets[0]?.name !== basename(dmg) ||
+      current.assets[0].digest !== `sha256:${exec("shasum", "-a", "256", dmg).slice(0, 64)}`
     )
-      throw Error("Restore matching assets before retrying");
+      throw Error("Restore the matching DMG as the only draft asset before retrying");
     return current;
   });
   step("Publish verified draft", () =>

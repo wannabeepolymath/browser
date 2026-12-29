@@ -1,10 +1,12 @@
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import type { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { createReadStream, mkdtempSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import type { AutoUpdater } from "electron";
 import type { Store } from "./store";
 import { github, matchesDigest, type RequestUpdate } from "./updates";
@@ -36,8 +38,33 @@ export type UpdateState = {
 type Installer = EventEmitter &
   Pick<AutoUpdater, "setFeedURL" | "checkForUpdates" | "quitAndInstall">;
 const key = "githubUpdateToken";
-// ponytail: cap each arm64 release ZIP at 512 MiB, including streams without Content-Length.
+// ponytail: cap each arm64 release DMG at 512 MiB, including streams without Content-Length.
 const ceiling = 512 * 1024 * 1024;
+
+export async function prepareUpdate(dmg: string, zip: string) {
+  const mount = `${dmg}.mount`;
+  const app = join(mount, "Browzer.app");
+  const hdiutil = "/usr/bin/hdiutil";
+  const detach = ["detach", "-force", mount];
+  const run = promisify(execFile);
+  // ponytail: bound each tool independently so a timeout still leaves time to detach.
+  const options = { timeout: 120_000, killSignal: "SIGKILL" } as const;
+  const onExit = () => spawnSync(hdiutil, detach, options);
+  process.prependOnceListener("exit", onExit);
+  try {
+    await run(
+      hdiutil,
+      ["attach", "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mount, dmg],
+      options,
+    );
+    if (!(await lstat(app)).isDirectory()) throw Error("Expected a top-level Browzer.app");
+    await run("/usr/bin/ditto", ["-c", "-k", "--keepParent", app, zip], options);
+  } finally {
+    await run(hdiutil, ["detach", mount], options)
+      .catch(() => run(hdiutil, detach, options))
+      .finally(() => process.off("exit", onExit));
+  }
+}
 
 export function updater(
   version: string,
@@ -46,6 +73,7 @@ export function updater(
   crypto: VaultCrypto,
   installer: Installer,
   request: RequestUpdate,
+  prepare: typeof prepareUpdate,
   changed: () => void,
   canRestart: () => Promise<boolean> = async () => true,
   cancelRestart: () => Promise<void> = async () => {},
@@ -112,13 +140,16 @@ export function updater(
       show("downloading");
       dir = mkdtempSync(join(tmpdir(), "browzer-update-"));
       process.once("exit", clean);
-      const zip = join(dir, "Browzer.zip");
+      const dmg = join(dir, "Browzer.dmg");
+      // ponytail: allow roughly another download's worth of space for the local ZIP.
+      const { bsize, bavail } = statfsSync(dir);
+      if (bsize * bavail < 2 * update.size) return show("install");
       const response = await client.download(update);
       if (typeof response === "string") return show(response);
       if (!response.body) return show("interrupted");
       const hash = createHash("sha256");
       let size = 0;
-      const file = await open(zip, "wx", 0o600);
+      const file = await open(dmg, "wx", 0o600);
       const reader = response.body.getReader();
       try {
         while (true) {
@@ -136,12 +167,22 @@ export function updater(
         await reader.cancel().catch(() => {});
       }
       show("verifying");
-      const sha256 = hash.digest("hex");
-      if (size !== update.size || !matchesDigest(update, sha256)) return show("mismatch");
+      if (size !== update.size || !matchesDigest(update, hash.digest("hex")))
+        return show("mismatch");
       failure = "install";
+      const zip = join(dir, "Browzer.zip");
+      await prepare(dmg, zip);
+      rmSync(dmg);
+      const archive = createHash("sha256");
+      const stream = createReadStream(zip);
+      for await (const chunk of stream) archive.update(chunk);
       const feed = join(dir, "feed.json");
       const currentRelease = update.version;
-      const updateTo = { url: pathToFileURL(zip).href, sha256, size };
+      const updateTo = {
+        url: pathToFileURL(zip).href,
+        sha256: archive.digest("hex"),
+        size: stream.bytesRead,
+      };
       writeFileSync(
         feed,
         JSON.stringify({ currentRelease, releases: [{ version: currentRelease, updateTo }] }),
