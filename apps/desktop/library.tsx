@@ -18,6 +18,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { Agents } from "./agents";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
+import { type MemoryEntry, maxEntries, maxEntryLength, memorySpace } from "./memory";
 import {
   engines,
   exportMessage,
@@ -921,6 +922,112 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
   );
 }
 
+function Memory({ enabled, entries }: { enabled: boolean; entries: MemoryEntry[] }) {
+  const [draft, edit] = useState("");
+  const [confirm, ask] = useState(false);
+  const remaining = memorySpace(entries);
+  const full = entries.length >= maxEntries || !remaining;
+  const text = draft.trim();
+  const canAdd = !full && !!text && text.length <= remaining;
+  return (
+    <section aria-label="Memory">
+      <h2>Memory</h2>
+      <label className="row">
+        <span>
+          <span id="memory-label">Use memory in chat</span>
+          <small id="memory-description" className="block">
+            Browzer stores entries on this Mac and sends them to your chat provider with your
+            messages while memory is on.
+            <span className="block">
+              Turning memory off keeps your entries and stops sending them.
+            </span>
+          </small>
+        </span>
+        <input
+          type="checkbox"
+          aria-labelledby="memory-label"
+          aria-describedby="memory-description"
+          checked={enabled}
+          onChange={() => {
+            ask(false);
+            send("memory", "enabled", !enabled);
+          }}
+        />
+      </label>
+      {enabled && (
+        <>
+          <form
+            className="row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!canAdd) return;
+              send("memory", "add", text);
+              edit("");
+              ask(false);
+            }}
+          >
+            <input
+              className="field min-w-0 flex-1"
+              aria-label="New memory entry"
+              placeholder="Add a fact or preference"
+              autoComplete="off"
+              disabled={full}
+              maxLength={maxEntryLength}
+              value={draft}
+              onChange={(e) => edit(e.target.value)}
+            />
+            <button type="submit" disabled={!canAdd}>
+              Add
+            </button>
+          </form>
+          {full ? (
+            <small role="status">Memory is full. Delete an entry to add another.</small>
+          ) : (
+            text.length > remaining && (
+              <small role="status">Shorten this entry or delete another to make room.</small>
+            )
+          )}
+          {entries.map(({ id, text }) => (
+            <div className="row" key={id}>
+              <bdi className="select-text wrap-anywhere">{text}</bdi>
+              <Icon
+                label={`Delete ${text}`}
+                icon={Trash2}
+                click={() => {
+                  ask(false);
+                  send("memory", "delete", id);
+                }}
+              />
+            </div>
+          ))}
+          {entries.length > 0 && (
+            <div className="row flex-wrap">
+              {confirm && (
+                <>
+                  <span role="status">Delete all memory entries?</span>
+                  <button className="ml-auto" type="button" onClick={() => ask(false)}>
+                    Cancel
+                  </button>
+                </>
+              )}
+              <button
+                className="warning"
+                type="button"
+                onClick={() => {
+                  if (confirm) send("memory", "clear");
+                  ask(!confirm);
+                }}
+              >
+                {confirm ? "Confirm delete" : "Delete all"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 let showImport = false;
 function Settings({ state: s }: { state: State }) {
   useLayoutEffect(() => {
@@ -1063,6 +1170,7 @@ function Settings({ state: s }: { state: State }) {
           </select>
         </div>
       )}
+      {s.memory && <Memory enabled={p.chatMemory} entries={s.memory} />}
       {!s.private && <ImportSection />}
       {s.fillTouchID && <PasswordSection {...s.fillTouchID} />}
       <h2>Site permissions</h2>

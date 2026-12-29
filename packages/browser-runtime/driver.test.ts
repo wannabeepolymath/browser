@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { operations } from "@browzer/protocol";
 import { DestinationChanged } from "./destinations";
 import { activateReviewed, type ClickFacts, clickResult, type DriverAction } from "./driver";
@@ -7,6 +8,79 @@ import { playwrightPage } from "./playwright";
 import { Previews } from "./preview";
 
 afterEach(() => mock.restore());
+
+for (const kind of ["scroll", "forward", "back"] as const) {
+  test(`headless keeps the pending click across ${kind} until the document changes`, async () => {
+    const request = { resourceType: () => "fetch" };
+    const replacement = { resourceType: () => "xhr" };
+    const url = () => "http://127.0.0.1/";
+    const page = Object.assign(new EventEmitter(), {
+      url,
+      isClosed: () => false,
+      evaluate: async () => {},
+      innerText: async () => "Ready",
+      goForward: async () => null,
+      async goBack() {
+        page.emit("request", replacement);
+        return {};
+      },
+    });
+    const node = {
+      ownerFrame: async () => ({ url, isDetached: () => false }),
+      dispatchEvent: async () => page.emit("request", request),
+    };
+    spyOn(Elements.prototype, "get").mockResolvedValue(node as never);
+    spyOn(Elements.prototype, "inspector").mockReturnValue(
+      async () => ({ area: true, url: url(), details: "[]" }) as never,
+    );
+    const noop = () => {};
+    const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
+    const { driver } = playwrightPage(
+      page as never,
+      noop as never,
+      owner,
+      new Previews(),
+      false,
+      noop,
+      noop,
+    );
+    const scope = { signal: new AbortController().signal, check: noop, defer: noop };
+    await driver.inspectClick(0, "r", scope);
+    await driver.activate(0, "r", undefined, noop, scope);
+    await driver.execute(0, kind === "scroll" ? { kind, x: 0, y: 10 } : { kind });
+    const read = driver.execute(0, { kind: "text" });
+    const early = await Promise.race([read, Bun.sleep(20)]);
+    page.emit("requestfinished", kind === "back" ? replacement : request);
+    expect(early).toBeUndefined();
+    expect(await Promise.race([read, Bun.sleep(200)])).toBe("Ready");
+    expect(page.listenerCount("request")).toBe(0);
+  });
+}
+
+test("failed navigation releases the request listeners immediately", async () => {
+  const page = Object.assign(new EventEmitter(), {
+    url: () => "about:blank",
+    async goto() {
+      throw Error("cancelled");
+    },
+  });
+  const noop = () => {};
+  const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
+  const { driver } = playwrightPage(
+    page as never,
+    noop as never,
+    owner,
+    new Previews(),
+    false,
+    noop,
+    noop,
+  );
+  await expect(driver.execute(0, { kind: "goto", url: "https://shop.test/" })).rejects.toThrow(
+    "cancelled",
+  );
+  expect(page.listenerCount("request")).toBe(0);
+});
+
 test("headless markers follow dispatch, never preparation or unwatched reads", async () => {
   const points: number[][] = [];
   const previews = new Previews();

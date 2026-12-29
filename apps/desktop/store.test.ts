@@ -14,6 +14,7 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
         "-e",
         `
  import {Store} from './store.ts'
+ import {defaults,preferences} from './model.ts'
  import assert from "node:assert/strict"
  const path=process.argv[1]
  const s=new Store(path)
@@ -35,6 +36,9 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  s.fillTouchID=true
  s.set("session",["test"])
  s.set("exemptHosts",["news.example"])
+ const memory=[{id:crypto.randomUUID(),text:"Use metric units"}]
+ s.set("memory",memory)
+ s.set("prefs",{...defaults,chatMemory:true})
  s.transfer({id:"one",name:"one",path:"/tmp/one",state:"progressing",received:3,total:5})
  s.db.close()
  const reopened=new Store(path)
@@ -45,6 +49,8 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  assert.equal(reopened.downloads[0].state,"interrupted")
  assert.deepEqual(reopened.get("session"),["test"])
  assert.deepEqual(reopened.get("exemptHosts"),["news.example"])
+ assert.equal(preferences.parse(reopened.get("prefs")).chatMemory,true)
+ assert.deepEqual(reopened.get("memory"),memory)
  reopened.grant("https://example.com","camera")
  assert.equal(reopened.grants.length,0)
  reopened.clear()
@@ -56,6 +62,8 @@ test("node:sqlite persists FTS, sessions, folders, grants and downloads, exclude
  assert.equal(reopened.get("exemptHosts"),undefined)
  assert.equal(reopened.bookmarks.length,1)
  assert.equal(reopened.bookmarks[0].folder,"Travel")
+ assert.deepEqual(reopened.get("memory"),memory)
+ assert.equal(preferences.parse(reopened.get("prefs")).chatMemory,true)
  reopened.remove(a.url)
  assert.equal(reopened.bookmarks.length,0)
  const row={url:a.url,title:a.title,time:123}

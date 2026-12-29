@@ -123,24 +123,44 @@ export function actions(
   allows: DestinationPolicy,
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
-  let settling: ReturnType<typeof settleRequests> | undefined;
-  function watchRequests(node: ReturnType<typeof elements.current>, temporaryNetwork = false) {
-    settling?.stop();
+  // Overlapping actions keep independent deadlines but share the debugger's Network domain.
+  const settling = new Map<ReturnType<typeof settleRequests>, boolean>();
+  const borrowingNetwork = () => [...settling.values()].includes(true);
+  function stopSettling() {
+    for (const wait of settling.keys()) wait.stop();
+  }
+  async function mainContext() {
+    const { frameTree } = await send("Page.getFrameTree");
+    const { executionContextId } = await send("Page.createIsolatedWorld", {
+      frameId: frameTree.frame.id,
+      worldName: "browzer-observe",
+    });
+    return executionContextId;
+  }
+  function watchRequests(
+    target: ReturnType<typeof elements.current> | "navigation" | "scroll",
+    temporaryNetwork = false,
+  ) {
+    if (target !== "scroll") stopSettling();
+    const node = typeof target === "string" ? undefined : target;
     const client = wc.debugger;
-    if (temporaryNetwork) void send("Network.enable", {
+    if (temporaryNetwork && !borrowingNetwork()) void send("Network.enable", {
       maxPostDataSize: 0, maxTotalBufferSize: 0, maxResourceBufferSize: 0,
     }).catch(() => {});
     const requests = new Set<string>();
     let documentId: string | undefined;
     const wait = settleRequests(
-      () => send("Runtime.evaluate", {
-        contextId: node.executionContextId,
-        expression: "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))",
+      async () => send("Runtime.evaluate", {
+        contextId: node?.executionContextId ?? await mainContext(),
+        expression: node
+          ? "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))"
+          : "new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))",
         awaitPromise: true,
-      }, node.session),
+      }, node?.session),
       async (signal) => {
         if (wc.isLoading()) await once(wc, "did-stop-loading", { signal });
       },
+      typeof target === "string" ? target : "click",
     );
     function network(
       _: unknown,
@@ -152,7 +172,7 @@ export function actions(
       const id = `${session ?? ""}:${data.requestId}`;
       if (method === "Network.requestWillBeSent") {
         if (data.redirectResponse || requests.has(id)) return;
-        const document = data.type === "Document" && data.frameId === node.frameId;
+        const document = data.type === "Document" && data.frameId === node?.frameId;
         if ((document || data.type === "Fetch" || data.type === "XHR") && wait.start(document)) {
           if (document) documentId = id;
           requests.add(id);
@@ -172,11 +192,12 @@ export function actions(
     wc.on("did-navigate", committed);
     wait.signal.addEventListener("abort", () => {
       client.off("message", network);
-      if (temporaryNetwork && !wc.isDestroyed()) void send("Network.disable", {}).catch(() => {});
+      settling.delete(wait);
+      if (temporaryNetwork && !borrowingNetwork() && !wc.isDestroyed())
+        void send("Network.disable", {}).catch(() => {});
       wc.off("did-navigate", committed);
-      if (settling === wait) settling = undefined;
     });
-    settling = wait;
+    settling.set(wait, temporaryNetwork);
     return wait;
   }
   async function check(url: string) {
@@ -196,7 +217,21 @@ export function actions(
       throw new Refusal("denied", "Target unavailable");
     return info;
   }
-  async function act(action: HostedAction, before?: () => void) {
+  async function act(action: HostedAction, before?: () => void, needsNetwork?: () => boolean) {
+    if (!needsNetwork) return perform(action, before);
+    let watch: ReturnType<typeof settleRequests> | undefined;
+    try {
+      await perform(action, () => {
+        before?.();
+        watch = watchRequests(action.kind === "scroll" ? "scroll" : "navigation", needsNetwork());
+      });
+      watch?.dispatched();
+    } catch (error) {
+      watch?.stop();
+      throw error;
+    }
+  }
+  async function perform(action: HostedAction, before?: () => void) {
     if (action.kind === "goto") {
       await check(action.url);
       before?.();
@@ -219,11 +254,7 @@ export function actions(
       return;
     }
     if (action.kind === "scroll" && !action.ref) {
-      const { frameTree } = await send("Page.getFrameTree");
-      const { executionContextId } = await send("Page.createIsolatedWorld", {
-        frameId: frameTree.frame.id,
-        worldName: "browzer-observe",
-      });
+      const executionContextId = await mainContext();
       before?.();
       await send("Runtime.evaluate", {
         contextId: executionContextId,
@@ -415,7 +446,7 @@ export function actions(
         const stopped = () => {
           pending = false;
         };
-        let watch: typeof settling;
+        let watch: ReturnType<typeof settleRequests> | undefined;
         function dispatch() {
           beforeDispatch?.();
           watch = watchRequests(node, needsNetwork?.());
@@ -457,7 +488,7 @@ export function actions(
   }
   return {
     act, clickTarget, pointer, preparation,
-    settledRead: () => settling?.done,
-    stopSettling: () => settling?.stop(),
+    settledRead: () => settling.size ? Promise.all(Array.from(settling.keys(), wait => wait.done)) : undefined,
+    stopSettling,
   };
 }

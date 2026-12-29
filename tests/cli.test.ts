@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { actionKinds, operationHelp } from "../apps/cli/help";
 import { cli } from "../apps/cli/setup";
 import { startService } from "../apps/service";
@@ -150,6 +150,7 @@ async function invokeCli(
     new Response(child.stderr).text(),
   ]);
   expect(await child.exited, error || out).toBe(code);
+  if (code && commands.includes("screenshot")) expect(out).toBe("");
   if (typeof diagnostic === "object") expect(error).toBe(diagnostic.exact);
   else if (diagnostic === "") expect(error).toBe("");
   else if (diagnostic) expect(error).toContain(diagnostic);
@@ -245,6 +246,10 @@ test("CLI accepts older sessions, prints page lines and preserves JSON bytes", a
     const scroll = { ...tab, action: { kind: "scroll", x: 40, y: -200 } };
     expect(await runCall("action_run", scroll)).toBe("OK\n");
     expect(await runCall("action_run", scroll, true)).toBe("null\n");
+    result = { base64: "iVBORw0KGgo=" };
+    expect(await runCall("action_run", { ...tab, action: { kind: "screenshot" } })).toBe(
+      "Screenshot (8 bytes). Save with browzer --session SESSION screenshot FILE.png\n",
+    );
     result = { controller: { id: "a" }, observers: [], generation: 2 };
     expect(await runCall("control_status", { tabId: "t", afterGeneration: 1 })).toContain(
       `browzer call action_run '{"tabId":"t","generation":2,"action":{"kind":"snapshot"}}'`,
@@ -292,6 +297,21 @@ test("call diagnostics preserve the error and suggest an operation or its fields
     hint,
   });
   expect(run("call", "tab_create", "{").error).toContain(hint);
+});
+
+test("screenshot explains the file and rejects invalid arguments offline", () => {
+  const usage = "screenshot <file.png> [<ref>]";
+  expect(run("--help").out).toContain(` | ${usage} | `);
+  const help = run("help", "screenshot").out;
+  expect(help).toStartWith(`browzer --session SESSION [--tab TAB] ${usage}`);
+  expect(help).toMatch(/entered values.*visual state.*snapshots omit.*replaces an existing file/i);
+  expect(help).not.toContain("--since");
+  expect(run("screenshot", "--help").out).toBe(help);
+  const refused = { code: 1, out: "", error: `browzer: ${help}` };
+  const shot = ["--session", "s", "screenshot"];
+  for (const args of [[], ["out.png.jpg"], ["out.png", "r", "extra"], ["out.png", "--since", "x"]])
+    expect(run(...shot, ...args)).toEqual(refused);
+  expect(run("screenshot", "out.png")).toEqual(refused);
 });
 
 test("page help and argument errors work offline", () => {
@@ -443,6 +463,50 @@ test("page commands remember only the current tab, preserve refs and never repla
       { ...down, action: { kind: "scroll", x: 0, y: -50 } },
       { ...target, action: { kind: "snapshot" } },
     ]);
+    const image = {
+      base64:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    };
+    const bytes = Buffer.from(image.base64, "base64");
+    const png = join(dir, "field value.png");
+    const shot = { ...target, action: { kind: "screenshot" } };
+    const rawShot = ["call", "action_run", JSON.stringify(shot)];
+    results.action_run = image;
+    expect(await use([...rawShot, "--json"])).toBe(`${JSON.stringify(image)}\n`);
+    const hint = `Screenshot (${bytes.length} bytes). Save with browzer --session ${id} screenshot FILE.png\n`;
+    expect(await use(rawShot)).toBe(hint);
+    expect(requests.at(-1)).toEqual({ method: "action_run", params: shot });
+    const save = ["screenshot", relative(process.cwd(), png)];
+    const saved = `${png} (${bytes.length} bytes)\n`;
+    expect(await use(save)).toBe(saved);
+    expect(requests.at(-1)).toEqual({ method: "action_run", params: shot });
+    expect(readFileSync(png)).toEqual(bytes);
+    await Bun.write(png, "old contents".repeat(20));
+    expect(await use(["--tab", "two", ...save, "r"])).toBe(saved);
+    expect(requests.at(-1)).toEqual({
+      method: "action_run",
+      params: { tabId: "two", generation: 2, action: { kind: "screenshot", ref: "r" } },
+    });
+    expect(readFileSync(png)).toEqual(bytes);
+    expect(current()).toBe("secret\ntwo");
+    const jsonFile = join(dir, "json.png");
+    results.action_run = { actionResult: image, blockedOrigin: "https://example.com" };
+    const warning = { exact: "blockedOrigin: https://example.com\n" };
+    expect(await invokeCli(path, ["--session", id, ...save], 0, warning)).toBe(saved);
+    expect(await invokeCli(path, ["--session", id, ...rawShot], 0, warning)).toBe(hint);
+    expect(await use(["--tab", "one", "screenshot", jsonFile, "--json"])).toBe(
+      `${JSON.stringify(results.action_run)}\n`,
+    );
+    expect(readFileSync(jsonFile)).toEqual(bytes);
+    results.action_run = image;
+    const missing = join(dir, "missing", "out.png");
+    expect(await use(["screenshot", missing], 1)).toBe(
+      `browzer: Could not write screenshot to ${missing}\n`,
+    );
+    for (const other of [null, "Next", { met: true }]) {
+      results.action_run = other;
+      expect(await use(save, 1)).toBe("browzer: No screenshot returned.\n");
+    }
     for (const action of [
       { kind: "goto", url },
       { kind: "click", ref: "r" },
@@ -544,7 +608,7 @@ test("page commands remember only the current tab, preserve refs and never repla
       submitHint,
     );
     expect(await use(["click", "r"], 1)).toBe("browzer: invalid_request\n");
-    const fillHint = `Only the owner can choose files. Run browzer --session ${id} call handoff_request '{"tabId":"one","reason":"Choose FILE for DESTINATION"}', wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
+    const fillHint = `Only the owner can choose files. Run browzer --session ${id} call handoff_request '{"tabId":"one","reason":"Choose <file path> for <name of this control>"}', wait for handback via control_status, then verify with a fresh snapshot without retrying the control.`;
     const fill = ["fill", "r", "note.txt"];
     expect(await use(fill, 1)).toBe(`browzer: invalid_request\n${fillHint}\n`);
     expect(JSON.parse(await use([...fill, "--json"], 1))).toEqual({
@@ -631,6 +695,7 @@ test("page commands remember only the current tab, preserve refs and never repla
     }
     results.approval_status = { ...decision, status: "denied", reason: "rejected" };
     expect(await use(["goto", local], 1)).toContain("The owner refused. Do not retry.");
+    expect(await use(save, 1)).toContain("The owner refused. Do not retry.");
     results.approval_status = { ...decision, status: "approved" };
     requests.length = 0;
     expect(await invokeCli(path, click, 1, waiting)).toContain("approval_required");
@@ -726,18 +791,23 @@ test("page commands remember only the current tab, preserve refs and never repla
       expect(requests.map((r) => r.method)).toEqual(["hello", "control_status"]);
       expect(await use([...args, "--json"])).toBe(`${JSON.stringify(ownership)}\n`);
     };
+    const generation = (n: number) =>
+      `generation ${n}, the number of times control has changed hands`;
     ownership.generation = 0;
-    const unchanged = `You control the tab (generation 0). The owner has not taken over yet. Wait again with ${wait(0)}`;
+    const unchanged = `You control the tab (${generation(0)}). The owner has not taken over yet. Wait again with ${wait(0)}`;
     await check(undefined, unchanged);
     await check(0, unchanged);
     ownership.controller = "human";
     ownership.generation = 1;
-    await check(0, `The owner controls the tab (generation 1). Wait for handback with ${wait(1)}`);
+    await check(
+      0,
+      `The owner controls the tab (${generation(1)}). Wait for handback with ${wait(1)}`,
+    );
     ownership.controller = task.agent;
     ownership.generation = 2;
     await check(
       1,
-      `You control the tab again (generation 2). After handback, short commands use this generation automatically. Take a fresh snapshot and verify the result with browzer --session ${id} snapshot`,
+      `You control the tab again (${generation(2)}). After handback, short commands use this generation automatically. Take a fresh snapshot and verify the result with browzer --session ${id} snapshot`,
     );
     expect(await use(["call", "control_status", '{"tabId":"one","afterGeneration":1}'])).toContain(
       `browzer --session ${id} call action_run '{"tabId":"one","generation":2,"action":{"kind":"snapshot"}}'`,
@@ -751,14 +821,14 @@ test("page commands remember only the current tab, preserve refs and never repla
     });
     await check(
       undefined,
-      `You control the tab (generation 2). To wait for a change, run ${wait(2)}`,
+      `You control the tab (${generation(2)}). To wait for a change, run ${wait(2)}`,
     );
     await check(
       2,
-      `You control the tab (generation 2). The owner has not taken over yet. Wait again with ${wait(2)}`,
+      `You control the tab (${generation(2)}). The owner has not taken over yet. Wait again with ${wait(2)}`,
     );
     ownership.controller = { id: "c" };
-    await check(1, `Another agent controls the tab (generation 2). Wait with ${wait(2)}`);
+    await check(1, `Another agent controls the tab (${generation(2)}). Wait with ${wait(2)}`);
     await invokeCli(path, ["session", "close", id]);
     expect(existsSync(file)).toBeFalse();
   } finally {
