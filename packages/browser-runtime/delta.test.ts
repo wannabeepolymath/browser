@@ -12,6 +12,7 @@ function fixture() {
     secrets: [] as string[],
     sensitive: false,
     invalid: "",
+    filled: false,
     file: false,
   };
   const locator = (key: string) => ({
@@ -22,7 +23,12 @@ function fixture() {
       if (key.endsWith("populated")) return JSON.stringify(state.sensitive);
       if (key.endsWith("private")) return JSON.stringify(state.secrets);
       if (key.endsWith("info"))
-        return JSON.stringify({ tag: "input", invalid: state.invalid, file: state.file });
+        return JSON.stringify({
+          tag: "input",
+          invalid: state.invalid,
+          file: state.file,
+          state: state.filled ? "filled" : undefined,
+        });
       return "[]";
     },
   });
@@ -65,19 +71,25 @@ test("file guidance and validation share a line in full and changed snapshots", 
   expect(after.elements[0]).not.toHaveProperty("file");
 });
 
-test("fixing an invalid field replaces its marked line in the delta", async () => {
+test("filling and clearing an invalid field replaces its marked line in the delta", async () => {
   const { capture, state } = fixture();
   state.invalid = "missing";
   const before = full(await capture());
   expect(before.text).toContain("textbox Name invalid:missing [ref=");
   expect(before.elements[0]).not.toHaveProperty("invalid");
   state.invalid = "";
+  state.filled = true;
   expect(await capture(before.id)).toMatchObject({
     prefix: 2,
-    lines: ["textbox Name"],
+    lines: ["textbox Name filled"],
     suffix: 1,
     refLines: [2],
   });
+  const after = full(await capture());
+  expect(after.text).toContain("textbox Name filled [ref=");
+  expect(after.elements[0]).not.toHaveProperty("state");
+  state.filled = false;
+  expect(await capture(after.id)).toMatchObject({ lines: ["textbox Name"] });
 });
 
 for (const status of ["Pending", "Done", "Done\nExtra 🌊", "Done [ref=fake]"]) {

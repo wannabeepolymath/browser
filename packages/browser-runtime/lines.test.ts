@@ -80,6 +80,7 @@ test("native user-invalid and agent-filled controls expose a fixed reason, never
     HTMLTextAreaElement: class {},
     HTMLInputElement: Input,
     HTMLCanvasElement: class {},
+    HTMLMediaElement: class {},
   });
   const info = (el = field) => JSON.parse(query(el, "info").textContent);
   expect(info(Object.assign(new Node(), { touched: true })).invalid).toBeUndefined();
@@ -140,6 +141,60 @@ test("native user-invalid and agent-filled controls expose a fixed reason, never
   }
   query(field, "mark");
   expect(JSON.parse(query(field, "private").textContent)).toEqual([field.value]);
+});
+
+test("snapshot state uses only field presence and the media element's playback flags", () => {
+  class Node {
+    isConnected = true;
+    getAttribute = () => null;
+    matches = () => false;
+  }
+  class Input extends Node {
+    type = "text";
+    value = "Ω雪";
+  }
+  class TextArea extends Node {
+    value = " ";
+  }
+  class Media extends Node {
+    paused = true;
+    muted = false;
+    currentTime = 123.45;
+    src = "/private.wav";
+  }
+  const { query } = runInNewContext(`(${isolated.toString()})()`, {
+    document: { createElement: () => ({}) },
+    Element: Node,
+    HTMLInputElement: Input,
+    HTMLTextAreaElement: TextArea,
+    HTMLSelectElement: class {},
+    HTMLCanvasElement: class {},
+    HTMLMediaElement: Media,
+  });
+  const info = (el: Node) => JSON.parse(query(el, "info").textContent);
+  const field = new Input();
+  const prefilled = info(field);
+  expect(prefilled.state).toBe("filled");
+  field.type = "password";
+  field.value = "雪".repeat(30);
+  query(field, "filled");
+  expect(info(field)).toEqual(prefilled);
+  expect(JSON.stringify(prefilled)).not.toMatch(/[Ω雪]/);
+  field.value = "";
+  expect(info(field).state).toBeUndefined();
+  expect(info(new TextArea()).state).toBe("filled");
+  for (const type of ["checkbox", "radio", "range", "file"])
+    expect(info(Object.assign(field, { type, value: "on" })).state).toBeUndefined();
+
+  const media = new Media();
+  expect(info(media).state).toBe("paused");
+  media.muted = true;
+  expect(info(media).state).toBe("paused muted");
+  media.paused = false;
+  expect(info(media).state).toBe("playing muted");
+  media.muted = false;
+  expect(info(media).state).toBe("playing");
+  expect(JSON.stringify(info(media))).not.toMatch(/123|private/);
 });
 
 test("the isolated snapshot predicate reads sensitivity without changing human masking", () => {

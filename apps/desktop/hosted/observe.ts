@@ -10,7 +10,14 @@ import { Refusal } from "../../../packages/core/index.ts";
 
 type Facts = {
   [key: `table:${number}`]: TableResult | null;
-  info: { tag: string; testId: string | null; file: boolean; canvas?: dom.Marker["canvas"]; invalid?: dom.Marker["reason"] };
+  info: {
+    tag: string;
+    testId: string | null;
+    file: boolean;
+    canvas?: dom.Marker["canvas"];
+    invalid?: dom.Marker["reason"];
+    state?: dom.Marker["state"];
+  };
   playwright: dom.ReviewTarget;
   dragReview: dom.ReviewTarget;
   submitReview: dom.ReviewTarget;
@@ -407,8 +414,9 @@ export function observations(wc: WebContents) {
       if (!node) throw stale();
       current.set(ref, node);
       info.push(
-        facts(node, "info").then(({ tag, testId, invalid, file, canvas }) => {
-          if (invalid || file || canvas) markers.push({ at, line, reason: invalid, file, canvas });
+        facts(node, "info").then(({ tag, testId, invalid, state, file, canvas }) => {
+          if (invalid || state || file || canvas)
+            markers.push({ at, line, reason: invalid, state, file, canvas });
           el.tag = dom.redact(tag, secrets).slice(0, 100);
           el.testId = testId === null ? null : dom.redact(testId, secrets).slice(0, 100);
         }),
