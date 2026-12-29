@@ -72,7 +72,12 @@ const help = [usage, ...examples].join("\n");
 
 function args() {
   try {
-    return parseArgs({
+    // parseArgs treats -200 as short flags. Only accept it as the scroll distance.
+    const argv = process.argv.slice(2);
+    const index = argv.findIndex((arg) => /^-\d/.test(arg));
+    const negative = index >= 0 && !argv.slice(0, index).includes("--");
+    const parsed = parseArgs({
+      args: negative ? argv.with(index, "") : argv,
       allowPositionals: true,
       tokens: true,
       options: {
@@ -90,6 +95,12 @@ function args() {
         since: { type: "string" },
       },
     });
+    if (negative) {
+      const last = parsed.tokens.findLast((t) => t.kind === "positional");
+      if (parsed.positionals[0] !== "scroll" || last?.index !== index) throw new Error();
+      parsed.positionals.splice(-1, 1, argv[index] as string);
+    }
+    return parsed;
   } catch {
     console.error(help);
     process.exit(1);
@@ -312,6 +323,8 @@ function pageRequest(
   if (kind === "goto") action = { kind, url: arg };
   else if (kind === "snapshot") action = { kind, since: values.since };
   else if (kind === "text") action = { kind };
+  else if (kind === "scroll")
+    action = { kind, ref: id === undefined ? undefined : arg, x: 0, y: Number(id ?? arg) };
   else if (kind === "fill" || kind === "select") action = { kind, ref: arg, value: id };
   else action = { kind, ref: arg };
   const parsed = operations.action_run.input.safeParse({
@@ -417,6 +430,40 @@ function checkApproval(approvalId: string) {
   return example("approval_status", undefined, values.session ?? "", { approvalId });
 }
 
+function waitForControl(tabId: string, afterGeneration?: number) {
+  return callCommand("control_status", values.session ?? "", {
+    tabId,
+    afterGeneration,
+    waitMs: 30000,
+  });
+}
+
+function controlHint(
+  { tabId, afterGeneration }: Input<"control_status">,
+  { controller, generation }: Output<"control_status">,
+  agentId: string,
+  current?: string,
+) {
+  const wait = waitForControl(tabId, generation);
+  if (controller === "human")
+    return `The owner controls the tab (generation ${generation}). Wait for handback with ${wait}`;
+  if (controller.id !== agentId)
+    return `Another agent controls the tab (generation ${generation}). Wait with ${wait}`;
+  if (afterGeneration !== undefined && generation > afterGeneration) {
+    const snapshot =
+      values.session && current === tabId
+        ? `browzer --session ${values.session} snapshot`
+        : example("action_run", "snapshot", values.session ?? "", { tabId, generation });
+    const automatic = values.session
+      ? " After handback, short commands use this generation automatically."
+      : "";
+    return `You control the tab again (generation ${generation}).${automatic} Take a fresh snapshot and verify the result with ${snapshot}`;
+  }
+  if (generation === 0 || afterGeneration === generation)
+    return `You control the tab (generation ${generation}). The owner has not taken over yet. Wait again with ${wait}`;
+  return `You control the tab (generation ${generation}). To wait for a change, run ${wait}`;
+}
+
 function approvalHint({ id, status, reason, expiresAt }: Output<"approval_status">) {
   const seconds = Math.max(0, Math.ceil((expiresAt - Date.now()) / 1000));
   switch (status) {
@@ -507,7 +554,16 @@ async function main() {
       : [],
   );
   if (modes.length > 1) invalid(`Choose one login mode. Received --${modes.join(" and --")}.`);
-  if (page) {
+  if (page === "scroll") {
+    const pixels = id ?? command ?? "";
+    if (
+      !values.session ||
+      positionals.length > 3 ||
+      !/^-?\d+$/.test(pixels) ||
+      !Number.isSafeInteger(Number(pixels))
+    )
+      invalid(pageHelp(page));
+  } else if (page) {
     const count = ["snapshot", "text", "downloads"].includes(page)
       ? 1
       : page === "fill" || page === "select"
@@ -616,6 +672,21 @@ async function main() {
       }
     }
     const result = await execute(client, input);
+    if (group === "call" && !values.json) {
+      if (command === "handoff_request")
+        return console.log(
+          `The owner has been asked to take over. Wait with ${waitForControl((input as Input<"handoff_request">).tabId)}`,
+        );
+      if (command === "control_status")
+        return console.log(
+          controlHint(
+            input as Input<"control_status">,
+            result as Output<"control_status">,
+            client.agentId,
+            current,
+          ),
+        );
+    }
     if (path && command === "tab_create")
       saveToken(path, client.resumeToken, (result as Output<"tab_create">).id);
     if (path && command === "action_run" && current !== (input as ActionRequest).tabId)

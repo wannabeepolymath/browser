@@ -79,6 +79,10 @@ const pages = {
   fill: ["<ref> <value>", "Set a field and show the page. Snapshots omit entered values."],
   select: ["<ref> <value>", "Choose an option by label or value and show the page."],
   submit: ["<ref>", "Submit a form using a field or submit button and show the page."],
+  scroll: [
+    "[<ref>] <pixels>",
+    "Scroll the page or an element and show the page. Use whole CSS pixels, positive for down and negative for up.",
+  ],
   downloads: ["", "List downloads. Check again while in_progress. Completed files have an ID."],
   export: ["<download-id>", "Save a completed download and print its path, name and bytes."],
 } as const;
