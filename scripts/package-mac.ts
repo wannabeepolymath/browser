@@ -2,6 +2,7 @@ import { copyFile, cp, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { packager } from "@electron/packager";
 import { $ } from "bun";
+import { copyLists } from "../apps/desktop/bundle";
 import { devDependencies, main, productName } from "../apps/desktop/package.json";
 import { version } from "../package.json";
 
@@ -21,6 +22,12 @@ export const plist = {
 export const out = resolve(import.meta.dir, "../artifacts/mac");
 export const app = join(out, "Browzer-darwin-arm64/Browzer.app");
 
+export async function stageDesktop(source: string, target: string) {
+  for (const file of ["main.cjs", "preload.cjs", "page.cjs", "chrome.js", "style.css"])
+    await cp(join(source, file), join(target, file));
+  await copyLists(source, target);
+}
+
 async function packageMac(stage: string) {
   const desktop = resolve(import.meta.dir, "../apps/desktop");
   const dir = join(stage, "app");
@@ -32,8 +39,7 @@ async function packageMac(stage: string) {
   await $`${bun} run bundle`.cwd(desktop);
   await mkdir(dir);
   await Bun.write(join(dir, "package.json"), JSON.stringify(manifest));
-  for (const file of ["main.cjs", "preload.cjs", "page.cjs", "chrome.js", "style.css"])
-    await cp(join(desktop, "dist", file), join(dir, "dist", file));
+  await stageDesktop(join(desktop, "dist"), join(dir, "dist"));
 
   const result = await Bun.build({
     entrypoints: [join(desktop, "service-child.ts")],

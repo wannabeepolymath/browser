@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { copyLists } from "../apps/desktop/bundle";
 import { servicePaths } from "../apps/desktop/service-paths";
 import { version } from "../package.json";
-import { manifest, plist } from "../scripts/package-mac";
+import { manifest, plist, stageDesktop } from "../scripts/package-mac";
 
 test("the packaged manifest retains the startup Keychain name", () => {
   expect(manifest).toEqual({
@@ -36,4 +40,23 @@ test("Squirrel can compare versions without an App Transport Security exception"
     ElectronSquirrelPreventDowngrades: true,
   });
   expect(plist.NSAppTransportSecurity).toEqual({});
+});
+
+test("the bundle and macOS staging preserve both lists and the notice byte for byte", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "stage-"));
+  try {
+    const desktop = join(import.meta.dir, "../apps/desktop");
+    const dist = join(dir, "dist");
+    const target = join(dir, "app/dist");
+    await copyLists(desktop, dist);
+    for (const file of ["main.cjs", "preload.cjs", "page.cjs", "chrome.js", "style.css"])
+      await writeFile(join(dist, file), "");
+    await stageDesktop(dist, target);
+    for (const file of ["easylist.txt", "easyprivacy.txt", "NOTICE.txt"]) {
+      const original = await readFile(join(desktop, "lists", file));
+      expect((await readFile(join(target, "lists", file))).equals(original)).toBeTrue();
+    }
+  } finally {
+    await rm(dir, { recursive: true });
+  }
 });
