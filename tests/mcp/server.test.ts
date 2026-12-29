@@ -67,6 +67,10 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
+    // CLI and MCP now share the descriptions returned by tools/list at c6ddb0e.
+    expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
+      "c36d8644c38b9a24f1c24ef0087764e35fb546385567f31954910ed74c1df1f1",
+    );
     const annotations = {
       session_create: "add",
       session_status: "read",
