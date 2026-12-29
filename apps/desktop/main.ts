@@ -1893,7 +1893,24 @@ void app.whenReady().then(() => {
   inbox = createInbox(regular.store);
   const saved = regular.store.get("notifications");
   if (saved === "everything" || saved === "off") mode = saved;
-  if (hidden) Object.assign(app, { notifications: records, defaultRequests });
+  if (hidden) {
+    Object.assign(app, { notifications: records, defaultRequests });
+    // The renderer bridge only grants identity access. Keep fixture submissions
+    // on the main-process side of the isolated smoke app.
+    const origin = process.env.BROWZER_LOAD_ORIGIN;
+    if (origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(origin))
+      Object.assign(app, {
+        grantFixtureSubmit: (agentId: string) =>
+          // biome-ignore lint/complexity/useLiteralKeys: the control client stays private outside smoke tests.
+          control["client"]?.grant_create({
+            agentId,
+            operation: "submit",
+            resources: [origin],
+            reusable: false,
+            expiresAt: Date.now() + 120000,
+          }),
+      });
+  }
   const smoke = app as { updateRequests?: number; sleepTabs?: typeof sleepTabs };
   if (hidden) smoke.sleepTabs = sleepTabs;
   if (hidden) smoke.updateRequests = 0;
