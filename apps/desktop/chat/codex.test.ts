@@ -180,21 +180,23 @@ test("handshake, restrictive fresh thread, scoped streaming, tool metadata and c
   await expect(chat.send("hello")).rejects.toThrow("unavailable");
 });
 
-for (const answer of [
-  "reply({account:null,requiresOpenaiAuth:true})",
-  "reply({account:{}})",
-  'reply({account:{type:"unknown"}})',
-  'send({id,error:{code:-1,message:"private"}})',
-  "process.exit(2)",
-]) {
+const startupError = { type: "error", message: "Could not start Codex chat." } as const;
+for (const [answer, expected] of [
+  [
+    "reply({account:null,requiresOpenaiAuth:true})",
+    { type: "signedOut", message: "Sign in with Codex in your terminal." },
+  ],
+  ["reply({})", startupError],
+  ["reply({account:{}})", startupError],
+  ['reply({account:{type:"unknown"}})', startupError],
+  ['send({id,error:{code:-1,message:"private"}})', startupError],
+  ["process.exit(2)", startupError],
+] as const) {
   test(`account gate: ${answer}`, async () => {
     const { chat, events, requests } = session("", answer);
     expect(await chat.ready).toBeFalse();
     await expect(chat.send("hello")).rejects.toThrow("unavailable");
-    expect(events).toEqual([
-      { type: "signedOut", message: "Sign in with Codex in your terminal." },
-      { type: "closed" },
-    ]);
+    expect(events).toEqual([expected, { type: "closed" }]);
     expect(requests()).toEqual(["initialize", "initialized", "account/read"]);
   });
 }

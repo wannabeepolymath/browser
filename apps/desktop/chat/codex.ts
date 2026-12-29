@@ -42,8 +42,9 @@ export type ChatEvent =
 
 const id = z.string().min(1);
 const identified = z.object({ id });
+const startupFailure = "Could not start Codex chat.";
 const account = z.object({
-  account: z.object({ type: z.enum(["chatgpt", "apiKey", "amazonBedrock", "gcp"]) }),
+  account: z.object({ type: z.enum(["chatgpt", "apiKey", "amazonBedrock", "gcp"]) }).nullable(),
 });
 const turn = z.object({
   id,
@@ -73,7 +74,6 @@ export class CodexChat {
   >();
   private readonly files = new Map<string, string>();
   private stopping = false;
-  private checkingAccount = false;
 
   constructor(
     file: string,
@@ -105,34 +105,30 @@ export class CodexChat {
       onClose: (error) => {
         this.closed = true;
         this.denyAll();
-        if (error && this.checkingAccount) this.signedOut();
-        else if (error) this.emit({ type: "error", message: error.message });
+        if (error)
+          this.emit({ type: "error", message: this.threadId ? error.message : startupFailure });
         this.emit({ type: "closed" });
       },
     });
     this.ready = this.start(cwd, launcher);
   }
 
-  private signedOut() {
-    this.emit({ type: "signedOut", message: "Sign in with Codex in your terminal." });
-  }
-
   private async start(cwd: string, { command, args }: Launcher) {
-    const failure = "Could not start Codex chat.";
     // Allow 30 seconds for a cold start including tool discovery, then free the sidebar for retry.
     const deadline = setTimeout(() => {
-      this.checkingAccount = false;
-      void this.rpc.close(new Error(failure));
+      void this.rpc.close(new Error(startupFailure));
     }, 30_000);
     try {
       await this.rpc.request("initialize", {
         clientInfo: { name: "browzer", title: "Browzer", version: "0.1.0" },
       });
       this.rpc.notify("initialized", {});
-      this.checkingAccount = true;
       const result = await this.rpc.request("account/read", { refreshToken: false });
-      if (!account.safeParse(result).success) throw new Error("No Codex account");
-      this.checkingAccount = false;
+      if (account.parse(result).account === null) {
+        this.emit({ type: "signedOut", message: "Sign in with Codex in your terminal." });
+        await this.close();
+        return false;
+      }
       // https://developers.openai.com/codex/agent-approvals-security/
       // https://developers.openai.com/codex/config-reference/#approval_policy
       // Read-only by default. Allow individual prompts but never persist rule changes.
@@ -159,10 +155,7 @@ export class CodexChat {
       this.emit(status);
       return true;
     } catch {
-      if (!this.closed) {
-        if (this.checkingAccount) this.signedOut();
-        else this.emit({ type: "error", message: failure });
-      }
+      if (!this.closed) this.emit({ type: "error", message: startupFailure });
       await this.close();
       return false;
     } finally {
