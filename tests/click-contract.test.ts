@@ -1269,14 +1269,15 @@ describe("transaction approval", () => {
     expect(text).toContain("canvas 124,64 canvas 44,34 canvas 0,0");
   });
 
-  test("canvas points accept fractional coordinates on a translated CSS-sized drawing", async () => {
-    await using c = await fixture("/canvas?points&shape=translate");
-    expect(c.view.text).toContain("canvas 248×128");
-    await c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 44.5, y: 34 } });
-    expect(await c.run({ kind: "text" })).toContain("canvas 44.5,34");
-  });
+  for (const shape of ["translate", "identity"])
+    test(`canvas points accept fractional coordinates on a CSS-sized drawing with ${shape}`, async () => {
+      await using c = await fixture("/canvas?points&shape=" + shape);
+      expect(c.view.text).toContain("canvas 248×128");
+      await c.run({ kind: "click", ref: c.ref("canvas"), offset: { x: 44.5, y: 34 } });
+      expect(await c.run({ kind: "text" })).toContain("canvas 44.5,34");
+    });
 
-  for (const shape of ["scale", "matrix", "flip", "rotate", "zoom", "parent"])
+  for (const shape of ["scale", "matrix", "flip", "rotate", "zoom", "parent", "slot"])
     test(`canvas points refuse transformed geometry for ${shape}, preserving centre clicks`, async () => {
       await using c = await fixture("/canvas?points&shape=" + shape);
       const ref = c.ref("canvas");
@@ -1366,7 +1367,7 @@ describe("transaction approval", () => {
         await expect(
           c.run({ kind: "fill", ref: c.ref("volume"), value: "75" }),
         ).rejects.toMatchObject({ code: "permission_denied" });
-        expect(await c.run({ kind: "text" })).not.toContain("input=");
+        expect(await c.run({ kind: "text" })).not.toMatch(/input=|focused/);
       });
 
   test("media controls fill the page range with input and change, and still edit text", async () => {

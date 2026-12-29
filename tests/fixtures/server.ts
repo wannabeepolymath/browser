@@ -249,12 +249,19 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
               canvas.style.cssText = "width:240px;height:120px;padding:4px;border:8px solid;display:block";
               const shape = new URLSearchParams(location.search).get("shape");
               if (shape === "parent") canvas.parentElement.style.transform = "skewX(5deg)";
+              if (shape === "slot") {
+                const host = document.createElement("div");
+                canvas.replaceWith(host);
+                host.append(canvas);
+                host.attachShadow({mode:"open"}).innerHTML = '<div style="transform:rotate(180deg)"><slot></slot></div>';
+              }
               if (shape === "zoom") canvas.style.zoom = "1.5";
               if (shape === "rotate") canvas.style.rotate = "180deg";
               if (shape === "flip") canvas.style.scale = "-1 1";
               if (shape === "matrix") canvas.style.transform = "rotate(180deg)";
               if (shape === "scale") canvas.style.transform = "scale(2)";
               if (shape === "translate") canvas.style.transform = "translate(18px, -10px)";
+              if (shape === "identity") Object.assign(canvas.style, {translate:"18px -10px", rotate:"0deg", scale:"1"});
               if (shape === "review") canvas.setAttribute("aria-label", "Send");
               document.addEventListener("pointerdown", e => {
                 document.querySelector("#events").textContent += e.target.localName + " " + Math.round(e.offsetX*10)/10 + "," + Math.round(e.offsetY) + " ";
@@ -277,6 +284,8 @@ export async function startFixtureServer(opts: { port?: number; popupResponse?: 
               const guard = new URLSearchParams(location.search).get("guard");
               if (guard === "readonly") get("volume").readOnly = true;
               if (guard === "disabled") get("volume").setAttribute("aria-disabled", "true");
+              if (guard === "readonly" || guard === "disabled")
+                get("volume").onfocus = () => document.querySelector("#events").textContent += "focused ";
               if (guard === "redirect") get("volume").onfocus = () => get("clipboard").focus();
               if (guard === "locked") get("volume").onfocus = () => get("volume").readOnly = true;
               document.querySelector("player-controls").attachShadow({mode:"open"}).innerHTML =
