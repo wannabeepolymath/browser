@@ -15,6 +15,7 @@ import type {
   ErrorCode,
   ErrorDetails,
   Input,
+  LoginMode,
   Operation,
   Output,
   ServiceEvent,
@@ -23,7 +24,7 @@ import type {
   TaskState,
 } from "@browzer/protocol";
 import { agentText } from "@browzer/protocol";
-import type { Store, StoredApproval } from "@browzer/storage";
+import type { Identity, Store, StoredApproval } from "@browzer/storage";
 
 import { filename, publish, verify } from "./download";
 import { grants } from "./grants";
@@ -64,7 +65,35 @@ export function grantableOrigin(frameUrl: string, info: ClickInfo) {
     ? info.site
     : null;
 }
+// The first advertised mode is the default. Add shared first once its runtime is ready.
+const availableModes: [LoginMode, ...LoginMode[]] = ["private", "profile"];
+
+function login(input: Input<"session_create">) {
+  const ids = [input.profile, input.identity, input.identityId].filter(Boolean);
+  const identityId = ids[0] ?? null;
+  const mode = input.mode ?? (identityId ? "profile" : availableModes[0]);
+  if (identityId && mode !== "profile")
+    throw new Fault("invalid_request", {
+      message: `${mode} mode cannot be combined with profile, identity or identityId.`,
+    });
+  if (new Set(ids).size > 1)
+    throw new Fault("invalid_request", {
+      message: "profile, identity and identityId must refer to the same saved identity.",
+    });
+  if (mode === "profile" && !identityId)
+    throw new Fault("invalid_request", {
+      message: "profile mode requires a saved identity UUID in profile, identity or identityId.",
+    });
+  if (!availableModes.includes(mode))
+    throw new Fault("mode_unavailable", {
+      message:
+        "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+    });
+  return { mode, identityId };
+}
+
 type Live = {
+  readonly mode: LoginMode;
   browser: AgentSession;
   engine: Output<"session_list">[number]["engine"];
   generations: Map<string, number>;
@@ -303,7 +332,7 @@ export async function createHost(
   }
   function info(s: Live) {
     state(s);
-    return { id: s.task.id, task: s.task, identityId: s.identityId };
+    return { id: s.task.id, task: s.task, identityId: s.identityId, mode: s.mode };
   }
   function reviewStatus(s: Live, status: StoredApproval["status"]) {
     const a = s.review;
@@ -530,30 +559,32 @@ export async function createHost(
   function held(id: string) {
     return opening.has(id) || store.sessions.list().some((s) => s.held && s.identityId === id);
   }
+  function canUseProfile(agentId: string, identity: Identity) {
+    return (
+      !identity.provisional &&
+      (!identity.allowedAgents.length || identity.allowedAgents.includes(agentId)) &&
+      store.grants.lookup(agentId, "identity", identity.id).length > 0
+    );
+  }
   async function create(input: Input<"session_create">, ctx: Context, humanOnly = false) {
     const { dialogs, viewport, localOrigins, engine = "headless" } = input;
+    const { mode, identityId } = login(input);
     let owner: Pick<Runtime, "session"> | undefined;
     if (engine === "hosted") {
+      if (mode === "profile")
+        throw new Fault("invalid_request", {
+          message: "The hosted engine does not support profile mode. Use headless.",
+        });
       if (!hosted?.available) throw new Fault("engine_unavailable");
-      if (input.identity || input.identityId || dialogs === "accept")
-        throw new Fault("invalid_request");
+      if (dialogs === "accept") throw new Fault("invalid_request");
       owner = { session: Runtime.createSession.bind(Runtime, scheduler, hosted) };
     }
-    if (input.identity && input.identityId && input.identity !== input.identityId)
-      throw new Fault("invalid_request");
-    const identityId = input.identity ?? input.identityId ?? null;
     const identity = identityId ? store.identities.get(identityId) : null;
     const agent = ctx.principal.agent;
     const signal = AbortSignal.any([ctx.signal, stop.signal]);
     admit(scheduler.tasks);
     if (identityId) {
-      if (
-        !identity ||
-        (!humanOnly &&
-          (identity.provisional ||
-            (identity.allowedAgents.length && !identity.allowedAgents.includes(agent.id)) ||
-            !store.grants.lookup(agent.id, "identity", identityId).length))
-      )
+      if (!identity || (!humanOnly && !canUseProfile(agent.id, identity)))
         throw new Fault("permission_denied");
       if (held(identityId)) throw new Fault("busy");
       opening.add(identityId);
@@ -621,6 +652,7 @@ export async function createHost(
           activity: new Set(),
           inFlight: 0,
           identityId,
+          mode,
           humanOnly,
         };
         live.set(task.id, s);
@@ -647,6 +679,8 @@ export async function createHost(
     },
     status: () => ({
       healthy: true,
+      availableModes,
+      defaultMode: availableModes[0],
       emergencyStopped,
       hostedAvailable: hosted?.available ?? false,
       engine,
@@ -934,6 +968,11 @@ export async function createHost(
       store.identities.create(identity);
       return identity;
     },
+    profile_list: (_, { principal }) =>
+      store.identities
+        .list()
+        .filter((i) => canUseProfile(principal.agent.id, i))
+        .map(({ id, name }) => ({ id, name })),
     identity_list: () => store.identities.list().filter((i) => !i.provisional),
     identity_delete({ identityId }) {
       if (held(identityId)) throw new Fault("busy");

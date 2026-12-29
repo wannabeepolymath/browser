@@ -13,7 +13,7 @@ from time import monotonic
 
 
 _OPERATIONS = """
-    session_create session_status session_list session_pause session_resume session_close
+    profile_list session_create session_status session_list session_pause session_resume session_close
     tab_create tab_list tab_close diagnostics download_export action_run
     approval_request approval_status handoff_request control_status
     task_progress task_complete status stop_task stop_all

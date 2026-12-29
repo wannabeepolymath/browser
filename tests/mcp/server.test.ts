@@ -69,6 +69,7 @@ test("modern tools describe every public operation and its identifiers before co
     const annotations = {
       session_create: "add",
       session_status: "read",
+      profile_list: "read",
       session_list: "read",
       session_pause: "destructive",
       session_resume: "add",

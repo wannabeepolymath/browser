@@ -55,6 +55,8 @@ function description(name: Unary) {
   switch (name) {
     case "session_create":
       return "Start an isolated session (headless by default). Approvals need the Browzer app. Call tab_create with result.id as sessionId. Use result.task.id as taskId for task_progress and task_complete. Give the owner a brief objective without sensitive details. Set localOrigins for localhost or 127.0.0.1. For hosted sessions, check result.hostedAvailable from status, use dialogs=dismiss and omit identity and identityId. Hosted sessions do not support clicks and fills inside iframes, saved sign-ins, download export, popup tabs, automatic dialog acceptance or screenshots beyond the viewport.";
+    case "profile_list":
+      return "List saved profile names and IDs this agent has permission to use.";
     case "session_list":
       return "List your live sessions and task states. Use each result[].id as sessionId for tab_list or session_status.";
     case "session_status":

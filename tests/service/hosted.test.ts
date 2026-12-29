@@ -170,6 +170,167 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const unavailable = {
+  code: "mode_unavailable",
+  message:
+    "Shared login is not available in this version of Browzer. Use --profile <name> or --private.",
+};
+
+async function savedProfile(allowedAgents: string[] = [], grant = true) {
+  const id = crypto.randomUUID();
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    db.identities.create({
+      id,
+      name: "Travel",
+      colour: "blue",
+      allowedSites: [url],
+      allowedAgents,
+      lastUsed: null,
+      provisional: false,
+      profileDir: join(dir, id),
+    });
+  } finally {
+    db.close();
+  }
+  if (grant)
+    await human.grant_create({
+      agentId: c.agentId,
+      resources: [id],
+      operation: "identity",
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+  return id;
+}
+
+test("login modes report a fixed choice on creation, status, list, pause and resume", async () => {
+  await start();
+  expect(await c.status()).toMatchObject({
+    availableModes: ["private", "profile"],
+    defaultMode: "private",
+  });
+  const profile = await savedProfile([c.agentId]);
+  for (const input of [
+    {},
+    hosted,
+    { mode: "private" },
+    { ...hosted, mode: "private" },
+    { profile },
+    { identity: profile },
+    { identityId: profile },
+    { mode: "profile", profile },
+    { mode: "profile", identity: profile },
+    { mode: "profile", identityId: profile },
+    { profile, identity: profile, identityId: profile },
+  ] as const) {
+    const session = await c.session_create(input);
+    const saved = "profile" in input || "identity" in input || "identityId" in input;
+    const expected = {
+      id: session.id,
+      mode: saved ? "profile" : "private",
+      identityId: saved ? profile : null,
+    };
+    const request = { sessionId: session.id };
+    expect(session).toMatchObject(expected);
+    expect(await c.session_list()).toMatchObject([expected]);
+    expect(await human.session_list()).toMatchObject([expected]);
+    expect(await c.session_pause(request)).toMatchObject(expected);
+    await expect(c.session_resume({ ...request, mode: "shared" } as never)).rejects.toMatchObject({
+      code: "invalid_request",
+    });
+    expect(await c.session_resume(request)).toMatchObject(expected);
+    expect(await c.session_status(request)).toMatchObject(expected);
+    await c.session_close(request);
+  }
+});
+
+test("login modes refuse conflicting choices and never downgrade shared", async () => {
+  await start();
+  const profile = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  const invalid = (message: RegExp) => ({
+    code: "invalid_request",
+    message: expect.stringMatching(message),
+  });
+  for (const mode of ["private", "shared"] as const)
+    for (const id of [{ profile }, { identity: profile }, { identityId: profile }])
+      await expect(c.session_create({ mode, ...id })).rejects.toMatchObject(
+        invalid(new RegExp(`${mode}.*identity`)),
+      );
+  for (const pair of [
+    { profile, identity: other },
+    { profile, identityId: other },
+    { identity: profile, identityId: other },
+  ])
+    await expect(c.session_create(pair)).rejects.toMatchObject(
+      invalid(/identity.*identityId.*same/),
+    );
+  await expect(c.session_create({ mode: "profile" })).rejects.toMatchObject(
+    invalid(/profile.*requires.*UUID/),
+  );
+  await expect(c.session_create({ mode: "profile", profile: "Travel" })).rejects.toMatchObject(
+    invalid(/profile.*uuid/i),
+  );
+  await expect(c.session_create({ mode: "unknown" } as never)).rejects.toMatchObject(
+    invalid(/mode/),
+  );
+  await expect(c.session_create({ ...hosted, mode: "profile", profile })).rejects.toMatchObject(
+    invalid(/hosted.*profile/),
+  );
+  for (const engine of ["headless", "hosted"] as const)
+    await expect(c.session_create({ engine, mode: "shared" })).rejects.toMatchObject(unavailable);
+  expect(await human.tasks_list()).toEqual([]);
+  expect(await human.grants_list()).toEqual([]);
+});
+
+test("login modes respect existing identity restrictions, grants and purchase approval", async () => {
+  await start();
+  const denied = await savedProfile([], false);
+  const restricted = await savedProfile([human.agentId]);
+  const profile = await savedProfile();
+  const draft = await human.identity_create({
+    name: "Draft",
+    colour: "blue",
+    allowedAgents: [],
+    allowedSites: [],
+  });
+  // Even a stale grant must not make a provisional sign-in usable.
+  const db = openStore(join(dir, "browzer.sqlite"));
+  try {
+    db.grants.create({
+      id: crypto.randomUUID(),
+      agentId: c.agentId,
+      operation: "identity",
+      resources: [draft.id],
+      expiresAt: Date.now() + 60000,
+      reusable: true,
+    });
+  } finally {
+    db.close();
+  }
+  const grants = await human.grants_list();
+  expect(await c.profile_list()).toEqual([{ id: profile, name: "Travel" }]);
+  await expect(c.identity_list()).rejects.toMatchObject({ code: "unauthorized" });
+  for (const id of [draft.id, restricted, denied, crypto.randomUUID()])
+    await expect(c.session_create({ mode: "profile", profile: id })).rejects.toMatchObject({
+      code: "permission_denied",
+    });
+  for (const choice of [{ mode: "profile", profile }, { mode: "private" }] as const) {
+    const { id: sessionId } = await c.session_create({ ...choice, localOrigins: [url] });
+    const { id: tabId } = await c.tab_create({ sessionId });
+    await expect(
+      c.action_run({ tabId, generation: 0, action: { kind: "click", ref: "book" } }),
+    ).rejects.toMatchObject({ code: "approval_required" });
+    expect(await human.approvals_list()).toMatchObject([
+      { review: { operation: "purchase", taskId: sessionId } },
+    ]);
+    expect(await human.grants_list()).toEqual(grants);
+    await c.session_close({ sessionId });
+  }
+  expect(headless.clicks).toBe(0);
+});
+
 test.each(["headless", "hosted"] as const)(
   "text waits use visible reads in order on %s",
   async (engine) => {
