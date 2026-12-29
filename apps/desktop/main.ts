@@ -84,7 +84,7 @@ import { productName as storageName } from "./package.json";
 import { passwordSmoke, passwordsHandler, readPasswordFile, writePasswordFile } from "./passwords";
 import { Profile } from "./profile";
 import { updateMessage } from "./update-message";
-import { updater } from "./updater";
+import { prepareUpdate, updater } from "./updater";
 import { openVault, type Vault, type VaultCrypto, vaultOrigin } from "./vault";
 import { desktopVersion } from "./version";
 
@@ -1608,6 +1608,7 @@ void app.whenReady().then(() => {
           throw Error("Updates disabled");
         }
       : fetch,
+    prepareUpdate,
     updateChanged,
     () => control.canRestart({ allowDisconnected: true }),
     () => control.cancelRestart(),

@@ -1,20 +1,22 @@
 import { expect, spyOn, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import * as fs from "node:fs";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Control } from "./control";
-import { updater } from "./updater";
+import { prepareUpdate, updater } from "./updater";
 
-const digest = `sha256:${createHash("sha256").update("zip").digest("hex")}`;
-function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
+const digest = `sha256:${createHash("sha256").update("dmg").digest("hex")}`;
+function fixture(version = "0.1.0", hidden = false, size = 3, body = "dmg") {
   const store = new Map<string, unknown>();
   const calls: string[] = [];
   const snapshots: string[] = [];
   let feed = "";
-  const gate = { allowed: false, failInstall: false, failStorage: false };
+  const gate = { allowed: false, failInstall: false, failStorage: false, failPrepare: false };
   const holds: boolean[] = [];
   const control = new Control("", () => {}, "/unused");
   Object.assign(control, {
@@ -33,6 +35,11 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
     checkForUpdates() {
       const data = JSON.parse(readFileSync(feed, "utf8"));
       const file = data.releases[0].updateTo;
+      expect(file).toEqual({
+        url: new URL("Browzer.zip", pathToFileURL(feed)).href,
+        size: 7,
+        sha256: createHash("sha256").update("archive").digest("hex"),
+      });
       calls.push(
         data.currentRelease,
         readFileSync(new URL(file.url), "utf8"),
@@ -65,11 +72,16 @@ function fixture(version = "0.1.0", hidden = false, size = 3, body = "zip") {
           tag_name: "v0.2.0",
           draft: false,
           prerelease: false,
-          assets: [{ id: 123, size, digest, name: "Browzer-0.2.0-mac-arm64.zip" }],
+          assets: [{ id: 123, size, digest, name: "Browzer-0.2.0-mac-arm64.dmg" }],
         });
       if (!body)
         return new Response(new ReadableStream({ pull: (c) => c.error(Error("synthetic")) }));
       return new Response(body);
+    },
+    async (dmg, zip) => {
+      calls.push(readFileSync(dmg, "utf8"));
+      fs.writeFileSync(zip, "archive");
+      if (gate.failPrepare) throw Error("synthetic");
     },
     () => snapshots.push(JSON.stringify(client.state)),
     () => control.canRestart({ allowDisconnected: true }),
@@ -85,7 +97,7 @@ test("stages a private local feed, cleans it and waits for permission to restart
   expect(holds).toEqual([]);
   await Promise.all([client.check("synthetic"), client.check()]);
   expect(client.state.status).toBe("ready");
-  expect(calls).toEqual(["Bearer synthetic", "Bearer synthetic", "0.2.0", "zip", "700"]);
+  expect(calls).toEqual(["Bearer synthetic", "Bearer synthetic", "dmg", "0.2.0", "archive", "700"]);
   expect(existsSync(dirname(feed()))).toBe(false);
   expect([...store.values()]).toEqual([Buffer.from("ciphertext").toString("base64")]);
   expect(snapshots.join()).not.toContain("synthetic");
@@ -145,14 +157,15 @@ test("a disconnected service does not delay restart", async () => {
   expect(holds).toEqual([]);
 });
 
-test("corrupt, oversized and interrupted ZIPs leave no staging files or installer calls", async () => {
+test("bad downloads and failed preparation leave no staging files or installer calls", async () => {
   const dirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("browzer-update-"));
   const before = dirs();
   for (const [size, body, status] of [
     [3, "bad", "mismatch"],
+    [4, "dmg", "mismatch"],
     [3, "long", "tooLarge"],
     [3, "", "interrupted"],
-    [536870913, "zip", "tooLarge"],
+    [536870913, "dmg", "tooLarge"],
   ] as const) {
     const { client, feed, snapshots, calls } = fixture("0.1.0", false, size, body);
     await client.check();
@@ -162,7 +175,63 @@ test("corrupt, oversized and interrupted ZIPs leave no staging files or installe
     expect(feed()).toBe("");
     expect(dirs()).toEqual(before);
   }
+  const { client, feed, gate, calls } = fixture();
+  gate.failPrepare = true;
+  await client.check();
+  expect(calls.at(-1)).toBe("dmg");
+  expect(client.state.status).toBe("install");
+  expect(feed()).toBe("");
+  expect(dirs()).toEqual(before);
 });
+
+test("check space for the DMG and ZIP before downloading", async () => {
+  const { client, calls } = fixture();
+  const disk = fs.statfsSync(tmpdir());
+  const space = spyOn(fs, "statfsSync").mockReturnValueOnce({ ...disk, bsize: 1, bavail: 5 });
+  try {
+    await client.check();
+    expect(client.state.status).toBe("install");
+    expect(calls).toEqual(["anonymous"]);
+    space.mockReturnValueOnce({ ...disk, bsize: 1, bavail: 6 });
+    await client.check();
+    expect(client.state.status).toBe("ready");
+  } finally {
+    space.mockRestore();
+  }
+});
+
+test.skipIf(process.platform !== "darwin")(
+  "prepare a real DMG and refuse a linked app",
+  async () => {
+    for (const link of [false, true]) {
+      const dir = fs.mkdtempSync(join(tmpdir(), "browzer-image-"));
+      const src = join(dir, "src");
+      const dmg = join(dir, "test.dmg");
+      const zip = join(dir, "test.zip");
+      const mount = `${dmg}.mount`;
+      console.log({ dmg, mount });
+      try {
+        fs.mkdirSync(src);
+        const name = link ? "target" : "Browzer.app";
+        fs.mkdirSync(join(src, name));
+        fs.writeFileSync(join(src, name, "dummy"), "test");
+        if (link) fs.symlinkSync(name, join(src, "Browzer.app"));
+        execFileSync("hdiutil", ["create", "-srcfolder", src, dmg]);
+        if (link) await expect(prepareUpdate(dmg, zip)).rejects.toThrow("top-level");
+        else {
+          await prepareUpdate(dmg, zip);
+          expect(execFileSync("unzip", ["-p", zip, "Browzer.app/dummy"]).toString()).toBe("test");
+        }
+      } finally {
+        const mounted = execFileSync("hdiutil", ["info"]).toString().includes(dmg);
+        if (mounted) execFileSync("hdiutil", ["detach", "-force", mount]);
+        fs.rmSync(dir, { recursive: true, force: true });
+        expect(mounted).toBe(false);
+      }
+    }
+  },
+  60_000,
+);
 
 test("development and hidden runs skip even manual checks, credentials and restarts", async () => {
   for (const { client, calls, store, feed } of [fixture(""), fixture("0.1.0", true)]) {
