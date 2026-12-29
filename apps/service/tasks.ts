@@ -678,6 +678,8 @@ export async function createHost(
         requestApproval(s, review, tabId);
       }
       if (s.browser.state === "failed" || s.browser.state === "outcome_unknown") await close(s);
+      if (action.kind === "click" && action.offset && code === "invalid_request")
+        throw new Fault(code, { message: "Choose a point inside the canvas padding box." });
       if (action.kind === "table" && code === "invalid_request")
         throw new Fault(code, { message: "The referenced element is not a table." });
       if (code === "pending_verification") throw error;

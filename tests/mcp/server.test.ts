@@ -67,9 +67,9 @@ test("modern tools describe every public operation and its identifiers before co
     expect(JSON.stringify(result)).not.toContain("private");
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name)).toEqual(expected);
-    // Shared sessions expose same-origin downloads and require review for each export.
+    // action_run now describes padding-box offsets for canvas clicks.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "13475d341b13d8d09c1057fdf8c6431f68c14819e036efc893820a754a3c71fe",
+      "e1f4bd49dfe88fd44b337205ecf733b5ca44c6cae5c9548b8d6aa54411947131",
     );
     const annotations = {
       session_create: "add",

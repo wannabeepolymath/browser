@@ -9,7 +9,7 @@ import type {
   SessionDriver,
 } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { activateReviewed, checkClassification, dragFacts } from "../../../packages/browser-runtime/driver.ts";
+import { activateReviewed, canvasPoint, checkClassification, dragFacts, pointerTarget } from "../../../packages/browser-runtime/driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
@@ -227,7 +227,8 @@ async function adapt(
       return diagnostics?.read();
     },
     close: page.destroy,
-    async inspectClick(generation, target, _scope, submit) {
+    async inspectClick(generation, input, _scope, submit) {
+      const { target, offset } = pointerTarget(input);
       elements.discard();
       check(generation);
       return control.agent(async () => {
@@ -235,6 +236,8 @@ async function adapt(
         elements.main(ref);
         if (typeof target !== "string") elements.main(target.from);
         const deadline = performance.now() + actionTimeout;
+        if (offset)
+          canvasPoint(offset, await page.driver.preparation(checkPending, deadline).bounded(elements.canvas(ref)));
         const node = submit
           ? await page.driver
               .preparation(checkPending, deadline)
@@ -260,7 +263,8 @@ async function adapt(
         }
       })();
     },
-    async activate(generation, inputRef, expected, beforeDispatch, scope) {
+    async activate(generation, activation, expected, beforeDispatch, scope) {
+      const { target: inputRef, offset } = pointerTarget(activation);
       check(generation);
       return control.agent(async () => {
         let ref = typeof inputRef === "string" ? inputRef : inputRef.to;
@@ -304,6 +308,7 @@ async function adapt(
             "click",
             deadline,
             target.implicit,
+            offset,
           );
           let pressed = false;
           const dispatch = async () => {

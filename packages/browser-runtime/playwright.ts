@@ -17,10 +17,12 @@ import { type DestinationPolicy, expectNavigation, type intercept } from "./dest
 import { diagnostics } from "./diagnostics";
 import {
   activateReviewed,
+  canvasPoint,
   checkClassification,
   dragFacts,
   type PageDriver,
   type PageEvent,
+  pointerTarget,
   type SessionDriver,
 } from "./driver";
 import type { reserve } from "./identity";
@@ -304,7 +306,8 @@ export function playwrightPage(
         await node?.dispose().catch(() => {});
       }
     },
-    async inspectClick(owner, target, scope, submit) {
+    async inspectClick(owner, input, scope, submit) {
+      const { target, offset } = pointerTarget(input);
       check(owner);
       if (!scope) throw new Refusal("stale", "Missing click scope");
       const ref = typeof target === "string" ? target : target.to;
@@ -368,7 +371,14 @@ export function playwrightPage(
         };
         return facts;
       }
+      const checkPoint = async (at: { x: number; y: number }) => {
+        const info = await node.$("browzernode=info").catch(failed);
+        if (!info) throw stale();
+        scope.defer(() => info.dispose());
+        canvasPoint(at, JSON.parse(String(await info.textContent())).canvas);
+      };
       const read = (recheck = false) => inspect(recheck ? "recheck" : "playwright").catch(failed);
+      if (offset) await checkPoint(offset);
       const facts = await read();
       check(owner);
       const main = page.url();
@@ -388,9 +398,11 @@ export function playwrightPage(
           const options = { signal: scope.signal };
           try {
             await node.waitForElementState("enabled", options);
-            await node.hover(options);
+            await node.hover(offset ? { ...options, position: offset } : options);
           } catch {
             current();
+            // A canvas shrinking under the pointer can make Playwright time out in hover.
+            if (offset) await checkPoint(offset);
             throw stale();
           }
           current();
@@ -399,12 +411,19 @@ export function playwrightPage(
         let position: { x: number; y: number };
         const recheck = async () => {
           const latest = await read(true);
+          if (offset) await checkPoint(offset);
           if (facts.area || facts.implicit) return latest;
           const hit = await node.$("browzernode=hit").catch(() => null);
           if (!hit) throw stale();
           scope.defer(() => hit.dispose());
           let point = await hit.textContent();
           position = JSON.parse(String(point))[2];
+          // A hover handler can move the canvas underneath the pointer.
+          if (
+            offset &&
+            (Math.abs(position.x - offset.x) >= 1 || Math.abs(position.y - offset.y) >= 1)
+          )
+            throw stale();
           for (let f = frame; f?.parentFrame(); f = f.parentFrame()) {
             const owner = await f.frameElement();
             scope.defer(() => owner.dispose());

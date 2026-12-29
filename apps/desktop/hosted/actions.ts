@@ -6,7 +6,8 @@ import type { WebContents } from "electron";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { actionTimeout } from "../../../packages/browser-runtime/containment.ts";
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
-import type { ClickFacts } from "../../../packages/browser-runtime/driver";
+// @ts-expect-error Native type stripping requires the explicit TypeScript extension.
+import { canvasPoint, type ClickFacts } from "../../../packages/browser-runtime/driver.ts";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
 import { boundedFrame, settleRequests } from "../../../packages/browser-runtime/page.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
@@ -62,6 +63,17 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     return !!hit;
   }
   const { query } = Reflect.get(globalThis, "browzer");
+  const changed = () => {
+    query(this, "filled");
+    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  };
+  if (action.kind === "fill" && this instanceof HTMLInputElement && this.type === "range") {
+    this.focus();
+    this.value = action.value.trim();
+    return changed();
+  }
   if (action.kind === "select" && this instanceof HTMLSelectElement) {
     const choices = JSON.parse(query(this, "options").textContent);
     const index = choices.findIndex(
@@ -69,10 +81,7 @@ function interact(this: HTMLElement, action: HostedAction & { point?: Point }) {
     );
     if (index < 0 || choices[index].disabled) return false;
     this.selectedIndex = index;
-    query(this, "filled");
-    this.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    this.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
+    return changed();
   }
   this.focus();
   if (document.activeElement !== this) return false;
@@ -356,6 +365,7 @@ export function actions(
     kind: "click" | "hover" = "click",
     deadline?: number,
     implicit = false,
+    offset?: Point,
   ) {
     const node = elements.current(ref);
     const { session, backendNodeId } = node;
@@ -364,15 +374,19 @@ export function actions(
     function available(at?: Point) {
       return elements.call(node, String(interact), { kind, ref, point: at }, ref, check);
     }
+    async function candidate() {
+      if (offset) return canvasPoint(offset, await elements.canvas(ref));
+      const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
+      const q = quads[0];
+      if (!q) throw new Refusal("stale", "Observe the page again");
+      return { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
+    }
     async function position() {
       for (;;) {
         check();
         if (await available()) {
-          const { quads } = await send("DOM.getContentQuads", { backendNodeId }, session);
-          const q = quads[0];
-          if (!q) throw new Refusal("stale", "Observe the page again");
-          const candidate = { x: (q[0] + q[4]) / 2, y: (q[1] + q[5]) / 2 };
-          if (await available(candidate)) return candidate;
+          const at = await candidate();
+          if (await available(at)) return at;
         }
         if (kind !== "click") throw unavailable();
         await delay(40);
@@ -392,6 +406,8 @@ export function actions(
       async inspect() {
         const target = await bounded(readTarget(ref));
         // After hover there are no retries: check the exact point we will press.
+        if (offset && !isDeepStrictEqual(point, await bounded(candidate())))
+          throw unavailable();
         if (!area && !implicit && !(await bounded(available(point)))) throw unavailable();
         return target;
       },

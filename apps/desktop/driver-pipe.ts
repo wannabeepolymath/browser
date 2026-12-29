@@ -2,6 +2,7 @@ import { once } from "node:events";
 import type { Writable } from "node:stream";
 import {
   actionRequest,
+  click,
   drag,
   errorCode,
   lines,
@@ -44,7 +45,7 @@ const facts = expected.extend({
 const action = actionRequest.shape.action.refine(
   (a) => a.kind !== "drag" && a.kind !== "click" && a.kind !== "submit" && a.kind !== "wait",
 );
-const target = z.union([id, drag]);
+const target = z.union([id, drag, click]);
 const request = z.discriminatedUnion("op", [
   session.extend({
     op: z.literal("openSession"),

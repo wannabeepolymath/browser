@@ -74,10 +74,11 @@ function args() {
   try {
     // parseArgs treats -200 as short flags. Only accept it as the scroll distance.
     const argv = process.argv.slice(2);
-    const index = argv.findIndex((arg) => /^-\d/.test(arg));
+    const negativeNumber = /^-(?:\d|\.\d|Infinity)/;
+    const index = argv.findIndex((arg) => negativeNumber.test(arg));
     const negative = index >= 0 && !argv.slice(0, index).includes("--");
     const parsed = parseArgs({
-      args: negative ? argv.with(index, "") : argv,
+      args: negative ? argv.map((arg) => (negativeNumber.test(arg) ? "" : arg)) : argv,
       allowPositionals: true,
       tokens: true,
       options: {
@@ -96,7 +97,11 @@ function args() {
       },
     });
     if (negative) {
-      const last = parsed.tokens.findLast((t) => t.kind === "positional");
+      const operands = parsed.tokens.filter((t) => t.kind === "positional");
+      // Leave invalid coordinates blank for the point hint below.
+      if (parsed.positionals[0] === "click" && operands.slice(2).some((t) => t.index === index))
+        return parsed;
+      const last = operands.at(-1);
       if (parsed.positionals[0] !== "scroll" || last?.index !== index) throw new Error();
       parsed.positionals.splice(-1, 1, argv[index] as string);
     }
@@ -323,6 +328,8 @@ function pageRequest(
   if (kind === "goto") action = { kind, url: arg };
   else if (kind === "snapshot") action = { kind, since: values.since };
   else if (kind === "text") action = { kind };
+  else if (kind === "click" && id !== undefined)
+    action = { kind, ref: arg, offset: { x: Number(id), y: Number(positionals[3]) } };
   else if (kind === "scroll")
     action = { kind, ref: id === undefined ? undefined : arg, x: 0, y: Number(id ?? arg) };
   else if (kind === "fill" || kind === "select") action = { kind, ref: arg, value: id };
@@ -563,6 +570,12 @@ async function main() {
       !Number.isSafeInteger(Number(pixels))
     )
       invalid(pageHelp(page));
+  } else if (page === "click" && values.session && positionals.length > 2) {
+    if (
+      positionals.length !== 4 ||
+      positionals.slice(2).some((v) => !v.trim() || !Number.isFinite(Number(v)) || Number(v) < 0)
+    )
+      invalid("Choose a canvas point with two nonnegative numbers in CSS pixels.");
   } else if (page) {
     const count = ["snapshot", "text", "downloads"].includes(page)
       ? 1

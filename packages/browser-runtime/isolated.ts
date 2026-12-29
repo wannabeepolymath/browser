@@ -529,13 +529,28 @@ export function isolated() {
     }
     const file = root instanceof HTMLInputElement && root.type === "file";
     if (key === "file") return file ? root : null;
-    if (key === "info")
+    if (key === "info") {
+      let canvas: Marker["canvas"];
+      if (root instanceof HTMLCanvasElement) {
+        const box = root.getBoundingClientRect();
+        const css = getComputedStyle(root);
+        const left = Number.parseFloat(css.borderLeftWidth);
+        const top = Number.parseFloat(css.borderTopWidth);
+        canvas = {
+          x: box.left + left,
+          y: box.top + top,
+          width: box.width - left - Number.parseFloat(css.borderRightWidth),
+          height: box.height - top - Number.parseFloat(css.borderBottomWidth),
+        };
+      }
       return metadata({
+        canvas,
         invalid: invalid(root),
         file,
         tag: root.localName,
         testId: root.getAttribute("data-testid"),
       });
+    }
     if (key.startsWith("paste:")) {
       if (!document.hasFocus() || root !== document.activeElement) return null;
       const editable =
@@ -684,12 +699,21 @@ export function formatReview(
   };
 }
 
-export type Marker = { at: number; line: number; reason?: Invalid | undefined; file?: boolean };
+export type Marker = {
+  at: number;
+  line: number;
+  reason?: Invalid | undefined;
+  file?: boolean;
+  canvas?: { x: number; y: number; width: number; height: number } | undefined;
+};
 
 // Metadata can resolve out of order. Use only positions recorded by the renderer.
 export function markFields(view: Observation, markers: Marker[], lines?: string[]) {
-  for (const { at, line, reason, file } of markers.sort((a, b) => b.at - a.at)) {
-    const marker = (reason ? ` invalid:${reason}` : "") + (file ? ` ${fileAdvice()}` : "");
+  for (const { at, line, reason, file, canvas } of markers.sort((a, b) => b.at - a.at)) {
+    const marker =
+      (canvas ? ` canvas ${canvas.width}×${canvas.height} CSS px` : "") +
+      (reason ? ` invalid:${reason}` : "") +
+      (file ? ` ${fileAdvice()}` : "");
     view.text = view.text.slice(0, at) + marker + view.text.slice(at);
     if (lines) lines[line] += marker;
   }

@@ -215,7 +215,14 @@ function pageFor(client: Client, tabId: string, generation: number, options: Opt
     /** Paste the task clipboard (page.click on a site's Copy button) into a focused ref. Never uses the system clipboard. */
     paste: (ref: string) => act({ kind: "paste", ref }),
     drag: (from: string, to: string, options?: Observe) => act({ kind: "drag", from, to }, options),
-    click: (ref: string, options?: Observe) => act({ kind: "click", ref }, options),
+    click: (
+      ref: string,
+      options?: Pick<Fields<"click">, "offset"> & (Observe | { observe?: never }),
+    ) =>
+      act(
+        { kind: "click", ref, ...(options?.offset && { offset: options.offset }) },
+        options?.observe ? options : undefined,
+      ),
     fill: (ref: string, value: string, options?: Observe) =>
       act({ kind: "fill", ref, value }, options),
     select: (ref: string, value: string, options?: Observe) =>

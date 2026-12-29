@@ -297,7 +297,7 @@ class _Client:
         snapshot(since?, ref?) -> id, url, title, text, elements and truncated
         text(ref?, offset?) -> visible text as a string
         table(ref?, offset?) -> tables or columns and rows, see table()
-        click(ref) -> None
+        click(ref, offset?) -> None. Only canvas clicks accept offset={"x": 80, "y": 60} in CSS pixels from the padding box’s top-left.
         hover(ref) -> None
         paste(ref) -> sourceOrigin and targetOrigin
         drag(from, to) -> None, pass **{"from": start, "to": end}
