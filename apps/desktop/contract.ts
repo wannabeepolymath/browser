@@ -26,6 +26,7 @@ import {
 } from "./model";
 import type { Mode } from "./notify";
 import type { PasswordReply, PasswordRequest } from "./passwords";
+import { type Project, projectChange } from "./projects";
 import type { SavedAction } from "./saved-tasks";
 import type { UpdateState } from "./updater";
 
@@ -192,6 +193,8 @@ export type State = WindowState & {
   recent: (Entry & { id: string })[];
   historyRevision: number;
   bookmarks: Bookmark[];
+  projects?: Project[];
+  projectTasks?: { id: string; name: string; outcome: string; running: boolean }[];
   downloads: Transfer[];
   back: boolean;
   forward: boolean;
@@ -241,6 +244,8 @@ export const agentAction = z.union([
 export type AgentAction = z.infer<typeof agentAction>;
 const text = z.string().max(8192);
 export const action = z.union([
+  z.tuple([z.literal("project"), projectChange]),
+  z.tuple([z.literal("openProject"), id]),
   z.tuple([z.literal("memory"), z.literal("enabled"), z.boolean()]),
   z.tuple([z.literal("memory"), z.literal("add"), memoryText]),
   z.tuple([z.literal("memory"), z.literal("delete"), id]),
