@@ -378,6 +378,12 @@ export async function createHost(
     const a = s.review;
     if (a && a.expiresAt <= Date.now()) reject(s, a, false);
   }
+  function checkReservation(s: Live, tabId: string) {
+    expire(s);
+    const a = s.review;
+    if (a?.status === "approved" && a.review.request.tabId !== tabId)
+      throw new Fault("approval_required", { approvalId: a.id });
+  }
   function cancelExport(s: Live) {
     s.exporting?.abort();
     if (s.review?.review.operation === "download_export") reject(s, s.review, false);
@@ -529,8 +535,6 @@ export async function createHost(
           if (clean) detail.controlLabel = clean;
         }
       }
-      // A new site grant can cover this click without invoking the one-shot approval hook.
-      if (approved && s.review === approved) reviewStatus(s, "consumed");
       // ponytail: one approval dispatches at most one click. Chromium may retry its HTTP
       // request, so guaranteeing one site-side effect needs site-declared idempotency.
       store.actions.recordOutcome(id, "completed");
@@ -577,6 +581,7 @@ export async function createHost(
         message: code,
       });
       event(s.task, { ...fields, outcome: code });
+      if (error instanceof Fault && code === "approval_required") throw error;
       const review = s.browser.pending;
       if (code === "approval_required" && review && live.has(s.task.id)) {
         requestApproval(s, review, tabId);
@@ -688,15 +693,22 @@ export async function createHost(
           },
           onFileChooser: ({ tabId, id, multiple, extensions }) =>
             event(task, { operation: "file_chooser", tabId, requestId: id, multiple, extensions }),
-          classifyClick: (url, _id, info, matchOnly) => {
+          classifyClick: (url, _id, info, matchOnly, request) => {
             const effect = checkVerification(info);
             if (!effect) return "browse";
+            // Check after inspection and before spending a grant or replacing a review.
+            checkReservation(s, request.tabId);
             const { operation: op } = effect;
             const origin = grantableOrigin(url, info);
             // The runtime enters waiting_approval synchronously before another click can classify.
             s.grantableOrigin = origin;
-            if (!origin) return op;
-            if (!matchOnly) return permissions.use(agent.id, op, origin) ? "granted" : op;
+            // Even a newly issued grant must not skip the retry's exact facts check.
+            if (!origin || isDeepStrictEqual(s.review?.review.request, request)) return op;
+            if (!matchOnly) {
+              if (!permissions.use(agent.id, op, origin)) return op;
+              reviewStatus(s, "denied");
+              return "granted";
+            }
             // Report a match without consuming a grant that cannot authorize this action.
             if (!store.grants.lookup(agent.id, op, origin).length) return op;
             s.grantableOrigin = null;
@@ -900,6 +912,7 @@ export async function createHost(
         details: `${bytes} bytes`,
         destination: origin,
       };
+      if (!approvalId) checkReservation(s, tabId);
       const a = s.review;
       if (
         a?.id !== approvalId ||

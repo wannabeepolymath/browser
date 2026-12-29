@@ -61,6 +61,7 @@ export type Options = {
     testId: string | null,
     info: ClickInfo,
     matchOnly: boolean,
+    request: ActionRequest,
   ) => "browse" | "granted" | Consequence;
 };
 
@@ -797,7 +798,8 @@ export class AgentSession {
         throw new Refusal("denied", "Destination blocked");
       check();
       const declined = this.#declined.get(JSON.stringify([agent.id, details]));
-      const match = this.options.classifyClick?.(url, testId, info, !!declined) ?? "submit";
+      const match =
+        this.options.classifyClick?.(url, testId, info, !!declined, request) ?? "submit";
       if (
         this.#rejected?.agentId === agent.id &&
         isDeepStrictEqual(this.#rejected.request, request)

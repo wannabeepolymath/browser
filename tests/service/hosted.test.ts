@@ -1423,6 +1423,26 @@ for (const reason of ["expired", "rejected"]) {
   });
 }
 
+test("a new grant cannot bypass a changed booking destination on retry", async () => {
+  const { click, status, approval, sessionId } = await booking();
+  const page = desktop.lastPage?.page;
+  if (!page) throw Error("Missing booking page");
+  const facts = await page.inspectClick(0, "book");
+  page.inspectClick = async () => ({ ...facts, destination: `${url}/other` });
+  await human.grant_create({
+    agentId: c.agentId,
+    operation: "purchase",
+    resources: [url],
+    expiresAt: Date.now() + 60000,
+    reusable: false,
+  });
+  await expect(click()).rejects.toMatchObject({ code: "approval_required" });
+  expect(await c.approval_request({ sessionId })).not.toEqual(approval);
+  expect(await status()).toBe("denied");
+  expect(await human.grants_list()).toHaveLength(1);
+  expect(desktop.clicks).toBe(0);
+});
+
 test("always allow then approve once consumes the approval on a successful submit", async () => {
   await start();
   const { id: sessionId } = await c.session_create({ ...hosted, localOrigins: [url] });
