@@ -24,7 +24,7 @@ import {
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
 import { sidebarTasks } from "./agent-model";
-import { type Blocker, loadBlocker } from "./blocking";
+import { applyFilterRules, type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
 import { ChatHost } from "./chat/host";
@@ -252,6 +252,8 @@ const activity = new WeakMap<
   }
 >();
 let blocker: Blocker | undefined;
+let bundled: Blocker = "unavailable";
+let filterRules = "";
 const upgrades = new WeakMap<WebContents, (http: string, secure: string) => void>();
 function profile(privateMode: boolean) {
   const p = new Profile(privateMode, refresh, (wc, needs, done) => {
@@ -566,6 +568,7 @@ class Shell {
   watchingTask: string | null = null;
   reveal: State["agents"]["reveal"];
   approvalList = "";
+  filterResult = "";
   previewKey = "";
   private paletteCapture: symbol | undefined;
   takeoverTab: string | null = null;
@@ -958,6 +961,8 @@ class Shell {
       zoom: this.displayed?.getZoomFactor() ?? 1,
       prompt: this.pending?.prompt ?? null,
     };
+    if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
+    else this.filterResult = "";
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (canImport(this) && connections) data.connections = connections;
     const article = this.readers.get(this.front);
@@ -1883,6 +1888,15 @@ class Shell {
           this.paint();
         }
         return;
+      case "filterRules":
+        if (!canImport(this)) return;
+        this.filterResult = applyFilterRules(bundled, a[1], (engine) => {
+          store.set("filterRules", a[1]);
+          filterRules = a[1];
+          blocker = engine;
+          for (const w of windows) w.filterResult = "";
+        });
+        return refresh();
       case "exemptSite": {
         const { exemptHosts, privateMode } = this.profile;
         const [, id, host, exempt] = a;
@@ -1948,7 +1962,12 @@ class Shell {
             join(app.getAppPath(), "dist", "lists"),
             join(app.getPath("userData"), "blocking.bin"),
           ).then((engine) => {
+            bundled = engine;
             blocker = engine;
+            if (filterRules)
+              applyFilterRules(bundled, filterRules, (updated) => {
+                blocker = updated;
+              });
             refresh();
           });
         }
@@ -2419,6 +2438,8 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  const savedRules = regular.store.get("filterRules");
+  if (typeof savedRules === "string") filterRules = savedRules;
   const owner = ownerHandlers(regular.session);
   const download = owner.download;
   owner.download = (event, item, wc) => {
@@ -2494,6 +2515,7 @@ void app.whenReady().then(() => {
     !hidden ||
     !(
       process.env.BROWZER_READER_CAPTURES ||
+      process.env.BROWZER_FILTER_CAPTURES ||
       process.env.BROWZER_PEEK_CAPTURES ||
       process.env.BROWZER_SPLIT_CAPTURES ||
       process.env.BROWZER_CAPTURE_DIR ||

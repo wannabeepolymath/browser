@@ -594,6 +594,47 @@ function Connections({ rows }: { rows: State["connections"] }) {
     </section>
   );
 }
+function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
+  const [draft, edit] = useState<string>();
+  const [submitted, submit] = useState(false);
+  useEffect(() => {
+    if (draft === text) edit(undefined);
+  }, [draft, text]);
+  return (
+    <section className="py-2" aria-label="My filter rules">
+      <label htmlFor="filter-rules">My filter rules</label>
+      <textarea
+        id="filter-rules"
+        aria-describedby="filter-hint"
+        className="field mt-1 block w-full resize-y font-mono text-sm"
+        rows={4}
+        placeholder="Paste one rule per line"
+        spellCheck={false}
+        value={draft ?? text}
+        onChange={(e) => {
+          edit(e.target.value);
+          submit(false);
+        }}
+      />
+      <small id="filter-hint" className="mt-1 block">
+        Rules starting with @@ can allow requests that the built-in lists block.
+      </small>
+      <div className="row">
+        <small role="status">{submitted && result}</small>
+        <button
+          type="button"
+          onClick={() => {
+            submit(true);
+            send("filterRules", draft ?? text);
+          }}
+        >
+          Save
+        </button>
+      </div>
+    </section>
+  );
+}
+
 let showImport = false;
 function Settings({ state: s }: { state: State }) {
   useLayoutEffect(() => {
@@ -681,6 +722,7 @@ function Settings({ state: s }: { state: State }) {
           onChange={() => send("prefs", { ...p, blocking: !p.blocking })}
         />
       </label>
+      {s.filterRules && <FilterRules {...s.filterRules} />}
       <label className="row">
         Show bookmarks bar
         <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
