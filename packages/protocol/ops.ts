@@ -529,7 +529,11 @@ export const operations = {
     "human",
     empty,
     agent
-      .extend({ name: id.nullable(), connected: z.boolean(), resumeUntil: timestamp.optional() })
+      .extend({
+        name: id.nullable(),
+        connected: z.boolean().default(false),
+        resumeUntil: timestamp.optional(),
+      })
       .array(),
     "readOnly",
   ),

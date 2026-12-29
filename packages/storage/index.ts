@@ -68,8 +68,14 @@ function failure({ code, message }: Failure): Failure {
 function grant({ resources, reusable, ...row }: GrantRow): StoredGrant {
   return { ...row, resources: JSON.parse(resources), reusable: Boolean(reusable) };
 }
-function approval({ id, status, review, expiresAt }: ApprovalRow): StoredApproval {
-  return { id, status, review: JSON.parse(review), expiresAt };
+function approval({ taskId: _, review, ...row }: ApprovalRow): StoredApproval {
+  // Startup only needs status and ID. Defer decoding the review and identity allowlist.
+  return {
+    ...row,
+    get review() {
+      return JSON.parse(review);
+    },
+  };
 }
 
 export function openStore(path: string, previousDirectory?: string) {
@@ -235,6 +241,21 @@ function store(db: Database) {
     EXCEPT SELECT json_extract(review, '$.agentId') FROM approvals`;
   const pruneConnections = write(`DELETE FROM connections WHERE agentId IN (${unused})`);
   const pruneAgents = write(`DELETE FROM agents WHERE id IN (${unused})`);
+  const unreadable = db.query(`SELECT 1 FROM tabs
+    WHERE NOT json_valid(observers) OR json_type(observers) != 'array' OR EXISTS (
+      SELECT 1 FROM json_each(observers) WHERE type != 'object' OR json_type(value,'$.id') IS NOT 'text')
+    UNION ALL SELECT 1 FROM identities
+    WHERE NOT json_valid(allowedAgents) OR json_type(allowedAgents) != 'array' OR EXISTS (
+      SELECT 1 FROM json_each(allowedAgents) WHERE type != 'text')
+    UNION ALL SELECT 1 FROM approvals
+    WHERE NOT json_valid(review) OR json_type(review,'$.agentId') IS NOT 'text' LIMIT 1`);
+  // ponytail: ~1.5s at 10k agents and 5k retained tasks. Index referencing columns if this grows.
+  const sweep = db.transaction((now: number) => {
+    pruneGrants(now);
+    if (unreadable.get()) return;
+    pruneConnections();
+    pruneAgents();
+  });
   const recover = write(`UPDATE tasks SET state='recovering'
     WHERE state IN ('running','waiting_website','waiting_approval','waiting_auth')`);
   const abandonSignIns = db.query<{ id: string }, []>(`UPDATE tasks SET state='cancelled'
@@ -325,7 +346,9 @@ function store(db: Database) {
           ...row,
           provisional: Boolean(provisional),
           allowedSites: JSON.parse(allowedSites),
-          allowedAgents: JSON.parse(allowedAgents),
+          get allowedAgents() {
+            return JSON.parse(allowedAgents);
+          },
         }),
       ),
       named(name: string) {
@@ -523,9 +546,11 @@ function store(db: Database) {
       // Resolve interrupted dispatches before considering terminal records for removal.
       unknown();
       pruneFinished(now - finishedTaskRetentionMs);
-      pruneGrants(now);
-      pruneConnections();
-      pruneAgents();
+      try {
+        sweep(now);
+      } catch {
+        // The nested transaction rolls back cleanup without blocking recovery.
+      }
       for (const { id: taskId } of abandonSignIns.all()) {
         const at = Date.now();
         append(
