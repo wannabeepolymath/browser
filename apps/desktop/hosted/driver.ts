@@ -141,7 +141,7 @@ async function adapt(
       elements.discard();
       check(generation);
       if (action.kind === "snapshot" || action.kind === "table" || action.kind === "text") {
-        const settling = action.kind !== "table" && page.driver?.settledRead?.();
+        const settling = action.kind !== "table" && !action.poll && page.driver?.settledRead?.();
         if (settling) {
           await settling;
           checkPending();
@@ -317,13 +317,8 @@ async function adapt(
                   finish = page.capturePopup(elements.main(ref).executionContextId);
                 effect?.();
                 beforeDispatch?.();
-                // Private diagnostics can disable Network after handback. Shared pages
-                // already keep it enabled independently of evidence collection.
-                if (!shared) void wc.debugger.sendCommand("Network.enable", {
-                  maxPostDataSize: 0, maxTotalBufferSize: 0, maxResourceBufferSize: 0,
-                }).catch(() => {});
                 pressed = true;
-              });
+              }, () => !shared && !diagnostics?.networkActive());
               if (notify && point) notify(point.x, point.y);
             } finally {
               const popup = finish?.();

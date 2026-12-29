@@ -205,7 +205,7 @@ export function playwrightPage(
     },
     async execute(expected, action, allowed, acquireCapture, signal, reader) {
       check(expected);
-      if (settling && (action.kind === "snapshot" || action.kind === "text")) {
+      if (settling && (action.kind === "snapshot" || (action.kind === "text" && !action.poll))) {
         await settling.done;
         signal?.throwIfAborted();
         check(expected);

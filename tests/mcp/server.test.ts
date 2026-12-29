@@ -69,7 +69,7 @@ test("modern tools describe every public operation and its identifiers before co
     expect(tools.map((t) => t.name)).toEqual(expected);
     // Shared sessions expose same-origin downloads and require review for each export.
     expect(Bun.SHA256.hash(JSON.stringify(tools.map((t) => t.description)), "hex")).toBe(
-      "c4f299272e7e8d9080d798f0891012902ca8c1c3fe66a2b0c4254eaca1e10bbd",
+      "35767fef1f40a64dbf7d6f0353f6e4b5a8d953e615c59edfdab8720a6bef1f6a",
     );
     const annotations = {
       session_create: "add",

@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 import type { WebContents } from "electron";
 import { actionTimeout } from "../../../packages/browser-runtime/containment";
@@ -32,7 +32,7 @@ function pointerFixture(mouse?: (type: string) => void) {
   elements.resolve = async () =>
     ({ destination: "https://shop.test" }) as Awaited<ReturnType<typeof elements.resolve>>;
   const { pointer, act } = actions(wc, elements, async () => true);
-  return { elements, moves, pointer, act };
+  return { elements, moves, pointer, act, wc };
 }
 
 test("a hosted click without requests skips the response grace step", async () => {
@@ -264,5 +264,57 @@ test("hosted press deadline: expiry after press still allows release", async () 
     expect(events).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
   } finally {
     clock.mockRestore();
+  }
+});
+
+test("hosted idle clicks use the existing dispatch frame once", async () => {
+  const { elements, wc } = pointerFixture();
+  const send = wc.debugger.sendCommand;
+  let frames = 0;
+  wc.debugger.sendCommand = (name, params, session) => {
+    if (name !== "Runtime.evaluate") return send(name, params, session);
+    frames++;
+    return new Promise(() => {});
+  };
+  elements.call = async () => true;
+  const click = actions(wc, elements, async () => true).pointer("r", false);
+  await click.hover();
+  const done = click.dispatch().then(() => true);
+  expect(await Promise.race([done, Bun.sleep(500)])).toBe(true);
+  expect(frames).toBe(1);
+});
+
+test("private clicks borrow Network only when diagnostics have stopped", async () => {
+  const original = { default: require("electron") };
+  mock.module("electron", () => ({ BrowserWindow: class {}, session: {} }));
+  const windows = await import("./windows");
+  const { hostedDriver } = await import("./driver");
+  const { wc, elements, moves } = pointerFixture();
+  Object.assign(wc, { once() {}, isDestroyed: () => false });
+  const driver = actions(wc, elements, async () => true);
+  const facts = { destination: "https://shop.test", details: undefined };
+  Object.assign(elements, { main: elements.current, consume: () => ({ facts }), call: async () => true });
+  const control = { human: () => false, owner: () => ({ generation: 0 }), agent: (fn: unknown) => fn };
+  const create = spyOn(windows, "createHostedSession").mockReturnValue({
+    openPage: async () => ({ webContents: wc, driver, control, elements }),
+  } as unknown as ReturnType<typeof windows.createHostedSession>);
+  try {
+    const session = hostedDriver("", {});
+    const page = await session.openPage(() => {});
+    const commands = async (p: typeof page) => {
+      moves.length = 0;
+      await p.activate(0, "r");
+      await driver.settledRead();
+      return moves.filter(m => m.startsWith("Network."));
+    };
+    const active = await commands(page);
+    await session.stopDiagnostics();
+    const stopped = await commands(page);
+    const later = await commands(await session.openPage(() => {}));
+    const borrowed = ["Network.enable", "Network.disable"];
+    expect({ active, stopped, later }).toEqual({ active: [], stopped: borrowed, later: borrowed });
+  } finally {
+    create.mockRestore();
+    mock.module("electron", () => original);
   }
 });

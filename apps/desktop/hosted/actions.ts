@@ -8,7 +8,7 @@ import { actionTimeout } from "../../../packages/browser-runtime/containment.ts"
 import type { DestinationPolicy } from "../../../packages/browser-runtime/destinations";
 import type { ClickFacts } from "../../../packages/browser-runtime/driver";
 // @ts-expect-error Native type stripping requires the explicit TypeScript extension.
-import { settleRequests } from "../../../packages/browser-runtime/page.ts";
+import { boundedFrame, settleRequests } from "../../../packages/browser-runtime/page.ts";
 // @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
 import { Refusal } from "../../../packages/core/index.ts";
 import type { observations } from "./observe";
@@ -124,17 +124,18 @@ export function actions(
 ) {
   const send = wc.debugger.sendCommand.bind(wc.debugger);
   let settling: ReturnType<typeof settleRequests> | undefined;
-  function watchRequests(node: ReturnType<typeof elements.current>) {
+  function watchRequests(node: ReturnType<typeof elements.current>, temporaryNetwork = false) {
     settling?.stop();
     const client = wc.debugger;
+    if (temporaryNetwork) void send("Network.enable", {
+      maxPostDataSize: 0, maxTotalBufferSize: 0, maxResourceBufferSize: 0,
+    }).catch(() => {});
     const requests = new Set<string>();
     let documentId: string | undefined;
     const wait = settleRequests(
-      (grace) => send("Runtime.evaluate", {
+      () => send("Runtime.evaluate", {
         contextId: node.executionContextId,
-        expression: grace
-          ? "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))"
-          : "new Promise(r=>requestAnimationFrame(r))",
+        expression: "new Promise(r=>requestAnimationFrame(()=>setTimeout(r,0)))",
         awaitPromise: true,
       }, node.session),
       async (signal) => {
@@ -171,6 +172,7 @@ export function actions(
     wc.on("did-navigate", committed);
     wait.signal.addEventListener("abort", () => {
       client.off("message", network);
+      if (temporaryNetwork && !wc.isDestroyed()) void send("Network.disable", {}).catch(() => {});
       wc.off("did-navigate", committed);
       if (settling === wait) settling = undefined;
     });
@@ -276,10 +278,10 @@ export function actions(
     }
   }
 
-  async function settled(node: ReturnType<typeof elements.current>) {
+  async function settled(node: ReturnType<typeof elements.current>, click = false) {
     const { session } = node;
     // Let the renderer process the input and its navigation request before observing again.
-    await send(
+    const frame = send(
       "Runtime.evaluate",
       {
         contextId: node.executionContextId,
@@ -296,6 +298,7 @@ export function actions(
         throw error;
     });
 
+    await (click ? boundedFrame(frame) : frame);
     if (wc.isLoading()) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
   }
 
@@ -385,7 +388,7 @@ export function actions(
         if (!area && !implicit && !(await bounded(available(point)))) throw unavailable();
         return target;
       },
-      async dispatch(beforeDispatch?: () => void) {
+      async dispatch(beforeDispatch?: () => void, needsNetwork?: () => boolean) {
         if (!area && !implicit && !point) throw unavailable();
         check();
         elements.current(ref);
@@ -410,7 +413,7 @@ export function actions(
         let watch: typeof settling;
         function dispatch() {
           beforeDispatch?.();
-          watch = watchRequests(node);
+          watch = watchRequests(node, needsNetwork?.());
         }
         wc.debugger.on("message", navigation);
         wc.on("did-stop-loading", stopped);
@@ -433,9 +436,9 @@ export function actions(
                 session,
               );
           }
-          await settled(node);
+          await settled(node, true);
           if (pending) await once(wc, "did-stop-loading", { signal: AbortSignal.timeout(30000) });
-          watch?.dispatched();
+          watch?.dispatched(true); // settled(node) already awaited the dispatch frame.
           return point;
         } catch (error) {
           watch?.stop();

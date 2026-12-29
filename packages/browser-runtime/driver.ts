@@ -59,6 +59,7 @@ type ClickScope = {
 // Action groups several kinds in one union member, so Exclude<Action, ...> alone
 // would still allow an unqualified click. Wait stays in the service.
 export type DriverAction = Action & {
+  poll?: true; // Internal text wait, never supplied by a caller.
   kind: Exclude<Action["kind"], "click" | "submit" | "drag" | "wait">;
 };
 type Result =

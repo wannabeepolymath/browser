@@ -179,6 +179,25 @@ describe("agent clicks", () => {
   const update = (ms: number) =>
     `<button data-testid="go" onclick="fetch('/pause/${ms}').then(()=>this.textContent='Updated')">Old</button>`;
 
+  test("settle lets text waits match immediately while explicit text still waits", async () => {
+    const f = await visit(
+      `<button data-testid="go" onclick="this.textContent='Saved';
+      fetch('/pause/5000').then(()=>this.textContent='Finished')">Save</button>`,
+      "browse",
+    );
+    const c = client(f.s, f.id, agent);
+    await f.click();
+    await until(() => !!f.started.length);
+    const start = performance.now();
+    for (const absent of [false, true]) {
+      const text = absent ? "Saving" : "Saved";
+      expect(await c.run({ kind: "wait", text, absent, timeoutMs: 500 })).toEqual({ met: true });
+    }
+    expect(performance.now() - start).toBeLessThan(350);
+    expect(await c.text()).toContain("Saved");
+    expect(performance.now() - start).toBeGreaterThan(2200);
+  });
+
   test("settle reads the same document after the response", async () => {
     const f = await visit(update(300), "browse");
     expect(await f.readClick()).toMatchObject({

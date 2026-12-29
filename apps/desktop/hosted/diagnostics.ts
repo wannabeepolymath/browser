@@ -71,6 +71,7 @@ export function hostedDiagnostics(downloadsOnly = false) {
       pages.add(clear);
       wc.once("destroyed", clear);
       const diagnostics = {
+        networkActive: () => !!log,
         download(id: string) {
           if (log && !paused && !human()) return transfers?.download(id);
         },
