@@ -124,7 +124,7 @@ _OPERATIONS = {
     "session_resume": "(sessionId) -> resumed session",
     "session_close": "(sessionId) -> None, cancels unfinished work",
     "tab_create": "(sessionId) -> blank tab with id and ownership",
-    "tab_list": "(sessionId) -> list of tabs",
+    "tab_list": "(sessionId, details?) -> list of tabs",
     "tab_close": "(tabId) -> None",
     "diagnostics": (
         "(tabId) -> console, errors, network and downloads. Shared sessions show download records only. "
