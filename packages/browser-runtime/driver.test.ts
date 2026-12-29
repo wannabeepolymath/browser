@@ -88,6 +88,7 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
   const url = () => "https://shop.test/";
   const page = { on: noop, once: noop, url, isClosed: () => false, mainFrame: noop } as never;
   let reads = 0;
+  let canvas: { x: number; y: number; width: number; height: number } | undefined;
   const node = {
     ownerFrame: () => Promise.resolve({ url, parentFrame: () => null, isDetached: () => false }),
     waitForElementState: noop,
@@ -102,6 +103,7 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
       key !== "browzernode=file" && {
         dispose: async () => {},
         textContent: async () => {
+          if (key === "browzernode=info") return JSON.stringify({ canvas });
           if (key === "browzernode=hit") return '[32,64,{"x":2,"y":3}]';
           reads++;
           if (key === "browzernode=hoverPoint") return '[15,25,{"x":5,"y":6}]';
@@ -116,7 +118,11 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
   const owner = () => ({ generation: 0, controller: { id: "a" }, observers: [] });
   const { driver } = playwrightPage(page, noop as never, owner, previews, false, noop, noop);
   const drag = { kind: "drag", from: "a", to: "b" } as const;
-  async function act(target: string | typeof drag, before = noop, submit = false) {
+  async function act(
+    target: Parameters<typeof driver.inspectClick>[1],
+    before = noop,
+    submit = false,
+  ) {
     const scope = { signal: new AbortController().signal, check: noop, defer: noop };
     await driver.inspectClick(0, target, scope, submit);
     await driver.activate(0, target, submit ? { ...facts, submit } : undefined, before, scope);
@@ -168,6 +174,33 @@ test("headless markers follow dispatch, never preparation or unwatched reads", a
   expect(points).toHaveLength(2);
   expect(points[0]).toEqual([32, 64]);
   expect(points[1]).toEqual([40, 50]);
+  const at = (x: number, y: number) => act({ kind: "click", ref: "a", offset: { x, y } });
+  const hover = spyOn(node, "hover");
+  const click = spyOn(node, "click");
+  const invalid = { code: "invalid_request" };
+  await expect(at(2, 3)).rejects.toMatchObject(invalid);
+  canvas = { x: 30, y: 61, width: 240, height: 120 };
+  await expect(at(240, 1)).rejects.toMatchObject(invalid);
+  await expect(at(1, 120)).rejects.toMatchObject(invalid);
+  expect(hover).not.toHaveBeenCalled();
+  for (const timeout of [false, true]) {
+    hover.mockImplementationOnce(() => {
+      canvas = { x: 30, y: 61, width: 120, height: 120 };
+      if (timeout) throw Error("hover timed out");
+    });
+    canvas = { x: 30, y: 61, width: 240, height: 120 };
+    await expect(at(180, 3)).rejects.toMatchObject(invalid);
+  }
+  for (const [x, y] of [
+    [6, 3],
+    [2, 7],
+  ] as const)
+    await expect(at(x, y)).rejects.toMatchObject({ code: "stale" });
+  expect(click).not.toHaveBeenCalled();
+  await at(2, 3);
+  expect(hover).toHaveBeenLastCalledWith(expect.objectContaining({ position: { x: 2, y: 3 } }));
+  expect(click).toHaveBeenCalledWith(expect.objectContaining({ position: { x: 2, y: 3 } }));
+  expect(points.at(-1)).toEqual([32, 64]);
 });
 
 // @ts-expect-error No driver can execute a click without a separate inspection and expectation.

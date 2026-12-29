@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  createContext,
   Fragment,
   useCallback,
   useContext,
@@ -71,6 +72,7 @@ import {
 } from "./agent-model";
 import { accessLabels, TaskForm } from "./chat";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
+import type { Project } from "./projects";
 import type { SavedAction, SavedRow } from "./saved-tasks";
 import { Icon, run, send, useArming, WatchContext } from "./ui";
 
@@ -2154,6 +2156,77 @@ function Schedule({ task, act }: { task: SavedRow; act: (...args: SavedAction) =
   );
 }
 
+export const ProjectChoices = createContext<Project[]>([]);
+
+export function ProjectPicker({
+  source,
+  projects,
+  close,
+}: {
+  source?: string;
+  projects: Project[];
+  close?: () => void;
+}) {
+  const [creating, create] = useState(false);
+  const [name, edit] = useState("");
+  if (!source || creating || (!projects.length && close))
+    return (
+      <form
+        className="flex items-center gap-2 min-w-0"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send("project", ["create", name, source]);
+          edit("");
+          create(false);
+          close?.();
+        }}
+      >
+        <input
+          className="field min-w-0 flex-1"
+          aria-label="Project name"
+          placeholder="Project name"
+          value={name}
+          maxLength={40}
+          onChange={(e) => edit(e.target.value)}
+        />
+        <button
+          className="secondary"
+          type="submit"
+          disabled={!name.trim() || projects.length === 50}
+        >
+          {source ? "Create and add" : "Create project"}
+        </button>
+        {source && !close && <Icon label="Cancel" icon={X} click={() => create(false)} />}
+      </form>
+    );
+  return (
+    <select
+      aria-label="Add to project"
+      className="w-40"
+      value=""
+      onChange={(e) => {
+        if (e.target.value === "new") return create(true);
+        send("project", ["add", e.target.value, source]);
+        close?.();
+      }}
+    >
+      <option value="" disabled>
+        Add to project
+      </option>
+      {projects.map((p) => {
+        const added = p.tasks.includes(source) || p.pages.some((entry) => entry.url === source);
+        return (
+          <option key={p.id} value={p.id} disabled={added}>
+            {added ? "✓ " : ""}
+            {p.name}
+          </option>
+        );
+      })}
+      {projects.length < 50 && <option value="new">New project…</option>}
+    </select>
+  );
+}
+
 function Saved({ tasks }: { tasks: SavedRow[] }) {
   const [editing, edit] = useState("");
   return <SavedList tasks={tasks} editing={editing} edit={edit} />;
@@ -2170,6 +2243,7 @@ export function SavedList({
 }) {
   const [deleting, confirm] = useState("");
   const [error, show] = useState("");
+  const projects = useContext(ProjectChoices);
   async function act(...args: SavedAction) {
     show("");
     const result = await window.browzer.saved(...args).catch(() => "Couldn’t update saved tasks.");
@@ -2258,6 +2332,7 @@ export function SavedList({
                     </>
                   ) : (
                     <>
+                      <ProjectPicker source={id} projects={projects} />
                       <button type="button" className="secondary" onClick={() => act("run", id)}>
                         Run
                       </button>

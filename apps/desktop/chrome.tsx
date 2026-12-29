@@ -17,6 +17,7 @@ import {
   Download,
   Ellipsis,
   FileCode,
+  FolderPlus,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -60,6 +61,7 @@ import {
   type WatchFrame,
   watchLabel,
 } from "./agent-model";
+import { ProjectPicker } from "./agents";
 import { ChatDock } from "./chat";
 import { type Command, captures, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
@@ -924,7 +926,7 @@ function Browser() {
   const [, expire] = useState(0);
   const [s, set] = useState<State>();
   const [backdrop, setBackdrop] = useState("");
-  const [mode, modeSet] = useState<Signal | "manage">();
+  const [mode, modeSet] = useState<Signal | "manage" | "project">();
   const [still, setStill] = useState<{ id: string; url: string; src: string } | null>(null);
   const palette = mode === "palette";
   const shield = useRef<HTMLElement>(null);
@@ -1553,6 +1555,14 @@ function Browser() {
                 </section>
               </Fragment>
             )}
+            {s.projects && web(front.url) && (
+              <Icon
+                label="Add page to project"
+                icon={FolderPlus}
+                active={mode === "project"}
+                click={() => (mode === "project" ? dismiss() : modeSet("project"))}
+              />
+            )}
             {web(tab.url) && (
               <Icon
                 label={saved ? "Remove bookmark" : "Bookmark page"}
@@ -1635,6 +1645,17 @@ function Browser() {
               </button>
             ))}
           </nav>
+        )}
+        {mode === "project" && s.projects && web(front.url) && (
+          <div className="tray justify-end">
+            <ProjectPicker
+              key={front.url}
+              source={front.url}
+              projects={s.projects}
+              close={dismiss}
+            />
+            <Icon label="Close" icon={X} click={dismiss} />
+          </div>
         )}
         {mode === "workspace" && <SpaceForm privateMode={s.private} close={dismiss} />}
         {mode === "manage" && <ManageSpaces key={space.id} s={s} close={dismiss} />}

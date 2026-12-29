@@ -111,6 +111,9 @@ test("help shows schema limits, table calls and how to verify a click or submit"
   expect(operationHelp("handoff_request", false)).toMatch(/reason: .*1–256 characters/);
   expect(operationHelp("action_run", false, "wait")).toMatch(/text: .*1–1024 characters/);
   expect(operationHelp("action_run", false, "fill")).toMatch(/ref: .*at least 1 character/);
+  expect(operationHelp("action_run", false, "click")).toMatch(
+    /canvas.*offset.*CSS pixels.*top-left/,
+  );
   const table = operationHelp("action_run", false, "table") ?? "";
   expect(table).toMatch(/Without ref.*lists tables.*with ref.*columns and rows/);
   const calls = table.split("\n").filter((line) => line.startsWith("browzer "));
@@ -319,6 +322,24 @@ test("page help and argument errors work offline", () => {
     /start --url.*click.*downloads.*export DOWNLOAD_ID.*task_complete.*wait.*--no-wait/s,
   );
   expect(run("--help").out).toContain(" | scroll [<ref>] <pixels> | ");
+  expect(run("help", "click").out).toMatch(
+    /click <ref> \[<x> <y>\].*canvas.*CSS pixels.*top-left/is,
+  );
+  for (const args of [
+    ["1"],
+    ["1", "2", "3"],
+    ["-1", "3"],
+    ["0", "-5"],
+    ["-.5", "-2"],
+    ["-Infinity", "5"],
+    ["--", "-1", "2"],
+    ["a", "3"],
+    ["2", "Infinity"],
+    ["", "2"],
+  ])
+    expect(run("--session", "s", "click", "r", ...args).error).toMatch(
+      /^browzer: .*canvas.*pixels[^\n]*$/i,
+    );
   const scroll = run("help", "scroll").out;
   expect(scroll).toMatch(/scroll \[<ref>\] <pixels>.*element.*negative.*up/is);
   for (const args of [[], ["many"], ["r", "1.5"], ["r", "1", "2"], [""], ["9007199254740992"]])
@@ -442,6 +463,12 @@ test("page commands remember only the current tab, preserve refs and never repla
     expect(await invokeCli(path, open)).toBe(
       `${id} (private, headless)\ntaskId: task\ntabId: one\n${compact}`,
     );
+    expect(await use(["click", "canvas", "0", "60.5"])).toBe(compact);
+    expect(requests.findLast((r) => r.method === "action_run")?.params).toEqual({
+      ...target,
+      action: { kind: "click", ref: "canvas", offset: { x: 0, y: 60.5 } },
+      observe: "snapshot",
+    });
     const down = { ...target, action: { kind: "scroll", x: 0, y: 10000 }, observe: "snapshot" };
     expect(await use(["scroll", "10000"])).toBe(compact);
     expect(requests.at(-1)?.params).toEqual(down);

@@ -15,7 +15,8 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Agents } from "./agents";
+import { Agents, ProjectChoices, ProjectPicker } from "./agents";
+import { accessLabels } from "./chat";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import { type MemoryEntry, maxEntries, maxEntryLength, memorySpace } from "./memory";
@@ -1202,8 +1203,117 @@ function bytes(n: number) {
       ? `${Math.ceil(n / 1024)} KB`
       : `${(n / 1048576).toFixed(1)} MB`;
 }
+function Projects({ state: { projects, projectTasks } }: { state: State }) {
+  const [deleting, confirm] = useState("");
+  const [error, show] = useState<{ id: string; message: string }>();
+  async function runTask(id: string) {
+    const result = await window.browzer.saved("run", id).catch(() => "Couldn’t run saved task.");
+    show(result === true ? undefined : { id, message: result });
+  }
+  return (
+    <section aria-label="Projects">
+      <ProjectPicker projects={projects ?? []} />
+      {!projects?.length && (
+        <p className="subtle">Create a project to keep pages and saved tasks together.</p>
+      )}
+      {projects?.map(({ id, name, pages, tasks }) => (
+        <section key={id} aria-label={name} className="mt-6">
+          <div className="row">
+            <input
+              key={name}
+              className="field min-w-0 flex-1 font-semibold"
+              aria-label={`Rename ${name}`}
+              title={name}
+              maxLength={40}
+              defaultValue={name}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") e.currentTarget.value = name;
+                if (e.key === "Enter") e.currentTarget.blur();
+              }}
+              onBlur={(e) => {
+                const value = e.target.value.trim();
+                e.target.value = value || name;
+                if (value && value !== name) send("project", ["rename", id, value]);
+              }}
+            />
+            {deleting === id ? (
+              <>
+                <span>Delete this project?</span>
+                <button type="button" onClick={() => confirm("")}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="warning"
+                  onClick={() => send("project", ["delete", id])}
+                >
+                  Delete project
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={!pages.length}
+                  onClick={() => send("openProject", id)}
+                >
+                  Open all
+                </button>
+                <Icon label={`Delete ${name}`} icon={Trash2} click={() => confirm(id)} />
+              </>
+            )}
+          </div>
+          {!pages.length && !tasks.length && (
+            <p className="subtle">Add a page from the address bar or a saved task from Agents.</p>
+          )}
+          {pages.map((entry) => (
+            <div className="row" key={entry.url}>
+              <Link entry={entry} />
+              <Icon
+                label={`Remove ${entry.title} from project`}
+                icon={X}
+                click={() => send("project", ["remove", id, entry.url])}
+              />
+            </div>
+          ))}
+          {tasks.map((taskId) => {
+            const task = projectTasks?.find((t) => t.id === taskId);
+            if (!task) return null;
+            return (
+              <div className="row" key={taskId}>
+                <Activity size={16} className="subtle" />
+                <div className="min-w-0 flex-1">
+                  <strong className="block truncate" title={task.name}>
+                    {task.name}
+                  </strong>
+                  <span className="subtle">
+                    {accessLabels[task.mode]} · {task.outcome}
+                  </span>
+                  {error?.id === taskId && (
+                    <p className="warning" role="alert">
+                      {error.message}
+                    </p>
+                  )}
+                </div>
+                <button type="button" disabled={task.running} onClick={() => runTask(taskId)}>
+                  Run
+                </button>
+                <Icon
+                  label={`Remove ${task.name} from project`}
+                  icon={X}
+                  click={() => send("project", ["remove", id, taskId])}
+                />
+              </div>
+            );
+          })}
+        </section>
+      ))}
+    </section>
+  );
+}
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
+  const [projects, showProjects] = useState(false);
   if (t.error || t.crashed) {
     if (t.error === "HTTPS unavailable")
       return (
@@ -1249,7 +1359,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   }
   if (!internal(t.url)) return null;
-  if (t.url === "browzer://agents/") return <Agents state={s.agents} privateMode={s.private} />;
+  if (t.url === "browzer://agents/")
+    return (
+      <ProjectChoices value={s.projects ?? []}>
+        <Agents state={s.agents} privateMode={s.private} />
+      </ProjectChoices>
+    );
   if (t.url === home)
     return (
       <div className="center">
@@ -1309,7 +1424,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   return (
     <article>
       <div className="page-heading">
-        <h1>{pages[t.url]}</h1>
+        <h1>{projects ? "Projects" : pages[t.url]}</h1>
+        {t.url === "browzer://bookmarks/" && s.projects && (
+          <button type="button" className="secondary" onClick={() => showProjects(!projects)}>
+            {projects ? "Bookmarks" : "Projects"}
+          </button>
+        )}
         {t.url === "browzer://history/" && (
           <label className="page-search">
             <Search size={15} />
@@ -1326,7 +1446,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       </div>
       {t.url === "browzer://settings/" && <Settings state={s} />}
       {t.url === "browzer://history/" && <History key={`${s.historyRevision}:${q}`} q={q} />}
-      {t.url === "browzer://bookmarks/" && (
+      {projects && s.projects && <Projects state={s} />}
+      {t.url === "browzer://bookmarks/" && !projects && (
         <>
           {!s.bookmarks.length && <p className="subtle">Press ⌘D on a page to save it here.</p>}
           <datalist id="folders">

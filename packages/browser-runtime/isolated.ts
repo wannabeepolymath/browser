@@ -14,8 +14,24 @@ export function isolated() {
   function moved(e: PointerEvent) {
     if (e.isTrusted) point = [e.clientX, e.clientY];
   }
-  function* ancestors(el: Element | null) {
-    for (; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) yield el;
+  function* ancestors(el: Element | null, slots = false) {
+    while (el) {
+      yield el;
+      el =
+        (slots ? el.assignedSlot : null) ??
+        el.parentElement ??
+        (el.getRootNode() as ShadowRoot).host;
+    }
+  }
+  function translated(el: Element) {
+    const { transform, scale, rotate } = getComputedStyle(el);
+    if (el.currentCSSZoom !== 1) return false;
+    if (scale !== "none" && scale !== "1") return false;
+    if (rotate !== "none" && rotate !== "0deg") return false;
+    if (transform === "none") return true;
+    const matrix = new DOMMatrix(transform);
+    matrix.m41 = matrix.m42 = matrix.m43 = 0;
+    return matrix.isIdentity;
   }
   function blocked(el: Element, target: Element) {
     // Native :disabled on controls already accounts for a fieldset's first legend.
@@ -529,13 +545,28 @@ export function isolated() {
     }
     const file = root instanceof HTMLInputElement && root.type === "file";
     if (key === "file") return file ? root : null;
-    if (key === "info")
+    if (key === "info") {
+      let canvas: Marker["canvas"];
+      if (root instanceof HTMLCanvasElement && ancestors(root, true).every(translated)) {
+        const box = root.getBoundingClientRect();
+        const css = getComputedStyle(root);
+        const left = Number.parseFloat(css.borderLeftWidth);
+        const top = Number.parseFloat(css.borderTopWidth);
+        canvas = {
+          x: box.left + left,
+          y: box.top + top,
+          width: box.width - left - Number.parseFloat(css.borderRightWidth),
+          height: box.height - top - Number.parseFloat(css.borderBottomWidth),
+        };
+      }
       return metadata({
+        canvas,
         invalid: invalid(root),
         file,
         tag: root.localName,
         testId: root.getAttribute("data-testid"),
       });
+    }
     if (key.startsWith("paste:")) {
       if (!document.hasFocus() || root !== document.activeElement) return null;
       const editable =
@@ -684,12 +715,29 @@ export function formatReview(
   };
 }
 
-export type Marker = { at: number; line: number; reason?: Invalid | undefined; file?: boolean };
+export type Marker = {
+  at: number;
+  line: number;
+  reason?: Invalid | undefined;
+  file?: boolean;
+  canvas?: { x: number; y: number; width: number; height: number } | undefined;
+};
 
 // Metadata can resolve out of order. Use only positions recorded by the renderer.
-export function markFields(view: Observation, markers: Marker[], lines?: string[]) {
-  for (const { at, line, reason, file } of markers.sort((a, b) => b.at - a.at)) {
-    const marker = (reason ? ` invalid:${reason}` : "") + (file ? ` ${fileAdvice()}` : "");
+export function markFields(
+  view: Observation,
+  markers: Marker[],
+  secrets: string[] = [],
+  lines?: string[],
+) {
+  const size = (n: number) => Number(n.toFixed(2));
+  for (const { at, line, reason, file, canvas } of markers.sort((a, b) => b.at - a.at)) {
+    const marker =
+      (canvas
+        ? redact(` canvas ${size(canvas.width)}×${size(canvas.height)} CSS px`, secrets)
+        : "") +
+      (reason ? ` invalid:${reason}` : "") +
+      (file ? ` ${fileAdvice()}` : "");
     view.text = view.text.slice(0, at) + marker + view.text.slice(at);
     if (lines) lines[line] += marker;
   }

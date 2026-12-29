@@ -186,7 +186,7 @@ const failure = Promise.withResolvers();
 let stage = "desktop probe";
 const watchdog = setTimeout(
   () => failure.reject(Error(`Hosted smoke timed out during ${stage}`)),
-  120000,
+  clicks ? 300000 : 120000, // 170 click cases take ~115 s on a busy machine
 );
 const wait = (task) => Promise.race([task, failure.promise]);
 async function waitForLoad() {

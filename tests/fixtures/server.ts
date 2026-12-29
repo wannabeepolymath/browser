@@ -239,7 +239,64 @@ export async function startFixtureServer(
       }
       const site = routes.find((route) => route.path === path);
       if (read && site) {
-        return page(site.purpose, await Bun.file(import.meta.dir + path + ".html").text());
+        const content = await Bun.file(import.meta.dir + path + ".html").text();
+        if (path === "/canvas" && query.has("popup"))
+          return page(site.purpose, content + `<script>
+            canvas.addEventListener("click", () => { if (hits) window.open("/article"); });
+          </script>`);
+        if (path === "/canvas" && query.has("points"))
+          return page(site.purpose, content + `
+            <button data-testid="button">Send</button><output id="events"></output>
+            <script>
+              canvas.style.cssText = "width:240px;height:120px;padding:4px;border:8px solid;display:block";
+              const shape = new URLSearchParams(location.search).get("shape");
+              if (shape === "parent") canvas.parentElement.style.transform = "skewX(5deg)";
+              if (shape === "slot") {
+                const host = document.createElement("div");
+                canvas.replaceWith(host);
+                host.append(canvas);
+                host.attachShadow({mode:"open"}).innerHTML = '<div style="transform:rotate(180deg)"><slot></slot></div>';
+              }
+              if (shape === "zoom") canvas.style.zoom = "1.5";
+              if (shape === "rotate") canvas.style.rotate = "180deg";
+              if (shape === "flip") canvas.style.scale = "-1 1";
+              if (shape === "matrix") canvas.style.transform = "rotate(180deg)";
+              if (shape === "scale") canvas.style.transform = "scale(2)";
+              if (shape === "translate") canvas.style.transform = "translate(18px, -10px)";
+              if (shape === "identity") Object.assign(canvas.style, {translate:"18px -10px", rotate:"0deg", scale:"1"});
+              if (shape === "review") canvas.setAttribute("aria-label", "Send");
+              document.addEventListener("pointerdown", e => {
+                document.querySelector("#events").textContent += e.target.localName + " " + Math.round(e.offsetX*10)/10 + "," + Math.round(e.offsetY) + " ";
+              });
+              canvas.onpointermove = e => {
+                if (e.offsetX < 160) return;
+                if (e.offsetY < 20) return canvas.style.marginLeft = "4px";
+                if (e.offsetY < 30) return canvas.style.transform = "translateY(4px)";
+                if (e.offsetY > 80) return canvas.style.width = "120px";
+                const cover = document.createElement("div");
+                cover.style.cssText = "position:fixed;width:20px;height:20px;left:" + (e.clientX-10) + "px;top:" + (e.clientY-10) + "px";
+                document.body.append(cover);
+              };
+            </script>`);
+        if (path === "/media" && query.has("controls"))
+          return page(site.purpose, content + `
+            <label>Volume <input data-testid="volume" type="range" min="0" max="100" step="5"></label>
+            <player-controls></player-controls><output id="events"></output>
+            <script>
+              const guard = new URLSearchParams(location.search).get("guard");
+              if (guard === "readonly") get("volume").readOnly = true;
+              if (guard === "disabled") get("volume").setAttribute("aria-disabled", "true");
+              if (guard === "readonly" || guard === "disabled")
+                get("volume").onfocus = () => document.querySelector("#events").textContent += "focused ";
+              if (guard === "redirect") get("volume").onfocus = () => get("clipboard").focus();
+              if (guard === "locked") get("volume").onfocus = () => get("volume").readOnly = true;
+              document.querySelector("player-controls").attachShadow({mode:"open"}).innerHTML =
+                '<button data-testid="custom">Custom play</button>';
+              for (const type of ["input", "change"])
+                get("volume").addEventListener(type, e => document.querySelector("#events").textContent += type + "=" + e.target.value + " ");
+              get("clipboard").oninput = e => document.querySelector("#events").textContent += "text length=" + e.target.value.length;
+            </script>`);
+        return page(site.purpose, content);
       }
 
       if (read && path === "/drafts/edition") {
