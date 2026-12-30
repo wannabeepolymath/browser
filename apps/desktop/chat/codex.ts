@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
+import { version } from "../../../package.json";
 import { mcpLauncher, savedTools } from "../../cli/launcher";
 import { servicePaths } from "../service-paths";
 import { type Activity, activity, itemSchema, type Permission, prompt } from "./codex-events";
@@ -161,7 +162,7 @@ export class CodexChat {
     }, 30_000);
     try {
       await this.rpc.request("initialize", {
-        clientInfo: { name: "browzer", title: "Browzer", version: "0.1.0" },
+        clientInfo: { name: "browzer", title: "Browzer", version },
         // Codex requires this opt-in for the granular approval policy below.
         ...(!task && { capabilities: { experimentalApi: true } }),
       });

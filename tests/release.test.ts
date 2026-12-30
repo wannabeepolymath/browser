@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { version } from "../package.json";
 import { out } from "../scripts/package-mac";
 import { release } from "../scripts/release";
@@ -167,6 +169,9 @@ test("verify the stapled artifacts and uploaded bytes before publishing", async 
       kind === "profile" ? "--keychain-profile stored" : "--apple-id dev@example.test",
     );
     expect(trace).not.toContain("SHA256SUMS");
+    const create = calls.find((c) => c.startsWith("gh release create"));
+    const notes = join(import.meta.dir, "../releases", `${tag}.md`);
+    expect(create).toContain(existsSync(notes) ? `--notes-file ${notes}` : "--generate-notes");
     expect(calls.filter((c) => c.startsWith("ditto -c"))).toHaveLength(1);
     expect(calls.filter((c) => c.includes("release upload"))).toEqual([
       `gh release upload ${tag} ${out}/${base}.dmg -R wannabeepolymath/browser`,

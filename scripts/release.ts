@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
 import { version } from "../package.json";
 import { answerPrompt } from "./notary-prompt";
 import { app, out } from "./package-mac";
@@ -172,9 +173,9 @@ export async function release(
     if (remote) step("Confirm the tag still matches HEAD", () => remoteTag() === head);
     else step(`Push ${tag}`, () => git("push", "origin", `${head}:${ref}`));
     if (!draft) {
-      step("Create draft", () =>
-        ghRelease("create", "--draft", "--verify-tag", "--generate-notes"),
-      );
+      const notes = join(import.meta.dir, "../releases", `${tag}.md`);
+      const flags = existsSync(notes) ? ["--notes-file", notes] : ["--generate-notes"];
+      step("Create draft", () => ghRelease("create", "--draft", "--verify-tag", ...flags));
       step("Confirm GitHub created a draft", () => Boolean(drafts()));
     }
     step("Upload disk image", () => ghRelease("upload", dmg));

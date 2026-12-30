@@ -1,6 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { version } from "../../../package.json";
 import { checkout } from "../../cli/setup";
 import { type ChatEvent, CodexChat, desktopLauncher } from "./codex";
 import { fakeAgent } from "./fixtures/fake";
@@ -51,7 +52,7 @@ function session(
       switch(method) {
         case "initialize":
           assert.equal(params.clientInfo.name,"browzer");
-          assert(params.clientInfo.version);
+          assert.equal(params.clientInfo.version,${JSON.stringify(version)});
           assert.equal(params.capabilities?.experimentalApi, true);
           return reply({userAgent:"fake"});
         case "initialized": return assert.equal(id,undefined);
