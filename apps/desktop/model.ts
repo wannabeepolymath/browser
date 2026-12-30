@@ -290,6 +290,30 @@ export function restore(raw: unknown): WindowState[] {
 export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
   return t.error ? URL.parse(t.url)?.host || t.url : t.title;
 }
+export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error">[]) {
+  const counts = new Map<string, number>();
+  const titles = tabs.map((tab) => {
+    const name = tabTitle(tab);
+    // A loading or untitled page uses the URL as its title. A fragment change
+    // can leave the old URL in place until the page supplies its own title.
+    const fallback = !name || name === tab.url || /^https?:\/\//i.test(name);
+    const url = fallback && web(tab.url) ? new URL(tab.url) : null;
+    const title = url ? url.host + url.pathname : name || "Untitled";
+    counts.set(title, (counts.get(title) ?? 0) + 1);
+    return { tab, title };
+  });
+  const names = new Map<string, { title: string; label: string }>();
+  titles.forEach(({ tab, title }, index) => {
+    const duplicate = counts.get(title) !== 1;
+    if (duplicate && web(tab.url)) {
+      const url = new URL(tab.url);
+      const location = url.host + url.pathname;
+      if (title !== location) title += ` · ${location}`;
+    }
+    names.set(tab.id, { title, label: duplicate ? `${title} · Tab ${index + 1}` : title });
+  });
+  return names;
+}
 export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
   if (!t.crashed && t.error === "ERR_UNSAFE_PORT")
     return {

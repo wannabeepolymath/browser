@@ -364,6 +364,8 @@ function ImportSection({ passwords }: { passwords: boolean }) {
         <button
           type="button"
           className="secondary mt-3"
+          data-preference="choose profile folder"
+          onKeyDown={preventRepeatedEnter}
           onClick={() => request({ op: "profiles", browser: "Selected folder" })}
         >
           Choose profile folder…
@@ -1334,10 +1336,15 @@ const regularSections = {
 
 function matchingPreference(group: HTMLElement, term: string) {
   if (!term) return group;
-  const targets = Array.from(group.querySelectorAll<HTMLElement>("label, section[tabindex]"));
+  const targets = Array.from(
+    group.querySelectorAll<HTMLElement>(
+      "label, section[tabindex], button[data-preference]:enabled",
+    ),
+  );
   return (
     targets.find((el) => {
       const name =
+        el.dataset.preference ??
         el.getAttribute("aria-label") ??
         el.querySelector("span[id]")?.textContent ??
         el.firstChild?.textContent;
@@ -1347,9 +1354,15 @@ function matchingPreference(group: HTMLElement, term: string) {
 }
 
 function revealSetting(group: HTMLElement, summary: string, term: string) {
+  if (summary === "Browser defaults") {
+    const defaults = group.querySelector<HTMLButtonElement>(".look-scope button:first-child");
+    if (defaults?.getAttribute("aria-pressed") === "false") flushSync(() => defaults.click());
+    return defaults ?? group;
+  }
   if (summary === "Workspace") {
     const workspace = group.querySelector<HTMLButtonElement>(".look-scope button:last-child");
     if (workspace?.getAttribute("aria-pressed") === "false") flushSync(() => workspace.click());
+    if (term === "workspace") return workspace ?? group;
     return (
       Array.from(group.querySelectorAll(":scope > label")).find((label) =>
         label.firstChild?.textContent?.toLowerCase().includes(term),
@@ -1405,7 +1418,7 @@ function SettingsIndex({ state: s }: { state: State }) {
       "browsing",
       "Browsing",
       Globe2,
-      `${s.private ? "" : "Default browser, "}Search engine, On startup, Restore windows and tabs, Open a new tab, Tabs, Sleep inactive tabs, Show bookmarks bar, Downloads folder`,
+      `${s.private ? "" : "Default browser, On startup, Restore windows and tabs, Open a new tab, "}Search engine, Tabs, Sleep inactive tabs, Show bookmarks bar, Downloads folder`,
     ],
     [
       "appearance",
@@ -1529,8 +1542,12 @@ function SettingsIndex({ state: s }: { state: State }) {
     jump(target);
   });
   const term = query.trim().toLowerCase();
-  const rank = ([, label, , keywords]: (typeof groups)[number]) =>
-    label.toLowerCase() === term ? 0 : keywords.toLowerCase().split(", ").includes(term) ? 1 : 2;
+  const rank = ([, label, , keywords]: (typeof groups)[number]) => {
+    if (label.toLowerCase() === term) return 0;
+    const words = keywords.toLowerCase().split(", ");
+    if (words.includes(term)) return 1;
+    return words.some((word) => word.startsWith(term)) ? 2 : 3;
+  };
   const matches = groups
     .filter(([, label, , keywords]) => `${label}, ${keywords}`.toLowerCase().includes(term))
     .sort((a, b) => rank(a) - rank(b));
@@ -1538,6 +1555,7 @@ function SettingsIndex({ state: s }: { state: State }) {
     // Restore the full navigation before measuring the available content height.
     if (query) flushSync(() => search(""));
     if (id === "appearance" && term) {
+      if (term === "browser defaults") return jump(id, "Browser defaults");
       if (["workspace", "workspace icon", "workspace mode", "icon"].includes(term))
         return jump(id, "Workspace", term);
       const hits = sections.filter(([name, labels]) =>
@@ -1549,7 +1567,8 @@ function SettingsIndex({ state: s }: { state: State }) {
       const section = exact ?? (hits.length === 1 ? hits[0] : undefined);
       return jump(id, section?.[0], section ? term : "");
     }
-    if (id === "updates" && term === "github token") return jump(id, "GitHub token");
+    if (id === "updates" && (term === "github" || term === "github token"))
+      return jump(id, "GitHub token");
     const group = matches.find(([key]) => key === id);
     if (!term || !group || group[1].toLowerCase() === term) return jump(id);
     const keywords = group[3]
@@ -1660,30 +1679,34 @@ function Settings({ state: s }: { state: State }) {
                 ["layout", "Tabs", ["vertical", "horizontal"]],
                 ["sleep", "Sleep inactive tabs", Object.keys(sleepMinutes)],
               ] as const
-            ).map(([key, label, values]) => (
-              <label key={key} className="row">
-                {label}
-                <select
-                  value={p[key]}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    if (key === "layout") {
-                      send("adjustLayout", null, { tabs: value === "horizontal" ? "Top" : "Left" });
-                    } else send("prefs", { ...p, [key]: value });
-                  }}
-                >
-                  {values.map((value) => (
-                    <option key={value} value={value}>
-                      {value === "restore"
-                        ? "Restore windows and tabs"
-                        : value === "new"
-                          ? "Open a new tab"
-                          : value.charAt(0).toUpperCase() + value.slice(1)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ))}
+            )
+              .filter(([key]) => !s.private || key !== "startup")
+              .map(([key, label, values]) => (
+                <label key={key} className="row">
+                  {label}
+                  <select
+                    value={p[key]}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      if (key === "layout") {
+                        send("adjustLayout", null, {
+                          tabs: value === "horizontal" ? "Top" : "Left",
+                        });
+                      } else send("prefs", { ...p, [key]: value });
+                    }}
+                  >
+                    {values.map((value) => (
+                      <option key={value} value={value}>
+                        {value === "restore"
+                          ? "Restore windows and tabs"
+                          : value === "new"
+                            ? "Open a new tab"
+                            : value.charAt(0).toUpperCase() + value.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
             <label className="row">
               Show bookmarks bar
               <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
@@ -1692,7 +1715,12 @@ function Settings({ state: s }: { state: State }) {
               <span className="min-w-0 wrap-anywhere">
                 Downloads <span className="subtle ml-2">{s.folder}</span>
               </span>
-              <button type="button" onClick={() => run("directory")}>
+              <button
+                type="button"
+                data-preference="downloads folder"
+                onKeyDown={preventRepeatedEnter}
+                onClick={() => run("directory")}
+              >
                 Change…
               </button>
             </div>
@@ -1731,7 +1759,13 @@ function Settings({ state: s }: { state: State }) {
             </label>
             {s.filterRules && <FilterRules {...s.filterRules} />}
 
-            <button className="secondary warning" type="button" onClick={() => run("clear")}>
+            <button
+              className="secondary warning"
+              type="button"
+              data-preference="clear browsing data"
+              onKeyDown={preventRepeatedEnter}
+              onClick={() => run("clear")}
+            >
               Clear browsing data…
             </button>
           </div>
@@ -1855,6 +1889,19 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     const result = await window.browzer.saved("run", id).catch(() => "Couldn’t run saved task.");
     show(result === true ? undefined : { id, message: result });
   }
+  function removeAction(id: string, key: string, title: string) {
+    return (
+      <button
+        type="button"
+        className="link subtle text-xs"
+        aria-label={`Remove ${title} from project`}
+        onKeyDown={preventRepeatedEnter}
+        onClick={() => send("project", ["remove", id, key])}
+      >
+        Remove from project
+      </button>
+    );
+  }
   return (
     <section aria-label="Projects">
       <ProjectPicker projects={projects ?? []} />
@@ -1891,7 +1938,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
             </label>
             {deleting === id ? (
               <>
-                <span>Delete this project?</span>
+                <span>Delete this project? Bookmarks and saved tasks will stay.</span>
                 <button type="button" onClick={() => confirm("")}>
                   Cancel
                 </button>
@@ -1907,10 +1954,19 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               <>
                 {pages.length > 0 && (
                   <button type="button" onClick={() => send("openProject", id)}>
-                    Open all in new workspace
+                    {tasks.length
+                      ? `Open ${pages.length} ${pages.length === 1 ? "page" : "pages"} in new workspace`
+                      : "Open all in new workspace"}
                   </button>
                 )}
-                <Icon label={`Delete ${name}`} icon={Trash2} click={() => confirm(id)} />
+                <button
+                  type="button"
+                  aria-label={`Delete ${name}`}
+                  className="link warning text-xs"
+                  onClick={() => confirm(id)}
+                >
+                  Delete project…
+                </button>
               </>
             )}
           </div>
@@ -1920,11 +1976,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
           {pages.map((entry) => (
             <div className="row" key={entry.url}>
               <Link entry={entry} />
-              <Icon
-                label={`Remove ${entry.title} from project`}
-                icon={X}
-                click={() => send("project", ["remove", id, entry.url])}
-              />
+              {removeAction(id, entry.url, entry.title)}
             </div>
           ))}
           {tasks.map((taskId) => {
@@ -1949,11 +2001,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 <button type="button" disabled={task.running} onClick={() => runTask(taskId)}>
                   Run
                 </button>
-                <Icon
-                  label={`Remove ${task.name} from project`}
-                  icon={X}
-                  click={() => send("project", ["remove", id, taskId])}
-                />
+                {removeAction(id, taskId, task.name)}
               </div>
             );
           })}
@@ -2053,7 +2101,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           </p>
         )}
         <button type="button" className="searchbox" onClick={() => run("address")}>
-          <Search size={17} />
+          <Search size={17} aria-hidden="true" />
           Search or enter address<kbd className="ml-auto">⌘ L</kbd>
         </button>
         <nav className="start-links" aria-label="Browser shortcuts">
@@ -2064,18 +2112,20 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               ["downloads", Download, "Downloads"],
               ["settings", Settings2, "Settings"],
             ] as const
-          ).map(([command, Graphic, label]) => (
-            <button type="button" key={command} onClick={() => run(command)}>
-              <Graphic size={20} aria-hidden="true" />
-              {label}
-            </button>
-          ))}
+          )
+            .filter(([command]) => !s.private || command !== "history")
+            .map(([command, Graphic, label]) => (
+              <button type="button" key={command} onClick={() => run(command)}>
+                <Graphic size={20} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
         </nav>
         {!s.private && !!s.prefs.hints?.length && (
           <div className="hints flex flex-wrap justify-center gap-3">
             {s.prefs.hints.map((hint) => {
               const importing = hint === "import";
-              const text = importing ? "Import bookmarks and history" : "Connect an agent";
+              const text = importing ? "Import bookmarks and history" : "Manage agents";
               const Graphic = importing ? Import : Activity;
               return (
                 <div key={hint} className="flex items-center">
@@ -2110,7 +2160,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const term = q.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(term);
   const folders = [...new Set(s.bookmarks.map((b) => b.folder))].sort();
-  const folderName = (folder: string) => folder || "Bookmarks bar";
+  const folderName = (folder: string) =>
+    folder === "Bookmarks bar" ? "Bookmarks bar (folder)" : folder || "Bookmarks bar";
   const saved = bookmarks
     ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(folderName(b.folder)))
     : [];
@@ -2173,6 +2224,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               {term ? "No matching bookmarks." : "Press ⌘D on a page to save it here."}
             </p>
           )}
+          {saved.length > 0 && (
+            <p className="subtle text-xs">
+              Choose or type a folder beside a bookmark. Clear the field to move it to the bookmarks
+              bar.
+            </p>
+          )}
           <datalist id="folders">
             {folders.map((f) => (
               <option key={f} value={f}>
@@ -2186,7 +2243,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               items.length > 0 && (
                 <section key={folder}>
                   <h2 className="flex items-center gap-2">
-                    <Folder size={16} />
+                    {folder ? <Folder size={16} /> : <Bookmark size={16} />}
                     <span className="wrap-anywhere">{highlight(folderName(folder), q)}</span>
                     <small className="subtle">{items.length}</small>
                   </h2>
@@ -2258,6 +2315,9 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                   · {bytes(d.received)}
                   {d.total > 0 && d.received !== d.total ? ` of ${bytes(d.total)}` : ""}
                 </span>
+                {d.state === "interrupted" && (
+                  <p className="subtle text-xs">Restart the download from the original page.</p>
+                )}
                 {["progressing", "paused"].includes(d.state) && (
                   <progress
                     className="block w-full"

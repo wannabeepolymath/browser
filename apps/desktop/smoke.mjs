@@ -2471,7 +2471,7 @@ try {
     assert.equal(await model.or(effort).count(), 0);
     assert.ok(await input.isDisabled());
     await button("Choose folder").click();
-    await dock.getByText("Browser tools connected (2 tools)").waitFor();
+    await dock.getByText("2 browser tools connected").waitFor();
     const ready = heading.getByText("Ready", { exact: true });
     await ready.waitFor();
     const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
@@ -2502,14 +2502,19 @@ try {
     assert.ok(await attach.isDisabled());
     assert.equal(await summary.or(explain).count(), 0);
     const starterTop = (await projectPrompt.boundingBox()).y;
+    const help = dock.locator(".chat-model-hint");
+    await input.press("Shift+Tab");
     for (const selector of [model, effort]) {
       await selector.focus();
       const hint = await selector.getAttribute("aria-description");
       assert.match(hint, /next message/);
       assert.equal(await selector.getAttribute("title"), hint);
+      assert.ok(await help.isVisible());
+      assert.equal(await help.textContent(), hint);
       assert.equal((await projectPrompt.boundingBox()).y, starterTop);
     }
     await effort.blur();
+    assert.ok(await help.isHidden());
     assert.equal((await projectPrompt.boundingBox()).y, starterTop);
     await effort.focus();
     await projectPrompt.click();
@@ -2554,8 +2559,9 @@ try {
     await activity.waitFor();
     assert.equal(await button("Dismiss notice").count(), 0);
     await button("Stop response").click();
-    await dock.getByText("Stopped", { exact: true }).waitFor();
     await dock.locator(".chat-log").getByText("Response stopped", { exact: true }).waitFor();
+    await ready.waitFor();
+    assert.ok(await input.isEnabled());
     assert.ok(await attach.isDisabled());
     await send("navigate", `${url}books?private=1#fragment`);
     await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
@@ -2579,6 +2585,47 @@ try {
         await win.evaluate((w, width) => w.setSize(width, 850), width);
         await page.waitForFunction((width) => innerWidth === width, width);
         await shot(`${name}-${width}`);
+        if (name === "sent") {
+          if (width === 760) {
+            const picker = page.getByRole("combobox", { name: "All tabs" });
+            const options = await picker.locator("option").allTextContents();
+            assert.deepEqual(options, [
+              `1. Local library · ${new URL(url).host}/`,
+              `2. Local library · ${new URL(url).host}/books`,
+            ]);
+            const labels = await page
+              .locator(".tab-select")
+              .evaluateAll((tabs) => tabs.map((t) => t.title));
+            assert.deepEqual(
+              labels,
+              options.map((o, i) => `${o.slice(3)} · Tab ${i + 1}`),
+            );
+          }
+          const actions = dock.locator("[data-save-task]");
+          assert.equal(await actions.count(), 3);
+          for (const button of await actions.all()) {
+            const bounds = await button.evaluate((el) => {
+              const message = el.previousElementSibling.getBoundingClientRect();
+              const action = el.getBoundingClientRect();
+              return {
+                gap: action.top - message.bottom,
+                offset: action.right - message.right,
+                width: action.width,
+                height: action.height,
+                text: el.innerText.trim(),
+              };
+            });
+            assert.equal(bounds.text, "Save as task");
+            assert.ok(
+              Math.abs(bounds.offset) < 1 &&
+                bounds.gap >= 0 &&
+                bounds.gap <= 4 &&
+                bounds.width >= 24 &&
+                bounds.height >= 24,
+              JSON.stringify({ width, bounds }),
+            );
+          }
+        }
       }
     };
     await input.fill("Summarize the reading list.");
@@ -2612,13 +2659,6 @@ try {
     const saveMessage = button("Save as task");
     assert.equal(await saveMessage.count(), 3);
     const lastSave = saveMessage.last();
-    assert.ok(
-      await lastSave.evaluate((button) => {
-        const message = button.previousElementSibling.getBoundingClientRect();
-        const action = button.getBoundingClientRect();
-        return action.right <= message.left && action.top < message.bottom && action.width >= 24;
-      }),
-    );
     await lastSave.click();
     assert.equal(
       await dock.locator('[name="instructions"]').inputValue(),
@@ -3613,7 +3653,7 @@ try {
   }
   const hint = (name) => page.getByRole("button", { name, exact: true });
   const bring = "Import bookmarks and history",
-    connectHint = "Connect an agent";
+    connectHint = "Manage agents";
   await hint(bring).click();
   const section = page.getByRole("region", { name: "Import from another browser" });
   await section.waitFor();
@@ -4242,6 +4282,20 @@ try {
     await settingsSearch.press("Enter");
     const match = page.getByRole("combobox", { name: term, exact: true });
     assert.ok(await match.evaluate((el) => el === document.activeElement), term);
+  }
+  for (const [term, name] of [
+    ["Downloads folder", "Change…"],
+    ["Clear browsing data", "Clear browsing data…"],
+    ["Choose profile folder", "Choose profile folder…"],
+    ["Workspace", "Workspace ·"],
+    ["Browser defaults", "Browser defaults"],
+  ]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const focused = page.locator(".settings-content button:focus");
+    assert.ok((await focused.innerText()).startsWith(name), term);
+    if (term === "Workspace" || term === "Browser defaults")
+      assert.equal(await focused.getAttribute("aria-pressed"), "true");
   }
   await settingsSearch.fill("reduce motion");
   await settingsSearch.press("Enter");

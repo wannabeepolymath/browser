@@ -13,6 +13,7 @@ import {
   blockingStatus,
   canExempt,
   chatWidth,
+  compactTabNames,
   destination,
   engines,
   exportMessage,
@@ -589,6 +590,37 @@ test("a failed navigation replaces the previous title only while the error is sh
   expect(tabTitle({ ...page, error: "ERR_UNSAFE_PORT" })).toBe("offline.test:1");
   expect(tabTitle({ ...page, error: "ERR_NAME_NOT_RESOLVED" })).toBe("offline.test:1");
   expect(tabTitle(page)).toBe("Your reading list");
+});
+
+test("compact tabs distinguish matching titles without adding query strings to labels", () => {
+  const pages = [
+    { id: "a", title: "Library", url: "https://example.test/" },
+    { id: "b", title: "Library", url: "https://example.test/books?q=one#start" },
+    { id: "c", title: "Notes", url: "https://notes.test/post?id=2" },
+    { id: "d", title: "New tab", url: home },
+  ];
+  expect([...compactTabNames(pages).values()]).toEqual([
+    { title: "Library · example.test/", label: "Library · example.test/ · Tab 1" },
+    { title: "Library · example.test/books", label: "Library · example.test/books · Tab 2" },
+    { title: "Notes", label: "Notes" },
+    { title: "New tab", label: "New tab" },
+  ]);
+});
+
+test("compact tabs handle missing, loading and repeated URL titles", () => {
+  const url = "https://example.test/books?q=one#start";
+  const names = compactTabNames([
+    { id: "a", title: url, url },
+    { id: "b", title: "", url: "https://example.test/books?q=two" },
+    { id: "c", title: url, url: "https://example.test/books?q=one#end" },
+    { id: "d", title: "Guide", url: "https://offline.test:8080/help", error: "ERR_FAILED" },
+  ]);
+  expect([...names.values()].map((item) => item.label)).toEqual([
+    "example.test/books · Tab 1",
+    "example.test/books · Tab 2",
+    "example.test/books · Tab 3",
+    "offline.test:8080",
+  ]);
 });
 
 test("only an unsafe port replaces Reload with address guidance", () => {

@@ -77,6 +77,7 @@ import {
   blockingStatus,
   canPair,
   colours,
+  compactTabNames,
   engines,
   findCount,
   home,
@@ -142,6 +143,7 @@ function Strip({
   space,
   split,
   collapsed,
+  compactNames,
   list,
   undo,
   activity,
@@ -151,6 +153,7 @@ function Strip({
   list: ReturnType<typeof tabList>;
   undo: State["undoClear"];
   collapsed: boolean;
+  compactNames: ReturnType<typeof compactTabNames> | undefined;
   activity: string | undefined;
 }) {
   function drop(e: DragEvent, id: string) {
@@ -201,7 +204,7 @@ function Strip({
   }, [order, space.active, space.id]);
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
-      const title = tabTitle(t);
+      const title = compactNames?.get(t.id)?.label ?? tabTitle(t);
       const label = t.asleep ? `${title} · Asleep` : title;
       const status = [
         t.crashed || t.error ? "Page unavailable" : t.loading && "Loading",
@@ -750,10 +753,22 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
     </section>
   );
 }
-function PromptTray({ prompt }: { prompt: Prompt }) {
+function PromptTray({ prompt, fullWidth }: { prompt: Prompt; fullWidth: boolean }) {
   const { armed, guard } = useArming();
+  const tray = useRef<HTMLDivElement>(null);
+  // A single-row header can be narrower than the question and its controls.
+  // Use the existing title bar across both columns, keeping the page in place.
+  useLayoutEffect(() => {
+    if (fullWidth) tray.current?.showPopover();
+  }, [fullWidth]);
   return (
-    <div className="tray permission" role="alert" {...guard}>
+    <div
+      ref={tray}
+      popover={fullWidth ? "manual" : undefined}
+      className="tray permission"
+      role="alert"
+      {...guard}
+    >
       {prompt.external ? (
         <ExternalLink size={16} aria-hidden="true" />
       ) : (
@@ -770,8 +785,10 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
             <strong>
               <bdi>{prompt.origin}</bdi>
             </strong>{" "}
-            to use {prompt.rights.join(" and ")}?{" "}
-            <span className="subtle">This choice will be saved.</span>
+            to use <strong>{prompt.rights.join(" and ")}</strong>?{" "}
+            <span className="subtle">
+              {fullWidth ? "Choice will be saved." : "This choice will be saved."}
+            </span>
           </>
         )}
       </span>
@@ -782,6 +799,7 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
         className="secondary"
         onClick={() => send("answer", prompt.id, "block")}
       >
+        {!prompt.external && <ShieldMinus size={15} aria-hidden="true" />}
         {prompt.external ? "Cancel" : "Block"}
       </button>
       <button
@@ -791,6 +809,7 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
         aria-describedby="permission-question"
         onClick={() => send("answer", prompt.id, "allow")}
       >
+        {!prompt.external && <ShieldCheck size={15} aria-hidden="true" />}
         {prompt.external ? "Open" : "Allow"}
       </button>
       <Icon
@@ -1420,6 +1439,8 @@ function Browser() {
   const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const sideAddress = rail.address === "Sidebar" && !horizontal && !compact && !hideRail;
+  const narrowToolbar = toolbarWidth < (rail.tabs === "Right" || hideRail ? 690 : 610);
+  const fullPrompt = narrowToolbar && (hideToolbar || sideAddress);
   const sectionIcons = { History: Clock3, Bookmarks: Bookmark, Downloads: Download };
   const sectionCommands = {
     History: "history",
@@ -1590,7 +1611,9 @@ function Browser() {
       placeholder={
         mode === "palette"
           ? "Search tabs, bookmarks, history and commands"
-          : "Search or enter address"
+          : tab.url === home && !editing
+            ? `Search with ${s.prefs.engine}`
+            : "Search or enter address"
       }
       value={editing ? value : tab.url === home ? "" : tab.url}
       onFocus={(e) => {
@@ -1717,7 +1740,7 @@ function Browser() {
           ? !watched &&
             !web(tab.url) && (
               <span className="truncate">
-                {tab.url === home ? "Search or enter address" : tab.url}
+                {tab.url === home ? `Search with ${s.prefs.engine}` : tab.url}
               </span>
             )
           : editor}
@@ -1755,16 +1778,17 @@ function Browser() {
           <Fragment key={tab.id + tab.url}>
             <button
               type="button"
-              className="icon relative"
+              className="icon relative blocking-action"
               data-active={enabled && !exempt}
               title={statusText.label}
               aria-label={statusText.label}
               popoverTarget="blocking"
             >
-              <Shield size={16} />
+              {enabled && !exempt ? <Shield size={16} /> : <ShieldOff size={16} />}
               {statusText.badge && (
                 <span className="absolute -right-0.5 bottom-0 rounded-full bg-(--accent) px-1 text-[11px] font-semibold tabular-nums text-(--paper)">
                   {statusText.badge}
+                  <span className="blocking-caption"> blocked</span>
                 </span>
               )}
             </button>
@@ -1822,12 +1846,18 @@ function Browser() {
           </Fragment>
         )}
         {s.projects && web(front.url) && (
-          <Icon
-            label="Add page to project"
-            icon={FolderPlus}
-            active={mode === "project"}
-            click={() => (mode === "project" ? dismiss() : modeSet("project"))}
-          />
+          <button
+            type="button"
+            className="icon project-action"
+            title="Add page to project"
+            aria-label="Add page to project"
+            aria-expanded={mode === "project"}
+            data-active={mode === "project"}
+            onClick={() => (mode === "project" ? dismiss() : modeSet("project"))}
+          >
+            <FolderPlus size={16} aria-hidden="true" />
+            <span>Add to project</span>
+          </button>
         )}
         {web(tab.url) && (
           <Icon
@@ -1880,6 +1910,28 @@ function Browser() {
     managing.current = true;
     run("workspace");
   };
+  const compactNames = compact ? compactTabNames(list.ordered) : undefined;
+  const picker = list.ordered.length > 1 && (
+    <label className="tab-picker flex items-center gap-1.5">
+      {list.ordered.length}
+      {!compact && " tabs"}
+      <ChevronDown size={13} aria-hidden="true" />
+      <select
+        aria-label="All tabs"
+        title={`Show all ${list.ordered.length} tabs in ${space.name}`}
+        value={space.active}
+        onChange={(e) => send("select", e.target.value)}
+      >
+        {list.ordered.map((item, index) => (
+          <option key={item.id} value={item.id}>
+            {index + 1}. {compactNames?.get(item.id)?.title ?? (tabTitle(item) || item.url)}
+            {item.pinned && " · Pinned"}
+            {item.asleep && " · Asleep"}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
   const strip = (
     <Strip
       split={s.split}
@@ -1887,6 +1939,7 @@ function Browser() {
       undo={undo}
       space={space}
       collapsed={compact}
+      compactNames={compactNames}
       activity={horizontal || compact ? activity : undefined}
     />
   );
@@ -1994,26 +2047,7 @@ function Browser() {
           <Workspaces s={s} space={space} manage={manage} />
           {strip}
           {plus}
-          {list.ordered.length > 1 && (
-            <label className="tab-picker flex items-center gap-1.5">
-              {list.ordered.length} tabs
-              <ChevronDown size={13} aria-hidden="true" />
-              <select
-                aria-label="All tabs"
-                title={`Show all ${list.ordered.length} tabs in ${space.name}`}
-                value={space.active}
-                onChange={(e) => send("select", e.target.value)}
-              >
-                {list.ordered.map((item, index) => (
-                  <option key={item.id} value={item.id}>
-                    {index + 1}. {tabTitle(item) || item.url}
-                    {item.pinned && " · Pinned"}
-                    {item.asleep && " · Asleep"}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          {picker}
         </div>
       ) : (
         <aside
@@ -2070,6 +2104,7 @@ function Browser() {
               ))}
           </nav>
           <Workspaces s={s} space={space} manage={manage} compact={compact} />
+          {compact && picker}
           {sideAddress && addressBar}
           <div className="sidebar-lists">
             {order.map((key) => (
@@ -2100,11 +2135,7 @@ function Browser() {
         <header
           ref={toolbar}
           className="drag"
-          data-stacked={
-            !sideAddress &&
-            !hideToolbar &&
-            toolbarWidth < (rail.tabs === "Right" || hideRail ? 690 : 610)
-          }
+          data-stacked={!sideAddress && !hideToolbar && narrowToolbar}
         >
           {(hideRail ||
             hideToolbar ||
@@ -2159,6 +2190,9 @@ function Browser() {
             <button
               type="button"
               className="truncate flex-1 text-left"
+              title="Edit address (⌘L)"
+              aria-keyshortcuts="Meta+L"
+              aria-description="Edit address"
               onClick={() => run("address")}
             >
               {host || tabTitle(tab)}
@@ -2176,7 +2210,9 @@ function Browser() {
               {message.text}
             </div>
           )}
-          {prompt && !editing && <PromptTray key={prompt.id} prompt={prompt} />}
+          {prompt && !editing && (
+            <PromptTray key={`${prompt.id}-${fullPrompt}`} prompt={prompt} fullWidth={fullPrompt} />
+          )}
         </header>
         {!prompt &&
           (s.fill ? (
