@@ -1531,8 +1531,22 @@ try {
       await older.scrollIntoViewIfNeeded();
       await delay(160);
       assert.equal(await visible(), false);
+      const exposed = (element) => {
+        const rect = element.getBoundingClientRect();
+        return element.contains(
+          document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2),
+        );
+      };
+      assert.ok(await search.evaluate(exposed));
+      assert.ok(await page.locator(".history-visits h2").last().evaluate(exposed));
       await page.screenshot({ path: join(historyShots, `${colorScheme}.png`) });
     }
+    await search.focus();
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("button", { name: "Skip to older visits" });
+    assert.ok(await skip.evaluate((button) => button === document.activeElement));
+    await page.keyboard.press("Enter");
+    assert.ok(await older.evaluate((button) => button === document.activeElement));
     async function append(count) {
       await older.scrollIntoViewIfNeeded();
       assert.equal(await rows.count(), 500);
@@ -1893,12 +1907,21 @@ try {
     await remove.nth(1).waitFor();
     await shot("history");
     await page.getByLabel("Search history").fill("reading list");
+    // The unfiltered list has the same button names. Wait for the new query's rows.
+    const matches = page.locator("[data-visit]").filter({
+      has: page.locator("strong mark").filter({ hasText: /^reading list$/i }),
+    });
+    await matches.nth(1).waitFor();
+    const survivor = await matches.nth(1).getAttribute("data-visit");
     await remove.first().press("Enter");
     await remove.nth(1).waitFor({ state: "detached" });
     await remove.first().waitFor();
-    assert.equal(
-      await page.evaluate(async () => (await window.browzer.history("reading list")).length),
-      1,
+    assert.equal(await matches.first().getAttribute("data-visit"), survivor);
+    assert.deepEqual(
+      await page.evaluate(async () =>
+        (await window.browzer.history("reading list")).map((visit) => String(visit.rowid)),
+      ),
+      [survivor],
     );
     console.log("PASS keyboard removal leaves the other visit in search and storage");
     await cmd("close");
@@ -4219,6 +4242,26 @@ try {
   console.log("PASS crashed renderer, indicator and reload");
   await menu("D", "Bookmark This Page");
   await page.getByLabel("Bookmarks bar").waitFor();
+  await cmd("bookmarks");
+  const destination = page.getByLabel("Folder for Local library", { exact: true });
+  await destination.fill("Discard");
+  await destination.press("Escape");
+  assert.equal(await destination.inputValue(), "");
+  const moveTo = async (folder, label) => {
+    await destination.fill(folder);
+    await destination.press("Enter");
+    await page
+      .locator("article [role=status]")
+      .filter({ hasText: `Moved Local library to ${label}.` })
+      .waitFor();
+    assert.equal(await destination.inputValue(), folder.trim());
+  };
+  await moveTo("  Research  ", "Research");
+  await moveTo("Bookmarks bar", "Bookmarks bar (folder)");
+  await moveTo("", "Bookmarks bar");
+  await cmd("close");
+  await tabCount(1);
+  console.log("PASS bookmark folder cancellation, move confirmation and return to bar");
   await menu("T", "New Tab");
   await tabCount(2);
   // New Tab focuses the address bar on the next frame and can intercept an earlier key press.

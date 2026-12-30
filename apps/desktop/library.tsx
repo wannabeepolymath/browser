@@ -12,7 +12,6 @@ import {
   FileImage,
   FileText,
   Folder,
-  FolderInput,
   FolderOpen,
   Globe2,
   Import,
@@ -33,7 +32,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
 import { AppearancePanel } from "./appearance-panel";
@@ -119,6 +118,7 @@ function History({ q, revision }: { q: string; revision: number }) {
   const [page, setPage] = useState<HistoryPage & { focusIndex?: number }>();
   const [loading, setLoading] = useState(false);
   const focusRow = useRef<HTMLDivElement>(null);
+  const more = useRef<HTMLButtonElement>(null);
   const loaded = useRef(0);
   useLayoutEffect(() => {
     loaded.current = page?.rows.length ?? 0;
@@ -201,38 +201,56 @@ function History({ q, revision }: { q: string; revision: number }) {
       {!page.rows.length && (
         <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
       )}
-      {page.rows.map((v, i) => (
-        <Fragment key={v.rowid}>
-          {(!i || dateFormat.format(v.time) !== dateFormat.format(page.rows[i - 1]?.time)) && (
-            <h2>{dateFormat.format(v.time)}</h2>
-          )}
-          <div ref={i === page.focusIndex ? focusRow : null} className="row" data-visit={v.rowid}>
-            <time className="subtle" title={new Date(v.time).toLocaleString()}>
-              {(sameMinute(i - 1, v.time) || sameMinute(i + 1, v.time)
-                ? preciseTime
-                : timeFormat
-              ).format(v.time)}
-            </time>
-            <Link entry={v} query={q} />
-            <Icon
-              label={`Remove visit to ${v.title}`}
-              description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
-              icon={Trash2}
-              click={() => {
-                removed.current = {
-                  index: i,
-                  count: page.rows.length,
-                  button: document.activeElement,
-                };
-                send("deleteVisit", v);
-              }}
-            />
-          </div>
-        </Fragment>
-      ))}
+      {page.more && (
+        <button
+          type="button"
+          className="history-skip secondary sr-only focus:not-sr-only"
+          onClick={() => more.current?.focus()}
+        >
+          Skip to older visits
+        </button>
+      )}
+      {Array.from(
+        Map.groupBy(page.rows.entries(), ([, v]) => dateFormat.format(v.time)),
+        ([date, visits]) => (
+          <section key={date}>
+            <h2 className="history-date">{date}</h2>
+            {visits.map(([i, v]) => (
+              <div
+                key={v.rowid}
+                ref={i === page.focusIndex ? focusRow : null}
+                className="row"
+                data-visit={v.rowid}
+              >
+                <time className="subtle" title={new Date(v.time).toLocaleString()}>
+                  {(sameMinute(i - 1, v.time) || sameMinute(i + 1, v.time)
+                    ? preciseTime
+                    : timeFormat
+                  ).format(v.time)}
+                </time>
+                <Link entry={v} query={q} />
+                <Icon
+                  label={`Remove visit to ${v.title}`}
+                  description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
+                  icon={Trash2}
+                  click={() => {
+                    removed.current = {
+                      index: i,
+                      count: page.rows.length,
+                      button: document.activeElement,
+                    };
+                    send("deleteVisit", v);
+                  }}
+                />
+              </div>
+            ))}
+          </section>
+        ),
+      )}
       {page.more && last && (
         <button
           type="button"
+          ref={more}
           className="secondary mt-3"
           disabled={loading}
           onClick={() => older(last)}
@@ -2120,6 +2138,13 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const [projects, showProjects] = useState(false);
+  const [move, setMove] = useState<{ url: string; folder: string }>();
+  const moved = move && s.bookmarks.find((b) => b.url === move.url && b.folder === move.folder);
+  useEffect(() => {
+    if (!move) return;
+    const timer = setTimeout(() => setMove(undefined), 5000);
+    return () => clearTimeout(timer);
+  }, [move]);
   const start = useRef<HTMLDivElement>(null);
   const dismissing = useRef<Element | null>(null);
   useLayoutEffect(() => {
@@ -2353,12 +2378,17 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               {term ? "No matching bookmarks." : "Press ⌘D on a page to save it here."}
             </p>
           )}
-          {saved.length > 0 && (
-            <p className="subtle text-[13px]">
-              Choose or type a folder beside a bookmark. Clear the field to move it to the bookmarks
-              bar.
-            </p>
-          )}
+          <p role="status" className="subtle text-[13px] wrap-anywhere empty:hidden">
+            {moved ? (
+              <>
+                Moved <bdi>{moved.title || moved.url}</bdi> to <bdi>{folderName(moved.folder)}</bdi>
+                .
+              </>
+            ) : (
+              saved.length > 0 &&
+              "Edit a folder to move a bookmark. Clear it for the bookmarks bar. Enter saves, Esc cancels."
+            )}
+          </p>
           <datalist id="folders">
             {folders.map((f) => (
               <option key={f} value={f}>
@@ -2383,8 +2413,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                         className="bookmark-folder relative flex items-center"
                         title="Choose or type a folder. Clear the field to move to the bookmarks bar."
                       >
-                        <FolderInput
-                          size={15}
+                        <Pencil
+                          size={14}
                           className="absolute left-2 subtle pointer-events-none"
                           aria-hidden="true"
                         />
@@ -2392,7 +2422,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                           aria-label={`Folder for ${b.title}`}
                           className="field w-full min-w-0"
                           placeholder="Bookmarks bar"
-                          aria-description="Choose or type a folder. Clear the field to move to the bookmarks bar."
+                          aria-description="Choose or type a folder. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
                           defaultValue={b.folder}
                           list="folders"
                           maxLength={80}
@@ -2402,7 +2432,12 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                             if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
                           }}
                           onBlur={(e) => {
-                            if (e.target.value !== b.folder) send("folder", b.url, e.target.value);
+                            const folder = e.currentTarget.value.trim();
+                            e.currentTarget.value = folder;
+                            if (folder !== b.folder) {
+                              setMove({ url: b.url, folder });
+                              send("folder", b.url, folder);
+                            }
                           }}
                         />
                       </label>

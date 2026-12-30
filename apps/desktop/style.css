@@ -1123,7 +1123,6 @@ article h2 {
   margin: 32px 0 12px;
 }
 .page-heading + h2,
-.history-visits > h2:where(:first-child),
 .page-heading + :where(datalist) + :where(section) h2 {
   margin-top: 0;
 }
@@ -2772,6 +2771,48 @@ main:has(.agent-panel) {
 }
 .library-page[data-history="true"] {
   max-width: 660px;
+  --history-header: 64px;
+}
+.library-page[data-history="true"] .page-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--paper);
+  box-shadow:
+    0 -2px var(--paper),
+    0 1px var(--edge);
+  flex-wrap: nowrap;
+  min-height: var(--history-header);
+}
+.library-page[data-history="true"] .page-search {
+  width: min(230px, 58%);
+  min-width: 0;
+}
+.history-date {
+  position: sticky;
+  top: var(--history-header);
+  z-index: 1;
+  padding-block: 8px;
+  background: var(--paper);
+  margin-bottom: 4px;
+}
+.history-visits > :where(section:first-of-type) .history-date {
+  margin-top: 0;
+}
+.history-visits :where(button) {
+  scroll-margin-top: calc(var(--history-header) + 48px);
+}
+.history-skip:not(:focus) {
+  min-height: 0;
+  padding: 0;
+}
+@container (max-width: 400px) {
+  .library-page[data-history="true"] .page-heading h1 {
+    font-size: 20px;
+  }
+  .history-visits .history-date {
+    font-size: 13px;
+  }
 }
 .library-page .row time {
   flex: none;
