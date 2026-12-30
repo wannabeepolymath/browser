@@ -1292,6 +1292,15 @@ try {
   if (process.env.BROWZER_TRANSLATE_SMOKE) {
     await send("navigate", url);
     await page.getByTitle("Local library", { exact: true }).waitFor();
+    const source = app.windows().find((p) => p.url() === url);
+    await source.evaluate(() =>
+      document.body.insertAdjacentHTML(
+        "beforeend",
+        "<textarea>secret</textarea><span hidden>hidden</span><div contenteditable>draft</div>" +
+          '<p><span style="display:contents">Visible note</span></p>' +
+          '<div hidden><span style="display:contents">hidden note</span></div>',
+      ),
+    );
     for (const theme of ["dark", "light"]) {
       const result = await app.evaluate(async ({ app, Menu, nativeTheme }, theme) => {
         nativeTheme.themeSource = theme;
@@ -1320,10 +1329,6 @@ try {
         view.click();
         await task;
         // Exercise real extraction and Reader with a synthetic public location, entirely offline.
-        await wc.executeJavaScript(`document.body.insertAdjacentHTML('beforeend',
-          '<textarea>secret</textarea><span hidden>hidden</span><div contenteditable>draft</div>' +
-          '<p><span style="display:contents">Visible note</span></p>' +
-          '<div hidden><span style="display:contents">hidden note</span></div>')`);
         shell.front.url = "https://news.example/a?q=x#top";
         wc.getURL = () => shell.front.url;
         shell.paint();
@@ -1334,7 +1339,12 @@ try {
         for (const command of [view, item]) {
           command.click();
           await task;
-          rendered.push(await shell.displayed.executeJavaScript("document.body.innerText"));
+          // Reader disables page scripts. Read it in the same isolated world as chat.
+          rendered.push(
+            await shell.displayed.executeJavaScriptInIsolatedWorld(1001, [
+              { code: "document.body.innerText" },
+            ]),
+          );
           shell.paint();
           const label = view.label;
           view.click();
@@ -1375,7 +1385,9 @@ try {
         const state = { translated: true, ready: false };
         shell.readers.set(shell.front, state);
         shell.showReader(shell.front, wc, state, "<p>Lecture</p>");
-        await shell.displayed.executeJavaScript("document.body.innerText");
+        await shell.displayed.executeJavaScriptInIsolatedWorld(1001, [
+          { code: "document.body.innerText" },
+        ]);
         return wc;
       };
       await show();
