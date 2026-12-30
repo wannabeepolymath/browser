@@ -118,18 +118,28 @@ function ImportSection() {
   const [dir, select] = useState("");
   const [bookmarks, save] = useState(true);
   const [history, visits] = useState(true);
+  const [allHistory, setAllHistory] = useState(false);
+  const [startup, setStartup] = useState(false);
   const [busy, start] = useState("");
   const [percent, progress] = useState(0);
   const [retry, failed] = useState<ImportRequest>();
-  const { browsers, profiles, counts, runs, error, file } = data;
+  const { browsers, profiles, counts, runs, error, file, format } = data;
   const summary = file && (
     <>
-      {file.added.toLocaleString()} {file.added === 1 ? "bookmark" : "bookmarks"} added,{" "}
-      {file.duplicates.toLocaleString()} already there, {file.skipped.toLocaleString()} skipped
+      {file.added.toLocaleString()}{" "}
+      {file.history
+        ? file.added === 1
+          ? "visit"
+          : "visits"
+        : file.added === 1
+          ? "bookmark"
+          : "bookmarks"}{" "}
+      added, {file.duplicates.toLocaleString()} already there, {file.skipped.toLocaleString()}{" "}
+      skipped
     </>
   );
   function reset() {
-    set({ browsers, profiles, runs });
+    set({ browsers, profiles, runs, format });
     failed(undefined);
   }
   const request = useCallback(async (q: ImportRequest) => {
@@ -138,17 +148,36 @@ function ImportSection() {
     const result = await window.browzer
       .browserImport(q, progress)
       .catch((): ImportReply => ({ error: "Couldn’t reach Browzer." }));
-    if (q.op === "profiles") select(result.profiles?.[0]?.dir ?? "");
+    if (q.op === "profiles") {
+      choose(result.profiles || result.error ? q.browser : undefined);
+      select(result.profiles?.[0]?.dir ?? "");
+      setStartup(false);
+      setAllHistory(false);
+    }
     failed(result.error ? q : undefined);
-    set(({ browsers, profiles, runs }) => ({ browsers, profiles, runs, ...result }));
+    set(({ browsers, profiles, runs, format }) =>
+      q.op === "profiles"
+        ? { browsers, runs, ...result }
+        : { browsers, profiles, runs, format, ...result },
+    );
     start("");
   }, []);
   useEffect(() => {
     void request({ op: "list" });
   }, [request]);
   function choice(name: string, checked: boolean, toggle: (value: boolean) => void) {
-    const found = name === "History" ? counts?.visits : counts?.bookmarks;
-    const added = name === "History" ? counts?.newVisits : counts?.newBookmarks;
+    const found =
+      name === "History"
+        ? counts?.visits
+        : name === "Startup pages"
+          ? data.startup?.found
+          : counts?.bookmarks;
+    const added =
+      name === "History"
+        ? counts?.newVisits
+        : name === "Startup pages"
+          ? data.startup?.added
+          : counts?.newBookmarks;
     function change() {
       toggle(!checked);
       reset();
@@ -157,7 +186,10 @@ function ImportSection() {
       <label className="row">
         <span>
           {name}
-          {name === "History" && <span className="subtle ml-2">Latest 100,000 visits</span>}
+          {name === "Startup pages" && <span className="subtle ml-2">Saved as bookmarks</span>}
+          {name === "Bookmarks" && format === "safari" && (
+            <span className="subtle ml-2">Includes Reading List</span>
+          )}
         </span>
         {checked && counts && (
           <span className="ml-auto subtle">
@@ -170,28 +202,41 @@ function ImportSection() {
   }
   function review() {
     if (source)
-      void request({ op: counts ? "import" : "preview", browser: source, dir, bookmarks, history });
+      void request({
+        op: counts ? "import" : "preview",
+        browser: source,
+        dir,
+        bookmarks,
+        history,
+        allHistory,
+        startup,
+      });
   }
   function profile(dir: string) {
     select(dir);
     reset();
   }
   const cancel = () => window.browzer.browserImport({ op: "cancel" });
-  const disabled = counts ? !counts.newBookmarks && !counts.newVisits : !bookmarks && !history;
+  const disabled = counts
+    ? !counts.newBookmarks && !counts.newVisits && !data.startup?.added
+    : !bookmarks && !history && !startup;
   return (
     <section aria-label="Import from another browser">
       <h2>Import from another browser</h2>
       <p className="subtle">
-        Sign-ins stay in your other browser. You’ll need to sign in again in Browzer.
+        Browzer skips duplicates and keeps your current bookmarks. You’ll need to sign in to sites
+        again.
       </p>
       <fieldset disabled={!!busy}>
         {browsers?.length === 0 ? (
-          <p className="subtle mt-3">No supported browsers found on this Mac.</p>
+          <p className="subtle mt-3">
+            No profiles found automatically. Choose a profile folder or import a bookmarks file.
+          </p>
         ) : (
           <label className="row">
             Browser
             <select
-              value={source ?? ""}
+              value={source === "Selected folder" ? "" : (source ?? "")}
               onChange={(e) => {
                 const browser = browsers?.find((b) => b === e.target.value);
                 choose(browser);
@@ -200,13 +245,28 @@ function ImportSection() {
               }}
             >
               <option value="" disabled>
-                Choose a browser
+                {source === "Selected folder"
+                  ? (profiles?.[0]?.name ?? "Selected folder")
+                  : "Choose a browser"}
               </option>
               {browsers?.map((b) => (
                 <option key={b}>{b}</option>
               ))}
             </select>
           </label>
+        )}
+        <button
+          type="button"
+          className="secondary mt-3"
+          onClick={() => request({ op: "profiles", browser: "Selected folder" })}
+        >
+          Choose profile folder…
+        </button>
+        {source === "Safari" && (
+          <p className="subtle mt-2">
+            Uses Safari’s default profile. For other profiles, export browsing data in Safari, unzip
+            the download and choose the history JSON file below.
+          </p>
         )}
         {source === "Arc" && <p className="subtle mt-2">Arc sidebar pins aren’t included.</p>}
         {profiles?.length === 0 && (
@@ -228,6 +288,22 @@ function ImportSection() {
             )}
             {choice("Bookmarks", bookmarks, save)}
             {choice("History", history, visits)}
+            {history && (
+              <label className="row">
+                History range
+                <select
+                  value={allHistory ? "all" : "recent"}
+                  onChange={(e) => {
+                    setAllHistory(e.target.value === "all");
+                    reset();
+                  }}
+                >
+                  <option value="recent">Latest 100,000 visits</option>
+                  <option value="all">All available visits</option>
+                </select>
+              </label>
+            )}
+            {format === "chromium" && choice("Startup pages", startup, setStartup)}
             {!busy && !error && (
               <div className="inline-flex gap-3 items-center mt-3 mr-3">
                 <button className="primary" type="button" disabled={disabled} onClick={review}>
@@ -243,22 +319,49 @@ function ImportSection() {
             )}
           </>
         ) : null}
-        <button type="button" className="secondary mt-3" onClick={() => request({ op: "file" })}>
-          Import bookmarks from a file…
-        </button>
+        <p className="subtle mt-3">To move open tabs, bookmark them in a folder first.</p>
+        <p className="mt-4">Import from an exported file</p>
+        <p className="subtle">History files can come from Safari or Google Takeout.</p>
+        <div className="flex flex-wrap gap-2 mt-2">
+          <button type="button" className="secondary" onClick={() => request({ op: "file" })}>
+            Bookmarks (HTML)…
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => request({ op: "historyFile" })}
+          >
+            History (JSON)…
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            onClick={() => {
+              const target = document.getElementById("import-passwords");
+              target?.scrollIntoView({ block: "center" });
+              target?.focus({ preventScroll: true });
+            }}
+          >
+            Go to passwords (CSV)
+          </button>
+        </div>
       </fieldset>
       <div aria-live="polite">
         {!busy && file?.added === 0 && <p className="subtle mt-3">{summary}</p>}
         {busy && (
           <div className="flex gap-3 items-center mt-3">
-            {busy === "import" ? "Importing…" : busy === "undo" ? "Undoing import…" : "Checking…"}
+            {["import", "file", "historyFile"].includes(busy)
+              ? "Importing…"
+              : busy === "undo"
+                ? "Undoing import…"
+                : "Checking…"}
             <progress
               className="flex-1"
               aria-label="Import progress"
               value={percent || undefined}
               max={100}
             />
-            {["preview", "import"].includes(busy) && (
+            {["preview", "import", "historyFile"].includes(busy) && (
               <button className="secondary" type="button" onClick={cancel}>
                 Cancel
               </button>
@@ -473,7 +576,12 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
               report("");
             }}
           />
-          <button className="secondary" type="button" onClick={() => run({ op: "import" })}>
+          <button
+            id="import-passwords"
+            className="secondary"
+            type="button"
+            onClick={() => run({ op: "import" })}
+          >
             Import from CSV…
           </button>
           <button

@@ -48,7 +48,7 @@ visits.close();
 async function importSection(page) {
   const section = page.getByRole("region", { name: "Import from another browser" });
   await section.getByRole("combobox", { name: "Browser" }).selectOption("Chrome");
-  await section.getByText("Latest 100,000 visits").waitFor();
+  await section.getByRole("combobox", { name: "History range" }).waitFor();
   return section;
 }
 async function smokePasswords(input = "", output = "") {
@@ -3194,9 +3194,54 @@ try {
   if (process.env.BROWZER_IMPORT_CAPTURES) {
     const list = () => page.evaluate(() => window.browzer.browserImport({ op: "list" }));
     assert.ok((await list()).error);
+    const firefox = join(dir, "Firefox", "Profiles", "fixture.default");
+    mkdirSync(firefox, { recursive: true });
+    const places = new DatabaseSync(join(firefox, "places.sqlite"));
+    places.exec(`
+      CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT);
+      CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, guid TEXT, type INTEGER, parent INTEGER, position INTEGER, title TEXT, fk INTEGER);
+      CREATE TABLE moz_historyvisits(place_id INTEGER, visit_date INTEGER);
+      INSERT INTO moz_places VALUES (1,'https://example.test/firefox','Firefox page');
+      INSERT INTO moz_bookmarks VALUES (1,'toolbar_____',2,0,0,'Toolbar',NULL),(2,'test',1,1,0,'Firefox page',1);
+      INSERT INTO moz_historyvisits VALUES (1,1700000000000000);`);
+    places.close();
+    if (process.platform === "darwin") {
+      const { buildBinary } = await import("plist");
+      const safari = join(dir, "Safari");
+      mkdirSync(safari);
+      writeFileSync(
+        join(safari, "Bookmarks.plist"),
+        buildBinary({
+          Children: [
+            {
+              Title: "com.apple.ReadingList",
+              Children: [
+                {
+                  URLString: "https://example.test/read",
+                  URIDictionary: { title: "Reading list entry" },
+                },
+              ],
+            },
+          ],
+        }),
+      );
+      const history = new DatabaseSync(join(safari, "History.db"));
+      history.exec(`CREATE TABLE history_items(id INTEGER PRIMARY KEY,url TEXT);
+        CREATE TABLE history_visits(history_item INTEGER,title TEXT,visit_time REAL);
+        INSERT INTO history_items VALUES(1,'https://example.test/safari');
+        INSERT INTO history_visits VALUES(1,'Safari page',721692800.123);`);
+      history.close();
+    }
+    writeFileSync(
+      join(dir, "Google", "Chrome", "Default", "Preferences"),
+      JSON.stringify({ session: { startup_urls: ["https://example.test/start"] } }),
+    );
     await cmd("settings");
     const section = await importSection(page);
-    assert.deepEqual((await list()).browsers, ["Chrome"]);
+    assert.deepEqual(
+      (await list()).browsers,
+      process.platform === "darwin" ? ["Chrome", "Firefox", "Safari"] : ["Chrome", "Firefox"],
+    );
     const capture = async (name) => {
       await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
       await delay(150);
@@ -3204,6 +3249,25 @@ try {
       await page.screenshot({ path: join(process.env.BROWZER_IMPORT_CAPTURES, `${name}.png`) });
     };
     const button = (name) => section.getByRole("button", { name, exact: true });
+    const browser = section.getByRole("combobox", { name: "Browser" });
+    for (const source of process.platform === "darwin" ? ["Firefox", "Safari"] : ["Firefox"]) {
+      await browser.selectOption(source);
+      await section.getByRole("combobox", { name: "History range" }).waitFor();
+      assert.equal(await section.getByRole("checkbox", { name: /Startup pages/ }).count(), 0);
+      if (source === "Safari") await section.getByText("Includes Reading List").waitFor();
+      await button("Review import").click();
+      await section.getByText("1 found · 1 new").nth(1).waitFor();
+      await button("Import").click();
+      await section.getByText("2 imported · 0 skipped").waitFor();
+      await button("Review import").click();
+      await section.getByText("Nothing new to import.").waitFor();
+      await button("Cancel").click();
+      await button("Undo").click();
+      await button("Undo").waitFor({ state: "detached" });
+      assert.deepEqual((await list()).runs, []);
+      console.log("PASS desktop profile import, deduplication and undo", source);
+    }
+    await importSection(page);
     writeFileSync(
       join(dir, "bookmarks.html"),
       `<DL><DT><H3>Reading List</H3><DL><DT><A HREF="https://example.org/one">One</A>
@@ -3214,12 +3278,31 @@ try {
       await page.getByLabel("Appearance").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await capture(`${theme}-file`);
-      await button("Import bookmarks from a file…").click();
+      await button("Bookmarks (HTML)…").click();
       await section.getByText("2 bookmarks added, 1 already there, 1 skipped").waitFor();
       await capture(`${theme}-file-result`);
       await button("Undo").click();
       await button("Undo").waitFor({ state: "detached" });
     }
+    writeFileSync(
+      join(dir, "History.json"),
+      JSON.stringify({ history: [{ url: "https://example.org/a", time_usec: 1700000000000000 }] }),
+    );
+    await button("History (JSON)…").click();
+    await section.getByText(/1 visit added/).waitFor();
+    await button("Undo").click();
+    await button("Undo").waitFor({ state: "detached" });
+    await button("Choose profile folder…").click();
+    await section.getByRole("combobox", { name: "History range" }).selectOption("all");
+    await section.getByRole("checkbox", { name: /Startup pages/ }).check();
+    await button("Review import").click();
+    await section.getByText(/2,448 found/).waitFor();
+    await section.getByText("1 found · 1 new").waitFor();
+    await button("Import").click();
+    await section.getByText(/2,451 imported/).waitFor();
+    await button("Undo").click();
+    await button("Undo").waitFor({ state: "detached" });
+    await importSection(page);
     await capture("settings");
     await button("Review import").click();
     await section.getByText(/2,448 found/).waitFor();

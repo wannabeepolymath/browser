@@ -42,7 +42,11 @@ function check(body: string) {
 test("profiles use local names and usable profile folders only, even without Local State", () => {
   check(`
     assert.deepEqual(roots, {Chrome:"Google/Chrome", Brave:"BraveSoftware/Brave-Browser",
-      Edge:"Microsoft Edge", Arc:"Arc/User Data"})
+      Edge:"Microsoft Edge", Arc:"Arc/User Data", Chromium:"Chromium", Vivaldi:"Vivaldi",
+      Opera:"com.operasoftware.Opera", "Opera GX":"com.operasoftware.OperaGX",
+      "Chrome Beta":"Google/Chrome Beta","Chrome Canary":"Google/Chrome Canary",
+      "Brave Beta":"BraveSoftware/Brave-Browser-Beta","Brave Nightly":"BraveSoftware/Brave-Browser-Nightly",
+      Firefox:"Firefox/Profiles", Zen:"zen/Profiles", LibreWolf:"LibreWolf/Profiles"})
     for (const dir of ["Profile 2", "Profile 3", "Guest Profile", "Profile xx"]) mkdirSync(join(root,dir))
     mkdirSync(join(root,"Profile 3","Bookmarks"))
     symlinkSync(profile, join(root,"Profile 4"))
@@ -102,6 +106,10 @@ test("history reports missing, locked and corrupt files, preserves Browzer and c
     assert.equal(recent.rows.length,100000)
     assert.equal(recent.skipped,106)
     assert.equal(recent.rows[0].time,1700000100224)
+    const all = await readHistory(profile,()=>{},"chromium",true)
+    assert.equal(all.rows.length,100101)
+    assert.equal(all.skipped,5)
+    assert.equal(all.rows.at(-1).time,1700000000123)
     source.close()
     writeFileSync(path,"not sqlite")
     await unavailable()
@@ -318,5 +326,167 @@ test("Chromium HTML at 20 MB works, oversized, empty and unrelated files leave n
     assert.deepEqual((await run()).file,{added:1,duplicates:0,skipped:0})
     assert.equal(store.bookmarks[0].folder,"x".repeat(80))
     assert.equal(store.bookmarks[0].title,"Site ��")
+  `);
+});
+
+test("Firefox profiles keep nested folders, skip tags and queries, convert visits and undo", () => {
+  check(`
+    const dir="x7.default-release", folder=join(root,roots.Firefox,dir)
+    mkdirSync(folder,{recursive:true})
+    const places=join(folder,"places.sqlite")
+    const db=new DatabaseSync(places)
+    db.exec("CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, guid TEXT, type INTEGER, parent INTEGER, position INTEGER, title TEXT, fk INTEGER);"+
+      "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT);"+
+      "CREATE TABLE moz_historyvisits(id INTEGER PRIMARY KEY, place_id INTEGER, visit_date INTEGER);"+
+      "INSERT INTO moz_places VALUES(1,'https://example.org','Home'),(2,'place:sort=1',NULL),(3,'https://example.net','Tag');"+
+      "INSERT INTO moz_bookmarks VALUES(1,'toolbar_____',2,0,0,'Toolbar',NULL),(2,'work',2,1,0,'Work',NULL),"+
+      "(3,'docs',2,2,0,'Docs',NULL),(4,'leaf',1,3,0,'Guide',1),(5,'smart',1,1,1,'Query',2),"+
+      "(6,'tags________',2,0,1,'Tags',NULL),(7,'tag',1,6,0,'Tag',3);"+
+      "INSERT INTO moz_historyvisits VALUES(1,1,1700000000123999),(2,2,1700000000123999)")
+    db.close()
+    symlinkSync(folder,join(root,roots.Firefox,"alias"))
+    const call=q=>browserImport(store,root,{browser:"Firefox",...q},()=>{})
+    assert.deepEqual((await call({op:"profiles"})).profiles,[{dir,name:dir}])
+    const q={dir,bookmarks:true,history:true,op:"preview"}
+    assert.ok((await call({...q,dir:"alias"})).error)
+    assert.ok((await call({...q,dir:"../"+dir})).error)
+    assert.ok((await call({...q,startup:true})).error)
+    assert.deepEqual((await call(q)).counts,{bookmarks:1,visits:1,newBookmarks:1,newVisits:1})
+    assert.equal(store.runs.length,0)
+    const result=await call({...q,op:"import"})
+    assert.equal(result.runs[0].imported,2)
+    assert.equal(result.runs[0].skipped,2)
+    assert.deepEqual({...store.bookmarks[0]},{title:"Guide",folder:"Work / Docs",url:"https://example.org"})
+    assert.equal(store.search("")[0].time,1700000000123)
+    assert.equal((await call(q)).counts.newVisits,0)
+    store.undo(result.runs[0].id)
+    assert.equal(store.bookmarks.length,0)
+    assert.equal(store.search("").length,0)
+    symlinkSync(places,places+"-wal")
+    assert.match((await call({...q,history:false})).error,/linked/)
+  `);
+});
+
+test("Safari reads XML and binary Reading List, supports separate history and rejects linked sources", () => {
+  check(`
+    const {build,buildBinary}=await import("plist")
+    const location={safari:profile}
+    const run=q=>browserImport(store,root,q,()=>{},undefined,location)
+    const leaf={URLString:site,URIDictionary:{title:"Read me"}}
+    const data={Children:[
+      {Title:"BookmarksBar",Children:[{Title:"Music",Children:[{URLString:site+"/music"}]}]},
+      {Title:"com.apple.ReadingList",Children:[leaf,{URLString:"file:///bad"}]},
+      {WebBookmarkType:"WebBookmarkTypeProxy"}]}
+    const file=join(profile,"Bookmarks.plist")
+    assert.deepEqual((await run({op:"list"})).browsers,["Safari"])
+    const db=new DatabaseSync(join(profile,"History.db"))
+    db.exec("CREATE TABLE history_items(id INTEGER PRIMARY KEY,url TEXT);"+
+      "CREATE TABLE history_visits(history_item INTEGER,title TEXT,visit_time REAL);"+
+      "INSERT INTO history_items VALUES (1,'https://example.org/');"+
+      "INSERT INTO history_visits VALUES(1,'Page',721692800.123)")
+    db.close()
+    const q={browser:"Safari",dir:"Safari",bookmarks:true,history:true,op:"preview"}
+    for(const encode of [build,buildBinary]){
+      writeFileSync(file,encode(data))
+      assert.deepEqual((await run(q)).counts,{bookmarks:2,visits:1,newBookmarks:2,newVisits:1})
+      assert.equal(store.runs.length,0)
+      const result=await run({...q,op:"import"})
+      assert.equal(result.runs[0].imported,3)
+      assert.equal(result.runs[0].skipped,1)
+      assert.equal(store.bookmarks[0].folder,"Reading List")
+      assert.equal(store.bookmarks[0].title,"Read me")
+      assert.equal(store.bookmarks[1].folder,"Music")
+      assert.equal(store.search("")[0].time,1700000000123)
+      store.undo(result.runs[0].id)
+    }
+    unlinkSync(file)
+    symlinkSync(path,file)
+    assert.match((await run(q)).error,/linked/)
+    assert.equal((await run({...q,bookmarks:false})).counts.newVisits,1)
+    assert.equal(store.runs.length,0)
+  `);
+});
+
+test("only the selected profile can be reviewed, with startup URLs as optional bookmarks", () => {
+  check(`
+    const selected={id:crypto.randomUUID(),path:profile}
+    const call=(q,options={selected})=>browserImport(store,root,{browser:"Selected folder",...q},()=>{},undefined,options)
+    json("Default/Bookmarks",{roots:{bar:{type:"folder",children:[{type:"url",url:site,name:"Mine"}]}}})
+    json("Default/Preferences",{session:{startup_urls:[site,site+"/home",site+"/home",...invalid]}})
+    const pick={op:"profiles"}
+    assert.deepEqual(await call(pick,{choose:async()=>undefined}),{})
+    const result=await call(pick,{choose:async()=>selected})
+    assert.deepEqual(result,{profiles:[{dir:selected.id,name:"Default"}],format:"chromium"})
+    const q={dir:selected.id,op:"preview",bookmarks:true,history:false}
+    assert.ok((await call(q,{})).error)
+    assert.ok((await call({...q,dir:profile})).error)
+    assert.ok((await call({...q,path:profile})).error)
+    assert.equal((await call(q)).counts.newBookmarks,1)
+    assert.equal((await call(q)).startup,undefined)
+    const preview=await call({...q,startup:true})
+    assert.deepEqual(preview.startup,{found:3,added:1})
+    assert.equal(preview.counts.newBookmarks,1)
+    assert.equal(preview.counts.newVisits,0)
+    const added=await call({...q,startup:true,op:"import"})
+    assert.equal(added.runs[0].imported,2)
+    assert.equal(store.bookmarks[0].folder,"Startup pages")
+    assert.equal(store.bookmarks[1].title,"Mine")
+    assert.equal((await call({...q,startup:true})).startup.added,0)
+    store.undo(added.runs[0].id)
+    assert.equal((await call({...q,bookmarks:false,startup:true})).startup.added,2)
+    unlinkSync(join(profile,"Preferences"))
+    symlinkSync(join(profile,"Bookmarks"),join(profile,"Preferences"))
+    assert.match((await call({...q,startup:true})).error,/linked/)
+    assert.equal((await call(q)).counts.newBookmarks,1)
+    unlinkSync(join(profile,"Preferences"))
+    unlinkSync(join(profile,"Bookmarks"))
+    json("Default/Preferences",{session:{startup_urls:[site]}})
+    assert.deepEqual((await call({...q,bookmarks:false,startup:true})).startup,{found:1,added:1})
+  `);
+});
+
+test("Safari and Chrome history JSON import visits only, skip invalid data, and preserve local visits on undo", () => {
+  check(`
+    const q={op:"historyFile"}
+    const run=(pick=async()=>path)=>browserImport(store,root,q,()=>{},pick)
+    assert.deepEqual(await run(async()=>undefined),{})
+    const local={url:site,title:"Local"}
+    store.visit(local)
+    const entry={url:site,title:"Visit",time_usec:1700000000123999}
+    for(const key of ["history","Browser History"]){
+      json("Default/History",{[key]:[entry,entry,{url:site+"/2",time_usec:1700000001111000},
+        null,{}, {...entry,time_usec:-5},...invalid.map(url=>({...entry,url}))]})
+      const reply=await run()
+      assert.deepEqual(reply.file,{history:true,added:2,duplicates:1,skipped:7})
+      assert.equal(store.search("").at(-1).time,1700000000123)
+      assert.equal(store.search("")[1].title,site+"/2")
+      assert.deepEqual((await run()).file,{history:true,added:0,duplicates:3,skipped:7})
+      store.undo(reply.runs[0].id)
+      assert.deepEqual(store.search("").map(v=>v.title),["Local"])
+    }
+    let checks=0
+    const abort=()=>{if(++checks===2)throw new DOMException("Stop","AbortError")}
+    assert.deepEqual(await browserImport(store,root,q,abort,async()=>path),{})
+    assert.equal(checks,2)
+    json("Default/History",{extensions:[]})
+    assert.match((await run()).error,/history JSON/)
+    writeFileSync(path,"not a JSON file")
+    assert.match((await run()).error,/history file/)
+    assert.equal(store.runs.length,0)
+  `);
+});
+
+test("Opera, Vivaldi and Firefox-family folders support local profile discovery", () => {
+  check(`
+    for(const name of ["Opera","Vivaldi","Zen","LibreWolf"]) {
+      const dir=name==="Opera"?".":name==="Vivaldi"?"Default":"sample.default"
+      const folder=join(root,roots[name],dir)
+      mkdirSync(folder,{recursive:true})
+      const key=dir==="sample.default"?"places.sqlite":"Bookmarks"
+      writeFileSync(join(folder,key),"")
+      const reply=await browserImport(store,root,{op:"profiles",browser:name},()=>{})
+      assert.equal(reply.profiles[0].dir,dir)
+    }
+    assert.equal(store.runs.length,0)
   `);
 });

@@ -64,7 +64,7 @@ import {
 } from "./contract";
 import { Control } from "./control";
 import { filePath } from "./download";
-import { browserImport } from "./import";
+import { browserImport, type FolderChoice } from "./import";
 import { closeInOrder, handleUnload } from "./leave";
 import {
   answerLogin,
@@ -2544,6 +2544,8 @@ ipcMain.handle("passwords", async (e, ...args) => {
     return { error: "unavailable" };
   }
 });
+// A profile path comes only from the native picker. The renderer gets a per-tab ID.
+const importFolders = new WeakMap<Shell, FolderChoice & { tab: string }>();
 let importing: { owner: Shell; cancelled: boolean } | undefined;
 ipcMain.handle("browser-import", async (e, ...args) => {
   const w = sender(e);
@@ -2558,6 +2560,8 @@ ipcMain.handle("browser-import", async (e, ...args) => {
   importing = job;
   const tab = w.tabs.active.id;
   const before = w.profile.store.historyRevision;
+  if (["list", "profiles"].includes(args[0]?.op)) importFolders.delete(w);
+  const folder = importFolders.get(w);
   try {
     const result = await browserImport(
       w.profile.store,
@@ -2574,13 +2578,36 @@ ipcMain.handle("browser-import", async (e, ...args) => {
           throw new DOMException("Cancelled", "AbortError");
         if (percent) e.sender.send("import-progress", percent);
       },
-      async () => {
-        if (hidden) return join(hidden, "bookmarks.html");
+      async (kind) => {
+        const history = kind === "historyFile";
+        if (hidden) return join(hidden, history ? "History.json" : "bookmarks.html");
         const result = await dialog.showOpenDialog(w.win, {
           properties: ["openFile"],
-          filters: [{ name: "Bookmarks", extensions: ["html", "htm"] }],
+          filters: history
+            ? [{ name: "History", extensions: ["json"] }]
+            : [{ name: "Bookmarks", extensions: ["html", "htm"] }],
         });
         return result.filePaths[0];
+      },
+      {
+        ...(process.platform === "darwin" && {
+          safari: hidden ? join(hidden, "Safari") : join(app.getPath("home"), "Library", "Safari"),
+        }),
+        selected: folder?.tab === tab ? folder : undefined,
+        async choose() {
+          const path = hidden
+            ? join(hidden, "Google", "Chrome", "Default")
+            : (
+                await dialog.showOpenDialog(w.win, {
+                  title: "Choose a browser profile folder",
+                  properties: ["openDirectory", "showHiddenFiles"],
+                })
+              ).filePaths[0];
+          if (!path || w.tabs.active.id !== tab || !canImport(sender(e))) return;
+          const choice = { id: newId(), path, tab };
+          importFolders.set(w, choice);
+          return choice;
+        },
       },
     );
     if (result.runs || before !== w.profile.store.historyRevision) refresh();
