@@ -36,8 +36,20 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     () => document.querySelector(".shell").style.getPropertyValue("--paper") === "#fffaf0",
   );
   await capture("paper");
+  const presets = look.getByRole("group", { name: "Themes", exact: true });
+  const galleryPaper = () =>
+    button("Tidepool")
+      .locator(".look-sample > span:last-child")
+      .evaluate((node) => getComputedStyle(node).backgroundColor);
+  assert.equal(await button("Paper").getAttribute("aria-pressed"), "true");
+  await expand("Saved themes and sharing");
+  assert.equal(await galleryPaper(), "rgb(249, 250, 251)");
+  await expand("Saved themes and sharing");
   await button("Midnight").click();
   await page.locator('.shell[data-theme="dark"]').waitFor();
+  await expand("Saved themes and sharing");
+  assert.equal(await galleryPaper(), "rgb(20, 23, 30)");
+  await expand("Saved themes and sharing");
   await button("Undo").click();
   await page.locator('.shell[data-theme="light"]').waitFor();
   await expand("Colors and finish");
@@ -160,6 +172,10 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     "The chosen category opens without a previous heading showing through",
   );
   await capture("narrow");
+  assert.equal(await button("Undo").innerText(), "Undo");
+  assert.equal(await button("Reset defaults").innerText(), "Reset defaults");
+  await look.getByText("Custom · Based on Paper").waitFor();
+  assert.equal(await presets.locator('[aria-pressed="true"]').count(), 0);
   const tools = page.locator(".rail .sections button");
   assert.equal(await tools.count(), 4);
   assert.ok(
@@ -179,6 +195,11 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     "solid",
   );
   assert.equal(await look.evaluate((e) => e.scrollWidth <= e.clientWidth + 2), true);
+  await button("Paper").click();
+  await presets.locator('[aria-pressed="true"]').waitFor();
+  assert.equal(await button("Paper").getAttribute("aria-pressed"), "true");
+  await button("Undo").click();
+  await look.getByText("Custom · Based on Paper").waitFor();
   await button("Reset defaults").click();
   await resize(1400, 850);
   await expand("Saved themes and sharing");

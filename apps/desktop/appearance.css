@@ -302,6 +302,22 @@
   margin: 22px 0 5px;
   font-weight: 600;
 }
+.look .look-presets {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-top: 8px;
+}
+.look .look-presets h3 {
+  margin: 0;
+}
+.look-presets span {
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 550;
+}
 .look .row {
   gap: 9px;
   flex-wrap: wrap;
@@ -652,7 +668,7 @@
     min-width: 32px;
     height: 32px;
   }
-  .look-title button span {
+  .look-title button svg {
     display: none;
   }
   .look .look-rgb {
@@ -768,6 +784,7 @@
   }
   .look .look-title button {
     padding: 4px 7px;
+    font-size: 13px;
   }
   .look-scope {
     margin-bottom: 3px;

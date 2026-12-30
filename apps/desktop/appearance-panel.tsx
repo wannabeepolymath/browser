@@ -270,7 +270,7 @@ function Preview({ value: t, dark }: { value: Theme; dark: boolean }) {
   );
 }
 
-function Generate({ choose }: { choose: (t: Theme) => void }) {
+function Generate({ choose, dark }: { choose: (t: Theme) => void; dark: boolean }) {
   const [brief, setBrief] = useState("");
   const [connected, connect] = useState(false);
   const [pending, start] = useState<number>();
@@ -351,7 +351,7 @@ function Generate({ choose }: { choose: (t: Theme) => void }) {
         )}
         {suggestion && (
           <button type="button" onClick={() => choose(suggestion)}>
-            <Preview value={suggestion} dark={false} />
+            <Preview value={suggestion} dark={dark} />
             Apply generated theme
           </button>
         )}
@@ -365,6 +365,7 @@ function ThemeLibrary({
   state: s,
   look: a,
   current,
+  dark,
   apply,
   editTheme,
   change,
@@ -372,6 +373,7 @@ function ThemeLibrary({
   state: State;
   look: Look;
   current: Theme;
+  dark: boolean;
   apply: (t: Theme) => void;
   editTheme: (t: Theme) => void;
   change: (part: Look, mode?: Pack["mode"]) => void;
@@ -464,7 +466,7 @@ function ThemeLibrary({
         <div className="look-grid">
           {designs.map((v) => (
             <button key={v.name} type="button" onClick={() => apply(v.theme)}>
-              <Preview value={v.theme} dark={false} />
+              <Preview value={v.theme} dark={dark} />
               <span>{v.name}</span>
             </button>
           ))}
@@ -497,7 +499,7 @@ function ThemeLibrary({
         <div className="look-grid">
           {reply.gallery?.map((v, i) => (
             <button type="button" key={v.name + String(i)} onClick={() => apply(v.theme)}>
-              <Preview value={v.theme} dark={false} />
+              <Preview value={v.theme} dark={dark} />
               <span>{v.name}</span>
               {v.repository && <small>{v.repository}</small>}
             </button>
@@ -673,6 +675,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
   const w = a.workspaces?.[id] ?? {};
   const { chosen, arrangement, scheme } = resolveLook(p, local ? id : "");
   const t = chosen ?? preset("Browzer");
+  const customized = JSON.stringify(t) !== JSON.stringify(preset(t.preset));
   const dark =
     scheme === "dark" ||
     (scheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
@@ -827,17 +830,22 @@ export function AppearancePanel({ state: s }: { state: State }) {
           change={(mode) => change({}, mode)}
         />
       )}
-      <div className="look-grid">
+      <div className="look-presets">
+        <h3>Themes</h3>
+        {customized && <span>Custom · Based on {t.preset}</span>}
+      </div>
+      <fieldset className="look-grid" aria-label="Themes">
         {presets.map((name) => {
-          const selected = t.preset === name;
+          const selected = !customized && t.preset === name;
+          const original = preset(name);
           return (
             <button
               key={name}
               type="button"
               aria-pressed={selected}
-              onClick={() => apply(preset(name))}
+              onClick={() => apply(original)}
             >
-              <Preview value={selected ? t : preset(name)} dark={dark} />
+              <Preview value={original} dark={dark} />
               <span>
                 {name}
                 {selected && <Check size={14} />}
@@ -845,7 +853,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
             </button>
           );
         })}
-      </div>
+      </fieldset>
       <small className="block mb-3">
         {s.private
           ? "Private windows always use the dark private palette."
@@ -984,6 +992,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
           <ThemeLibrary
             state={s}
             current={t}
+            dark={dark}
             look={a}
             change={change}
             apply={apply}
@@ -995,7 +1004,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
               Generate with Codex
               <ChevronRight size={16} aria-hidden="true" />
             </summary>
-            {generator && <Generate choose={apply} />}
+            {generator && <Generate choose={apply} dark={dark} />}
           </details>
           <details hidden={local}>
             <summary>
