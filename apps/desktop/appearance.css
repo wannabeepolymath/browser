@@ -98,15 +98,15 @@
   left: calc(12px + var(--watch-space, var(--chat-width)));
   right: 12px;
 }
-.shell[data-no-tools="true"] .body > header {
-  height: 34px;
+.shell[data-no-tools="true"] {
+  --toolbar-height: 34px;
 }
 .shell[data-density="Compact"] .rail .tab[data-pinned="false"] {
   min-height: 28px;
   height: 28px;
 }
-.shell[data-density="Compact"] .body > header {
-  height: 38px;
+.shell[data-density="Compact"] {
+  --toolbar-height: 38px;
 }
 .shell[data-density="Compact"] .rail .tabs {
   row-gap: 1px;
@@ -114,8 +114,8 @@
 .shell[data-density="Spacious"] .rail .tab[data-pinned="false"] {
   height: 43px;
 }
-.shell[data-density="Spacious"] .body > header {
-  height: 56px;
+.shell[data-density="Spacious"] {
+  --toolbar-height: 56px;
 }
 .shell[data-density="Spacious"] .rail .tabs {
   row-gap: 6px;

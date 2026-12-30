@@ -50,7 +50,7 @@ type Live = "starting" | "ready" | "running" | "stopping";
 type Item = (
   | { type: "user" | "assistant" | "decision"; text: string; page?: string }
   | Activity
-) & { at: number };
+) & { at: number; interrupted?: true };
 export type ChatState = {
   history?: ReturnType<ChatHistory["view"]>;
   historyError?: string;
@@ -231,7 +231,12 @@ export class ChatHost {
         break;
       }
       case "turnCompleted":
-        if (event.status === "interrupted") state.message = "Stopped";
+        if (event.status === "interrupted") {
+          state.message = "Stopped";
+          // A separate entry could evict the response at either transcript limit.
+          const last = state.items.at(-1);
+          if (last) last.interrupted = true;
+        }
         state.status = "ready";
         state.permissions = [];
         if (this.historyId) this.deps.history?.save(this.historyId, state.items);

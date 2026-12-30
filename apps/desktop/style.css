@@ -46,6 +46,7 @@
   --shadow: 0 1px 2px #071c2514, 0 0 0 0.5px #071c2514;
 }
 .shell {
+  --toolbar-height: 46px;
   display: flex;
   height: 100dvh;
   color: var(--ink);
@@ -334,11 +335,24 @@ aside .tab[data-pinned="true"],
     inset: auto auto 2px 2px;
   }
 }
-@media (min-height: 700px) {
-  :where([data-compact="false"] aside .tabs:not(:has(> :nth-child(10)))) .tab[data-pinned="false"] {
+[data-compact="false"] aside .tab[data-pinned="false"] {
+  padding-left: 0;
+  & > .tab-select {
+    align-self: stretch;
     height: auto;
-    min-height: 38px;
-    padding: 5px 4px 5px 9px;
+    padding-left: 9px;
+  }
+}
+@media (min-height: 700px) {
+  :where(
+      [data-compact="false"]:not([data-density="Compact"]) aside .tabs:not(:has(> :nth-child(10)))
+    )
+    .tab[data-pinned="false"] {
+    height: auto;
+    & > .tab-select {
+      min-height: 38px;
+      padding-block: 5px;
+    }
     & .truncate {
       display: -webkit-box;
       -webkit-box-orient: vertical;
@@ -510,7 +524,7 @@ header,
 }
 header {
   position: relative;
-  height: 46px;
+  height: var(--toolbar-height);
   padding: 0 10px;
   gap: 2px;
   color: var(--ink);
@@ -701,6 +715,23 @@ header[data-stacked="true"] .address {
 .find-bar #find-count[data-empty="true"] {
   color: var(--attention);
 }
+/* Keep one input mounted across resizes and leave native page bounds unchanged
+   when a permission prompt replaces the navigation controls. */
+.body[data-inline-find="true"] {
+  --find-width: 344px;
+  --find-reserve: calc(var(--find-width) + 20px);
+}
+.body[data-inline-find="true"] > header {
+  padding-right: var(--find-reserve);
+}
+.body[data-inline-find="true"] > .find-bar {
+  position: absolute;
+  right: 10px;
+  top: calc(var(--toolbar-height) / 2);
+  translate: 0 -50%;
+  margin: 0;
+  width: var(--find-width);
+}
 .results small {
   max-width: 45%;
 }
@@ -806,7 +837,7 @@ header:has(.permission) > :not(.permission) {
   app-region: no-drag;
   container-type: inline-size;
   position: absolute;
-  inset: 0;
+  inset: 0 var(--find-reserve, 0px) 0 0;
   padding-block: 1px;
   justify-content: center;
   background: var(--tint);

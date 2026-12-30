@@ -2096,7 +2096,7 @@ function Browser() {
           </footer>
         </aside>
       )}
-      <div className="body">
+      <div className="body" data-inline-find={mode === "find" && toolbarWidth >= 1100}>
         <header
           ref={toolbar}
           className="drag"

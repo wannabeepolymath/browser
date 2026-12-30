@@ -106,6 +106,10 @@ async function exercisePasswords(page, captures) {
   assert.deepEqual(await list(page), { entries: [] });
   if (process.env.BROWZER_NOTES_CAPTURES) {
     const notes = section.getByRole("region", { name: "Secure notes" });
+    const search = page.getByRole("searchbox", { name: "Search settings" });
+    await search.fill("Secure notes");
+    await search.press("Enter");
+    assert.ok(await notes.evaluate((el) => el === document.activeElement));
     const click = (name) => notes.getByRole("button", { name, exact: true }).first().click();
     const body = notes.getByLabel("Note body");
     const theme = async (mode) => {
@@ -2497,8 +2501,20 @@ try {
     const remove = button("Remove attached page");
     assert.ok(await attach.isDisabled());
     assert.equal(await summary.or(explain).count(), 0);
+    const starterTop = (await projectPrompt.boundingBox()).y;
+    for (const selector of [model, effort]) {
+      await selector.focus();
+      const hint = await selector.getAttribute("aria-description");
+      assert.match(hint, /next message/);
+      assert.equal(await selector.getAttribute("title"), hint);
+      assert.equal((await projectPrompt.boundingBox()).y, starterTop);
+    }
+    await effort.blur();
+    assert.equal((await projectPrompt.boundingBox()).y, starterTop);
+    await effort.focus();
     await projectPrompt.click();
     assert.equal(await input.inputValue(), "What does this project do?");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
     assert.equal(await remove.count(), 0);
     assert.equal(await prompts.count(), 0);
     await input.fill("Check the project for local changes and list the open tabs.");
@@ -2514,6 +2530,7 @@ try {
       .waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent === "Deny");
     await heading.getByText("Needs approval", { exact: true }).waitFor();
+    await dock.locator("summary").getByText("Requested", { exact: true }).waitFor();
     assert.equal(await input.getAttribute("placeholder"), "Needs approval");
     await shot("permission");
     await allow.click();
@@ -2538,6 +2555,7 @@ try {
     assert.equal(await button("Dismiss notice").count(), 0);
     await button("Stop response").click();
     await dock.getByText("Stopped", { exact: true }).waitFor();
+    await dock.locator(".chat-log").getByText("Response stopped", { exact: true }).waitFor();
     assert.ok(await attach.isDisabled());
     await send("navigate", `${url}books?private=1#fragment`);
     await page.locator(".tab[data-active=true]").getByText("Local library").waitFor();
@@ -2590,6 +2608,7 @@ try {
     assert.equal(await input.inputValue(), "");
     assert.equal(await dock.getByText("Local reading list", { exact: false }).count(), 0);
     await widths("sent");
+    assert.equal(await dock.getByText("Response stopped", { exact: true }).count(), 1);
     const saveMessage = button("Save as task");
     assert.equal(await saveMessage.count(), 3);
     const lastSave = saveMessage.last();
@@ -2681,6 +2700,7 @@ try {
     await summary.press("Enter");
     await remove.waitFor();
     assert.equal(await input.inputValue(), "Summarise this page");
+    assert.equal(await dock.getByText("Start a conversation", { exact: true }).count(), 0);
     assert.ok(
       await input.evaluate(
         (el) =>
@@ -3576,7 +3596,8 @@ try {
   await sleep.selectOption("2 hours");
   // Settings can finish attaching after its controls are already visible in chrome.
   const waking = app.waitForEvent("window", { timeout: 5000, predicate: (p) => p.url() === url });
-  await sleeping.click();
+  const sleepingBox = await sleeping.boundingBox();
+  await sleeping.click({ position: { x: sleepingBox.width / 2, y: 2 } });
   const awake = await waking;
   await awake.getByText("Local reading list").waitFor({ timeout: 5000 });
   assert.equal(awake.url(), url);
@@ -3658,6 +3679,25 @@ try {
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
   assert.equal(await page.locator(".tab .site-icon").innerText(), "1");
+  const missedEdges = await page.locator(".rail .tab").evaluate((row) => {
+    const { top, left, bottom, width } = row.getBoundingClientRect();
+    const button = row.querySelector(".tab-select");
+    const misses = [];
+    for (const y of [top + 2, bottom - 2]) {
+      for (const x of [left + 4, left + width / 2]) {
+        const hit = document.elementFromPoint(x, y);
+        if (!button.contains(hit))
+          misses.push({
+            x,
+            y,
+            hit: hit?.className,
+            bounds: button.getBoundingClientRect().toJSON(),
+          });
+      }
+    }
+    return misses;
+  });
+  assert.deepEqual(missedEdges, [], "Top, bottom and leading padding should select the tab");
   console.log("PASS letter tile, visible HTTP scheme, muted path and full address on focus");
   const info = await app.evaluate(async ({ BrowserWindow }) => {
     const win = BrowserWindow.getAllWindows()[0];
@@ -3990,10 +4030,23 @@ try {
         });
       }),
   );
+  const pageTop = () => page.locator("main").evaluate((el) => el.getBoundingClientRect().top);
+  const beforeFind = await pageTop();
   await cmd("find");
   await page.getByLabel("Find in page").fill("reading");
   assert.equal(await Promise.race([matches, delay(3500).then(() => -1)]), 1);
   await page.getByText("1 of 1", { exact: true }).waitFor();
+  const toolbar = await page.locator("header").boundingBox();
+  const finder = await page.getByRole("search", { name: "Page matches" }).boundingBox();
+  if ((await page.locator("header").evaluate((el) => el.offsetWidth)) >= 1100) {
+    assert.equal(await pageTop(), beforeFind);
+    assert.ok(finder.y >= toolbar.y && finder.y + finder.height <= toolbar.y + toolbar.height);
+    const menu = await page.getByRole("button", { name: "Browser menu" }).boundingBox();
+    assert.ok(menu.x + menu.width <= finder.x);
+  } else {
+    assert.ok(finder.y >= toolbar.y + toolbar.height);
+    assert.ok(finder.y + finder.height <= (await pageTop()));
+  }
   const matchColour = await page
     .locator("#find-count")
     .evaluate((el) => getComputedStyle(el).color);
@@ -4184,6 +4237,12 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  for (const term of ["Search engine", "Tabs", "Agent notifications"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const match = page.getByRole("combobox", { name: term, exact: true });
+    assert.ok(await match.evaluate((el) => el === document.activeElement), term);
+  }
   await settingsSearch.fill("reduce motion");
   await settingsSearch.press("Enter");
   const reduceMotion = page.getByRole("checkbox", { name: "Reduce motion" });

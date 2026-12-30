@@ -108,6 +108,17 @@ svg[data-agent-colour] {
 .chat-dock {
   container-type: inline-size;
 }
+.chat-log[data-start="true"] {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe flex-end;
+}
+.chat-log[data-start="true"] > * {
+  flex-shrink: 0;
+}
+.chat-log > details:has(+ details) {
+  margin-block-end: 4px;
+}
 @container (min-width: 368px) {
   .chat-models label {
     display: flex;
@@ -122,9 +133,6 @@ svg[data-agent-colour] {
 }
 .chat-models select:hover:enabled {
   background: var(--hover);
-}
-.chat-models:focus-within small {
-  display: block;
 }
 .chat-dock .chat-compose.field {
   padding: 7px;

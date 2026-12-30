@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronRight,
+  CircleStop,
   ExternalLink,
   FilePen,
   FolderOpen,
@@ -18,7 +19,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { agentBadge } from "./agent-appearance";
 import { AgentGlyph, panelAttributes } from "./agent-controls";
 import type { ChatState } from "./chat/host";
@@ -318,6 +319,7 @@ export function Conversation({
       )}
       <div
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed border-t border-(--edge)"
+        data-start={ready && !items.length}
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
@@ -368,7 +370,7 @@ export function Conversation({
               : "Browser tools unavailable — chat continues without them"}
           </p>
         )}
-        {ready && !items.length && (
+        {ready && !items.length && !draft && (
           <>
             <div className="space-y-1">
               <strong className="text-[15px]">Start a conversation</strong>
@@ -379,21 +381,25 @@ export function Conversation({
                 </p>
               )}
             </div>
-            {!draft && (
-              <div className="space-y-2">
-                {suggestion("Summarise this page", true)}
-                {suggestion("Explain the selected text", true)}
-                {suggestion("What does this project do?")}
-              </div>
-            )}
+            <div className="space-y-2">
+              {suggestion("Summarise this page", true)}
+              {suggestion("Explain the selected text", true)}
+              {suggestion("What does this project do?")}
+            </div>
           </>
         )}
         {items.map((item, index) => (
-          <Entry
-            item={item}
-            save={canSave ? saveTask : undefined}
+          <Fragment
             key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
-          />
+          >
+            <Entry item={item} save={canSave ? saveTask : undefined} />
+            {item.interrupted && (
+              <p className="subtle flex items-center gap-2 text-xs">
+                <CircleStop size={14} aria-hidden="true" />
+                Response stopped
+              </p>
+            )}
+          </Fragment>
         ))}
         {chat.permissions.map((p) => (
           <Request key={p.requestId} request={p} />
@@ -778,7 +784,6 @@ function ModelControls({
           ))}
         </select>
       </label>
-      <small className="col-span-2 subtle hidden text-xs">{hint}</small>
     </fieldset>
   );
 }
@@ -792,6 +797,8 @@ function Entry({
 }) {
   if (item.type === "activity") {
     const Graphic = item.kind === "file" ? FilePen : item.kind === "command" ? Terminal : Wrench;
+    // A start event can precede approval and may have no matching completion.
+    const started = item.kind === "command" ? "Requested" : "Started";
     return (
       <details className="group subtle text-xs">
         <summary className="flex items-center cursor-pointer gap-2 min-h-7 rounded-(--control-radius) hover:bg-(--hover)">
@@ -800,7 +807,7 @@ function Entry({
             {item.title}
           </span>
           <span className={`ml-auto capitalize ${item.status === "failed" ? "warning" : ""}`}>
-            {item.status}
+            {item.status === "running" ? started : item.status}
           </span>
           <ChevronRight size={14} className="group-open:rotate-90" />
         </summary>

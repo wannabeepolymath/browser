@@ -796,7 +796,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             )}
           </div>
         ))}
-        <section aria-label="Secure notes">
+        <section aria-label="Secure notes" tabIndex={-1}>
           <h2 className="flex items-center justify-between">
             Secure notes
             <button
@@ -1331,6 +1331,20 @@ const regularSections = {
     "Agent colour, Agent icon, Panel theme, Panel spacing, Maximum grid columns, Show page previews in the grid, Background alerts, Play a sound with agent alerts",
 };
 
+function matchingPreference(group: HTMLElement, term: string) {
+  if (!term) return group;
+  const targets = Array.from(group.querySelectorAll<HTMLElement>("label, section[tabindex]"));
+  return (
+    targets.find((el) => {
+      const name =
+        el.getAttribute("aria-label") ??
+        el.querySelector("span[id]")?.textContent ??
+        el.firstChild?.textContent;
+      return name?.trim().toLowerCase() === term;
+    }) ?? group
+  );
+}
+
 function revealSetting(group: HTMLElement, summary: string, term: string) {
   if (summary === "Workspace") {
     const workspace = group.querySelector<HTMLButtonElement>(".look-scope button:last-child");
@@ -1448,10 +1462,14 @@ function SettingsIndex({ state: s }: { state: State }) {
     );
     const scroller = nav.current?.nextElementSibling;
     if (!group || !scroller) return;
-    const target = summary ? revealSetting(group, summary, term) : group;
+    const target = summary ? revealSetting(group, summary, term) : matchingPreference(group, term);
     let focus: HTMLElement =
       id === "appearance" ? (target.closest("details")?.querySelector("summary") ?? group) : group;
-    if (target instanceof HTMLButtonElement) focus = target;
+    if (
+      target instanceof HTMLButtonElement ||
+      (target instanceof HTMLElement && target.hasAttribute("tabindex"))
+    )
+      focus = target;
     if (target instanceof HTMLLabelElement && target.control?.matches(":enabled"))
       focus = target.control;
     if (target instanceof HTMLLegendElement) {
@@ -1528,9 +1546,16 @@ function SettingsIndex({ state: s }: { state: State }) {
         `${name}, ${labels}`.toLowerCase().split(", ").includes(term),
       );
       const section = exact ?? (hits.length === 1 ? hits[0] : undefined);
-      return jump(id, section?.[0], term);
+      return jump(id, section?.[0], section ? term : "");
     }
-    jump(id, id === "updates" && term === "github token" ? "GitHub token" : undefined);
+    if (id === "updates" && term === "github token") return jump(id, "GitHub token");
+    const group = matches.find(([key]) => key === id);
+    if (!term || !group || group[1].toLowerCase() === term) return jump(id);
+    const keywords = group[3]
+      .toLowerCase()
+      .split(", ")
+      .filter((word) => word.includes(term));
+    jump(id, undefined, keywords.includes(term) ? term : keywords.length === 1 ? keywords[0] : "");
   }
   return (
     <nav ref={nav} aria-label="Settings sections" className="settings-index">

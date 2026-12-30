@@ -383,6 +383,67 @@ test("stop during send waits for the turn id and shutdown interrupts without wai
   expect(a.state().items).toEqual([]);
 });
 
+for (const limit of ["characters", "items"] as const) {
+  test(`stopping at the transcript ${limit} limit preserves the live and saved answer`, async () => {
+    const { open, load } = archive();
+    const a = open();
+    await a.act(["chat", "start", folder]);
+    await a.act(["chat", "send", "Review the project"]);
+    const answer = limit === "characters" ? "x".repeat(MAX_CHARS) : "Checking files";
+    const emit = a.emit();
+    emit(delta(answer));
+    if (limit === "items") {
+      for (let i = 1; i < MAX_ITEMS; i++)
+        emit({
+          type: "activity",
+          turnId: "t",
+          id: String(i),
+          kind: "file",
+          title: "Read file",
+          detail: "example.ts",
+          status: "done",
+        });
+    }
+    const intact = () =>
+      a.state().items.some((item) => item.type === "assistant" && item.text === answer);
+    expect(intact()).toBeTrue();
+    emit({ type: "turnCompleted", turnId: "t", status: "interrupted" });
+    expect(intact()).toBeTrue();
+    const history = load();
+    const row = history.view().rows[0];
+    if (!row) throw Error("Missing saved chat at transcript limit");
+    expect(history.view(row.id).selected?.items.some((item) => item.text === answer)).toBeTrue();
+  });
+}
+
+test("an interrupted response stays marked in the live transcript after the next turn", async () => {
+  const { open } = archive();
+  const a = open();
+  await a.act(["chat", "start", folder]);
+  await a.act(["chat", "send", "List the files"]);
+  a.emit()(delta("Checking files…"));
+  a.emit()({ type: "turnCompleted", turnId: "u", status: "interrupted" });
+  expect(a.state().items.at(-1)).toMatchObject({ type: "assistant", interrupted: true });
+  await a.act(["chat", "send", "List just the folders"]);
+  a.emit()(delta("Two folders"));
+  a.emit()({ type: "turnCompleted", turnId: "v", status: "completed" });
+  expect(a.state().items.filter((item) => item.interrupted)).toMatchObject([
+    { type: "assistant", text: "Checking files…" },
+  ]);
+  const b = open();
+  await b.act(["chat", "history"]);
+  const row = b.state().history?.rows[0];
+  if (!row) throw Error("Missing saved chat");
+  await b.act(["chat", "history", row.id]);
+  expect(b.state().history?.selected?.items[1]).not.toHaveProperty("interrupted");
+  expect(b.state().history?.selected?.items.map((item) => item.type)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+  ]);
+});
+
 test("transcript trims oldest items and total characters, consolidating tool activity", async () => {
   const a = windowHost();
   await a.act(["chat", "start", folder]);
