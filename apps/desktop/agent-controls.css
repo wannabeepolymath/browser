@@ -43,34 +43,47 @@ svg[data-agent-colour] {
 }
 .tile-preview {
   position: relative;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 7px;
-  color: var(--muted);
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  max-height: 120px;
-  margin-top: auto;
+  grid-column: 2;
+  grid-row: 1 / 3;
+  height: 100%;
   border-radius: var(--control-radius);
   background: var(--field);
-  font-size: var(--detail-size);
-  text-align: center;
+}
+.tile-preview:empty {
+  display: none;
 }
 .tile-preview img {
   border-radius: inherit;
 }
 .tile-position {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--edge);
+}
+.tile-position:has(.tile-preview) {
+  min-height: 100px;
+}
+.tile-position:has(img) {
+  display: grid;
+  grid-template-columns: minmax(96px, 42%) minmax(0, 1fr);
+}
+.tile-watch {
+  width: fit-content;
+  min-height: 30px;
+  font-size: 13px;
+}
+.tile-position:not(:has(img)) .tile-watch {
+  border-radius: var(--control-radius);
+  padding: 5px 8px;
+  background: var(--tint);
+}
+.tile-position .warning {
   font-size: var(--detail-size);
-  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .task-tile[data-attention="true"] .tile-position .warning {
   color: var(--attention);
 }
-.task-tile:not(:has(.tile-preview)) .tile-caption {
-  margin-top: auto;
-}
-.tile-caption bdi,
 .task-title .task-log,
 .task-list .task-meta {
   font-size: var(--detail-size);
@@ -97,6 +110,9 @@ svg[data-agent-colour] {
   border-top: 1px solid var(--edge);
   padding-top: 12px;
 }
+.chat-notice p {
+  text-wrap: pretty;
+}
 .chat-notice .icon {
   margin: -5px -6px 0 0;
 }
@@ -104,6 +120,32 @@ svg[data-agent-colour] {
   min-height: 30px;
   padding: 4px 6px;
   border-color: transparent;
+}
+.chat-model-hint {
+  display: none;
+  position: absolute;
+  inset: auto 0 calc(100% + 6px);
+  pointer-events: none;
+  padding: 8px 12px;
+  border: 1px solid var(--edge);
+  border-radius: var(--control-radius);
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: 0 4px 16px #0002;
+}
+.chat-models:has(select:focus-visible) .chat-model-hint {
+  display: block;
+}
+.chat-log > .chat-user:has(button) {
+  margin-block-end: 4px;
+}
+.chat-log > details:has(+ .chat-decision) {
+  margin-block-end: 2px;
+}
+.chat-decision {
+  border-inline-start: 2px solid var(--edge);
+  padding-inline-start: 10px;
+  margin-inline-start: 6px;
 }
 .chat-dock {
   container-type: inline-size;

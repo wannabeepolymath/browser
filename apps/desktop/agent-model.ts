@@ -603,6 +603,8 @@ export function approvalTab(
 export function taskStatus(card: Card, data: Centre) {
   if (data.approvals.some((a) => a.review.taskId === card.id) || card.handoffs.length)
     return "Needs you";
+  // An interrupted takeover keeps its last state even after its session is gone.
+  if (!card.live && card.state === "human_controlled") return "Needs you";
   if (card.state === "human_controlled" || card.tabs.some((id) => data.held[id] !== undefined))
     return "You’re driving";
   switch (card.state) {

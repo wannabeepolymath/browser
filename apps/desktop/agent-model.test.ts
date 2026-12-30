@@ -1629,6 +1629,11 @@ test("sidebar exposes only the task summary and safe watch labels", async () => 
       ?.tabs.map((t) => t.label),
   ).toEqual(["Tab 1", "Tab 2"]);
   expect(model.taskStatus({ ...task, state: "waiting_approval" }, active.centre)).toBe("Needs you");
+  const takeover = { ...task, state: "human_controlled" as const };
+  expect(model.taskStatus(takeover, active.centre)).toBe("You’re driving");
+  const interrupted = { ...takeover, live: false, tabs: [] };
+  expect(model.taskStatus(interrupted, active.centre)).toBe("Needs you");
+  expect(model.canArchive(interrupted, active.centre)).toBe(false);
   expect(model.sidebarTasks({ ...state, status: "external" })).toEqual([]);
   expect(model.sidebarTasks({ ...state, status: "disconnected" })).toEqual([]);
   expect(model.sidebarTasks(control.state(false))).toEqual([]);

@@ -120,6 +120,7 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     for (const previews of [true, false]) {
       const html = render(previews);
       expect(html).toContain('data-agent-colour="Violet"');
+      expect(html).toContain('title="Scout"');
       expect(html).toContain(previews ? "No preview yet" : "Previews off");
       expect(html.match(/class="tile-preview"/g) ?? []).toHaveLength(previews ? 2 : 0);
       expect(html).not.toContain("task-only.test");
@@ -148,6 +149,8 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       { at: 1, text: "Asked you to take over", agent: false, request: { tabId: "b", reason: "" } },
     ];
     const [first, second] = render(true).split("</button>");
+    expect(first).toContain('data-attention="false"');
+    expect(second).toContain('data-attention="true"');
     expect(first).not.toContain("Takeover requested");
     expect(second).toContain("Takeover requested");
     expect(render(false)).toContain("Takeover requested");

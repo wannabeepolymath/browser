@@ -1247,7 +1247,11 @@ function Task({
         </strong>
         {card.sharedSites && <span>{sharedLabel}</span>}
         <span className="agent-status" data-group={status}>
-          {signIn ? labels.waiting_auth : status}
+          {!live && state === "human_controlled"
+            ? "Interrupted"
+            : signIn
+              ? labels.waiting_auth
+              : status}
           <StatusIcon status={status} card={card} />
         </span>
         <div className="ml-auto flex items-center">
@@ -2040,6 +2044,7 @@ function Tile({
   open: (id: string) => void;
 }) {
   const { card, id, label } = tab;
+  const name = agentName(data, card.agent.id);
   const settings = useContext(AgentContext);
   const previews = settings?.previews !== false;
   const watch = useContext(WatchContext);
@@ -2079,7 +2084,7 @@ function Tile({
       type="button"
       className="task-tile flex flex-col min-w-0 gap-2 text-left"
       data-tile={id}
-      data-attention={status === "Needs you"}
+      data-attention={status === "Needs you" && (requested || !card.handoffs.length)}
       onKeyDown={(e) => {
         if (e.repeat && e.key === "Enter") e.preventDefault();
       }}
@@ -2087,7 +2092,9 @@ function Tile({
     >
       <span className="flex w-full items-center gap-2">
         <AgentGlyph badge={agentBadge(settings, card.agent.id)} />
-        <bdi className="subtle flex-1 truncate">{agentName(data, card.agent.id)}</bdi>
+        <bdi className="subtle flex-1 truncate" title={name}>
+          {name}
+        </bdi>
         <span className="agent-status" data-group={status}>
           {otherDriver >= 0 ? `Driving tab ${otherDriver + 1}` : status}
           <StatusIcon status={status} card={card} />
@@ -2099,30 +2106,29 @@ function Tile({
         </bdi>
       )}
       <span className="tile-position flex w-full items-center gap-2">
-        <span className="shrink-0 font-medium tabular-nums">{position}</span>
-        {detail && !driving && !watching && <span className="warning">{detail}</span>}
-      </span>
-      {previews && (
-        <span className="tile-preview">
-          {thumbnail ? (
-            <img
-              alt=""
-              draggable={false}
-              className="absolute inset-0 size-full object-contain"
-              src={`data:image/jpeg;base64,${thumbnail.base64}`}
-              onError={() => show(undefined)}
-            />
-          ) : (
-            <>
-              <Monitor size={22} strokeWidth={1.5} aria-hidden="true" />
-              <span>{caption}</span>
-            </>
-          )}
+        <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex items-center gap-1.5 font-medium tabular-nums">
+            <Monitor size={15} aria-hidden="true" /> {position}
+          </span>
+          {detail && !driving && !watching && <span className="warning">{detail}</span>}
+          <bdi className="subtle truncate text-xs" title={caption}>
+            {caption}
+          </bdi>
         </span>
-      )}
-      <span className="tile-caption flex w-full items-center gap-2">
-        {(!previews || thumbnail) && <bdi className="subtle truncate">{caption}</bdi>}
-        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-medium text-(--accent)">
+        {previews && (
+          <span className="tile-preview">
+            {thumbnail && (
+              <img
+                alt=""
+                draggable={false}
+                className="absolute inset-0 size-full object-contain"
+                src={`data:image/jpeg;base64,${thumbnail.base64}`}
+                onError={() => show(undefined)}
+              />
+            )}
+          </span>
+        )}
+        <span className="tile-watch flex shrink-0 items-center gap-1.5 font-medium text-(--accent)">
           <Eye size={14} /> Watch {label.toLowerCase()}
         </span>
       </span>

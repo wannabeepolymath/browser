@@ -211,11 +211,10 @@ export function Conversation({
       </button>
     );
   }
-  const stopped = status === "closed" || chat.message === "Stopped";
   const idle =
     status === "starting"
       ? "Starting…"
-      : stopped
+      : status === "closed"
         ? "Stopped"
         : folder
           ? "Ready"
@@ -282,10 +281,22 @@ export function Conversation({
           {chat.historyError}
         </p>
       )}
-      {chat.savingHistory !== undefined && (
-        <p className="subtle mx-4 mt-2 text-xs">
-          {chat.savingHistory ? "Chat history is saved on this Mac." : "This chat won’t be saved."}
-        </p>
+      {(chat.savingHistory !== undefined || tools?.status === "connected") && (
+        <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+          {chat.savingHistory !== undefined && (
+            <span>
+              {chat.savingHistory
+                ? "Chat history is saved on this Mac."
+                : "This chat won’t be saved."}
+            </span>
+          )}
+          {tools?.status === "connected" && (
+            <span className="flex items-center gap-1">
+              <Wrench size={12} aria-hidden="true" />
+              {tools.count} browser {tools.count === 1 ? "tool" : "tools"} connected
+            </span>
+          )}
+        </div>
       )}
       {folder && (
         <button
@@ -363,12 +374,8 @@ export function Conversation({
             <p className="subtle">Detected — chat support is not available yet</p>
           </div>
         )}
-        {tools && (
-          <p className="subtle text-xs">
-            {tools.status === "connected"
-              ? `Browser tools connected (${tools.count} tools)`
-              : "Browser tools unavailable — chat continues without them"}
-          </p>
+        {tools && tools.status !== "connected" && (
+          <p className="warning text-xs">Browser tools unavailable — chat continues without them</p>
         )}
         {ready && !items.length && !draft && (
           <>
@@ -436,8 +443,8 @@ export function Conversation({
           className={`chat-notice mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-normal ${setup && !folder ? "mb-4" : ""}`}
         >
           <p>
-            Browzer reviews browser actions. Codex manages access to your files and terminal. Web
-            pages may contain misleading instructions.
+            Browzer reviews browser actions. Codex handles file and terminal access. Pages can
+            contain misleading instructions.
           </p>
           <Icon label="Dismiss notice" icon={X} click={dismiss} />
         </div>
@@ -744,7 +751,7 @@ function ModelControls({
   return (
     <fieldset
       disabled={!ready}
-      className="chat-models mx-4 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
+      className="chat-models relative mx-4 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
     >
       <label className="min-w-0">
         <span className="subtle font-medium">Model</span>
@@ -784,6 +791,9 @@ function ModelControls({
           ))}
         </select>
       </label>
+      <span aria-hidden="true" className="chat-model-hint">
+        {hint}
+      </span>
     </fieldset>
   );
 }
@@ -801,7 +811,7 @@ function Entry({
     const started = item.kind === "command" ? "Requested" : "Started";
     return (
       <details className="group subtle text-xs">
-        <summary className="flex items-center cursor-pointer gap-2 min-h-7 rounded-(--control-radius) hover:bg-(--hover)">
+        <summary className="-mx-1.5 flex items-center cursor-pointer gap-2 min-h-8 px-1.5 rounded-(--control-radius) hover:bg-(--hover)">
           <Graphic size={14} />
           <span className="truncate" title={item.title}>
             {item.title}
@@ -815,15 +825,22 @@ function Entry({
       </details>
     );
   }
-  if (item.type === "decision")
-    return (
-      <div title={item.text} className="subtle line-clamp-2 text-xs">
-        {item.text}
-      </div>
+  if (item.type === "decision") {
+    const text = <span className="whitespace-pre-wrap wrap-anywhere">{item.text}</span>;
+    return item.text.length > 64 || item.text.includes("\n") ? (
+      <details className="chat-decision group subtle text-xs">
+        <summary className="flex min-h-7 cursor-pointer items-start gap-2">
+          <ChevronRight size={14} className="mt-0.5 shrink-0 group-open:rotate-90" />
+          <span className="line-clamp-2 group-open:line-clamp-none">{text}</span>
+        </summary>
+      </details>
+    ) : (
+      <p className="chat-decision subtle text-xs">{text}</p>
     );
+  }
   if (item.type === "user")
     return (
-      <div className="flex flex-row-reverse items-start gap-1">
+      <div className="chat-user flex flex-col items-end">
         <p className="min-w-0 max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
           {item.page && (
             <span className="block subtle truncate text-xs" title={item.page}>
@@ -835,13 +852,13 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="icon subtle shrink-0"
+            className="subtle flex min-h-7 items-center gap-1 px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
             data-save-task=""
             onClick={(e) => save(item.text, e.currentTarget)}
           >
-            <ListPlus size={16} />
+            <ListPlus size={14} aria-hidden="true" /> Save as task
           </button>
         )}
       </div>
