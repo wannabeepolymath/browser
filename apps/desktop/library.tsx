@@ -1353,7 +1353,7 @@ const regularSections = {
   "Generate with Codex": "Describe your theme",
   "Websites and Reader": "Website colors, Reader typefaces, Reader line spacing",
   "Customize a website":
-    "Website address, Color mode, Font, Text color, Background color, Brightness, Hide elements, Custom CSS",
+    "Website address, Website color mode, Font, Text color, Background color, Brightness, Hide elements, Custom CSS",
   "Agent display and alerts":
     "Agent colour, Agent icon, Panel theme, Panel spacing, Maximum grid columns, Show page previews in the grid, Background alerts, Play a sound with agent alerts",
 };
@@ -1381,6 +1381,7 @@ function revealSetting(group: HTMLElement, summary: string, term: string) {
   if (summary === "Browser defaults") {
     const defaults = group.querySelector<HTMLButtonElement>(".look-scope button:first-child");
     if (defaults?.getAttribute("aria-pressed") === "false") flushSync(() => defaults.click());
+    if (term === "color mode") return matchingPreference(group, term);
     return defaults ?? group;
   }
   if (summary === "Workspace") {
@@ -1448,7 +1449,7 @@ function SettingsIndex({ state: s }: { state: State }) {
       "appearance",
       "Appearance",
       Palette,
-      `Theme, Presets, Browser defaults, Workspace, Workspace icon, Workspace mode, ${sections.flat().join(", ")}`,
+      `Theme, Presets, Browser defaults, Browser color mode, Workspace, Workspace icon, Workspace mode, ${sections.flat().join(", ")}`,
     ],
     [
       "privacy",
@@ -1510,6 +1511,7 @@ function SettingsIndex({ state: s }: { state: State }) {
       focus = target;
     if (target instanceof HTMLLabelElement && target.control?.matches(":enabled"))
       focus = target.control;
+    if (target instanceof HTMLDetailsElement) focus = target.querySelector("summary") ?? focus;
     const order = target.closest<HTMLDetailsElement>("details.look-order");
     if (order && target instanceof HTMLHeadingElement) {
       order.open = true;
@@ -1594,6 +1596,9 @@ function SettingsIndex({ state: s }: { state: State }) {
       return jump(id, undefined, "on startup");
     if (id === "appearance" && term) {
       if (term === "browser defaults") return jump(id, "Browser defaults");
+      if (term === "color mode" || term === "browser color mode")
+        return jump(id, "Browser defaults", "color mode");
+      if (term === "website color mode") return jump(id, "Customize a website", "color mode");
       if (["workspace", "workspace icon", "workspace mode", "icon"].includes(term))
         return jump(id, "Workspace", term);
       const hits = sections.filter(([name, labels]) =>
@@ -1605,15 +1610,15 @@ function SettingsIndex({ state: s }: { state: State }) {
       const section = exact ?? (hits.length === 1 ? hits[0] : undefined);
       return jump(id, section?.[0], section ? term : "");
     }
-    if (id === "updates" && (term === "github" || term === "github token"))
-      return jump(id, "GitHub token");
     const group = matches.find(([key]) => key === id);
     if (!term || !group || group[1].toLowerCase() === term) return jump(id);
     const keywords = group[3]
       .toLowerCase()
       .split(", ")
       .filter((word) => word.includes(term));
-    jump(id, undefined, keywords.includes(term) ? term : keywords.length === 1 ? keywords[0] : "");
+    const match = keywords.includes(term) ? term : keywords.length === 1 ? keywords[0] : "";
+    if (id === "updates" && match === "github token") return jump(id, "GitHub token");
+    jump(id, undefined, match);
   }
   return (
     <nav ref={nav} aria-label="Settings sections" className="settings-index">

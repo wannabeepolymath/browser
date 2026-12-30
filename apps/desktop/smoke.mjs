@@ -2795,6 +2795,29 @@ try {
     assert.equal(await model.or(effort).count(), 0);
     await dock.getByText(/Using Codex defaults/).waitFor();
     await shot("unavailable");
+    await button("Chat history").click();
+    const copies = dock.locator("[data-chat]");
+    await copies.nth(1).waitFor();
+    const count = await copies.count();
+    const neighbor = await copies.nth(1).getAttribute("data-chat");
+    await copies.first().press("Enter");
+    const copy = dock.getByRole("region", { name: "Saved conversation" });
+    await copy.getByText("Are you there?", { exact: true }).waitFor();
+    await copy.focus();
+    await button("Delete saved chat").press("Enter");
+    await button("Cancel").press("Escape");
+    assert.ok(await button("Delete saved chat").evaluate((el) => el === document.activeElement));
+    await button("Delete saved chat").click();
+    await button("Delete").click();
+    await copies.first().waitFor();
+    assert.equal(await copies.count(), count - 1);
+    assert.equal(await dock.locator("[data-chat]:focus").getAttribute("data-chat"), neighbor);
+    await button("Back to chat").click();
+    const reply = dock
+      .getByText("Still here.", { exact: true })
+      .and(dock.locator(":not(.sr-only)"));
+    await reply.waitFor();
+    console.log("PASS saved chat review, Escape, removal, neighboring focus and live transcript");
     await cmd("private");
     const privateChrome = () =>
       app.windows().find((p) => p !== page && p.url() === "browzer://chrome/");
@@ -4303,6 +4326,12 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  for (const term of ["Color mode", "Browser color mode"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const color = page.getByRole("combobox", { name: "Appearance", exact: true });
+    assert.ok(await color.evaluate((el) => el === document.activeElement), term);
+  }
   for (const term of ["adblock", "Ad blocker", "ad blocking"]) {
     await settingsSearch.fill(term);
     await settingsSearch.press("Enter");

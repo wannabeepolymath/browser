@@ -662,24 +662,43 @@ function HistoryPanel({
   const { selected, enabled, rows } = history;
   const [confirm, setConfirm] = useState<string>();
   const target = selected?.id ?? "all";
+  // A different regular window can replace the list while this panel is open.
+  const scope =
+    selected?.id ??
+    `all:${rows
+      .map((row) => row.id)
+      .sort()
+      .join(",")}`;
+  const confirming = confirm === scope;
+  if (confirm && !confirming) setConfirm(undefined);
   const heading = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const remove = useRef<HTMLButtonElement>(null);
-  const previous = useRef({ target: "", confirm });
+  const focusedRow = useRef<string | undefined>(undefined);
+  const previous = useRef({ target: "", confirming, rows });
   const empty = !rows.length;
   useLayoutEffect(() => {
     const back = heading.current?.querySelector("button");
-    if (previous.current.target !== target || empty) {
-      const row = list.current?.querySelector<HTMLButtonElement>(
-        `[data-chat="${previous.current.target}"]`,
-      );
-      (row ?? back)?.focus();
-    } else if (confirm !== previous.current.confirm) {
-      (confirm ? cancel : remove).current?.focus();
+    const prev = previous.current;
+    const lostFocus = document.activeElement === document.body;
+    const restore = prev.target === "all" ? focusedRow.current : prev.target;
+    const index = prev.rows.findIndex((r) => r.id === restore);
+    if (
+      prev.target !== target ||
+      (lostFocus && index >= 0 && !rows.some((r) => r.id === restore))
+    ) {
+      const buttons = list.current?.querySelectorAll<HTMLButtonElement>("[data-chat]");
+      const current = rows.findIndex((r) => r.id === restore);
+      const next = current >= 0 ? current : Math.min(index, rows.length - 1);
+      (buttons?.[next] ?? back)?.focus();
+    } else if (confirming !== prev.confirming && (confirming || lostFocus)) {
+      ((confirming ? cancel : remove).current ?? back)?.focus();
+    } else if (empty && prev.rows.length && lostFocus) {
+      back?.focus();
     }
-    previous.current = { target, confirm };
-  }, [target, confirm, empty]);
+    previous.current = { target, confirming, rows };
+  }, [target, confirming, rows, empty]);
   return (
     <>
       <div className="panel-heading flex items-center gap-2" ref={heading}>
@@ -702,13 +721,18 @@ function HistoryPanel({
         </p>
       )}
       {selected ? (
-        <div key={selected.id} className="chat-log flex-1 select-text overflow-auto p-4 space-y-4">
+        <section
+          key={selected.id}
+          aria-label="Saved conversation"
+          tabIndex={selected.items.length ? 0 : -1}
+          className="chat-log flex-1 select-text overflow-auto p-4 space-y-4"
+        >
           <p className="subtle text-xs">Read-only copy on this Mac</p>
           {selected.items.map((item, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: Read-only messages can share a timestamp.
             <Entry item={item} save={undefined} key={`${item.at}-${i}`} />
           ))}
-        </div>
+        </section>
       ) : (
         <>
           <div className="p-4 space-y-2">
@@ -732,6 +756,12 @@ function HistoryPanel({
                 type="button"
                 key={id}
                 data-chat={id}
+                onFocus={() => {
+                  focusedRow.current = id;
+                }}
+                onBlur={(e) => {
+                  if (e.relatedTarget) focusedRow.current = undefined;
+                }}
                 title={title}
                 className="flex items-center gap-2 w-full px-2 py-2.5 text-left"
                 onClick={() => {
@@ -752,8 +782,16 @@ function HistoryPanel({
         </>
       )}
       {rows.length > 0 &&
-        (confirm === target ? (
-          <div className="p-4 space-y-2">
+        (confirming ? (
+          <div
+            className="p-4 space-y-2"
+            onKeyDownCapture={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              e.stopPropagation();
+              setConfirm(undefined);
+            }}
+          >
             <p role="alert">
               {selected ? "Delete this saved copy?" : "Delete all saved chats on this Mac?"} Open
               chats will stay open.
@@ -785,7 +823,7 @@ function HistoryPanel({
             type="button"
             ref={remove}
             className="warning m-4 flex items-center justify-center gap-2 py-2"
-            onClick={() => setConfirm(target)}
+            onClick={() => setConfirm(scope)}
           >
             <Trash2 size={14} />
             {selected ? "Delete saved chat" : "Delete all saved chats"}
