@@ -1994,6 +1994,26 @@ function Browser() {
           <Workspaces s={s} space={space} manage={manage} />
           {strip}
           {plus}
+          {list.ordered.length > 1 && (
+            <label className="tab-picker flex items-center gap-1.5">
+              {list.ordered.length} tabs
+              <ChevronDown size={13} aria-hidden="true" />
+              <select
+                aria-label="All tabs"
+                title={`Show all ${list.ordered.length} tabs in ${space.name}`}
+                value={space.active}
+                onChange={(e) => send("select", e.target.value)}
+              >
+                {list.ordered.map((item, index) => (
+                  <option key={item.id} value={item.id}>
+                    {index + 1}. {tabTitle(item) || item.url}
+                    {item.pinned && " · Pinned"}
+                    {item.asleep && " · Asleep"}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       ) : (
         <aside

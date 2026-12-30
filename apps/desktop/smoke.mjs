@@ -4162,6 +4162,15 @@ try {
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("combobox", { name: "Tabs", exact: true }).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();
+  const allTabs = page.getByRole("combobox", { name: "All tabs", exact: true });
+  const settingsId = await allTabs.inputValue();
+  const stripTabs = page.locator(".horizontal .tab");
+  assert.equal(await allTabs.locator("option").count(), await stripTabs.count());
+  assert.match(await allTabs.locator("option").first().innerText(), /Pinned/);
+  await allTabs.selectOption({ index: 0 });
+  await page.locator('.horizontal .tab[data-pinned="true"][data-active="true"]').first().waitFor();
+  await allTabs.selectOption(settingsId);
+  await page.locator(`.horizontal .tab[data-tab="${settingsId}"][data-active="true"]`).waitFor();
   await page.waitForFunction(() => {
     const strip = document.querySelector(".horizontal .tabs");
     const bounds = strip.getBoundingClientRect();

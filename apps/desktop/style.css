@@ -163,7 +163,8 @@ aside :is(.icon, .sidebar-action)[data-active="true"] {
   color: var(--ink);
   background: var(--tile);
 }
-.workspaces {
+.workspaces,
+.tab-picker {
   position: relative;
   height: 32px;
   padding: 0 9px;
@@ -502,6 +503,11 @@ header,
 .horizontal .workspaces {
   max-width: 160px;
 }
+.tab-picker {
+  background: var(--tile);
+  font-size: var(--detail-size);
+  font-variant-numeric: tabular-nums;
+}
 header {
   position: relative;
   height: 46px;
@@ -817,16 +823,15 @@ header:has(.permission) > :not(.permission) {
   max-height: 100%;
   line-height: 16px;
 }
-.permission .subtle {
-  font-size: var(--detail-size);
-}
 @container (min-width: 680px) {
   .permission .subtle {
     display: block;
+    font-size: var(--detail-size);
   }
 }
 :is(button, select, input, textarea, summary):focus-visible,
-.workspaces:focus-within {
+.workspaces:focus-within,
+.tab-picker:focus-within {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
@@ -852,7 +857,8 @@ select,
   flex: 1;
 }
 button:hover:not(:disabled),
-.workspaces:hover {
+.workspaces:hover,
+.tab-picker:hover {
   background: var(--hover);
 }
 .tab > button:first-child {
@@ -865,7 +871,8 @@ button:hover:not(:disabled),
 .results button[data-active="true"] {
   background: var(--tint);
 }
-.workspaces select {
+.workspaces select,
+.tab-picker select {
   position: absolute;
   inset: 0;
   opacity: 0;
