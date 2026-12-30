@@ -275,7 +275,12 @@ test("chat keeps review and model controls available after the notice is dismiss
     });
     expect(online).toContain("2 browser tools connected");
     expect(online).not.toContain("Browser tools unavailable");
-    expect(view({ ...chat, status: "signedOut" })).toContain('data-align-end="false"');
+    const signedOut = view({ ...chat, status: "signedOut" });
+    expect(signedOut).toContain('data-align-end="false"');
+    expect(signedOut).toContain("codex login");
+    expect(signedOut).toContain("Copy command");
+    expect(view({ ...chat, agents: [] })).not.toContain("Copy command");
+    expect(view(chat)).not.toContain("Copy command");
     expect(view(chat)).toContain("Open a webpage");
     const page = { key: "p", title: "Library", host: "example.test", icon: undefined };
     const starters = view({ ...chat, page });

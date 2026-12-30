@@ -459,7 +459,7 @@ function ThemeLibrary({
           </div>
         ))}
         {message("export", "import")}
-        <h3>Community gallery</h3>
+        <h3 tabIndex={-1}>Community gallery</h3>
         <small>
           Apply a design from Browzer, browse public themes on GitHub or open a shared folder.
         </small>
@@ -505,7 +505,7 @@ function ThemeLibrary({
             </button>
           ))}
         </div>
-        <h3>Sync between devices</h3>
+        <h3 tabIndex={-1}>Sync between devices</h3>
         <small>
           {s.themeFolder
             ? "Themes, layout and display settings sync. Wallpapers, site styles and workspace overrides stay local."

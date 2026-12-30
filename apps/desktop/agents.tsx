@@ -1866,6 +1866,16 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
       <ol className="max-h-64 overflow-y-auto">
         {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => {
           const target = inboxTarget(state, taskId);
+          const data = state.centre;
+          const card = data?.cards.find((card) => card.id === taskId);
+          const earlier =
+            (kind === "sign_in" || kind === "approval") &&
+            state.status === "connected" &&
+            data &&
+            !data.stale &&
+            card &&
+            taskStatus(card, data) === "Done" &&
+            !data.verifications.some((v) => v.taskId === taskId);
           const dismiss = () => send("inbox", "dismiss", id);
           const select = () => {
             send("inbox", "read", id);
@@ -1887,7 +1897,14 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
                     · <bdi>{site}</bdi>
                   </small>
                 )}
-                <span className="block subtle">{body}</span>
+                {earlier ? (
+                  <>
+                    <span className="block">Earlier request · Task done</span>
+                    <q className="block subtle">{body}</q>
+                  </>
+                ) : (
+                  <span className="block subtle">{body}</span>
+                )}
                 {target === "gone" && <small className="block">Task no longer available</small>}
               </span>
               <time className="subtle" title={new Date(at).toLocaleString()}>
@@ -1981,7 +1998,7 @@ function Usage({ data }: { data: Centre }) {
                 : "No agent activity in the last 7 days."}
         </p>
       ) : (
-        <div className="max-h-56 overflow-auto focus-visible:outline-2 focus-visible:outline-(--accent)">
+        <div className="isolate max-h-56 overflow-auto focus-visible:outline-2 focus-visible:outline-(--accent)">
           <p className="subtle sticky left-0 mb-1 text-xs hidden @max-[40rem]:block">
             Scroll sideways for more columns.
           </p>

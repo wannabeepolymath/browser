@@ -1583,6 +1583,28 @@ try {
     await rows.getByText("Journal", { exact: true }).waitFor();
     assert.equal(await rows.count(), 1);
     assert.equal(await older.count(), 0);
+    // Leave one visit under a new date heading on the next page.
+    const history = new DatabaseSync(join(dir, "browser.sqlite"));
+    history.exec("UPDATE history SET time = time - 172800000 WHERE title = 'Library guide 2'");
+    history.close();
+    await search.fill("guide");
+    await older.waitFor();
+    await search.press("Tab");
+    await skip.press("Enter");
+    await older.press("Enter");
+    const appended = rows.nth(500).locator(".link");
+    await appended.waitFor();
+    assert.ok(
+      await appended.evaluate((link) => {
+        const box = link.getBoundingClientRect();
+        const viewport = link.closest("main").getBoundingClientRect();
+        return (
+          document.activeElement === link &&
+          box.bottom <= viewport.bottom &&
+          link.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        );
+      }),
+    );
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -2772,6 +2794,15 @@ try {
           (await dock.locator(".chat-compose").boundingBox()).y,
       );
       await shot(`suggestions-${width}`);
+      // Chrome screenshots omit native page content. Check the page itself at both dock widths.
+      const pages = await win.evaluate((window) =>
+        window.contentView.children
+          .filter((view) => view.getVisible() && view.webContents?.getURL().startsWith("http:"))
+          .map((view) => ({ id: view.webContents.id, bounds: view.getBounds() })),
+      );
+      const main = await page.locator("main").boundingBox();
+      assert.deepEqual(pages, [{ id: await owner.evaluate((wc) => wc.id), bounds: main }]);
+      assert.ok(main.x + main.width <= (await dock.boundingBox()).x);
     }
     // A native popup is outside the hidden page. Show the same options inline for this capture.
     const picker = dock.locator("select").first();
@@ -2781,13 +2812,16 @@ try {
     await input.fill(" ");
     assert.equal(await prompts.count(), 0);
     await input.fill("");
+    await dock.getByText(/Send includes the title, site and path/).waitFor();
     await explain.click();
     assert.equal(await input.inputValue(), "Explain the selected text");
     await remove.waitFor();
+    await dock.getByText(/Includes the title, site and path/).waitFor();
     await input.fill("");
     assert.ok(await attach.isDisabled());
-    assert.equal(await summary.or(explain).count(), 0);
+    assert.equal(await prompts.count(), 0);
     await remove.click();
+    await projectPrompt.waitFor();
     await summary.press("Enter");
     await remove.waitFor();
     assert.equal(await input.inputValue(), "Summarise this page");
@@ -3355,6 +3389,7 @@ try {
       await page.locator(".agent-link").click();
       await inbox(page).waitFor();
       assert.equal(await inbox(page).getByText("Needs you to sign in").count(), 1);
+      await inbox(page).getByText("Earlier request · Task done", { exact: true }).waitFor();
       await count(page, 3);
       await page.getByLabel("Filter tasks").selectOption("Working");
       await inbox(page).getByText("Check library hours").click();
@@ -4416,6 +4451,23 @@ try {
     assert.ok((await focused.innerText()).startsWith(name), term);
     if (term === "Workspace" || term === "Browser defaults")
       assert.equal(await focused.getAttribute("aria-pressed"), "true");
+  }
+  for (const term of ["Community gallery", "Sync between devices"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const heading = page.getByRole("heading", { name: term, exact: true });
+    assert.ok(await heading.evaluate((el) => el === document.activeElement), term);
+    await heading.press("Tab");
+    assert.ok(
+      await heading.evaluate((el) => {
+        const next = document.activeElement;
+        return (
+          el.closest("details").contains(next) &&
+          !!(el.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)
+        );
+      }),
+      term,
+    );
   }
   for (const term of ["Pinned toolbar buttons", "Sidebar shortcuts", "Sidebar sections"]) {
     await settingsSearch.fill(term);

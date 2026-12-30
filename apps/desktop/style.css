@@ -2801,6 +2801,7 @@ main:has(.agent-panel) {
 }
 .history-visits :where(button) {
   scroll-margin-top: calc(var(--history-header) + 48px);
+  scroll-margin-bottom: 4px;
 }
 .history-skip:not(:focus) {
   min-height: 0;
@@ -2840,11 +2841,10 @@ main:has(.agent-panel) {
   overflow-wrap: anywhere;
 }
 .bookmark-folder {
-  width: 148px;
+  width: 204px;
   max-width: 40%;
 }
 .bookmark-folder input[list] {
-  padding-left: 30px;
   font-size: 13px;
 }
 .library-page .row input[list]:not(:hover, :focus) {

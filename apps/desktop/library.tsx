@@ -122,8 +122,12 @@ function History({ q, revision }: { q: string; revision: number }) {
   const loaded = useRef(0);
   useLayoutEffect(() => {
     loaded.current = page?.rows.length ?? 0;
-    if (page?.focusIndex !== undefined)
-      focusRow.current?.querySelector("button")?.focus({ preventScroll: true });
+    const link = focusRow.current?.querySelector("button");
+    if (link) {
+      link.focus({ preventScroll: true });
+      // A new date heading can push the first appended visit below the viewport.
+      link.scrollIntoView({ block: "nearest" });
+    }
   }, [page]);
   const removed = useRef<{ index: number; count: number; button: Element | null } | null>(null);
   const latest = useRef(revision);
@@ -2386,7 +2390,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               </>
             ) : (
               saved.length > 0 &&
-              "Edit a folder to move a bookmark. Clear it for the bookmarks bar. Enter saves, Esc cancels."
+              "Choose or type a folder. Leave it empty for the bookmarks bar. Enter or clicking away saves. Esc cancels."
             )}
           </p>
           <datalist id="folders">
@@ -2410,14 +2414,10 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                     <div key={b.url} className="row">
                       <Link entry={b} query={q} />
                       <label
-                        className="bookmark-folder relative flex items-center"
+                        className="bookmark-folder flex items-center gap-2"
                         title="Choose or type a folder. Clear the field to move to the bookmarks bar."
                       >
-                        <Pencil
-                          size={14}
-                          className="absolute left-2 subtle pointer-events-none"
-                          aria-hidden="true"
-                        />
+                        <span className="subtle shrink-0 text-[13px]">Move to</span>
                         <input
                           aria-label={`Folder for ${b.title}`}
                           className="field w-full min-w-0"

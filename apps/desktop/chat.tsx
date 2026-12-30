@@ -274,7 +274,11 @@ export function Conversation({
         <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />
         <div className="min-w-0 flex-1">
           {title && (
-            <bdi data-conversation-title="" className="block truncate text-sm" title={title}>
+            <bdi
+              data-conversation-title=""
+              className={`text-[13px] line-clamp-1 ${chat.permissions.length ? "" : "[@media(min-height:720px)]:line-clamp-2"}`}
+              title={title}
+            >
               {title}
             </bdi>
           )}
@@ -380,11 +384,7 @@ export function Conversation({
           <div className="chat-setup" key={setup.status}>
             <strong className="text-[15px]">{setup.title}</strong>
             <p className="subtle">{setup.detail}</p>
-            {setup.command && (
-              <code className="w-full select-all rounded-(--control-radius) bg-(--field) px-3 py-2">
-                {setup.command}
-              </code>
-            )}
+            {setup.command && <SetupCommand command={setup.command} />}
             <div className="flex flex-wrap gap-2">
               <SetupGuide label={setup.guide} signIn={!!setup.command} />
               <button
@@ -643,6 +643,31 @@ export function Conversation({
   );
 }
 
+function SetupCommand({ command }: { command: string }) {
+  const [message, report] = useState("");
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(command);
+      report("Copied");
+    } catch {
+      report("Copy failed. Select the command to copy it manually.");
+    }
+  }
+  return (
+    <div className="w-full">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-(--control-radius) bg-(--field) p-2">
+        <code className="select-all px-1">{command}</code>
+        <button type="button" className="primary" onClick={copy}>
+          Copy command
+        </button>
+      </div>
+      <p role="status" className="subtle mt-1 text-xs empty:hidden">
+        {message}
+      </p>
+    </div>
+  );
+}
+
 function SetupGuide({ label, signIn }: { label: string; signIn: boolean }) {
   const [opened, setOpened] = useState(false);
   const url = signIn
@@ -651,7 +676,7 @@ function SetupGuide({ label, signIn }: { label: string; signIn: boolean }) {
   return (
     <>
       <button
-        className="primary flex items-center gap-2"
+        className={`flex items-center gap-2 ${signIn ? "secondary" : "primary"}`}
         type="button"
         title={`Open ${url} in a background tab`}
         onClick={() => {
