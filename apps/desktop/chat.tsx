@@ -129,6 +129,7 @@ export function Conversation({
   const working = status === "running" || status === "stopping";
   const canSave = !working && !chat.reading && !chat.permissions.length;
   const ready = status === "ready" && !chat.reading;
+  const busy = (working || chat.reading) && !chat.permissions.length;
   const [attached, attach] = useState<string>();
   const page = attached && chat.page?.key === attached ? chat.page : undefined;
   const canAttach = ready && !!chat.page && !page;
@@ -342,7 +343,7 @@ export function Conversation({
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
         aria-label="Conversation"
         tabIndex={items.length ? 0 : -1}
-        data-align-end={!setup && (ready || working) && !chat.permissions.length}
+        data-align-end={!setup && (status === "ready" || working) && !chat.permissions.length}
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
@@ -583,7 +584,8 @@ export function Conversation({
           ref={field}
           placeholder={setup?.status ?? (ready ? "Message Codex" : action)}
           value={draft}
-          disabled={!ready}
+          readOnly={busy}
+          disabled={!ready && !busy}
           maxLength={8192}
           onChange={(e) => write(e.target.value)}
           onKeyDown={(e) => {
@@ -908,7 +910,7 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle flex min-h-[26px] items-center gap-1 px-2 text-xs"
+            className="subtle flex min-h-[30px] items-center gap-1 px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
             data-save-task=""

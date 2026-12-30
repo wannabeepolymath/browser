@@ -3671,13 +3671,17 @@ try {
     }),
   );
   await cmd("close");
-  await hint(`Dismiss ${bring}`).click();
+  await hint(`Dismiss ${bring}`).press("Enter");
   await hint(bring).waitFor({ state: "detached" });
+  assert.ok(await hint(connectHint).evaluate((el) => el === document.activeElement));
   await hint(connectHint).click();
   await hint("Open Agent connections in Settings").waitFor({ timeout: 12000 });
   await cmd("close");
-  await hint(`Dismiss ${connectHint}`).click();
+  await hint(`Dismiss ${connectHint}`).press("Enter");
   await page.locator(".hints").waitFor({ state: "detached" });
+  assert.ok(
+    await page.locator(".start-page .searchbox").evaluate((el) => el === document.activeElement),
+  );
   console.log("PASS first-run links, independent dismissal and setup instructions");
   await exerciseAgents(page, app, socketPath, menu);
   await menu("S", "Toggle Sidebar");
@@ -3935,7 +3939,10 @@ try {
     assert.equal(await tray.count(), 0);
     const tab = page.locator(".tab").last();
     assert.equal(await tab.getAttribute("data-active"), options ? "false" : "true");
-    await tab.getByRole("button", { name: "Local library", exact: true }).waitFor();
+    const { host, pathname } = new URL(expected);
+    const name = `Local library · ${host}${pathname} · Tab 2`;
+    const select = tab.getByRole("button", { name, exact: true });
+    await select.getByText("Local library", { exact: true }).waitFor();
     assert.ok(app.windows().some((p) => p.url() === expected));
     await send("close", await tab.getAttribute("data-tab"));
     await tabCount(1);
@@ -4284,6 +4291,18 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  for (const term of ["adblock", "Ad blocker", "ad blocking"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const blocking = page.getByRole("checkbox", { name: "Block ads and trackers" });
+    assert.ok(await blocking.evaluate((el) => el === document.activeElement), term);
+  }
+  for (const term of ["startup", "restore", "Restore windows and tabs", "Open a new tab"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const startup = page.getByRole("combobox", { name: "On startup", exact: true });
+    assert.ok(await startup.evaluate((el) => el === document.activeElement), term);
+  }
   for (const term of ["On startup", "Search engine", "Tabs", "Agent notifications"]) {
     await settingsSearch.fill(term);
     await settingsSearch.press("Enter");
@@ -4386,8 +4405,10 @@ try {
   );
   assert.equal(await visible(), false);
   await privateChrome.locator(".start-links").getByRole("button", { name: "Settings" }).click();
-  await privateChrome.getByRole("searchbox", { name: "Search settings" }).fill("On startup");
-  await privateChrome.getByText("No matching settings.", { exact: true }).waitFor();
+  for (const term of ["On startup", "startup", "restore"]) {
+    await privateChrome.getByRole("searchbox", { name: "Search settings" }).fill(term);
+    await privateChrome.getByText("No matching settings.", { exact: true }).waitFor();
+  }
   assert.equal(
     await privateChrome.getByRole("combobox", { name: "On startup", exact: true }).count(),
     0,

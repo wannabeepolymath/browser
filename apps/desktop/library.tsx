@@ -110,10 +110,17 @@ function History({ q, revision }: { q: string; revision: number }) {
     year: "numeric",
   });
   const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const preciseTime = new Intl.DateTimeFormat(undefined, {
+    hour: "numeric",
+    minute: "2-digit",
+    second: "2-digit",
+  });
   const [page, setPage] = useState<HistoryPage & { focusIndex?: number }>();
   const [loading, setLoading] = useState(false);
   const focusRow = useRef<HTMLDivElement>(null);
+  const loaded = useRef(0);
   useLayoutEffect(() => {
+    loaded.current = page?.rows.length ?? 0;
     if (page?.focusIndex !== undefined)
       focusRow.current?.querySelector("button")?.focus({ preventScroll: true });
   }, [page]);
@@ -123,15 +130,25 @@ function History({ q, revision }: { q: string; revision: number }) {
     latest.current = revision;
     const pending = removed.current;
     removed.current = null;
-    if (!pending) setPage(undefined);
+    // Keep keyed visits mounted as other tabs finish loading. A new query remounts History.
+    const count = pending ? pending.count - 1 : loaded.current;
+    const focused =
+      !pending && document.activeElement?.closest<HTMLElement>("[data-visit]")?.dataset.visit;
     setLoading(true);
     let cancelled = false;
     async function refresh() {
       let result = await window.browzer.historyPage({ q });
-      // After deleting from an older page, restore the already-loaded range.
-      while (!cancelled && pending && result.more && result.rows.length < pending.count - 1) {
+      while (!cancelled && result.more) {
         const last = result.rows.at(-1);
         if (!last) break;
+        // A new visit can push the focused link just across a page boundary.
+        if (
+          result.rows.length >= count &&
+          (!focused ||
+            result.rows.length > count ||
+            result.rows.some((v) => String(v.rowid) === focused))
+        )
+          break;
         const next = await window.browzer.historyPage({
           q,
           after: { time: last.time, rowid: last.rowid },
@@ -164,6 +181,10 @@ function History({ q, revision }: { q: string; revision: number }) {
       </p>
     );
   const last = page.rows.at(-1);
+  const sameMinute = (index: number, time: number) => {
+    const neighbor = page.rows[index];
+    return neighbor && Math.floor(neighbor.time / 60000) === Math.floor(time / 60000);
+  };
   const older = async (last: StoredVisit) => {
     setLoading(true);
     const next = await window.browzer.historyPage({
@@ -175,7 +196,7 @@ function History({ q, revision }: { q: string; revision: number }) {
     setLoading(false);
   };
   return (
-    <>
+    <div className="history-visits">
       {!page.rows.length && (
         <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
       )}
@@ -184,9 +205,12 @@ function History({ q, revision }: { q: string; revision: number }) {
           {(!i || dateFormat.format(v.time) !== dateFormat.format(page.rows[i - 1]?.time)) && (
             <h2>{dateFormat.format(v.time)}</h2>
           )}
-          <div ref={i === page.focusIndex ? focusRow : null} className="row">
+          <div ref={i === page.focusIndex ? focusRow : null} className="row" data-visit={v.rowid}>
             <time className="subtle" title={new Date(v.time).toLocaleString()}>
-              {timeFormat.format(v.time)}
+              {(sameMinute(i - 1, v.time) || sameMinute(i + 1, v.time)
+                ? preciseTime
+                : timeFormat
+              ).format(v.time)}
             </time>
             <Link entry={v} query={q} />
             <Icon
@@ -215,7 +239,7 @@ function History({ q, revision }: { q: string; revision: number }) {
           Show older
         </button>
       )}
-    </>
+    </div>
   );
 }
 function ImportSection({ passwords }: { passwords: boolean }) {
@@ -1546,8 +1570,12 @@ function SettingsIndex({ state: s }: { state: State }) {
     search("");
     jump(target);
   });
-  const term = query.trim().toLowerCase();
+  const input = query.trim().toLowerCase();
+  const term = ["adblock", "ad blocker", "ad blocking"].includes(input)
+    ? "block ads and trackers"
+    : input;
   const rank = ([, label, , keywords]: (typeof groups)[number]) => {
+    if (term === "startup" && label === "Browsing") return 0;
     if (label.toLowerCase() === term) return 0;
     const words = keywords.toLowerCase().split(", ");
     if (words.includes(term)) return 1;
@@ -1559,6 +1587,11 @@ function SettingsIndex({ state: s }: { state: State }) {
   function choose(id: string) {
     // Restore the full navigation before measuring the available content height.
     if (query) flushSync(() => search(""));
+    if (
+      id === "browsing" &&
+      ["startup", "restore", "restore windows and tabs", "open a new tab"].includes(term)
+    )
+      return jump(id, undefined, "on startup");
     if (id === "appearance" && term) {
       if (term === "browser defaults") return jump(id, "Browser defaults");
       if (["workspace", "workspace icon", "workspace mode", "icon"].includes(term))
@@ -2072,6 +2105,18 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const [projects, showProjects] = useState(false);
+  const start = useRef<HTMLDivElement>(null);
+  const dismissing = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const button = dismissing.current;
+    if (!button || button.isConnected) return;
+    dismissing.current = null;
+    if (document.activeElement !== document.body || !start.current) return;
+    const next =
+      start.current.querySelector<HTMLButtonElement>(".hints button") ??
+      start.current.querySelector<HTMLButtonElement>(".searchbox");
+    next?.focus();
+  });
   if (t.error || t.crashed) {
     if (t.error === "HTTPS unavailable")
       return (
@@ -2142,7 +2187,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   if (t.url === home)
     return (
-      <div className="center start-page">
+      <div className="center start-page" ref={start}>
         {s.private ? (
           <ShieldCheck size={42} className="text-(--accent)" aria-hidden="true" />
         ) : (
@@ -2159,7 +2204,13 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             on your Mac.
           </p>
         )}
-        <button type="button" className="searchbox" onClick={() => run("address")}>
+        <button
+          type="button"
+          className="searchbox"
+          aria-description="Focus the address bar"
+          aria-keyshortcuts="Meta+L"
+          onClick={() => run("address")}
+        >
           <Search size={17} aria-hidden="true" />
           Search or enter address<kbd className="ml-auto">⌘ L</kbd>
         </button>
@@ -2202,9 +2253,13 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                   <Icon
                     icon={X}
                     label={`Dismiss ${text}`}
-                    click={() =>
-                      send("prefs", { ...s.prefs, hints: s.prefs.hints?.filter((h) => h !== hint) })
-                    }
+                    click={() => {
+                      dismissing.current = document.activeElement?.closest(".hints .icon") ?? null;
+                      send("prefs", {
+                        ...s.prefs,
+                        hints: s.prefs.hints?.filter((h) => h !== hint),
+                      });
+                    }}
                   />
                 </div>
               );

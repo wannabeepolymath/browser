@@ -247,6 +247,14 @@ test("chat keeps review and model controls available after the notice is dismiss
       offline.indexOf('aria-label="Conversation"'),
     );
     expect(offline).toContain('data-align-end="true"');
+    for (const pending of [{ reading: true }, { status: "running" as const }]) {
+      const busy = view({ ...chat, ...pending, items: [message] });
+      expect(busy).toContain('data-align-end="true"');
+      const input = busy.match(/<textarea[^>]+>/)?.[0];
+      expect(input).toContain('readOnly=""');
+      expect(input).not.toContain('disabled=""');
+    }
+    expect(view(chat).match(/<textarea[^>]+>/)?.[0]).not.toContain('readOnly=""');
     const online = view({
       ...chat,
       tools: { type: "browserTools", status: "connected", count: 2 },

@@ -1123,6 +1123,7 @@ article h2 {
   margin: 32px 0 12px;
 }
 .page-heading + h2,
+.history-visits > h2:where(:first-child),
 .page-heading + :where(datalist) + :where(section) h2 {
   margin-top: 0;
 }
@@ -1150,8 +1151,10 @@ article h2 {
   min-height: 28px;
 }
 .hints .icon {
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  color: var(--muted);
 }
 .hints .icon :where(svg) {
   width: 13px;
@@ -2334,6 +2337,12 @@ main:has(.agent-panel) {
   border-radius: var(--panel-radius);
   padding: 10px;
 }
+.chat-compose.field:not(:focus-within) {
+  border-color: color-mix(in srgb, var(--ink) 36%, var(--paper));
+}
+.chat-compose textarea::placeholder {
+  color: var(--muted);
+}
 .chat-compose:focus-within {
   border-color: var(--accent);
 }
@@ -2614,6 +2623,8 @@ main:has(.agent-panel) {
 }
 .start-page .searchbox {
   width: min(532px, 100%);
+  border-color: color-mix(in srgb, var(--ink) 42%, var(--paper));
+  color: var(--ink);
   min-height: 52px;
   font-size: 15px;
   gap: 12px;
@@ -2656,8 +2667,11 @@ main:has(.agent-panel) {
 }
 .start-page .hints > div {
   max-width: 100%;
-  padding: 3px;
+  padding: 2px;
   border-radius: var(--tab-radius);
+}
+.start-page .hints .icon:is(:hover, :focus-visible) {
+  color: var(--ink);
   background: var(--field);
 }
 .start-page .hints button:first-child {
@@ -2705,6 +2719,14 @@ main:has(.agent-panel) {
 }
 .library-page .row + .row {
   border-top: 1px solid var(--hover);
+}
+.history-visits {
+  width: fit-content;
+  min-width: min(100%, 28rem);
+  max-width: 100%;
+}
+.history-visits .row .link {
+  flex-basis: auto;
 }
 .library-page .row time {
   flex: none;
@@ -2863,8 +2885,20 @@ button.project-create:disabled {
   .start-page .searchbox kbd {
     display: none;
   }
-  .library-page .row time {
-    max-width: 52px;
+  .history-visits .row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 8px;
+  }
+  .history-visits .row time {
+    width: auto;
+    max-width: none;
+    text-align: start;
+    padding-left: 26px;
+  }
+  .history-visits .row .icon {
+    grid-column: 2;
+    grid-row: 1 / 3;
   }
 }
 button:enabled:active:not(.tab-select, .primary) {
