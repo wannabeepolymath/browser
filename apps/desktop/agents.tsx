@@ -15,6 +15,7 @@ import {
   List,
   type LucideIcon,
   Minus,
+  Monitor,
   MonitorOff,
   MousePointer2,
   Pin,
@@ -2053,6 +2054,8 @@ function Tile({
       ? labels[card.state]
       : "";
   const [frame, show] = useState<PreviewFrame>();
+  const thumbnail = previews && !driving && !live && frame?.tabId === id ? frame : undefined;
+  const caption = driving ? "You’re driving" : live ? "Live" : tileCaption(id, thumbnail, previews);
   useLayoutEffect(() => {
     if (driving || live || !previews) {
       show(undefined);
@@ -2082,39 +2085,35 @@ function Tile({
           <StatusIcon status={status} card={card} />
         </span>
       </span>
-      {(card.objective || !previews) && (
-        <span className="line-clamp-2 font-semibold wrap-anywhere" title={card.objective}>
-          {!previews && (
-            <span className="text-(--accent) tabular-nums">
-              {position}
-              {card.objective && " · "}
-            </span>
-          )}
-          {card.objective && <bdi>{card.objective}</bdi>}
-        </span>
+      {card.objective && (
+        <bdi className="line-clamp-2 font-semibold wrap-anywhere" title={card.objective}>
+          {card.objective}
+        </bdi>
       )}
+      <span className="tile-position flex w-full items-center gap-2">
+        <span className="shrink-0 font-medium tabular-nums">{position}</span>
+        {detail && !driving && !live && <span className="warning">{detail}</span>}
+      </span>
       {previews && (
         <span className="tile-preview">
-          {frame && !driving && !live ? (
+          {thumbnail ? (
             <img
               alt=""
               draggable={false}
               className="absolute inset-0 size-full object-contain"
-              src={`data:image/jpeg;base64,${frame.base64}`}
+              src={`data:image/jpeg;base64,${thumbnail.base64}`}
               onError={() => show(undefined)}
             />
           ) : (
             <>
-              <strong className="font-semibold tabular-nums">{position}</strong>
-              {detail && !driving && !live && <span className="subtle">{detail}</span>}
+              <Monitor size={22} strokeWidth={1.5} aria-hidden="true" />
+              <span>{caption}</span>
             </>
           )}
         </span>
       )}
       <span className="tile-caption flex w-full items-center gap-2">
-        <bdi className="subtle truncate">
-          {driving ? "You’re driving" : live ? "Live" : tileCaption(id, frame, previews)}
-        </bdi>
+        {(!previews || thumbnail) && <bdi className="subtle truncate">{caption}</bdi>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5 font-medium text-(--accent)">
           <Eye size={14} /> Watch {label.toLowerCase()}
         </span>

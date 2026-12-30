@@ -284,6 +284,20 @@ export function Conversation({
           </span>
         </button>
       )}
+      {waiting > 0 && (
+        <button
+          type="button"
+          className="chat-review mx-4 my-1 flex flex-wrap items-center justify-between gap-2 text-xs"
+          onClick={review}
+        >
+          <span className="font-semibold">
+            {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
+          </span>
+          <span className="flex items-center gap-1">
+            Review in Agents <ChevronRight size={14} aria-hidden="true" />
+          </span>
+        </button>
+      )}
       <div
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed"
         ref={log}
@@ -381,16 +395,6 @@ export function Conversation({
             View in Agents
           </button>
           <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
-        </div>
-      )}
-      {waiting > 0 && (
-        <div className="chat-review mx-4 mt-2 flex flex-wrap items-center justify-between gap-2">
-          <span className="agent-status" data-group="Needs you">
-            {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
-          </span>
-          <button className="link px-2 font-medium" type="button" onClick={review}>
-            Review in Agents
-          </button>
         </div>
       )}
       {!prefs.chatNoticeDismissed && (

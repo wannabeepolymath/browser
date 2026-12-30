@@ -346,7 +346,8 @@ const historyQuery = z.object({
 export const query = z.union([searchTerm, historyQuery]);
 export type HistoryQuery = z.infer<typeof historyQuery>;
 export type HistoryPage = { rows: StoredVisit[]; more: boolean };
-export type Signal = "revealChrome" | "chat" | "address" | "palette" | "find" | "workspace";
+export type Signal =
+  "revealChrome" | "chat" | "address" | "palette" | "find" | "workspace" | "updates";
 const chooser = operations.files_answer.input.omit({ paths: true, fileId: true });
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),

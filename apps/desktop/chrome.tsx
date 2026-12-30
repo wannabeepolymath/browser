@@ -20,6 +20,7 @@ import {
   ExternalLink,
   FileCode,
   FolderPlus,
+  Globe2,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -76,6 +77,7 @@ import {
   blockingStatus,
   canPair,
   colours,
+  engines,
   findCount,
   home,
   internal,
@@ -84,6 +86,7 @@ import {
   paletteHint,
   peekBar,
   peekInset,
+  resolve,
   type Space,
   type Tab,
   tabList,
@@ -101,6 +104,7 @@ import {
   run,
   SiteIcon,
   send,
+  showUpdateStatus,
   useArming,
   WatchContext,
 } from "./ui";
@@ -866,7 +870,6 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
     );
   }
   const url = URL.parse(item.url);
-  const history = item.group === "History" && !palette;
   return (
     <>
       {item.icon ? (
@@ -874,11 +877,14 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
       ) : (
         <TabIcon url={item.url} />
       )}
-      <span className="truncate">{item.label}</span>
-      {!internal(item.url) && url?.host && (history || url.host !== item.label) && (
-        <small className="subtle truncate">
+      <span className="truncate" title={item.label}>
+        {item.label}
+      </span>
+      {!internal(item.url) && url?.host && (!palette || url.host !== item.label) && (
+        <small className="subtle truncate result-url">
+          {!palette && url.protocol === "http:" && "http://"}
           <bdi className="font-medium">{url.host}</bdi>
-          {history && (url.pathname !== "/" || url.search || url.hash) && (
+          {!palette && (url.pathname !== "/" || url.search || url.hash) && (
             <bdi>{url.pathname + url.search + url.hash}</bdi>
           )}
         </small>
@@ -1213,6 +1219,7 @@ function Browser() {
         }
         if (next.backdrop || !next.peek) setBackdrop(next.backdrop ?? "");
         set(next);
+        if (signal === "updates") return showUpdateStatus();
         if (next.message && active) setMessage({ id: active.id, text: next.message });
         if (signal === "revealChrome") {
           reveal((v) => !v);
@@ -1538,6 +1545,11 @@ function Browser() {
     }
   }
   const limit = mode === "palette" ? suggestions.length : Math.min(7, suggestions.length);
+  const raw = !palette && limit > 0;
+  const search =
+    raw &&
+    !web(value.trim()) &&
+    resolve(value.toWellFormed(), s.prefs.engine)?.startsWith(engines[s.prefs.engine]);
   function choose(i: number) {
     const item = suggestions[i];
     if (
@@ -1561,12 +1573,14 @@ function Browser() {
       aria-autocomplete="list"
       aria-expanded={limit > 0}
       aria-controls={limit ? "address-results" : undefined}
-      aria-activedescendant={index >= 0 && index < limit ? `suggestion-${index}` : undefined}
+      aria-activedescendant={
+        index >= 0 && index < limit ? `suggestion-${index}` : raw ? "suggestion-input" : undefined
+      }
       aria-keyshortcuts={palette ? "Meta+K" : "Meta+L"}
       aria-description={
-        palette
-          ? "Use the arrow keys to choose a result. Enter opens it. Escape closes the palette."
-          : undefined
+        index >= 0 && index < limit
+          ? "Enter opens the selected result. Use the arrow keys to change it."
+          : "Press Enter to search or open an address. Use the arrow keys to choose a result."
       }
       aria-label="Address or search"
       aria-describedby={watched && !editing ? "watch-label" : undefined}
@@ -1601,7 +1615,7 @@ function Browser() {
       }}
       onChange={(e) => {
         write(e.target.value);
-        if (palette) document.querySelector(".palette .results")?.scrollTo(0, 0);
+        document.getElementById("address-results")?.scrollTo(0, 0);
         highlight(mode === "palette" ? 0 : -1);
       }}
       onKeyDown={(e) => {
@@ -1611,7 +1625,9 @@ function Browser() {
           e.preventDefault();
           const i = Math.max(-1, Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
           highlight(i);
-          document.getElementById(`suggestion-${i}`)?.scrollIntoView({ block: "nearest" });
+          document
+            .getElementById(i < 0 ? "suggestion-input" : `suggestion-${i}`)
+            ?.scrollIntoView({ block: "nearest" });
         }
       }}
     />
@@ -1629,6 +1645,25 @@ function Browser() {
       role="listbox"
       aria-label={palette ? "Command palette results" : "Address suggestions"}
     >
+      {raw && (
+        <button
+          type="button"
+          role="option"
+          id="suggestion-input"
+          tabIndex={-1}
+          aria-selected={index < 0}
+          data-active={index < 0}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => choose(-1)}
+        >
+          {search ? <Search size={16} /> : <Globe2 size={16} />}
+          <span className="truncate font-medium">{value.trim()}</span>
+          <small className="subtle truncate result-url">
+            {search ? `Search with ${s.prefs.engine}` : "Open address"}
+          </small>
+          {index < 0 && <kbd>↵</kbd>}
+        </button>
+      )}
       {suggestions.slice(0, limit).map((item, i) => (
         <Fragment key={item.key ?? `${item.group}-${item.label}-${item.detail}`}>
           {palette && suggestions[i - 1]?.group !== item.group && <h2>{item.group}</h2>}
@@ -2144,7 +2179,7 @@ function Browser() {
                     <kbd>↑</kbd> <kbd>↓</kbd> Navigate
                   </span>
                   <span>
-                    <kbd>↵</kbd> Select
+                    <kbd>↵</kbd> {index < 0 ? "Search or open" : "Select"}
                   </span>
                   <span className="ml-auto tabular-nums">
                     {index < 0 ? `${limit} results` : `${index + 1} of ${limit}`}
@@ -2230,7 +2265,7 @@ function Browser() {
             <small
               id="find-count"
               role="status"
-              className="shrink-0 tabular-nums data-[empty=true]:text-(--attention)"
+              className="shrink-0 tabular-nums"
               data-empty={!!needle && s.findResult?.query === needle && !s.findResult.total}
               aria-atomic="true"
             >

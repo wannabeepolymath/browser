@@ -308,7 +308,17 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await expand("Customize a website");
   const editor = look.getByRole("region", { name: "Websites and Reader" });
   await editor.getByLabel("Hide elements").fill("p");
-  await editor.getByLabel("Custom CSS").fill("a { color: #117755; }");
+  const css = editor.getByRole("textbox", { name: "Custom CSS", exact: true });
+  const query = page.getByRole("searchbox", { name: "Search settings" });
+  const draft = "a { color: #117755; }";
+  await css.fill(draft);
+  await query.fill("Workspace icon");
+  await query.press("Enter");
+  assert.ok(await editor.isHidden());
+  await query.fill("CSS");
+  await query.press("Enter");
+  assert.ok(await css.evaluate((el) => el === document.activeElement));
+  assert.equal(await css.inputValue(), draft);
   await editor.getByRole("button", { name: "Apply", exact: true }).click();
   await web.waitForFunction(
     () =>

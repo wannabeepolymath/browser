@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowDownToLine,
+  ArrowRight,
   Bookmark,
   Brain,
   CircleX,
@@ -217,7 +218,7 @@ function History({ q, revision }: { q: string; revision: number }) {
     </>
   );
 }
-function ImportSection() {
+function ImportSection({ passwords }: { passwords: boolean }) {
   const [data, set] = useState<ImportReply>({});
   const [source, choose] = useState<NonNullable<ImportReply["browsers"]>[number]>();
   const [dir, select] = useState("");
@@ -425,9 +426,9 @@ function ImportSection() {
           </>
         ) : null}
         <p className="subtle mt-3">To move open tabs, bookmark them in a folder first.</p>
-        <p className="mt-4">Import from an exported file</p>
+        <p className="mt-4 font-medium">Import from a file</p>
         <p className="subtle">History files can come from Safari or Google Takeout.</p>
-        <div className="flex flex-wrap gap-2 mt-2">
+        <div className="import-files mt-2">
           <button type="button" className="secondary" onClick={() => request({ op: "file" })}>
             Bookmarks (HTML)…
           </button>
@@ -438,17 +439,23 @@ function ImportSection() {
           >
             History (JSON)…
           </button>
-          <button
-            className="secondary"
-            type="button"
-            onClick={() => {
-              const target = document.getElementById("import-passwords");
-              target?.scrollIntoView({ block: "center" });
-              target?.focus({ preventScroll: true });
-            }}
-          >
-            Go to passwords (CSV)
-          </button>
+          {passwords && (
+            <button
+              className="secondary inline-flex items-center justify-center gap-1"
+              type="button"
+              aria-description="Go to password import in Passwords"
+              onClick={() => {
+                const button = document.getElementById("import-passwords");
+                const target = button?.matches(":enabled")
+                  ? button
+                  : button?.closest<HTMLElement>("[data-setting]");
+                target?.scrollIntoView({ block: "center" });
+                target?.focus({ preventScroll: true });
+              }}
+            >
+              Passwords (CSV) <ArrowRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </fieldset>
       <div aria-live="polite">
@@ -1446,15 +1453,20 @@ function SettingsIndex({ state: s }: { state: State }) {
     scroller.addEventListener("focusin", locate);
     scroller.addEventListener("click", locate);
     scroller.addEventListener("scroll", update);
-    const target = takeSettingsTarget();
-    if (target) jump(target);
     update();
     return () => {
       scroller.removeEventListener("focusin", locate);
       scroller.removeEventListener("click", locate);
       scroller.removeEventListener("scroll", update);
     };
-  }, [jump]);
+  }, []);
+  // A menu command can target an already mounted Settings tab.
+  useLayoutEffect(() => {
+    const target = takeSettingsTarget();
+    if (!target) return;
+    search("");
+    jump(target);
+  });
   const term = query.trim().toLowerCase();
   const rank = ([, label, , keywords]: (typeof groups)[number]) =>
     label.toLowerCase() === term ? 0 : keywords.toLowerCase().split(", ").includes(term) ? 1 : 2;
@@ -1490,8 +1502,10 @@ function SettingsIndex({ state: s }: { state: State }) {
           value={query}
           onChange={(e) => search(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing && matches[0])
-              choose(matches[0][0]);
+            if (e.key !== "Enter" || e.nativeEvent.isComposing || !matches[0]) return;
+            // Moving focus during keydown must not insert a newline in the destination.
+            e.preventDefault();
+            choose(matches[0][0]);
           }}
         />
       </label>
@@ -1725,7 +1739,7 @@ function Settings({ state: s }: { state: State }) {
           )}
           {!s.private && (
             <div data-setting="import" tabIndex={-1}>
-              <ImportSection />
+              <ImportSection passwords={!!s.fillTouchID} />
             </div>
           )}
           <div data-setting="updates" tabIndex={-1}>

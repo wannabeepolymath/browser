@@ -108,6 +108,8 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       expect(html).not.toContain("<img");
       expect(html).toContain("Tab 1 of 2");
       expect(html).toContain("Tab 2 of 2");
+      expect(html.match(/class="tile-position /g)).toHaveLength(2);
+      expect(html).not.toMatch(/class="tile-preview">[^<]*Tab [12] of 2/);
       expect(html).toContain("Watch tab 1");
       expect(html).toContain("Watch tab 2");
       expect(html).not.toMatch(/<span[^>]*aria-hidden="true"[^>]*>.*?Watch tab/s);
@@ -120,6 +122,10 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     const [first, second] = render(true).split("</button>");
     expect(first).not.toContain("Takeover requested");
     expect(second).toContain("Takeover requested");
+    expect(render(false)).toContain("Takeover requested");
+    expect(second?.indexOf("Takeover requested")).toBeLessThan(
+      second?.indexOf("tile-preview") ?? 0,
+    );
     card.handoffs = [];
     card.state = "waiting_auth";
     expect(render(true)).not.toContain("Waiting for sign-in");

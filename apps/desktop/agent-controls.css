@@ -45,10 +45,12 @@ svg[data-agent-colour] {
   position: relative;
   display: grid;
   place-content: center;
-  gap: 3px;
+  justify-items: center;
+  gap: 7px;
+  color: var(--muted);
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 168px;
+  max-height: 120px;
   margin-top: auto;
   border-radius: var(--control-radius);
   background: var(--field);
@@ -58,12 +60,11 @@ svg[data-agent-colour] {
 .tile-preview img {
   border-radius: inherit;
 }
-.tile-preview strong {
-  font-size: 18px;
-  letter-spacing: -0.02em;
+.tile-position {
+  font-size: var(--detail-size);
+  color: var(--muted);
 }
-.task-tile[data-attention="true"] .tile-preview:has(strong) {
-  background: color-mix(in srgb, var(--attention) 6%, var(--paper));
+.task-tile[data-attention="true"] .tile-position .warning {
   color: var(--attention);
 }
 .task-tile:not(:has(.tile-preview)) .tile-caption {
@@ -83,14 +84,18 @@ svg[data-agent-colour] {
 .task-list .task-meta {
   margin-top: 2px;
 }
-.chat-review {
-  border-top: 1px solid var(--edge);
-  padding-top: 8px;
+.chat-dock .chat-review {
+  min-height: 34px;
+  padding: 6px 10px;
+  color: var(--attention);
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
-.chat-review .link {
-  min-height: 30px;
-  margin-inline: 0 -8px;
-  color: var(--accent);
+.chat-dock .chat-review:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.chat-notice {
+  border-top: 1px solid var(--edge);
+  padding-top: 12px;
 }
 .chat-notice .icon {
   margin: -5px -6px 0 0;
@@ -99,6 +104,21 @@ svg[data-agent-colour] {
   min-height: 30px;
   padding: 4px 6px;
   border-color: transparent;
+}
+.chat-dock {
+  container-type: inline-size;
+}
+@container (min-width: 368px) {
+  .chat-models label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .chat-models select {
+    flex: 1;
+    margin-top: 0;
+    min-width: 0;
+  }
 }
 .chat-models select:hover:enabled {
   background: var(--hover);

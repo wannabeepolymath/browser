@@ -34,7 +34,10 @@ export function pageLink(url: string) {
   };
 }
 export const run = (c: Command) => send("command", c);
-let settingsTarget: "connections" | "privacy" | "import" | undefined;
+let settingsTarget: "connections" | "privacy" | "import" | "updates" | undefined;
+export function showUpdateStatus() {
+  settingsTarget = "updates";
+}
 export function openSettings(target: NonNullable<typeof settingsTarget>) {
   settingsTarget = target;
   run("settings");

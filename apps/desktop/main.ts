@@ -655,6 +655,7 @@ class Shell {
   takeoverTab: string | null = null;
   approveAfter = Infinity;
   ready = false;
+  private showUpdatesOnReady = false;
   constructor(privateMode = false, state?: WindowState) {
     this.profile = privateMode ? profile(true) : regular;
     this.tabs = new Tabs(state);
@@ -2139,8 +2140,10 @@ class Shell {
       }
       case "checkUpdates":
         void updates.check();
-        if (t.url === "browzer://settings/") return;
-        return this.open("browzer://settings/");
+        if (t.url !== "browzer://settings/") this.open("browzer://settings/");
+        if (!this.ready) this.showUpdatesOnReady = true;
+        else this.paint("updates");
+        return;
       case "settings":
       case "downloads":
       case "history":
@@ -2315,7 +2318,9 @@ class Shell {
       case "ready":
         this.ready = true;
         syncRecent();
-        this.paint(this.tabs.active.url === home ? "address" : undefined);
+        if (this.showUpdatesOnReady) this.paint("updates");
+        else this.paint(this.tabs.active.url === home ? "address" : undefined);
+        this.showUpdatesOnReady = false;
         if (!hidden) this.win.show();
         if (blocker === undefined) {
           blocker = "unavailable";

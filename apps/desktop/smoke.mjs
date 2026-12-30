@@ -2607,6 +2607,14 @@ try {
     ]) {
       for (let i = 0; i < steps; i++) await separator.press("ArrowRight");
       assert.equal((await dock.boundingBox()).width, width);
+      const lines = await dock.locator(".chat-models label > span").evaluateAll((labels) =>
+        labels.map((label) => {
+          const range = document.createRange();
+          range.selectNodeContents(label);
+          return range.getClientRects().length;
+        }),
+      );
+      assert.deepEqual(lines, [1, 1], `Model and Effort must each fit on one line at ${width}px`);
       const m = await model.boundingBox();
       const e = await effort.boundingBox();
       assert.ok(m.x + m.width < e.x && e.x + e.width <= (await dock.boundingBox()).x + width);
@@ -3101,6 +3109,15 @@ try {
     process.exit(0);
   }
   async function checkUpdates() {
+    await page.waitForFunction(() => {
+      const section = document.querySelector('[data-setting="updates"]');
+      const status = section?.querySelector('[role="status"]');
+      if (!status || !section.contains(document.activeElement)) return false;
+      const bounds = section.parentElement.getBoundingClientRect();
+      const rect = status.getBoundingClientRect();
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+    });
+    assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Updates");
     await page
       .getByRole("region", { name: "Updates", exact: true })
       .getByText("Unavailable in a development run", { exact: true })
@@ -3373,7 +3390,7 @@ try {
         fields.every((field) => {
           const css = getComputedStyle(field);
           const width =
-            field.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+            field.offsetWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
           return (
             width >= 85 && (css.boxShadow !== "none" || css.backgroundColor !== "rgba(0, 0, 0, 0)")
           );
@@ -3589,6 +3606,12 @@ try {
   await suggestion.locator(".site-icon").waitFor();
   await suggestion.getByText(new URL(url).host, { exact: true }).waitFor();
   assert.equal(await page.locator(".results .action-hint").count(), 0);
+  assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-input");
+  await address.press("ArrowDown");
+  assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-0");
+  await address.press("ArrowUp");
+  assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-input");
+  assert.equal(await address.inputValue(), url);
   await address.blur();
   await page.locator(".results").waitFor({ state: "detached" });
   // Let the resize observer restore the page after the suggestions close.
@@ -3932,8 +3955,15 @@ try {
   await page.getByLabel("Find in page").fill("reading");
   assert.equal(await Promise.race([matches, delay(3500).then(() => -1)]), 1);
   await page.getByText("1 of 1", { exact: true }).waitFor();
+  const matchColour = await page
+    .locator("#find-count")
+    .evaluate((el) => getComputedStyle(el).color);
   await page.getByLabel("Find in page").fill("no-match-6825");
   await page.getByText("No matches", { exact: true }).waitFor();
+  assert.notEqual(
+    await page.locator("#find-count").evaluate((el) => getComputedStyle(el).color),
+    matchColour,
+  );
   await page.getByLabel("Find in page").clear();
   const findStatus = page.getByRole("search", { name: "Page matches" }).getByRole("status");
   assert.equal(await findStatus.textContent(), "");
@@ -4045,8 +4075,10 @@ try {
   const workspaceButton = (name) => page.getByRole("button", { name, exact: true });
   const workspaceName = page.getByLabel("Workspace name");
   const workspaceColour = page.getByLabel("Workspace colour");
-  const backAtSwitcher = () =>
-    page.waitForFunction(() => document.activeElement.matches(".workspaces select"));
+  const backAtSwitcher = async () => {
+    await page.locator(".workspace-dialog").waitFor({ state: "detached" });
+    await page.waitForFunction(() => document.activeElement.matches(".workspaces select"));
+  };
   await manage();
   assert.ok(await workspaceButton("Delete Personal").isDisabled());
   assert.ok(await workspaceButton("Delete Personal").getAttribute("aria-description"));
