@@ -978,6 +978,7 @@ function RevealPassword({
 }
 
 function Updates({ state: { update, private: privateMode } }: { state: State }) {
+  const removal = useRef<HTMLDialogElement>(null);
   const { status, configured, version } = update;
   const unavailable = status === "unavailable";
   const staged = status === "ready" || status === "later" || status === "waiting";
@@ -1021,7 +1022,7 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
                 currentTarget.closest("section")?.scrollIntoView({ block: "start" });
             }}
           >
-            <summary>GitHub token{configured && " · Configured"}</summary>
+            <summary>GitHub token{configured && " · Saved on this Mac"}</summary>
             <p className="subtle">
               Use a fine-grained token for wannabeepolymath/browser with read-only access to
               Contents.
@@ -1047,15 +1048,56 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
                 pattern="[!-~]+"
                 disabled={busy || staged}
               />
-              <button type="submit" disabled={busy || staged}>
+              <button type="submit" className="primary" disabled={busy || staged}>
                 Save
               </button>
-              {configured && (
-                <button type="button" disabled={busy} onClick={() => act("remove")}>
-                  Remove
-                </button>
-              )}
             </form>
+            {configured && (
+              <>
+                <button
+                  type="button"
+                  className="warning my-2 inline-flex items-center gap-1.5 px-2 py-1.5"
+                  disabled={busy}
+                  onClick={() => removal.current?.showModal()}
+                >
+                  <Trash2 size={14} /> Remove saved token
+                </button>
+                <dialog
+                  ref={removal}
+                  className="token-dialog"
+                  aria-labelledby="remove-token-title"
+                  aria-describedby="remove-token-detail"
+                >
+                  <div className="tray">
+                    <div>
+                      <strong id="remove-token-title">Remove the saved GitHub token?</strong>
+                      <p id="remove-token-detail" className="subtle mt-1">
+                        Updates may need a token again. Removing it from this Mac won’t revoke it on
+                        GitHub.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary ml-auto"
+                      onClick={() => removal.current?.close()}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary warning"
+                      disabled={busy}
+                      onClick={() => {
+                        removal.current?.close();
+                        act("remove");
+                      }}
+                    >
+                      Remove token
+                    </button>
+                  </div>
+                </dialog>
+              </>
+            )}
           </details>
         ))}
     </section>

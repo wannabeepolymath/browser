@@ -2590,6 +2590,24 @@ try {
     assert.equal(await input.inputValue(), "");
     assert.equal(await dock.getByText("Local reading list", { exact: false }).count(), 0);
     await widths("sent");
+    const saveMessage = button("Save as task");
+    assert.equal(await saveMessage.count(), 3);
+    const lastSave = saveMessage.last();
+    assert.ok(
+      await lastSave.evaluate((button) => {
+        const message = button.previousElementSibling.getBoundingClientRect();
+        const action = button.getBoundingClientRect();
+        return action.right <= message.left && action.top < message.bottom && action.width >= 24;
+      }),
+    );
+    await lastSave.click();
+    assert.equal(
+      await dock.locator('[name="instructions"]').inputValue(),
+      "Summarize the reading list.",
+    );
+    await button("Cancel").click();
+    await lastSave.waitFor();
+    assert.ok(await lastSave.evaluate((el) => el === document.activeElement));
     await attach.click();
     await owner.evaluate((wc) =>
       wc.executeJavaScript(`{

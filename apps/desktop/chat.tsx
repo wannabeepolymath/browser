@@ -6,6 +6,7 @@ import {
   FilePen,
   FolderOpen,
   History,
+  ListPlus,
   MessageSquare,
   Paperclip,
   RotateCw,
@@ -196,7 +197,7 @@ export function Conversation({
     return (
       <button
         type="button"
-        className="flex w-full items-center gap-2 px-2 py-2 text-left wrap-normal"
+        className="flex w-full items-center gap-2 border border-(--edge) px-3 py-2 text-left wrap-normal"
         onClick={() => {
           write(text);
           if (withPage) attach(chat.page?.key);
@@ -205,6 +206,7 @@ export function Conversation({
       >
         <Graphic size={14} className="subtle" />
         {text}
+        <ChevronRight size={14} className="subtle ml-auto shrink-0" aria-hidden="true" />
       </button>
     );
   }
@@ -315,7 +317,7 @@ export function Conversation({
         </button>
       )}
       <div
-        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed"
+        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed border-t border-(--edge)"
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
@@ -370,13 +372,15 @@ export function Conversation({
           <>
             <div className="space-y-1">
               <strong className="text-[15px]">Start a conversation</strong>
-              <p className="subtle">
-                Attach a page to share it when you send. Select text on the page to share just that
-                part.
-              </p>
+              {canAttach && !changed && (
+                <p className="subtle">
+                  Attach this page to share it when you send. Select text first to share only the
+                  selection.
+                </p>
+              )}
             </div>
             {!draft && (
-              <div className="-mx-2">
+              <div className="space-y-2">
                 {suggestion("Summarise this page", true)}
                 {suggestion("Explain the selected text", true)}
                 {suggestion("What does this project do?")}
@@ -812,8 +816,8 @@ function Entry({
     );
   if (item.type === "user")
     return (
-      <div>
-        <p className="ml-auto w-fit max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
+      <div className="flex flex-row-reverse items-start gap-1">
+        <p className="min-w-0 max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
           {item.page && (
             <span className="block subtle truncate text-xs" title={item.page}>
               {item.page}
@@ -824,11 +828,13 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle block ml-auto mt-1 px-2 py-1.5 text-xs"
+            className="icon subtle shrink-0"
+            title="Save as task"
+            aria-label="Save as task"
             data-save-task=""
             onClick={(e) => save(item.text, e.currentTarget)}
           >
-            Save as task
+            <ListPlus size={16} />
           </button>
         )}
       </div>
