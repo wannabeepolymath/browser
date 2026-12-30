@@ -278,7 +278,13 @@ test("chat keeps review and model controls available after the notice is dismiss
     expect(view({ ...chat, status: "signedOut" })).toContain('data-align-end="false"');
     expect(view(chat)).toContain("Open a webpage");
     const page = { key: "p", title: "Library", host: "example.test", icon: undefined };
-    expect(view({ ...chat, page })).not.toContain("Open a webpage");
+    const starters = view({ ...chat, page });
+    expect(starters).not.toContain("Open a webpage");
+    expect(starters).toContain("title, site and path");
+    expect(starters).toContain("page text if nothing is selected");
+    expect(starters).not.toContain("only the selection");
+    expect(view(chat)).not.toContain("title, site and path");
+    expect(view(chat)).toContain("What does this project do?");
     const saved = { ...defaults, chatModel: "test" };
     const fallback = "Using Codex defaults";
     expect(view({ ...chat, models: [] }, saved)).toContain(fallback);

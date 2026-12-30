@@ -414,19 +414,19 @@ export function Conversation({
             <p className="subtle">Detected — chat support is not available yet</p>
           </div>
         )}
-        {ready && !items.length && !draft && (
+        {ready && !items.length && !draft && !attached && (
           <>
             <div className="space-y-1">
               <strong className="text-[15px]">Start a conversation</strong>
-              {!chat.page && !changed && (
+              {!chat.page && (
                 <p className="subtle">
                   Ask about your project here. Open a webpage to attach it or share selected text.
                 </p>
               )}
-              {canAttach && !changed && (
+              {canAttach && (
                 <p className="subtle">
-                  Attach this page to share it when you send. Select text first to share only the
-                  selection.
+                  Page prompts create a draft. Send includes the title, site and path, plus selected
+                  text or page text if nothing is selected.
                 </p>
               )}
             </div>
@@ -536,7 +536,8 @@ export function Conversation({
       )}
       {page && (
         <p className="mx-4 mt-1 text-xs subtle" role="status">
-          Sends selected text, or page text if nothing is selected.
+          Sends selected text, or page text if nothing is selected. Includes the title, site and
+          path.
         </p>
       )}
       {chat.memoryDeleted && (
