@@ -160,6 +160,24 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     "The chosen category opens without a previous heading showing through",
   );
   await capture("narrow");
+  const tools = page.locator(".rail .sections button");
+  assert.equal(await tools.count(), 4);
+  assert.ok(
+    await tools.evaluateAll((buttons) => {
+      const grip = document.querySelector(".rail-resize").getBoundingClientRect();
+      return buttons.every((button) => {
+        const rect = button.getBoundingClientRect();
+        return rect.width >= 24 && rect.left >= 75 && rect.right <= grip.left;
+      });
+    }),
+    "The toolbar clears the window controls and resize handle at maximum interface scale",
+  );
+  await tools.nth(2).focus();
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await tools.last().evaluate((button) => getComputedStyle(button).outlineStyle),
+    "solid",
+  );
   assert.equal(await look.evaluate((e) => e.scrollWidth <= e.clientWidth + 2), true);
   await button("Reset defaults").click();
   await resize(1400, 850);
@@ -212,8 +230,11 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await button("Apply received settings").click();
   await look.getByText("Synced appearance applied.").waitFor();
   const sync = look.getByLabel("Automatic sync", { exact: true });
-  await sync.check();
+  // The controlled switch updates only after the main process checks the folder.
+  assert.equal(await sync.isChecked(), false);
+  await sync.click();
   await look.getByText(/Browzer checks for changes/).waitFor();
+  assert.equal(await sync.isChecked(), true);
   const shared = join(location, "Browzer Appearance.json");
   const remote = JSON.parse(readFileSync(shared, "utf8"));
   const remoteData = JSON.stringify({ ...remote, mode: "dark" });
@@ -235,9 +256,14 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   while (JSON.parse(readFileSync(shared, "utf8")).mode !== "light" && Date.now() < until)
     await new Promise((done) => setTimeout(done, 200));
   assert.equal(JSON.parse(readFileSync(shared, "utf8")).mode, "light");
+  await sync.click();
+  await button("Send").waitFor();
+  await button("Receive").waitFor();
+  assert.equal(await sync.isChecked(), false);
+  assert.equal(await look.locator(".look-folder strong").innerText(), location.split("/").at(-1));
   await button("Disconnect").click();
-  console.log("PASS automatic inbound and outbound theme sync, manual review and disconnect");
   await button("Choose sync folder…").waitFor();
+  console.log("PASS inbound and outbound theme sync, switch off, manual review and disconnect");
   await expand("Saved themes and sharing");
   await page.screenshot({ path: join(location, "wallpaper.png"), scale: "css" });
   await expand("Wallpaper and Dock icon");

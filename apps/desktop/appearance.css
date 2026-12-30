@@ -604,7 +604,9 @@
   font-weight: 550;
 }
 .look .look-folder .link {
-  color: var(--muted);
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .settings-index .settings-jump {
   display: none;
@@ -669,8 +671,9 @@
   .shell[data-compact="false"]:has(.settings-page) > .rail {
     width: min(var(--rail-width), max(172px, calc(29vw / var(--ui-scale, 1))));
   }
-  .shell[data-side="Left"]:has(.settings-page) > .rail .sections {
-    padding-left: calc(76px / var(--ui-scale, 1));
+  .shell[data-side="Left"][data-compact="false"]:has(.settings-page) > .rail .sections {
+    /* The rail itself contributes 10px to the window control clearance. */
+    padding-left: calc(76px / var(--ui-scale, 1) - 10px);
   }
   .shell .settings-page {
     padding-inline: 18px;
@@ -684,8 +687,27 @@
 .shell[data-contrast="true"] .rail .tab[data-pinned="false"] .tab-select:not(:focus-visible) {
   outline: none;
 }
-.shell[data-contrast="true"] .rail .sections {
-  gap: 3px;
+/* Keep the strong outline on selected, hovered and keyboard-focused tools. */
+.shell[data-contrast="true"]
+  :is(.rail .sections, .body > header)
+  .icon:not(:hover, :focus-visible, [data-active="true"]) {
+  outline: none;
+  color: var(--ink);
+}
+.settings-content .look .row:is(:hover, :focus-within) {
+  background: transparent;
+}
+.settings-content .look label.row:has(> input[type="checkbox"]):hover {
+  color: var(--accent);
+  cursor: pointer;
+}
+.settings-content .look .look-actions button:not(.link, .primary) {
+  border: 1px solid color-mix(in srgb, var(--ink) 22%, transparent);
+}
+.look .look-actions button:not(.link):enabled:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--paper);
 }
 .look .look-title button,
 .look .look-sample + span {
