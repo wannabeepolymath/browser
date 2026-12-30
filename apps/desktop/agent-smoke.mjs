@@ -491,10 +491,31 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       await shellWindow.evaluate((w) => w.setSize(780, 580));
       await page.locator('[data-compact="true"]').waitFor();
       assert.ok(await page.locator("main").evaluate((el) => el.clientWidth > 365));
-      await page.waitForFunction(() => {
-        const steps = document.querySelector(".task-steps");
-        return steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight <= 2;
+      const atLatest = () =>
+        page.waitForFunction(() => {
+          const steps = document.querySelector(".task-steps");
+          return steps && steps.scrollHeight - steps.scrollTop - steps.clientHeight <= 2;
+        });
+      await atLatest();
+      // Chromium can restore the old compact scroll offset after new steps arrive.
+      await shellWindow.evaluate((w, [width, height]) => w.setSize(width, height), size);
+      await page.locator('[data-compact="false"]').waitFor();
+      await agent.task_progress({ taskId: sessionId, message: "Checked availability" });
+      await panel.getByText("Checked availability").waitFor();
+      await atLatest();
+      await shellWindow.evaluate((w) => w.setSize(780, 580));
+      await page.locator('[data-compact="true"]').waitFor();
+      await atLatest();
+      const steps = panel.locator(".task-steps");
+      await steps.evaluate((node) => {
+        node.scrollTop = 0;
+        return new Promise((resolve) =>
+          node.addEventListener("scroll", () => resolve(), { once: true }),
+        );
       });
+      await agent.task_progress({ taskId: sessionId, message: "Reviewed options" });
+      await panel.getByText("Reviewed options").waitFor();
+      assert.equal(await steps.evaluate((node) => node.scrollTop), 0);
       await page.keyboard.press("Escape");
       await panel.waitFor({ state: "detached" });
       await page.locator('[data-compact="false"]').waitFor();
