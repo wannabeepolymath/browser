@@ -2341,7 +2341,17 @@ try {
     await page.getByLabel("Close split view").click();
     await size(800);
     await menu("Alt+S", "Toggle Split View");
-    await page.getByText(/Make the window wider/).waitFor();
+    const notice = page.getByRole("status").filter({ hasText: /Make the window wider/ });
+    await notice.waitFor();
+    assert.ok(
+      await notice.evaluate((node) => {
+        const rect = node.getBoundingClientRect();
+        return (
+          rect.top >= document.querySelector(".body header").getBoundingClientRect().bottom - 1 &&
+          rect.bottom <= document.querySelector("main").getBoundingClientRect().top + 1
+        );
+      }),
+    );
     await shot("narrow");
     await size(1250);
     await menu("Alt+S", "Toggle Split View");

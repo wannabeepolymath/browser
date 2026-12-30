@@ -996,16 +996,21 @@ export function TaskForm({
   const [length, setLength] = useState(instructions.length);
   const id = useId();
   const over = length > 2000;
+  const fromChat = !task && !!instructions;
   const alert = error && (
     <p role="alert" className="warning" id={`${id}-error`}>
       {error}
     </p>
   );
   function feedback(field: string) {
-    const count = field === "address" ? "" : `${id}-${field}`;
+    const descriptions = [
+      invalid === field && `${id}-error`,
+      field !== "address" && `${id}-${field}`,
+      field === "instructions" && fromChat && `${id}-context`,
+    ];
     return {
       "aria-invalid": invalid === field || (field === "instructions" && over),
-      "aria-describedby": invalid === field ? `${id}-error ${count}`.trim() : count || undefined,
+      "aria-describedby": descriptions.filter(Boolean).join(" ") || undefined,
     };
   }
   return (
@@ -1098,6 +1103,12 @@ export function TaskForm({
           defaultValue={instructions}
           className="field block mt-1 w-full resize-y select-text focus-visible:outline-2 focus-visible:outline-(--accent)"
         />
+        {fromChat && (
+          <p id={`${id}-context`} className="mt-1 subtle text-xs">
+            Chat history and attachments won’t carry over. Include the steps and links this task
+            needs.
+          </p>
+        )}
         {invalid === "instructions" && alert}
       </div>
       <label>

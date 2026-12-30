@@ -477,6 +477,19 @@ test("Agents offers New task even when empty and reuses the chat form's kind cho
     expect(form).toContain("Kind");
     expect(form).toContain('value="task" selected="">Task');
     expect(form).toContain("Research report");
+    const hint = "Chat history and attachments won’t carry over.";
+    const fromChat = renderToStaticMarkup(
+      createElement(TaskForm, { instructions: "Check again.", close() {} }),
+    );
+    expect(fromChat).toContain(hint);
+    expect(fromChat).toContain("Check again.");
+    expect(form).not.toContain(hint);
+    const task = saved.list()[0];
+    if (!task) throw Error("Expected a saved task");
+    const edit = renderToStaticMarkup(
+      createElement(TaskForm, { instructions: task.instructions, task, close() {} }),
+    );
+    expect(edit).not.toContain(hint);
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }

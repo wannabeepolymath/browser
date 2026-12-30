@@ -103,9 +103,6 @@ svg[data-agent-colour] {
 .task-list .task-meta {
   font-size: var(--detail-size);
 }
-.task-title .task-log {
-  margin-right: -8px;
-}
 .task-list .task-title {
   row-gap: 2px;
 }
@@ -214,6 +211,7 @@ svg[data-agent-colour] {
 }
 [data-agent-density="compact"] {
   --panel-gap: 9px;
+  --message-gap: 6px;
 }
 [data-agent-density="roomy"] {
   --panel-gap: 21px;
@@ -227,7 +225,7 @@ svg[data-agent-colour] {
     padding-block: calc(var(--panel-gap) / 3);
   }
   & .chat-log > :not(:last-child) {
-    margin-block-end: var(--panel-gap);
+    margin-block-end: var(--message-gap, var(--panel-gap));
   }
 }
 [data-agent-minimal="true"] {

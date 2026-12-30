@@ -21,6 +21,7 @@ import {
   FileCode,
   FolderPlus,
   Globe2,
+  Info,
   KeyRound,
   LoaderCircle,
   LockKeyhole,
@@ -84,6 +85,7 @@ import type { LoginChoice, LoginOffer } from "./login";
 import {
   blockingStatus,
   canPair,
+  chatWidth,
   colours,
   compactTabNames,
   engines,
@@ -1477,8 +1479,14 @@ function Browser() {
   const hideRail =
     !keepControls && (rail.hideSidebar || (!horizontal && rail.autoHide && !hoverRail));
 
-  // Watching temporarily borrows the sidebar space without changing the saved layout.
-  const compactPanel = ((stage && panel) || chat) && narrow;
+  // Reserve room for the preview host and actions without changing the saved sidebar.
+  // Use the expanded width so compacting the sidebar cannot trigger a resize loop.
+  const tightPreview =
+    !!s.peek &&
+    chat &&
+    innerWidth - chatWidth(dockWidth, innerWidth) - rail.width * ((options.scale ?? 100) / 100) <
+      260;
+  const compactPanel = (((stage && panel) || chat) && narrow) || tightPreview;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const sideAddress = rail.address === "Sidebar" && !horizontal && !compact && !hideRail;
   const narrowToolbar = toolbarWidth < (rail.tabs === "Right" || hideRail ? 690 : 610);
@@ -1754,7 +1762,9 @@ function Browser() {
   );
   const sidebarBar = !hideRail && tall && !compact && !horizontal && bar.length <= 2;
   const showTitle = compact && !hideRail && !hideToolbar && !stage;
-  const titlePicker = showTitle && !bar.length && compactPanel && tall && list.ordered.length > 1;
+  // Keep the picker in the rail when a separate title row would take space from panes.
+  const titlePicker =
+    showTitle && !pair && !s.peek && !bar.length && compactPanel && tall && list.ordered.length > 1;
   function identify(target: EventTarget) {
     if (!showTitle || (!bar.length && !titlePicker) || !(target instanceof Element)) return;
     const row = target.closest<HTMLElement>("[data-tab], [data-watch]");
@@ -2269,18 +2279,16 @@ function Browser() {
             <Icon label="Stop all agents" icon={CircleStop} click={() => run("stopAgents")} />
           )}
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
-          {message?.id === tab.id && !prompt && (
-            <div
-              role="status"
-              className="pointer-events-none absolute left-1/2 w-max max-w-[95%] -translate-x-1/2 rounded-lg bg-[var(--paper)] px-3 py-2 shadow"
-            >
-              {message.text}
-            </div>
-          )}
           {prompt && !editing && (
             <PromptTray key={`${prompt.id}-${fullPrompt}`} prompt={prompt} fullWidth={fullPrompt} />
           )}
         </header>
+        {message?.id === tab.id && !prompt && !editing && !s.fill && !s.login && (
+          <div role="status" className="tray justify-center border-b border-(--edge) bg-(--tint)">
+            <Info size={15} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0 wrap-anywhere">{message.text}</span>
+          </div>
+        )}
         {!prompt &&
           (s.fill ? (
             <FillTray row={s.fill} />
