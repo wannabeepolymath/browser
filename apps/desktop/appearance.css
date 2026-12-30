@@ -1,7 +1,7 @@
 /* Chrome scale is deliberately separate from native page geometry and website zoom. */
 .shell > .rail,
 .shell > .horizontal,
-.shell > .body > :is(header, .bar, .tray),
+.shell > .body > :is(header, .bar, .tray, .workspace-dialog, .find-bar),
 .shell .page-split > .chat-dock > :not(.chat-resize),
 .shell main > article,
 .shell .pane > article {
@@ -361,8 +361,13 @@
   padding: 0;
 }
 .look-order .row {
-  cursor: grab;
   gap: 5px;
+}
+.look-order .row[draggable="true"] {
+  cursor: grab;
+}
+.look-order .row[draggable="false"] > :first-child {
+  visibility: hidden;
 }
 .look-order label {
   flex: 1;

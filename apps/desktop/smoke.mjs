@@ -3366,12 +3366,19 @@ try {
     await cmd("bookmarks");
     await page.getByLabel("Folder for Research").waitFor();
     await page.getByLabel("Folder for Reading").waitFor();
+    const folderFields = page.locator(".bookmark-folder input");
+    assert.ok((await folderFields.count()) >= 2);
     assert.ok(
-      await page
-        .locator('input[placeholder="Add folder"]')
-        .evaluateAll((fields) =>
-          fields.every((field) => getComputedStyle(field).backgroundColor !== "rgba(0, 0, 0, 0)"),
-        ),
+      await folderFields.evaluateAll((fields) =>
+        fields.every((field) => {
+          const css = getComputedStyle(field);
+          const width =
+            field.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+          return (
+            width >= 85 && (css.boxShadow !== "none" || css.backgroundColor !== "rgba(0, 0, 0, 0)")
+          );
+        }),
+      ),
     );
     await cmd("close");
     await button("Undo").click();
@@ -3928,7 +3935,8 @@ try {
   await page.getByLabel("Find in page").fill("no-match-6825");
   await page.getByText("No matches", { exact: true }).waitFor();
   await page.getByLabel("Find in page").clear();
-  assert.equal(await page.locator(".tray [role=status]").textContent(), "");
+  const findStatus = page.getByRole("search", { name: "Page matches" }).getByRole("status");
+  assert.equal(await findStatus.textContent(), "");
   await page.getByLabel("Close find").click();
   await cmd("source");
   await page.waitForFunction(() =>
@@ -4029,7 +4037,11 @@ try {
   await cmd("reopen");
   await tabCount(2);
   const switcher = page.getByLabel("Workspace", { exact: true });
-  const manage = () => switcher.selectOption("manage");
+  const manage = async () => {
+    await switcher.selectOption("manage");
+    await page.locator(".workspace-dialog:modal").waitFor();
+    assert.ok(await page.getByRole("dialog", { name: "Workspaces" }).isVisible());
+  };
   const workspaceButton = (name) => page.getByRole("button", { name, exact: true });
   const workspaceName = page.getByLabel("Workspace name");
   const workspaceColour = page.getByLabel("Workspace colour");
@@ -4044,6 +4056,7 @@ try {
   await page.locator('.workspaces[title="Reading"]').waitFor();
   await manage();
   await workspaceButton("Rename Reading").press("Enter");
+  assert.ok(await workspaceName.evaluate((el) => document.activeElement === el));
   await workspaceName.fill("   ");
   assert.ok(await workspaceButton("Save").isDisabled());
   await workspaceName.fill("Discard");
@@ -4092,8 +4105,22 @@ try {
   await page.waitForFunction(() =>
     document.querySelector("article .link")?.textContent.includes("Local library"),
   );
+  await page
+    .locator("article .link mark")
+    .filter({ hasText: /^libr$/i })
+    .first()
+    .waitFor();
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
+  const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  await settingsSearch.fill("reduce motion");
+  await settingsSearch.press("Enter");
+  const reduceMotion = page.getByRole("checkbox", { name: "Reduce motion" });
+  assert.ok(await reduceMotion.evaluate((el) => document.activeElement === el));
+  assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Appearance");
+  await settingsSearch.fill("browsing");
+  await settingsSearch.press("Enter");
+  assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Browsing");
   await cmd("checkUpdates");
   await checkUpdates();
   await importSection(page);

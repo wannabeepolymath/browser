@@ -1,5 +1,5 @@
 import { Check, RotateCcw, Undo2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AgentControls } from "./agent-controls";
 import {
   color,
@@ -466,6 +466,10 @@ export function AppearancePanel({ state: s }: { state: State }) {
     { appearance: Look; theme?: Pack["mode"]; layout?: "vertical" | "horizontal" }[]
   >([]);
   const [generator, openGenerator] = useState(false);
+  const sliderDrag = useRef<{ recorded: boolean } | null>(null);
+  const endDrag = () => {
+    sliderDrag.current = null;
+  };
   const id = s.current;
   const workspace = s.spaces.find((w) => w.id === id);
   const w = a.workspaces?.[id] ?? {};
@@ -475,6 +479,9 @@ export function AppearancePanel({ state: s }: { state: State }) {
     scheme === "dark" ||
     (scheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   function record(part: Look, mode?: Pack["mode"]) {
+    // The live preview receives every value, but one slider drag is one Undo.
+    if (sliderDrag.current?.recorded) return;
+    if (sliderDrag.current) sliderDrag.current.recorded = true;
     // Undo only fields changed here, even if another window edited settings meanwhile.
     const before = Object.fromEntries(Object.keys(part).map((k) => [k, a[k as keyof Look]]));
     const tabs = "layout" in part;
@@ -521,7 +528,20 @@ export function AppearancePanel({ state: s }: { state: State }) {
     change({ workspaces });
   };
   return (
-    <div data-setting="appearance" tabIndex={-1} className="look">
+    <div
+      data-setting="appearance"
+      tabIndex={-1}
+      className="look"
+      onPointerDownCapture={(e) => {
+        sliderDrag.current =
+          e.target instanceof HTMLInputElement && e.target.type === "range"
+            ? { recorded: false }
+            : null;
+      }}
+      onPointerUpCapture={endDrag}
+      onPointerCancelCapture={endDrag}
+      onKeyDownCapture={endDrag}
+    >
       <div className="look-title">
         <h2>Appearance</h2>
         <button
@@ -735,17 +755,15 @@ export function AppearancePanel({ state: s }: { state: State }) {
             <summary>Generate with Codex</summary>
             {generator && <Generate choose={apply} />}
           </details>
+          <details hidden={local}>
+            <summary>Websites and Reader</summary>
+            <SiteControls state={s} />
+          </details>
           {!local && (
-            <>
-              <details>
-                <summary>Websites and Reader</summary>
-                <SiteControls state={s} />
-              </details>
-              <details>
-                <summary>Agent display and alerts</summary>
-                <AgentControls state={s} />
-              </details>
-            </>
+            <details>
+              <summary>Agent display and alerts</summary>
+              <AgentControls state={s} />
+            </details>
           )}
         </>
       )}

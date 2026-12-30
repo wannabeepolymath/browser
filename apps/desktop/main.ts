@@ -2057,6 +2057,7 @@ class Shell {
         if (t.crashed || t.error) this.navigate(t, t.url);
         else wc.reload();
         return;
+      case "workspace":
       case "palette": {
         const wc = this.displayed;
         if (!wc) return;
@@ -2087,7 +2088,6 @@ class Shell {
         return this.paint(command);
       }
       case "address":
-      case "workspace":
       case "find":
         return this.paint(command);
       case "findNext":

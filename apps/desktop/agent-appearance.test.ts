@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { agentAppearance, agentBadge, agentNoticeOptions, tileCaption } from "./agent-appearance";
 import type { Centre } from "./agent-model";
+import type { ChatState } from "./chat/host";
 import { defaults, preferences } from "./model";
 
 const id = "9ebc2815-9234-4063-a17a-9cbbc78130ba";
@@ -58,7 +59,7 @@ test("a preview can have no host, and only the matching tab can supply its capti
   expect(tileCaption("a", frame, false)).toBe("Previews off");
 });
 
-test("both grid buttons expose their tab number with and without thumbnails", async () => {
+test("grid reserves previews by preference and keeps each Watch target distinct", async () => {
   Object.assign(globalThis, { window: { browzer: {} } });
   try {
     const { Grid } = await import("./agents");
@@ -69,6 +70,7 @@ test("both grid buttons expose their tab number with and without thumbnails", as
         {
           id: "task",
           agent: { id },
+          objective: "Compare two routes",
           live: true,
           state: "running",
           tabs: ["a", "b"],
@@ -78,7 +80,7 @@ test("both grid buttons expose their tab number with and without thumbnails", as
           lastAt: 1,
           revision: 1,
           tail: 1,
-          currentOrigin: null,
+          currentOrigin: "https://task-only.test",
           humanSignIn: false,
         },
       ],
@@ -92,15 +94,107 @@ test("both grid buttons expose their tab number with and without thumbnails", as
       approvals: [],
       held: {},
     };
-    for (const previews of [true, false]) {
+    function render(previews: boolean) {
       const grid = createElement(Grid, { data, open: () => {} });
       const value = { previews, columns: "2" as const, badges: { [id]: custom } };
-      const html = renderToStaticMarkup(createElement(AgentContext.Provider, { value }, grid));
+      return renderToStaticMarkup(createElement(AgentContext.Provider, { value }, grid));
+    }
+    for (const previews of [true, false]) {
+      const html = render(previews);
       expect(html).toContain('data-agent-colour="Violet"');
       expect(html).toContain(previews ? "No preview yet" : "Previews off");
+      expect(html.match(/class="tile-preview"/g) ?? []).toHaveLength(previews ? 2 : 0);
+      expect(html).not.toContain("task-only.test");
+      expect(html).not.toContain("<img");
+      expect(html).toContain("Tab 1 of 2");
+      expect(html).toContain("Tab 2 of 2");
       expect(html).toContain("Watch tab 1");
       expect(html).toContain("Watch tab 2");
       expect(html).not.toMatch(/<span[^>]*aria-hidden="true"[^>]*>.*?Watch tab/s);
+    }
+    const card = data.cards[0];
+    if (!card) throw Error("Missing task");
+    card.handoffs = [
+      { at: 1, text: "Asked you to take over", agent: false, request: { tabId: "b", reason: "" } },
+    ];
+    const [first, second] = render(true).split("</button>");
+    expect(first).not.toContain("Takeover requested");
+    expect(second).toContain("Takeover requested");
+    card.handoffs = [];
+    card.state = "waiting_auth";
+    expect(render(true)).not.toContain("Waiting for sign-in");
+    card.tabs = ["b"];
+    expect(render(true)).toContain("Waiting for sign-in");
+    card.state = "waiting_website";
+    expect(render(true)).toContain("Waiting for the site");
+    data.held.b = 0;
+    expect(render(true)).toContain("You’re driving");
+    expect(render(true)).not.toContain("Waiting for the site");
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("chat keeps review and model controls available after the notice is dismissed", async () => {
+  Object.assign(globalThis, { window: { browzer: {} } });
+  try {
+    const { Conversation } = await import("./chat");
+    const chat: ChatState = {
+      status: "ready",
+      agents: [{ agent: "codex", status: "supported", auth: "signedIn" }],
+      models: [
+        {
+          model: "test",
+          displayName: "Test model",
+          hidden: false,
+          isDefault: true,
+          supportedReasoningEfforts: [{ reasoningEffort: "high" }],
+        },
+      ],
+      folder: "/research",
+      nextFolder: "/research",
+      items: [],
+      permissions: [],
+      memoryCount: 0,
+      memoryDeleted: false,
+      reading: false,
+      minimum: "1",
+      sent: 0,
+      message: "",
+      tools: null,
+    };
+    for (const chatNoticeDismissed of [false, true]) {
+      const html = renderToStaticMarkup(
+        createElement(Conversation, {
+          chat,
+          waiting: 1,
+          prefs: { ...defaults, chatNoticeDismissed },
+          close() {},
+          review() {},
+        }),
+      );
+      expect(html).toContain("Review in Agents");
+      expect(html).toContain("task needs you");
+      expect(html).toContain("Change for next chat");
+      expect(html.includes("misleading instructions")).toBe(!chatNoticeDismissed);
+      expect(html.includes('aria-label="Dismiss notice"')).toBe(!chatNoticeDismissed);
+      expect(html).toMatch(/>Model<.*<select.*>Effort<.*<select.*aria-label="Message Codex"/s);
+      expect(html).toContain('aria-label="Attach this page"');
+      expect(html).toContain('aria-label="Send"');
+    }
+    for (const nextFolder of ["", "/work/reading"]) {
+      const html = renderToStaticMarkup(
+        createElement(Conversation, {
+          chat: { ...chat, nextFolder },
+          waiting: 0,
+          prefs: defaults,
+          close() {},
+          review() {},
+        }),
+      );
+      expect(html).toContain(nextFolder ? "Next chat · reading" : "Change for next chat");
+      expect(html).not.toContain("Next chat · /</span>");
+      expect(html).not.toContain("Review in Agents");
     }
   } finally {
     Reflect.deleteProperty(globalThis, "window");

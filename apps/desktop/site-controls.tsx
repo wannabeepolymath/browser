@@ -30,25 +30,31 @@ function Choice<T extends string>({
   );
 }
 
+type SiteEdits = {
+  draft?: SiteStyle | undefined;
+  undo?: { style: SiteStyle | undefined; draft: SiteStyle | undefined } | undefined;
+};
+
 function Editor({
   origin,
   saved,
+  edits: { draft, undo },
+  setEdits,
   save,
 }: {
+  edits: SiteEdits;
+  setEdits: (edits: SiteEdits) => void;
   origin: string;
   saved: SiteStyle | undefined;
   save: (style: SiteStyle | undefined) => void;
 }) {
-  const [draft, edit] = useState<SiteStyle>();
-  const [undo, remember] = useState<{
-    style: SiteStyle | undefined;
-    draft: SiteStyle | undefined;
-  }>();
   const style = draft ?? saved ?? {};
-  const change = (patch: SiteStyle) => edit({ ...style, ...patch });
+  const change = (patch: SiteStyle) => setEdits({ draft: { ...style, ...patch }, undo });
   function commit(next: SiteStyle | undefined, action: "apply" | "pause" | "reset") {
-    remember({ style: saved, draft: action === "apply" ? undefined : draft });
-    if (action !== "pause") edit(undefined);
+    setEdits({
+      draft: action === "pause" ? draft : undefined,
+      undo: { style: saved, draft: action === "apply" ? undefined : draft },
+    });
     save(next);
   }
   const result = siteStyle.safeParse(style);
@@ -68,8 +74,7 @@ function Editor({
           onClick={() => {
             if (!undo) return;
             save(undo.style);
-            edit(undo.draft);
-            remember(undefined);
+            setEdits({ draft: undo.draft });
           }}
         >
           Undo
@@ -196,6 +201,8 @@ function Editor({
 }
 
 export function SiteControls({ state }: { state: State }) {
+  // Keep unapplied edits local to this Settings tab, separate for each site.
+  const [edits, setEdits] = useState<Record<string, SiteEdits>>({});
   const [selected, select] = useState("");
   const [address, type] = useState("");
   if (state.private) return null;
@@ -208,6 +215,7 @@ export function SiteControls({ state }: { state: State }) {
       if (origin && origin.length <= 512) origins.add(origin);
     }
   }
+  for (const key of Object.keys(edits)) origins.add(key);
   if (selected) origins.add(selected);
   const origin = selected || origins.values().next().value;
   const url = address.trim();
@@ -264,6 +272,8 @@ export function SiteControls({ state }: { state: State }) {
             key={origin}
             origin={origin}
             saved={sites.origins?.[origin]}
+            edits={edits[origin] ?? {}}
+            setEdits={(next) => setEdits((previous) => ({ ...previous, [origin]: next }))}
             save={(style) => {
               const next = { ...sites.origins };
               if (style) next[origin] = style;

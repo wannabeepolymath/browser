@@ -34,6 +34,82 @@ svg[data-agent-colour] {
   --tile-width: max(230px, calc((100% + 12px) / var(--agent-columns) - 12px));
   grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-width, 270px)), 1fr));
 }
+.agent-grid .task-tile {
+  padding: 12px;
+  min-height: auto;
+}
+.task-tile[data-attention="true"]:not(:hover) {
+  border-color: color-mix(in srgb, var(--attention) 36%, var(--edge));
+}
+.tile-preview {
+  position: relative;
+  display: grid;
+  place-content: center;
+  gap: 3px;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 168px;
+  margin-top: auto;
+  border-radius: var(--control-radius);
+  background: var(--field);
+  font-size: var(--detail-size);
+  text-align: center;
+}
+.tile-preview img {
+  border-radius: inherit;
+}
+.tile-preview strong {
+  font-size: 18px;
+  letter-spacing: -0.02em;
+}
+.task-tile[data-attention="true"] .tile-preview:has(strong) {
+  background: color-mix(in srgb, var(--attention) 6%, var(--paper));
+  color: var(--attention);
+}
+.task-tile:not(:has(.tile-preview)) .tile-caption {
+  margin-top: auto;
+}
+.tile-caption bdi,
+.task-title .task-log,
+.task-list .task-meta {
+  font-size: var(--detail-size);
+}
+.task-title .task-log {
+  margin-right: -8px;
+}
+.task-list .task-title {
+  row-gap: 2px;
+}
+.task-list .task-meta {
+  margin-top: 2px;
+}
+.chat-review {
+  border-top: 1px solid var(--edge);
+  padding-top: 8px;
+}
+.chat-review .link {
+  min-height: 30px;
+  margin-inline: 0 -8px;
+  color: var(--accent);
+}
+.chat-notice .icon {
+  margin: -5px -6px 0 0;
+}
+.chat-models select {
+  min-height: 30px;
+  padding: 4px 6px;
+  border-color: transparent;
+}
+.chat-models select:hover:enabled {
+  background: var(--hover);
+}
+.chat-models:focus-within small {
+  display: block;
+}
+.chat-dock .chat-compose.field {
+  padding: 7px;
+  background: var(--paper);
+}
 
 /* An explicit panel theme must also override fixed colours from a workspace preset. */
 :is(.chat-dock, .agent-panel, .watch-dock)[data-theme] {

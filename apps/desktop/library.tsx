@@ -3,10 +3,14 @@ import {
   ArrowDownToLine,
   Bookmark,
   Brain,
+  CircleX,
   Clock3,
   Download,
+  FileArchive,
+  FileImage,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   Globe2,
   Import,
@@ -15,6 +19,7 @@ import {
   type LucideIcon,
   Palette,
   Pause,
+  Pencil,
   Play,
   Plug,
   RefreshCw,
@@ -27,10 +32,11 @@ import {
   X,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
 import { AppearancePanel } from "./appearance-panel";
 import { accessLabels } from "./chat";
-import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
+import type { Entry, HistoryPage, State, StoredVisit, Transfer } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
 import { type MemoryEntry, maxEntries, maxEntryLength, memorySpace } from "./memory";
 import {
@@ -67,7 +73,20 @@ export function useHistory(q: string, enabled: boolean, revision = 0) {
 function preventRepeatedEnter(e: React.KeyboardEvent) {
   if (e.key === "Enter" && e.repeat) e.preventDefault();
 }
-function Link({ entry }: { entry: Entry }) {
+function highlight(text: string, query: string) {
+  const term = query.trim();
+  if (!term) return text;
+  const index = text.toLowerCase().indexOf(term.toLowerCase());
+  if (index < 0) return text;
+  return (
+    <>
+      {text.slice(0, index)}
+      <mark>{text.slice(index, index + term.length)}</mark>
+      {text.slice(index + term.length)}
+    </>
+  );
+}
+function Link({ entry, query = "" }: { entry: Entry; query?: string }) {
   return (
     <button
       type="button"
@@ -77,8 +96,8 @@ function Link({ entry }: { entry: Entry }) {
       {...pageLink(entry.url)}
     >
       <SiteIcon url={entry.url} />
-      <strong className="block truncate">{entry.title}</strong>
-      <span className="block truncate subtle">{entry.url}</span>
+      <strong className="block truncate">{highlight(entry.title, query)}</strong>
+      <span className="block truncate subtle">{highlight(entry.url, query)}</span>
     </button>
   );
 }
@@ -126,8 +145,9 @@ function History({ q, revision }: { q: string; revision: number }) {
         ...(focus ? { focusIndex: Math.min(pending.index, result.rows.length - 1) } : {}),
       });
       if (focus && !result.rows.length)
-        document
-          .querySelector<HTMLInputElement>('main input[aria-label="Search history"]')
+        pending?.button
+          ?.closest(".library-page")
+          ?.querySelector<HTMLInputElement>('input[aria-label="Search history"]')
           ?.focus();
       setLoading(false);
     }
@@ -164,10 +184,10 @@ function History({ q, revision }: { q: string; revision: number }) {
             <h2>{dateFormat.format(v.time)}</h2>
           )}
           <div ref={i === page.focusIndex ? focusRow : null} className="row">
-            <Link entry={v} />
             <time className="subtle" title={new Date(v.time).toLocaleString()}>
               {timeFormat.format(v.time)}
             </time>
+            <Link entry={v} query={q} />
             <Icon
               label={`Remove visit to ${v.title}`}
               description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
@@ -962,8 +982,8 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
       <h2>Updates</h2>
       <div className="row">
         <div className="flex-1">
-          Browzer {version}
-          <div className="subtle" role="status">
+          <strong>Browzer {version}</strong>
+          <div className={status === "current" ? "connected" : "subtle"} role="status">
             {updateMessage(update)}
           </div>
         </div>
@@ -987,7 +1007,13 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
         (privateMode ? (
           <p className="subtle">Manage updates in a regular window.</p>
         ) : (
-          <details open={status === "needsToken" || status === "rejected"}>
+          <details
+            open={status === "needsToken" || status === "rejected"}
+            onToggle={({ currentTarget }) => {
+              if (currentTarget.open && currentTarget.contains(document.activeElement))
+                currentTarget.closest("section")?.scrollIntoView({ block: "start" });
+            }}
+          >
             <summary>GitHub token{configured && " · Configured"}</summary>
             <p className="subtle">
               Use a fine-grained token for wannabeepolymath/browser with read-only access to
@@ -1104,12 +1130,17 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
           submit(false);
         }}
       />
-      <small id="filter-hint" className="mt-1 block">
-        Rules starting with @@ can allow requests that the built-in lists block.
-      </small>
       <div className="row">
-        <small role="status">{submitted && result}</small>
+        <div className="flex-1">
+          <small id="filter-hint" className="block">
+            Rules starting with @@ can allow requests that the built-in lists block.
+          </small>
+          <small className="block" role="status">
+            {submitted && result}
+          </small>
+        </div>
         <button
+          className={draft !== undefined ? "primary" : "secondary"}
           type="button"
           onClick={() => {
             submit(true);
@@ -1230,29 +1261,99 @@ function Memory({ enabled, entries }: { enabled: boolean; entries: MemoryEntry[]
 }
 
 // Search only the names of settings. Personal data in forms and lists stays out of the index.
+const appearanceSections = {
+  "Colors and finish":
+    "Accent, Derive accent from site hostname, Background, Direction, Intensity, Blur, Grain, Shadow, Corner radius, Frame width, Borderless, Animate wallpaper and gradient",
+  "Layout and controls":
+    "Tab position, Sidebar width, Address bar, Auto-hide sidebar, Chat position, Interface density, Distraction-free mode, Hide toolbar, Hide tab strip or sidebar, Pinned toolbar buttons, Sidebar shortcuts, Sidebar sections",
+  "Day and night": "Schedule themes, Day begins, Night begins, Day theme, Night theme",
+  "Accessibility and text":
+    "Browser interface size, Sidebar text, Text size, Color palette, High contrast, Reduce motion, Reduce transparency",
+};
+const regularSections = {
+  "Saved themes and sharing":
+    "Theme name, Save theme, Import theme, Community gallery, Sync between devices",
+  "Wallpaper and Dock icon": "Choose wallpaper, Choose Dock icon, Reset icon",
+  "Generate with Codex": "Describe your theme",
+  "Websites and Reader": "Website colors, Reader typefaces, Reader line spacing",
+  "Customize a website":
+    "Website address, Color mode, Font, Text color, Background color, Brightness, Hide elements, Custom CSS",
+  "Agent display and alerts":
+    "Agent colour, Agent icon, Panel theme, Panel spacing, Maximum grid columns, Show page previews in the grid, Background alerts, Play a sound with agent alerts",
+};
+
+function revealSetting(group: HTMLElement, summary: string, term: string) {
+  if (summary === "Workspace") {
+    const workspace = group.querySelector<HTMLButtonElement>(".look-scope button:last-child");
+    if (workspace?.getAttribute("aria-pressed") === "false") flushSync(() => workspace.click());
+    return (
+      Array.from(group.querySelectorAll(":scope > label")).find((label) =>
+        label.firstChild?.textContent?.toLowerCase().includes(term),
+      ) ??
+      workspace ??
+      group
+    );
+  }
+  const find = () =>
+    Array.from(group.querySelectorAll("details")).find(
+      (item) =>
+        !item.closest("[hidden]") &&
+        item.querySelector("summary")?.textContent?.split(" · ")[0] === summary,
+    );
+  let panel = find();
+  if (!panel) {
+    // Some controls are only available under Browser defaults.
+    const defaults = group.querySelector<HTMLButtonElement>(
+      '.look-scope button:first-child[aria-pressed="false"]',
+    );
+    if (!defaults) return group;
+    flushSync(() => defaults.click());
+    panel = find();
+  }
+  if (!panel) return group;
+  const parent = panel.parentElement?.closest("details");
+  if (parent) parent.open = true;
+  panel.open = true;
+  if (!term) return panel;
+  const labels = Array.from(panel.querySelectorAll("label, legend, h3"));
+  const name = (label: Element) => label.firstChild?.textContent?.trim().toLowerCase();
+  return (
+    labels.find((label) => name(label) === term) ??
+    labels.find((label) => name(label)?.includes(term)) ??
+    panel
+  );
+}
+
+function showCurrentSection(button: HTMLButtonElement | null) {
+  button?.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+
 function SettingsIndex({ state: s }: { state: State }) {
   const nav = useRef<HTMLElement>(null);
   const [query, search] = useState("");
   const [current, setCurrent] = useState("browsing");
   const selected = useRef<{ id: string; top: number } | null>(null);
+  const sections = Object.entries(
+    s.private ? appearanceSections : { ...appearanceSections, ...regularSections },
+  );
   const groups: [string, string, LucideIcon, string][] = [
     [
       "browsing",
       "Browsing",
       Globe2,
-      `${s.private ? "" : "Default browser, "}Search engine, Startup, Tabs, Sleep inactive tabs, Bookmarks bar, Downloads folder`,
+      `${s.private ? "" : "Default browser, "}Search engine, On startup, Restore windows and tabs, Open a new tab, Tabs, Sleep inactive tabs, Show bookmarks bar, Downloads folder`,
     ],
     [
       "appearance",
       "Appearance",
       Palette,
-      "Theme, Presets, Color, Workspace, Accent, Layout, Sidebar, Toolbar, Density, Wallpaper, Icon, Schedule, Accessibility, Contrast, Text size, Motion, Websites, Reader, CSS, Agent display, Grid, Chat, Gallery, Sync",
+      `Theme, Presets, Browser defaults, Workspace, Workspace icon, Workspace mode, ${sections.flat().join(", ")}`,
     ],
     [
       "privacy",
       "Privacy & security",
       ShieldCheck,
-      `HTTPS, Secure connections, Block ads and trackers, ${s.filterRules ? "Filter rules, " : ""}Clear browsing data`,
+      `HTTPS, Always use secure connections, Block ads and trackers, ${s.filterRules ? "My filter rules, " : ""}Clear browsing data`,
     ],
     [
       "permissions",
@@ -1266,43 +1367,55 @@ function SettingsIndex({ state: s }: { state: State }) {
       "connections",
       "Agents",
       Plug,
-      "Agent connections, Codex, Claude Code, Cursor, Capacity, Notifications",
+      "Agent connections, Codex, Claude Code, Cursor, Agent capacity, Agent notifications",
     ]);
-  if (s.memory) groups.push(["memory", "Memory", Brain, "Chat preferences, Saved entries"]);
+  if (s.memory)
+    groups.push(["memory", "Memory", Brain, "Use memory in chat, Chat preferences, Saved entries"]);
   if (s.fillTouchID)
     groups.push([
       "passwords",
       "Passwords",
       KeyRound,
-      "Touch ID, Secure notes, One-time codes, Logins, CSV, Import passwords, Export passwords",
+      "Ask for Touch ID before filling, Secure notes, One-time codes, Logins, Import from CSV, Export all passwords, Import passwords, Export passwords",
     ]);
   if (!s.private)
     groups.push([
       "import",
       "Import",
       ArrowDownToLine,
-      "Browser profile, Bookmarks, History, Startup pages, HTML, JSON",
+      "Import from another browser, Browser profile, Choose profile folder, Bookmarks (HTML), History (JSON), History range, Startup pages",
     ]);
   groups.push([
     "updates",
     "Updates",
     RefreshCw,
     s.private || s.update.status === "unavailable"
-      ? "Browzer version"
-      : "Browzer version, GitHub token, Restart",
+      ? "Browzer version, Check for updates"
+      : "Browzer version, Check for updates, GitHub token, Restart to update",
   ]);
-  const jump = useCallback((id: string) => {
+  const jump = useCallback((id: string, summary?: string, term = "") => {
     const group = nav.current?.nextElementSibling?.querySelector<HTMLElement>(
       `[data-setting="${id}"]`,
     );
     const scroller = nav.current?.nextElementSibling;
     if (!group || !scroller) return;
-    group.focus({ preventScroll: true });
-    group.scrollIntoView({ block: "start" });
+    const target = summary ? revealSetting(group, summary, term) : group;
+    let focus: HTMLElement =
+      id === "appearance" ? (target.closest("details")?.querySelector("summary") ?? group) : group;
+    if (target instanceof HTMLButtonElement) focus = target;
+    if (target instanceof HTMLLabelElement && target.control?.matches(":enabled"))
+      focus = target.control;
+    if (target instanceof HTMLLegendElement) {
+      focus =
+        target
+          .closest("fieldset")
+          ?.querySelector<HTMLElement>("input:enabled, select:enabled, button:enabled") ?? focus;
+    }
+    focus.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
     // Several end sections can share the same scroll position.
     selected.current = { id, top: scroller.scrollTop };
     setCurrent(id);
-    search("");
   }, []);
   useLayoutEffect(() => {
     const scroller = nav.current?.nextElementSibling;
@@ -1323,16 +1436,48 @@ function SettingsIndex({ state: s }: { state: State }) {
         active = "updates";
       setCurrent(active);
     };
+    function locate(event: Event) {
+      if (!(event.target instanceof Element) || !scroller) return;
+      const id = event.target.closest<HTMLElement>("[data-setting]")?.dataset.setting;
+      if (!id) return;
+      selected.current = { id, top: scroller.scrollTop };
+      setCurrent(id);
+    }
+    scroller.addEventListener("focusin", locate);
+    scroller.addEventListener("click", locate);
     scroller.addEventListener("scroll", update);
     const target = takeSettingsTarget();
     if (target) jump(target);
     update();
-    return () => scroller.removeEventListener("scroll", update);
+    return () => {
+      scroller.removeEventListener("focusin", locate);
+      scroller.removeEventListener("click", locate);
+      scroller.removeEventListener("scroll", update);
+    };
   }, [jump]);
   const term = query.trim().toLowerCase();
-  const matches = groups.filter(([, label, , keywords]) =>
-    `${label}, ${keywords}`.toLowerCase().includes(term),
-  );
+  const rank = ([, label, , keywords]: (typeof groups)[number]) =>
+    label.toLowerCase() === term ? 0 : keywords.toLowerCase().split(", ").includes(term) ? 1 : 2;
+  const matches = groups
+    .filter(([, label, , keywords]) => `${label}, ${keywords}`.toLowerCase().includes(term))
+    .sort((a, b) => rank(a) - rank(b));
+  function choose(id: string) {
+    // Restore the full navigation before measuring the available content height.
+    if (query) flushSync(() => search(""));
+    if (id === "appearance" && term) {
+      if (["workspace", "workspace icon", "workspace mode", "icon"].includes(term))
+        return jump(id, "Workspace", term);
+      const hits = sections.filter(([name, labels]) =>
+        `${name}, ${labels}`.toLowerCase().includes(term),
+      );
+      const exact = hits.find(([name, labels]) =>
+        `${name}, ${labels}`.toLowerCase().split(", ").includes(term),
+      );
+      const section = exact ?? (hits.length === 1 ? hits[0] : undefined);
+      return jump(id, section?.[0], term);
+    }
+    jump(id, id === "updates" && term === "github token" ? "GitHub token" : undefined);
+  }
   return (
     <nav ref={nav} aria-label="Settings sections" className="settings-index">
       <h1>Settings</h1>
@@ -1345,7 +1490,8 @@ function SettingsIndex({ state: s }: { state: State }) {
           value={query}
           onChange={(e) => search(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && matches[0]) jump(matches[0][0]);
+            if (e.key === "Enter" && !e.nativeEvent.isComposing && matches[0])
+              choose(matches[0][0]);
           }}
         />
       </label>
@@ -1354,8 +1500,9 @@ function SettingsIndex({ state: s }: { state: State }) {
           <button
             key={id}
             type="button"
+            ref={current === id && !term ? showCurrentSection : undefined}
             aria-current={current === id ? "location" : undefined}
-            onClick={() => jump(id)}
+            onClick={() => choose(id)}
           >
             <Graphic size={16} />
             <span>
@@ -1365,6 +1512,7 @@ function SettingsIndex({ state: s }: { state: State }) {
                   {keywords
                     .split(", ")
                     .filter((k) => k.toLowerCase().includes(term))
+                    .slice(0, 3)
                     .join(", ")}
                 </small>
               )}
@@ -1588,6 +1736,15 @@ function Settings({ state: s }: { state: State }) {
     </article>
   );
 }
+function DownloadIcon({ file }: { file: Transfer }) {
+  let Graphic = FileText;
+  if (file.state === "interrupted") Graphic = TriangleAlert;
+  else if (file.state === "cancelled") Graphic = CircleX;
+  else if (file.state === "paused") Graphic = Clock3;
+  else if (/\.(zip|tar|gz|rar|7z)$/i.test(file.name)) Graphic = FileArchive;
+  else if (/\.(png|jpe?g|webp|gif|heic|svg)$/i.test(file.name)) Graphic = FileImage;
+  return <Graphic size={18} className="download-icon" aria-hidden="true" />;
+}
 function bytes(n: number) {
   return n < 1024
     ? `${n} B`
@@ -1612,23 +1769,30 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
         <section key={id} aria-label={name} className="mt-6">
           <div className="row">
             <Folder size={17} aria-hidden="true" className="text-(--accent)" />
-            <input
-              key={name}
-              className="project-title field min-w-0 flex-1 font-semibold"
-              aria-label={`Rename ${name}`}
-              title={name}
-              maxLength={40}
-              defaultValue={name}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") e.currentTarget.value = name;
-                if (e.key === "Enter") e.currentTarget.blur();
-              }}
-              onBlur={(e) => {
-                const value = e.target.value.trim();
-                e.target.value = value || name;
-                if (value && value !== name) send("project", ["rename", id, value]);
-              }}
-            />
+            <label
+              className="project-title min-w-0 flex-1 flex items-center gap-1"
+              title={`Rename ${name}`}
+            >
+              <input
+                key={name}
+                className="field font-semibold min-w-0"
+                aria-label={`Rename ${name}`}
+                title={name}
+                maxLength={40}
+                defaultValue={name}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
+                  if (e.key === "Escape") e.currentTarget.value = name;
+                  if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                }}
+                onBlur={(e) => {
+                  const value = e.target.value.trim();
+                  e.target.value = value || name;
+                  if (value && value !== name) send("project", ["rename", id, value]);
+                }}
+              />
+              <Pencil className="subtle shrink-0" aria-hidden="true" size={13} />
+            </label>
             {deleting === id ? (
               <>
                 <span>Delete this project?</span>
@@ -1645,13 +1809,11 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               </>
             ) : (
               <>
-                <button
-                  type="button"
-                  disabled={!pages.length}
-                  onClick={() => send("openProject", id)}
-                >
-                  Open all in new workspace
-                </button>
+                {pages.length > 0 && (
+                  <button type="button" onClick={() => send("openProject", id)}>
+                    Open all in new workspace
+                  </button>
+                )}
                 <Icon label={`Delete ${name}`} icon={Trash2} click={() => confirm(id)} />
               </>
             )}
@@ -1798,6 +1960,21 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <Search size={17} />
           Search or enter address<kbd className="ml-auto">⌘ L</kbd>
         </button>
+        <nav className="start-links" aria-label="Browser shortcuts">
+          {(
+            [
+              ["history", Clock3, "History"],
+              ["bookmarks", Bookmark, "Bookmarks"],
+              ["downloads", Download, "Downloads"],
+              ["settings", Settings2, "Settings"],
+            ] as const
+          ).map(([command, Graphic, label]) => (
+            <button type="button" key={command} onClick={() => run(command)}>
+              <Graphic size={20} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </nav>
         {!s.private && !!s.prefs.hints?.length && (
           <div className="hints flex flex-wrap justify-center gap-3">
             {s.prefs.hints.map((hint) => {
@@ -1829,21 +2006,6 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             })}
           </div>
         )}
-        <nav className="start-links" aria-label="Browser shortcuts">
-          {(
-            [
-              ["history", Clock3, "History"],
-              ["bookmarks", Bookmark, "Bookmarks"],
-              ["downloads", Download, "Downloads"],
-              ["settings", Settings2, "Settings"],
-            ] as const
-          ).map(([command, Graphic, label]) => (
-            <button type="button" key={command} onClick={() => run(command)}>
-              <Graphic size={19} aria-hidden="true" />
-              {label}
-            </button>
-          ))}
-        </nav>
       </div>
     );
   if (t.url === "browzer://settings/") return <Settings state={s} />;
@@ -1852,8 +2014,9 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const term = q.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(term);
   const folders = [...new Set(s.bookmarks.map((b) => b.folder))].sort();
+  const folderName = (folder: string) => folder || "Bookmarks bar";
   const saved = bookmarks
-    ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(b.folder))
+    ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(folderName(b.folder)))
     : [];
   const downloads = s.downloads.filter((d) => matches(d.name));
   const placeholder = history
@@ -1928,27 +2091,39 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                 <section key={folder}>
                   <h2 className="flex items-center gap-2">
                     <Folder size={16} />
-                    <span className="wrap-anywhere">{folder || "Bookmarks bar"}</span>
+                    <span className="wrap-anywhere">{highlight(folderName(folder), q)}</span>
                     <small className="subtle">{items.length}</small>
                   </h2>
                   {items.map((b) => (
                     <div key={b.url} className="row">
-                      <Link entry={b} />
-                      <input
-                        aria-label={`Folder for ${b.title}`}
-                        className="field w-36"
-                        placeholder="Add folder"
-                        defaultValue={b.folder}
-                        list="folders"
-                        maxLength={80}
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") e.currentTarget.value = b.folder;
-                          if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-                        }}
-                        onBlur={(e) => {
-                          if (e.target.value !== b.folder) send("folder", b.url, e.target.value);
-                        }}
-                      />
+                      <Link entry={b} query={q} />
+                      <label
+                        className="bookmark-folder relative flex items-center"
+                        title="Choose or type a folder. Clear the field to move to the bookmarks bar."
+                      >
+                        <FolderInput
+                          size={15}
+                          className="absolute left-2 subtle pointer-events-none"
+                          aria-hidden="true"
+                        />
+                        <input
+                          aria-label={`Folder for ${b.title}`}
+                          className="field w-full min-w-0"
+                          placeholder="Bookmarks bar"
+                          aria-description="Choose or type a folder. Clear the field to move to the bookmarks bar."
+                          defaultValue={b.folder}
+                          list="folders"
+                          maxLength={80}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing) return;
+                            if (e.key === "Escape") e.currentTarget.value = b.folder;
+                            if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                          }}
+                          onBlur={(e) => {
+                            if (e.target.value !== b.folder) send("folder", b.url, e.target.value);
+                          }}
+                        />
+                      </label>
                       <Icon
                         label={`Remove ${b.title}`}
                         icon={Trash2}
@@ -1971,18 +2146,18 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           )}
           {downloads.map((d) => (
             <fieldset key={d.id} className="row transfer" data-state={d.state} aria-label={d.name}>
-              <FileText size={17} className="subtle" />
+              <DownloadIcon file={d} />
               <div className="flex-1 min-w-0">
                 <strong className="block truncate" title={d.name}>
                   {d.name}
                 </strong>
-                <span className="subtle capitalize">
+                <span className="subtle">
                   {d.state === "interrupted" ? (
-                    <span className="warning font-semibold">{d.state}</span>
+                    <span className="warning font-semibold">Interrupted</span>
                   ) : d.state === "progressing" ? (
                     "Downloading"
                   ) : (
-                    d.state
+                    d.state.charAt(0).toUpperCase() + d.state.slice(1)
                   )}{" "}
                   · {bytes(d.received)}
                   {d.total > 0 && d.received !== d.total ? ` of ${bytes(d.total)}` : ""}

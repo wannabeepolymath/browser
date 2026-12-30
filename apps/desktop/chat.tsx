@@ -105,6 +105,7 @@ export function Conversation({
           ? ["Signed out", "Run codex login in your terminal, then retry."]
           : null;
   const { status, folder, nextFolder, items, tools } = chat;
+  const differentFolder = nextFolder && nextFolder !== folder;
   const working = status === "running" || status === "stopping";
   const canSave = !working && !chat.reading && !chat.permissions.length;
   const ready = status === "ready" && !chat.reading;
@@ -271,14 +272,15 @@ export function Conversation({
         <button
           className="flex items-center gap-2 mx-2 px-2 py-2 text-left"
           type="button"
-          title={nextFolder === folder ? folder : `${folder}\nNext chat · ${nextFolder}`}
+          title={differentFolder ? `${folder}\nNext chat · ${nextFolder}` : folder}
           aria-label="Change folder for next conversation"
+          aria-description={`Current folder: ${folder}. Next conversation: ${nextFolder || "Choose a folder"}.`}
           onClick={() => window.browzer.chooseChatFolder()}
         >
           <FolderOpen size={14} />
           <span className="truncate font-medium">{name(folder)}</span>
           <span className="subtle ml-auto max-w-1/2 truncate text-xs">
-            {nextFolder === folder ? "Change for next chat" : `Next · ${name(nextFolder)}`}
+            {differentFolder ? `Next chat · ${name(nextFolder)}` : "Change for next chat"}
           </span>
         </button>
       )}
@@ -382,15 +384,17 @@ export function Conversation({
         </div>
       )}
       {waiting > 0 && (
-        <div className="flex mx-4 mt-2 items-center justify-between gap-2 subtle">
-          <span>Needs you · {waiting}</span>
-          <button className="secondary" type="button" onClick={review}>
+        <div className="chat-review mx-4 mt-2 flex flex-wrap items-center justify-between gap-2">
+          <span className="agent-status" data-group="Needs you">
+            {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
+          </span>
+          <button className="link px-2 font-medium" type="button" onClick={review}>
             Review in Agents
           </button>
         </div>
       )}
       {!prefs.chatNoticeDismissed && (
-        <div className="mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-relaxed">
+        <div className="chat-notice mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-normal">
           <p>
             Browzer reviews browser actions. Codex manages access to your files and terminal. Web
             pages may contain misleading instructions.
@@ -399,7 +403,7 @@ export function Conversation({
         </div>
       )}
       {(page || changed) && (
-        <div className="mx-3 mt-2 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
+        <div className="mx-4 mt-2 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
           {page ? (
             <>
               {page.icon && (
@@ -425,8 +429,13 @@ export function Conversation({
           />
         </div>
       )}
+      {page && (
+        <p className="mx-4 mt-1 text-xs subtle" role="status">
+          Sends selected text, or page text if nothing is selected.
+        </p>
+      )}
       {chat.memoryDeleted && (
-        <div className="mx-3 mt-3 flex items-center gap-2 text-xs subtle" role="status">
+        <div className="mx-4 mt-3 flex items-center gap-2 text-xs subtle" role="status">
           This chat may have seen deleted entries.
           <button
             className="secondary ml-auto shrink-0"
@@ -453,7 +462,7 @@ export function Conversation({
           Memory · {chat.memoryCount}
         </label>
       )}
-      <div className="chat-compose field m-3 flex items-end gap-2">
+      <div className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5">
         <button
           type="button"
           className="grid size-[30px] shrink-0 place-items-center subtle"
@@ -468,10 +477,10 @@ export function Conversation({
           <Paperclip size={16} />
         </button>
         <textarea
-          className="flex-1 min-w-0 max-h-[min(15vh,8rem)] resize-none outline-none [field-sizing:content] min-h-[3em] leading-normal"
+          className="flex-1 min-w-0 max-h-[min(15vh,8rem)] resize-none outline-none [field-sizing:content] min-h-[30px] py-[5px] leading-normal"
           aria-label="Message Codex"
           aria-description="Enter to send. Shift+Enter for a new line."
-          rows={2}
+          rows={1}
           ref={field}
           placeholder={setup?.[0] ?? (ready ? "Message Codex" : action)}
           value={draft}
@@ -664,7 +673,7 @@ function ModelControls({
   return (
     <fieldset
       disabled={!ready}
-      className="mx-3 mt-2 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
+      className="chat-models mx-4 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
     >
       <label className="min-w-0">
         <span className="subtle font-medium">Model</span>
@@ -704,6 +713,7 @@ function ModelControls({
           ))}
         </select>
       </label>
+      <small className="col-span-2 subtle hidden text-xs">{hint}</small>
     </fieldset>
   );
 }
@@ -960,7 +970,16 @@ function Request({ request }: { request: ChatState["permissions"][number] }) {
   const { armed, guard } = useArming(requestId);
   const deny = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
-    if (armed) deny.current?.focus({ preventScroll: true });
+    // Reveal new decisions before arming. Leave subsequent scrolling to the reader.
+    deny.current?.closest(".review")?.scrollIntoView({ block: "nearest" });
+  }, []);
+  useLayoutEffect(() => {
+    const button = deny.current;
+    if (!armed || !button) return;
+    const log = button.closest(".chat-log")?.getBoundingClientRect();
+    const rect = button.getBoundingClientRect();
+    if (log && rect.top >= log.top && rect.bottom <= log.bottom)
+      button.focus({ preventScroll: true });
   }, [armed]);
   return (
     <section className="review" aria-labelledby={id} {...guard}>

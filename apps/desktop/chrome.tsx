@@ -389,6 +389,28 @@ function Workspaces({
 function focusButton(button: HTMLButtonElement | null) {
   button?.focus();
 }
+function WorkspaceDialog({ children, close }: { children: React.ReactNode; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const el = dialog.current;
+    el?.showModal();
+    // Mount the form after showModal so its focus and text selection take precedence.
+    setReady(true);
+    return () => el?.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="workspace-dialog"
+      closedby="any"
+      aria-label="Workspaces"
+      onClose={close}
+    >
+      {ready && children}
+    </dialog>
+  );
+}
 function ManageSpaces({ s, close }: { s: State; close: () => void }) {
   const [choice, choose] = useState<{
     id: string;
@@ -448,12 +470,12 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
   return (
     <section className="tray workspace-tray" aria-label="Manage workspaces">
       <div className="flex items-center w-full">
-        <strong className="flex-1 text-[15px]">Workspaces</strong>
+        <strong className="workspace-heading flex-1">Workspaces</strong>
         <Icon label="Cancel" icon={X} click={close} />
       </div>
-      <div className="max-h-44 min-w-0 w-full overflow-auto">
+      <div className="workspace-list min-w-0 w-full">
         {s.spaces.map((w) => (
-          <div className="flex items-center gap-2 py-1" key={w.id}>
+          <div className="workspace-item" key={w.id}>
             <span className="dot" data-colour={w.colour} />
             <div className="min-w-0">
               <strong className="block truncate" title={w.name}>
@@ -464,8 +486,10 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
                 {w.separateLogins && " · Separate logins"}
               </small>
             </div>
-            {w.id === s.current && <Check size={14} aria-label="Current workspace" />}
-            <div className="ml-auto flex gap-2 whitespace-nowrap">
+            {w.id === s.current && (
+              <Check className="text-(--accent)" size={16} aria-label="Current workspace" />
+            )}
+            <div className="workspace-actions ml-auto flex gap-1 whitespace-nowrap">
               {(["Rename", "Change colour", "Delete"] as const).map((action) => {
                 const last = action === "Delete" && s.spaces.length === 1;
                 return (
@@ -525,50 +549,72 @@ function SpaceForm({
       }}
     >
       <div className="flex w-full items-center gap-2">
-        <strong className="workspace-heading">{space ? "Edit workspace" : "New workspace"}</strong>
-        <input
-          className="field min-w-0 flex-1"
-          ref={field}
-          maxLength={40}
-          required
-          aria-label="Workspace name"
-          placeholder="Workspace name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-        />
-        <span className="dot" data-colour={colour} aria-hidden="true" />
-        <select
-          ref={picker}
-          value={colour}
-          aria-label="Workspace colour"
-          onChange={(e) => setColour(e.target.value as Space["colour"])}
-        >
-          {colours.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
+        <strong className="workspace-heading flex-1">
+          {space ? "Edit workspace" : "New workspace"}
+        </strong>
+        {space && !privateMode && (
+          <span className="subtle flex items-center gap-2">
+            <KeyRound size={14} aria-hidden="true" />
+            <span>{separate ? "Separate logins" : "Shared logins"}</span>
+          </span>
+        )}
+      </div>
+      <div className="workspace-fields">
+        <label>
+          Name
+          <input
+            className="field w-full"
+            ref={field}
+            maxLength={40}
+            required
+            aria-label="Workspace name"
+            placeholder="Workspace name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
+        <label>
+          Colour
+          <span className="relative flex items-center">
+            <span
+              className="dot absolute left-2 pointer-events-none"
+              data-colour={colour}
+              aria-hidden="true"
+            />
+            <select
+              ref={picker}
+              value={colour}
+              aria-label="Workspace colour"
+              onChange={(e) => setColour(e.target.value as Space["colour"])}
+            >
+              {colours.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </span>
+        </label>
+      </div>
+      {!privateMode && !space && (
+        <label className="flex w-full items-center gap-2">
+          <input
+            type="checkbox"
+            checked={separate}
+            onChange={(e) => setSeparate(e.target.checked)}
+          />
+          Separate logins
+        </label>
+      )}
+      {!privateMode && separate && (
+        <p className="subtle w-full">Browzer won’t save or fill passwords here.</p>
+      )}
+      <div className="flex w-full justify-end gap-2">
+        <button className="secondary" type="button" onClick={close}>
+          Cancel
+        </button>
         <button className="primary" type="submit" disabled={!name.trim()}>
           {space ? "Save" : "Create"}
         </button>
-        <Icon label="Cancel" icon={X} click={close} />
       </div>
-      {!privateMode && (
-        <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-1">
-          {space ? (
-            <span>{separate ? "Separate logins" : "Shared logins"}</span>
-          ) : (
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={separate}
-                onChange={(e) => setSeparate(e.target.checked)}
-              />
-              Separate logins
-            </label>
-          )}
-          {separate && <span className="subtle">Browzer won’t save or fill passwords here.</span>}
-        </div>
-      )}
     </form>
   );
 }
@@ -709,7 +755,7 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
       ) : (
         <ShieldQuestionMark size={16} aria-hidden="true" />
       )}
-      <span className="min-w-0 wrap-anywhere" id="permission-question">
+      <span className="min-w-0 flex-1 wrap-anywhere" id="permission-question">
         {prompt.external ? (
           <>
             Open <bdi>{prompt.external}</bdi> in another app?
@@ -819,7 +865,8 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
       </>
     );
   }
-  const host = URL.parse(item.url)?.host;
+  const url = URL.parse(item.url);
+  const history = item.group === "History" && !palette;
   return (
     <>
       {item.icon ? (
@@ -828,9 +875,18 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
         <TabIcon url={item.url} />
       )}
       <span className="truncate">{item.label}</span>
-      {!internal(item.url) && host && <small className="subtle truncate">{host}</small>}
+      {!internal(item.url) && url?.host && (history || url.host !== item.label) && (
+        <small className="subtle truncate">
+          <bdi className="font-medium">{url.host}</bdi>
+          {history && (url.pathname !== "/" || url.search || url.hash) && (
+            <bdi>{url.pathname + url.search + url.hash}</bdi>
+          )}
+        </small>
+      )}
       {(item.group === "Tabs" || !palette) && (
-        <small className="subtle truncate ml-auto">{item.detail}</small>
+        <small className="subtle truncate result-source">
+          {item.group === "History" ? "History" : item.detail}
+        </small>
       )}
     </>
   );
@@ -1116,13 +1172,17 @@ function Browser() {
   const palette = mode === "palette";
   const shield = useRef<HTMLElement>(null);
   const shieldCapture = useRef(false);
-  const overlay = palette || !!still;
+  const managing = useRef(false);
+  const workspaceOpen = mode === "workspace" || mode === "manage";
+  const overlay = palette || workspaceOpen || !!still;
   const [value, write] = useState("");
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
   const address = useRef<HTMLInputElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
+  const toolbar = useRef<HTMLElement>(null);
+  const [toolbarWidth, setToolbarWidth] = useState(0);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [message, setMessage] = useState<{ id: string; text: string }>();
@@ -1170,10 +1230,13 @@ function Browser() {
           if (!forShield) shield.current?.hidePopover();
           const url = active?.url;
           setStill(
-            signal === "palette" && active ? { id: active.id, url: active.url, src: "" } : null,
+            (signal === "palette" || signal === "workspace") && active
+              ? { id: active.id, url: active.url, src: "" }
+              : null,
           );
           if (forShield) return;
-          modeSet(signal);
+          modeSet(signal === "workspace" && managing.current ? "manage" : signal);
+          managing.current = false;
           write(signal === "address" && url !== home ? (url ?? "") : "");
           highlight(signal === "palette" ? 0 : -1);
           if (signal === "palette") return;
@@ -1239,7 +1302,8 @@ function Browser() {
   const ready = Boolean(s);
   useLayoutEffect(() => {
     // Removing an open popover (tab switch or navigation) doesn't fire beforetoggle.
-    if (still && !palette && !shield.current?.matches(":popover-open")) setStill(null);
+    if (still && !palette && !workspaceOpen && !shield.current?.matches(":popover-open"))
+      setStill(null);
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: Switching sides can move a native view without changing its observed dimensions.
   useLayoutEffect(() => {
@@ -1247,10 +1311,13 @@ function Browser() {
     // The palette mounts its own editor. Focusing before this commit can reopen the address bar.
     if (palette) address.current?.focus();
     const node = content.current;
-    if (!node) return;
+    const bar = toolbar.current;
+    if (!node || !bar) return;
     const measure = () => {
       const { x, y, right, bottom } = node.getBoundingClientRect();
       setHeight(Math.round(bottom) - Math.round(y));
+      // The toolbar spans both the page and chat. offsetWidth is in unscaled CSS pixels.
+      setToolbarWidth(bar.offsetWidth);
       setWidth(Math.round(right) - Math.round(x));
       // The native web view sits above the shell. A zero top inset hides it.
       send(
@@ -1264,6 +1331,7 @@ function Browser() {
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(node);
+    observer.observe(bar);
     return () => observer.disconnect();
   }, [
     ready,
@@ -1279,8 +1347,10 @@ function Browser() {
   ]);
   function dismiss() {
     if (mode === "find") send("find", "", "stop");
-    if (mode === "workspace" || mode === "manage")
+    if (workspaceOpen) {
+      document.querySelector<HTMLDialogElement>(".workspace-dialog")?.close();
       document.querySelector<HTMLSelectElement>(".workspaces select")?.focus();
+    }
     setStill(null);
     modeSet(undefined);
     write("");
@@ -1291,7 +1361,7 @@ function Browser() {
     function onEscape(e: KeyboardEvent) {
       if (e.key === "Escape") {
         if (shield.current?.matches(":popover-open")) return;
-        if (mode === "workspace" || mode === "manage") return dismiss();
+        if (workspaceOpen) return; // The modal dialog owns Escape.
         if (s?.fill) {
           send("fill", "dismiss");
           return;
@@ -1334,7 +1404,7 @@ function Browser() {
   const horizontal = rail.tabs === "Top";
   const options = s.prefs.appearance ?? {};
   const dark = look.scheme === "dark" || (look.scheme === "system" && darkSystem);
-  const keepControls = !!(mode || s.prompt || s.fill || s.login || stage || s.peek || revealed);
+  const keepControls = !!(mode || s.fill || s.login || stage || s.peek || revealed);
   const hideToolbar = rail.hideToolbar && !keepControls;
   const hideRail =
     !keepControls && (rail.hideSidebar || (!horizontal && rail.autoHide && !hoverRail));
@@ -1535,7 +1605,8 @@ function Browser() {
         highlight(mode === "palette" ? 0 : -1);
       }}
       onKeyDown={(e) => {
-        if (e.key === "Enter") choose(index);
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Enter" && !e.repeat) choose(index);
         if (e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
           const i = Math.max(-1, Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
@@ -1567,7 +1638,7 @@ function Browser() {
             role="option"
             aria-selected={i === index}
             tabIndex={-1}
-            title={item.label}
+            title={item.group === "Commands" ? item.label : item.url}
             data-active={i === index}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => choose(i)}
@@ -1616,120 +1687,122 @@ function Browser() {
             )
           : editor}
       </div>
-      {s.reader && (
-        <Icon
-          label={s.reader === "active" ? "Exit Reader" : "Reader"}
-          active={s.reader === "active"}
-          icon={BookOpen}
-          click={() => run("reader")}
-        />
-      )}
-      {s.zoom !== 1 && (
-        <button
-          type="button"
-          className="px-1 tabular-nums"
-          title="Reset zoom to 100% (⌘0)"
-          aria-label={`Zoom ${Math.round(s.zoom * 100)}%, reset to 100%`}
-          aria-keyshortcuts="Meta+0"
-          onClick={() => run("zoomReset")}
-        >
-          {Math.round(s.zoom * 100)}%
-        </button>
-      )}
-      {secure && !s.private && s.canFill && (
-        <Icon
-          label="Fill password"
-          icon={KeyRound}
-          active={!!s.fill}
-          click={() => send("fill", s.fill ? "dismiss" : "open")}
-        />
-      )}
-      {host && !prompt && (
-        <Fragment key={tab.id + tab.url}>
+      <div className="address-actions">
+        {s.reader && (
+          <Icon
+            label={s.reader === "active" ? "Exit Reader" : "Reader"}
+            active={s.reader === "active"}
+            icon={BookOpen}
+            click={() => run("reader")}
+          />
+        )}
+        {s.zoom !== 1 && (
           <button
             type="button"
-            className="icon relative"
-            data-active={enabled && !exempt}
-            title={statusText.label}
-            aria-label={statusText.label}
-            popoverTarget="blocking"
+            className="px-1 tabular-nums"
+            title="Reset zoom to 100% (⌘0)"
+            aria-label={`Zoom ${Math.round(s.zoom * 100)}%, reset to 100%`}
+            aria-keyshortcuts="Meta+0"
+            onClick={() => run("zoomReset")}
           >
-            <Shield size={16} />
-            {statusText.badge && (
-              <span className="absolute -right-1 bottom-0 rounded-full bg-(--accent) px-1 text-[10px] font-semibold tabular-nums text-(--paper)">
-                {statusText.badge}
-              </span>
-            )}
+            {Math.round(s.zoom * 100)}%
           </button>
-          <section
-            ref={shield}
-            id="blocking"
-            popover="auto"
-            aria-label="Ad and tracker blocking"
-            onBeforeToggle={(e) => {
-              if (e.newState === "open") {
-                shieldCapture.current = true;
-                run("palette");
-              } else setStill(null);
-            }}
-            onToggle={(e) => {
-              if (e.newState === "open")
-                e.currentTarget.querySelector<HTMLElement>("input,button")?.focus();
-            }}
-          >
-            <strong className="block break-all">{host}</strong>
-            <p className="subtle">{statusText.summary}</p>
-            {enabled ? (
-              <>
-                <label className="row">
-                  Block ads and trackers on this site
-                  <input
-                    type="checkbox"
-                    checked={!exempt}
-                    aria-describedby="reload-note"
-                    onChange={() => {
+        )}
+        {secure && !s.private && s.canFill && (
+          <Icon
+            label="Fill password"
+            icon={KeyRound}
+            active={!!s.fill}
+            click={() => send("fill", s.fill ? "dismiss" : "open")}
+          />
+        )}
+        {host && !prompt && (
+          <Fragment key={tab.id + tab.url}>
+            <button
+              type="button"
+              className="icon relative"
+              data-active={enabled && !exempt}
+              title={statusText.label}
+              aria-label={statusText.label}
+              popoverTarget="blocking"
+            >
+              <Shield size={16} />
+              {statusText.badge && (
+                <span className="absolute -right-0.5 bottom-0 rounded-full bg-(--accent) px-1 text-[11px] font-semibold tabular-nums text-(--paper)">
+                  {statusText.badge}
+                </span>
+              )}
+            </button>
+            <section
+              ref={shield}
+              id="blocking"
+              popover="auto"
+              aria-label="Ad and tracker blocking"
+              onBeforeToggle={(e) => {
+                if (e.newState === "open") {
+                  shieldCapture.current = true;
+                  run("palette");
+                } else setStill(null);
+              }}
+              onToggle={(e) => {
+                if (e.newState === "open")
+                  e.currentTarget.querySelector<HTMLElement>("input,button")?.focus();
+              }}
+            >
+              <strong className="block break-all">{host}</strong>
+              <p className="subtle">{statusText.summary}</p>
+              {enabled ? (
+                <>
+                  <label className="row">
+                    Block ads and trackers on this site
+                    <input
+                      type="checkbox"
+                      checked={!exempt}
+                      aria-describedby="reload-note"
+                      onChange={() => {
+                        shield.current?.hidePopover();
+                        send("exemptSite", front.id, host, !exempt);
+                      }}
+                    />
+                  </label>
+                  <small id="reload-note">The page reloads when you change this</small>
+                </>
+              ) : (
+                <p>
+                  Blocking is turned off in{" "}
+                  <button
+                    type="button"
+                    className="underline"
+                    title="Open privacy settings"
+                    onClick={() => {
                       shield.current?.hidePopover();
-                      send("exemptSite", front.id, host, !exempt);
+                      openSettings("privacy");
                     }}
-                  />
-                </label>
-                <small id="reload-note">The page reloads when you change this</small>
-              </>
-            ) : (
-              <p>
-                Blocking is turned off in{" "}
-                <button
-                  type="button"
-                  className="underline"
-                  title="Open privacy settings"
-                  onClick={() => {
-                    shield.current?.hidePopover();
-                    openSettings("privacy");
-                  }}
-                >
-                  Settings
-                </button>
-              </p>
-            )}
-          </section>
-        </Fragment>
-      )}
-      {s.projects && web(front.url) && (
-        <Icon
-          label="Add page to project"
-          icon={FolderPlus}
-          active={mode === "project"}
-          click={() => (mode === "project" ? dismiss() : modeSet("project"))}
-        />
-      )}
-      {web(tab.url) && (
-        <Icon
-          label={saved ? "Remove bookmark" : "Bookmark page"}
-          active={saved}
-          icon={Star}
-          click={() => run("bookmark")}
-        />
-      )}
+                  >
+                    Settings
+                  </button>
+                </p>
+              )}
+            </section>
+          </Fragment>
+        )}
+        {s.projects && web(front.url) && (
+          <Icon
+            label="Add page to project"
+            icon={FolderPlus}
+            active={mode === "project"}
+            click={() => (mode === "project" ? dismiss() : modeSet("project"))}
+          />
+        )}
+        {web(tab.url) && (
+          <Icon
+            label={saved ? "Remove bookmark" : "Bookmark page"}
+            active={saved}
+            icon={Star}
+            click={() => run("bookmark")}
+          />
+        )}
+      </div>
     </div>
   );
   const buttons = {
@@ -1768,7 +1841,10 @@ function Browser() {
   };
   const toolButtons = rail.toolbar.map((key) => buttons[key]);
   const pivot = rail.toolbar.filter((key) => key !== "Chat" && key !== "Search").length;
-  const manage = () => modeSet("manage");
+  const manage = () => {
+    managing.current = true;
+    run("workspace");
+  };
   const strip = (
     <Strip
       split={s.split}
@@ -1966,7 +2042,15 @@ function Browser() {
         </aside>
       )}
       <div className="body">
-        <header className="drag">
+        <header
+          ref={toolbar}
+          className="drag"
+          data-stacked={
+            !sideAddress &&
+            !hideToolbar &&
+            toolbarWidth < (rail.tabs === "Right" || hideRail ? 690 : 610)
+          }
+        >
           {(hideRail ||
             hideToolbar ||
             revealed ||
@@ -2054,6 +2138,19 @@ function Browser() {
                 <kbd>Esc</kbd>
               </div>
               {results}
+              {limit > 0 && (
+                <div className="palette-footer">
+                  <span>
+                    <kbd>↑</kbd> <kbd>↓</kbd> Navigate
+                  </span>
+                  <span>
+                    <kbd>↵</kbd> Select
+                  </span>
+                  <span className="ml-auto tabular-nums">
+                    {index < 0 ? `${limit} results` : `${index + 1} of ${limit}`}
+                  </span>
+                </div>
+              )}
             </section>
           </div>
         ) : (
@@ -2071,8 +2168,15 @@ function Browser() {
             <Icon label="Close" icon={X} click={dismiss} />
           </div>
         )}
-        {mode === "workspace" && <SpaceForm privateMode={s.private} close={dismiss} />}
-        {mode === "manage" && <ManageSpaces key={space.id} s={s} close={dismiss} />}
+        {workspaceOpen && (
+          <WorkspaceDialog close={dismiss}>
+            {mode === "manage" ? (
+              <ManageSpaces key={space.id} s={s} close={dismiss} />
+            ) : (
+              <SpaceForm privateMode={s.private} close={dismiss} />
+            )}
+          </WorkspaceDialog>
+        )}
         {s.reader === "active" && (
           <div className="tray justify-center">
             <strong>Reader</strong>
@@ -2103,7 +2207,7 @@ function Browser() {
           </div>
         )}
         {mode === "find" && (
-          <div className="tray justify-end">
+          <search className="find-bar" aria-label="Page matches">
             <Search size={15} className="subtle" aria-hidden="true" />
             <input
               className="field min-w-0"
@@ -2119,7 +2223,8 @@ function Browser() {
               maxLength={1024}
               onChange={(e) => find(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") send("find", needle, e.shiftKey ? "previous" : "next");
+                if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                  send("find", needle, e.shiftKey ? "previous" : "next");
               }}
             />
             <small
@@ -2134,7 +2239,7 @@ function Browser() {
             <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
             <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
             <Icon label="Close find" icon={X} click={dismiss} />
-          </div>
+          </search>
         )}
         <div
           className="page-split"

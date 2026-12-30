@@ -1239,7 +1239,7 @@ function Task({
       aria-labelledby={`task-name-${id}`}
     >
       {heading && <h3 className="subtle mb-3 font-semibold">{heading}</h3>}
-      <div className="agent-row">
+      <div className="agent-row task-title">
         {badge && <AgentGlyph badge={badge} />}
         <strong id={`task-name-${id}`}>
           <bdi>{taskName(card, data)}</bdi>
@@ -1269,7 +1269,7 @@ function Task({
           </div>
           <button
             type="button"
-            className="task-log flex items-center gap-2 px-2 h-8"
+            className="task-log flex items-center gap-1.5 px-2 h-8"
             aria-expanded={open}
             aria-label={logLabel}
             title={logLabel}
@@ -1280,7 +1280,7 @@ function Task({
           </button>
         </div>
       </div>
-      <p className="task-meta subtle mt-1">
+      <p className="task-meta subtle">
         <span>
           {card.objective && <bdi>{agentName(data, card.agent.id)}</bdi>}
           {showOrigin && (
@@ -1329,7 +1329,7 @@ function Task({
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
       {!privateMode && <TaskSummary card={card} />}
-      <div className="task-actions agent-row mt-3">
+      <div className="task-actions agent-row mt-2">
         {card.tabs.map((tabId, i) => {
           const requested = card.handoffs.some((h) => h.request?.tabId === tabId);
           return (
@@ -2045,6 +2045,13 @@ function Tile({
   const live = watch?.selected === id;
   const driving = data.held[id] !== undefined;
   const status = taskStatus(card, data);
+  const position = card.tabs.length > 1 ? `${label} of ${card.tabs.length}` : label;
+  const requested = card.handoffs.some((row) => row.request?.tabId === id);
+  const detail = requested
+    ? "Takeover requested"
+    : card.tabs.length === 1 && (card.state === "waiting_auth" || card.state === "waiting_website")
+      ? labels[card.state]
+      : "";
   const [frame, show] = useState<PreviewFrame>();
   useLayoutEffect(() => {
     if (driving || live || !previews) {
@@ -2059,8 +2066,9 @@ function Tile({
   return (
     <button
       type="button"
-      className="task-tile flex flex-col min-w-0 text-left"
+      className="task-tile flex flex-col min-w-0 gap-2 text-left"
       data-tile={id}
+      data-attention={status === "Needs you"}
       onKeyDown={(e) => {
         if (e.repeat && e.key === "Enter") e.preventDefault();
       }}
@@ -2074,19 +2082,36 @@ function Tile({
           <StatusIcon status={status} card={card} />
         </span>
       </span>
-      <bdi className="my-2 line-clamp-2 font-semibold wrap-anywhere" title={taskName(card, data)}>
-        {taskName(card, data)}
-      </bdi>
-      {previews && frame && !driving && !live && (
-        <img
-          alt=""
-          draggable={false}
-          className="mb-2 aspect-video w-full rounded-md bg-(--field) object-contain"
-          src={`data:image/jpeg;base64,${frame.base64}`}
-          onError={() => show(undefined)}
-        />
+      {(card.objective || !previews) && (
+        <span className="line-clamp-2 font-semibold wrap-anywhere" title={card.objective}>
+          {!previews && (
+            <span className="text-(--accent) tabular-nums">
+              {position}
+              {card.objective && " · "}
+            </span>
+          )}
+          {card.objective && <bdi>{card.objective}</bdi>}
+        </span>
       )}
-      <span className="mt-auto flex w-full items-center gap-2">
+      {previews && (
+        <span className="tile-preview">
+          {frame && !driving && !live ? (
+            <img
+              alt=""
+              draggable={false}
+              className="absolute inset-0 size-full object-contain"
+              src={`data:image/jpeg;base64,${frame.base64}`}
+              onError={() => show(undefined)}
+            />
+          ) : (
+            <>
+              <strong className="font-semibold tabular-nums">{position}</strong>
+              {detail && !driving && !live && <span className="subtle">{detail}</span>}
+            </>
+          )}
+        </span>
+      )}
+      <span className="tile-caption flex w-full items-center gap-2">
         <bdi className="subtle truncate">
           {driving ? "You’re driving" : live ? "Live" : tileCaption(id, frame, previews)}
         </bdi>
