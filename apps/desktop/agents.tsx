@@ -385,10 +385,12 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
   }, [id, revision, attempt]);
   const list = useRef<HTMLOListElement>(null);
   const follow = useRef(true);
+  const height = useRef(0);
   useLayoutEffect(() => {
     const node = list.current;
     if (!node || !events?.length) return;
     const reveal = () => {
+      height.current = node.clientHeight;
       if (follow.current) node.scrollTop = node.scrollHeight;
     };
     const observer = new ResizeObserver(reveal);
@@ -413,6 +415,8 @@ function Timeline({ card, steps = false }: { card: Card; steps?: boolean }) {
         aria-label="Task steps"
         className="task-steps"
         onScroll={({ currentTarget: node }) => {
+          // Chromium can restore an old offset before ResizeObserver runs.
+          if (node.clientHeight !== height.current) return;
           follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 2;
         }}
       >
