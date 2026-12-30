@@ -2,6 +2,7 @@ import {
   Activity,
   ArrowDownToLine,
   ArrowRight,
+  ArrowUpToLine,
   Bookmark,
   Brain,
   CircleX,
@@ -1683,6 +1684,15 @@ function SettingsIndex({ state: s }: { state: State }) {
           </p>
         )}
       </div>
+      {!term && (
+        <div className="settings-return">
+          <Icon
+            icon={ArrowUpToLine}
+            label={`Go to top of ${groups.find(([id]) => id === current)?.[1] ?? "section"}`}
+            click={() => jump(current)}
+          />
+        </div>
+      )}
     </nav>
   );
 }

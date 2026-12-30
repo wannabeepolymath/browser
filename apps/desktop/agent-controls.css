@@ -109,6 +109,16 @@ svg[data-agent-colour] {
 .task-list .task-meta {
   margin-top: 2px;
 }
+.chat-dock .panel-heading {
+  height: auto;
+  min-height: 46px;
+  padding-block: 8px;
+}
+.chat-dock .panel-heading [role="status"] {
+  flex: none;
+  max-width: 72%;
+  text-align: end;
+}
 .chat-dock .chat-review {
   min-height: 34px;
   padding: 6px 10px;

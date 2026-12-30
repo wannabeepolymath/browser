@@ -237,6 +237,15 @@ test("chat keeps review and model controls available after the notice is dismiss
       );
     }
     const message = { type: "user" as const, at: 1, text: "Check the reading list." };
+    const title = (state: ChatState) =>
+      view(state).match(/<bdi[^>]*data-conversation-title=""[^>]*>([^<]+)<\/bdi>/)?.[1];
+    expect(title(chat)).toBe("New conversation");
+    expect(title({ ...chat, items: [message, { ...message, text: "Again" }] })).toBe(message.text);
+    expect(title({ ...chat, items: [{ ...message, type: "assistant" }] })).toBe("Conversation");
+    expect(title({ ...chat, items: [{ ...message, text: "a".repeat(200) }] })).toHaveLength(100);
+    expect(title({ ...chat, folder: "", items: [] })).toBeUndefined();
+    expect(view({ ...chat, savingHistory: true })).toContain("Chat history on this Mac");
+    expect(view({ ...chat, savingHistory: false })).toContain("This chat won’t be saved.");
     const offline = view({
       ...chat,
       items: [message],

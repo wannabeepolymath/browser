@@ -2379,6 +2379,9 @@ main:has(.agent-panel) {
   scrollbar-width: thin;
   user-select: none;
 }
+.settings-return {
+  display: none;
+}
 .settings-index h1 {
   margin: 0 0 20px 8px;
 }
@@ -2561,6 +2564,19 @@ main:has(.agent-panel) {
     padding-block: 16px 10px;
     border-bottom: 1px solid var(--edge);
   }
+  .settings-return {
+    display: flex;
+    align-items: center;
+    width: 36px;
+  }
+  .settings-return .icon {
+    width: 36px;
+    height: 36px;
+    background: var(--field);
+  }
+  .settings-return .icon:hover {
+    background: var(--hover);
+  }
   .settings-index h1 {
     margin: 0;
   }
@@ -2594,6 +2610,11 @@ main:has(.agent-panel) {
   }
   .settings-links svg {
     display: none;
+  }
+}
+@container (width < 635px) {
+  .settings-index select.settings-jump {
+    width: calc(100% - 45px);
   }
 }
 @container (635px <= width <= 755px) {

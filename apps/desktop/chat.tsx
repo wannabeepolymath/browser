@@ -240,6 +240,12 @@ export function Conversation({
   const action = chat.reading || working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
   const last = items.findLast((i) => i.type === "assistant");
+  const first = items.find((i) => i.type === "user");
+  const title =
+    !setup && folder
+      ? (first?.type === "user" && first.text.trim().slice(0, 100)) ||
+        (items.length ? "Conversation" : "New conversation")
+      : undefined;
   if (chat.history && canSave)
     return <HistoryPanel history={chat.history} error={chat.historyError} close={close} />;
   if (saving !== undefined && canSave)
@@ -265,14 +271,28 @@ export function Conversation({
   return (
     <>
       <div className="panel-heading flex items-center gap-1.5" ref={heading}>
-        <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />{" "}
-        Codex
-        <span className="subtle truncate text-xs font-normal" title={codex?.version ?? undefined}>
-          {codex?.version}
-        </span>
-        <span className="subtle ml-auto shrink-0 text-xs font-normal" role="status">
-          {setup?.status ?? label}
-        </span>
+        <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />
+        <div className="min-w-0 flex-1">
+          {title && (
+            <bdi data-conversation-title="" className="block truncate text-sm" title={title}>
+              {title}
+            </bdi>
+          )}
+          <div
+            className={`flex items-baseline gap-1.5 ${title ? "subtle text-xs font-normal" : ""}`}
+          >
+            Codex
+            <span
+              className="subtle truncate text-xs font-normal"
+              title={codex?.version ?? undefined}
+            >
+              {codex?.version}
+            </span>
+            <span className="subtle ml-auto text-xs font-normal" role="status">
+              {setup?.status ?? label}
+            </span>
+          </div>
+        </div>
         <Icon
           label="Chat history"
           icon={History}
@@ -298,8 +318,8 @@ export function Conversation({
       {(chat.savingHistory !== undefined || tools) && (
         <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {chat.savingHistory !== undefined && (
-            <span title={chat.savingHistory ? "Chat history is saved on this Mac." : undefined}>
-              {chat.savingHistory ? "Saved on this Mac" : "This chat won’t be saved."}
+            <span>
+              {chat.savingHistory ? "Chat history on this Mac" : "This chat won’t be saved."}
             </span>
           )}
           {tools?.status === "connected" && (
