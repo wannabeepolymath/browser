@@ -434,6 +434,14 @@ test("only chrome main frame and structured messages", () => {
       ["navigate", ""],
     ],
     [
+      ["background", url],
+      ["background", home],
+    ],
+    [
+      ["muteTab", id],
+      ["muteTab", "unknown"],
+    ],
+    [
       ["close", id],
       ["close", "oops"],
     ],

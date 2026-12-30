@@ -243,12 +243,19 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       .getByText(/1 working/)
       .waitFor();
     const group = page.locator(`[data-agent-task="${sessionId}"]`);
-    await group.getByText("Working", { exact: true }).waitFor();
-    await page.locator(".agent-link").getByText("working").waitFor();
+    assert.equal(await group.count(), 0);
     assert.equal(await action("pause", sessionId), false);
     await page.locator(".agent-link").click();
     const card = page.locator(`[data-task="${sessionId}"]`);
     await card.getByText("Shop helper").waitFor();
+    // The summary stays visible and the detailed tabs can be toggled independently.
+    assert.equal(await group.count(), 0);
+    const showTabs = page.getByRole("button", { name: "Show agent tabs" });
+    await showTabs.click();
+    await group.getByText("Working", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "Hide agent tabs" }).click();
+    await group.waitFor({ state: "detached" });
+    await showTabs.click();
     const { id: tabId } = await agent.tab_create({ sessionId });
     let generation = 0;
     const run = (action) => agent.action_run({ tabId, generation, action });
@@ -613,7 +620,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
       await approvals.getByText(/Test payment/).waitFor();
       await approvals.getByText("Review details").waitFor();
       assert.equal(await approvals.locator(".review-detail *").count(), 0);
-      await page.locator("header .agent-badge").getByText("1").waitFor();
+      await page.locator('.agent-link[data-waiting="true"]').getByText("1 needs you").waitFor();
       if (early) {
         assert.ok(await approve.isDisabled());
         assert.equal(await action("approve_once", request.approvalId), false);
@@ -877,10 +884,11 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const save = () => edit({ kind: "click", ref: field("save") });
     await assert.rejects(save(), { code: "approval_required" });
     const grantRequest = await agent.approval_request({ sessionId: notes.id });
+    // Check the early rejection before Playwright waits for rendering and reads the label.
+    assert.equal(await action("always_allow", grantRequest.approvalId), false);
     const always = approvals.getByRole("button", { name: /Always allow/ });
     await always.waitFor();
     assert.ok((await always.innerText()).includes(site));
-    assert.equal(await action("always_allow", grantRequest.approvalId), false);
     await always.scrollIntoViewIfNeeded();
     await always.click({ scroll: "none" });
     await changes.getByText(/Permission created/).waitFor();
@@ -1167,6 +1175,7 @@ if (import.meta.main && sharedCaptures) {
     await allow.scrollIntoViewIfNeeded();
     await allow.click();
     assert.deepEqual(await page.evaluate(() => window.last), ["approve_once", "site_access"]);
+    await page.getByRole("button", { name: "Show agent tabs" }).click();
     await page.locator(".agent-groups").getByText("Using your sign-ins").first().waitFor();
     await page.locator('[data-watch="running"]').click();
     await page.locator(".preview-bar").getByText("Using your sign-ins").waitFor();

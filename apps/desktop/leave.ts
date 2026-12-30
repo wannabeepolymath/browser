@@ -1,5 +1,5 @@
 import type { WebContents } from "electron";
-import { internal, type Tabs } from "./model";
+import { internal, type Tabs, tabList } from "./model";
 
 export function handleUnload(page: WebContents, leave: () => boolean) {
   page.on("will-prevent-unload", (event) => {
@@ -43,5 +43,28 @@ export async function closeInOrder({ tabs, views }: Owner, targets = tabs.all) {
     views.delete(id);
     closed.push(id);
   }
+  return true;
+}
+
+export async function closeOlderTabs(
+  owner: Owner & { closePages: (targets: Tabs["all"]) => Promise<boolean> },
+  space: string,
+  ids: string[],
+) {
+  const { tabs, views } = owner;
+  if (tabs.current.id !== space) return false;
+  const requested = new Set(ids);
+  const targets = tabList(tabs.current).stale.filter((t) => requested.has(t.id));
+  if (!targets.length || !(await owner.closePages(targets))) return false;
+  // A page can take time to unload. Never remove a replacement view, or a tab
+  // that became active, pinned or audible while a leave prompt was open.
+  const unloaded = targets.filter((t) => !views.has(t.id));
+  const removed = new Set(
+    tabs.clearStale(
+      space,
+      unloaded.map((t) => t.id),
+    ),
+  );
+  for (const t of unloaded) if (!removed.has(t.id)) t.asleep = true;
   return true;
 }

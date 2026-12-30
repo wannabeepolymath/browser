@@ -203,8 +203,11 @@ export class Store {
     else this.db.prepare("DELETE FROM grants WHERE origin=? AND right=?").run(origin, right);
   }
   transfer(d: Transfer) {
+    // Keep the rowid stable so transfer progress never moves a button under the pointer.
     this.db
-      .prepare("INSERT OR REPLACE INTO downloads VALUES(?,?,?,?,?,?)")
+      .prepare(`INSERT INTO downloads VALUES(?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name, path=excluded.path,
+          state=excluded.state, received=excluded.received, total=excluded.total`)
       .run(d.id, d.name, d.path, d.state, d.received, d.total);
   }
   get downloads() {

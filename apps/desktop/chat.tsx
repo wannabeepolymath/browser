@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowUp,
+  ChevronRight,
   FilePen,
   FolderOpen,
   History,
@@ -11,10 +12,11 @@ import {
   SquarePen,
   Terminal,
   Trash2,
+  TriangleAlert,
   Wrench,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ChatState } from "./chat/host";
 import { chatSelection } from "./contract";
 import { chatWidth, type Preferences } from "./model";
@@ -28,13 +30,15 @@ export function ChatDock({ width, resize, close, ...context }: Props) {
   useEffect(() => window.browzer.chat(setChat), []);
   const drag = useRef(0);
   return (
-    <aside className="chat-dock" aria-label="Agent chat">
+    <aside className="chat-dock [--text-xs:var(--detail-size)]" aria-label="Agent chat">
       <hr
         className="chat-resize"
         aria-label="Resize chat"
         aria-orientation="vertical"
         tabIndex={0}
         aria-valuenow={chatWidth(width, innerWidth)}
+        aria-valuetext={`${chatWidth(width, innerWidth)} pixels`}
+        title="Drag or use the arrow keys to resize chat"
         aria-valuemin={320}
         aria-valuemax={Math.floor(innerWidth / 2)}
         onPointerDown={(e) => {
@@ -66,7 +70,9 @@ export function ChatDock({ width, resize, close, ...context }: Props) {
       ) : chat ? (
         <Conversation chat={chat} close={close} {...context} />
       ) : (
-        <p className="subtle p-4">Checking for agents…</p>
+        <p className="subtle p-4" role="status">
+          Checking for agents…
+        </p>
       )}
     </aside>
   );
@@ -113,21 +119,37 @@ export function Conversation({
   }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
-  const returnTo = useRef<number | null>(null);
+  const heading = useRef<HTMLDivElement>(null);
+  const returnTo = useRef({ top: 0, taskIndex: -1 });
+  const panel = canSave && (!!chat.history || saving !== undefined);
+  const wasInPanel = useRef(panel);
   const follow = useRef(true);
   const focus = useRef(true);
   useLayoutEffect(() => {
-    if (ready && focus.current) {
+    const node = log.current;
+    if (node && wasInPanel.current) {
+      const { top, taskIndex } = returnTo.current;
+      node.scrollTop = top;
+      const task = node.querySelectorAll<HTMLButtonElement>("[data-save-task]")[taskIndex];
+      (task ?? heading.current?.querySelector("button"))?.focus({ preventScroll: true });
+      focus.current = false;
+    } else if (ready && focus.current && !panel) {
       field.current?.focus({ preventScroll: true });
       field.current?.setSelectionRange(draft.length, draft.length);
       focus.current = false;
     }
-    const node = log.current;
+    wasInPanel.current = panel;
     if (node && follow.current) node.scrollTop = node.scrollHeight;
-    else if (node && returnTo.current !== null && !chat.history) node.scrollTop = returnTo.current;
-    if (node && !chat.history) returnTo.current = null;
   });
   const name = (path: string) => path.split("/").at(-1) || "/";
+  function saveTask(text: string, button: HTMLButtonElement) {
+    const node = log.current;
+    if (node) {
+      const taskIndex = Array.from(node.querySelectorAll("[data-save-task]")).indexOf(button);
+      returnTo.current = { top: node.scrollTop, taskIndex };
+    }
+    setSaving(text);
+  }
   async function start() {
     const cwd = (folder && nextFolder) || (await window.browzer.chooseChatFolder());
     if (!cwd) return;
@@ -148,16 +170,18 @@ export function Conversation({
   }
   function suggestion(text: string, withPage = false) {
     if (withPage && !canAttach) return null;
+    const Graphic = withPage ? Paperclip : FolderOpen;
     return (
       <button
         type="button"
-        className="secondary wrap-normal text-left"
+        className="flex w-full items-center gap-2 px-2 py-2 text-left wrap-normal"
         onClick={() => {
           write(text);
           if (withPage) attach(chat.page?.key);
           focus.current = true;
         }}
       >
+        <Graphic size={14} className="subtle" />
         {text}
       </button>
     );
@@ -171,9 +195,10 @@ export function Conversation({
         : folder
           ? "Ready"
           : "Choose a folder";
-  const label = working ? "Working" : idle;
+  const progress = status === "stopping" ? "Stopping…" : "Working";
+  const label = chat.reading ? "Reading page…" : working ? progress : idle;
   const hint = folder ? "Start a conversation" : "Choose a folder to chat";
-  const action = working || status === "starting" ? label : hint;
+  const action = chat.reading || working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
   const last = items.findLast((i) => i.type === "assistant");
   if (chat.history && canSave)
@@ -200,16 +225,20 @@ export function Conversation({
     );
   return (
     <>
-      <div className="panel-heading flex items-center gap-2">
+      <div className="panel-heading flex items-center gap-1.5" ref={heading}>
         <MessageSquare size={15} /> Codex
-        <span className="subtle text-xs font-normal">{codex?.version}</span>
-        <span className="subtle ml-auto text-xs font-normal">{setup?.[0] ?? label}</span>
+        <span className="subtle truncate text-xs font-normal" title={codex?.version ?? undefined}>
+          {codex?.version}
+        </span>
+        <span className="subtle ml-auto shrink-0 text-xs font-normal" role="status">
+          {setup?.[0] ?? label}
+        </span>
         <Icon
           label="Chat history"
           icon={History}
           disabled={!canSave}
           click={() => {
-            returnTo.current = log.current?.scrollTop ?? null;
+            returnTo.current = { top: log.current?.scrollTop ?? 0, taskIndex: -1 };
             send("chat", "history");
           }}
         />
@@ -227,27 +256,27 @@ export function Conversation({
         </p>
       )}
       {chat.savingHistory !== undefined && (
-        <p className="subtle mx-4 text-xs">
+        <p className="subtle mx-4 mt-2 text-xs">
           {chat.savingHistory ? "Chat history is saved on this Mac." : "This chat won’t be saved."}
         </p>
       )}
       {folder && (
         <button
-          className="flex items-center gap-2 mx-2 px-2 py-2 subtle"
+          className="flex items-center gap-2 mx-2 px-2 py-2 text-left"
           type="button"
-          title={folder}
+          title={nextFolder === folder ? folder : `${folder}\nNext chat · ${nextFolder}`}
           aria-label="Change folder for next conversation"
           onClick={() => window.browzer.chooseChatFolder()}
         >
           <FolderOpen size={14} />
-          <span className="truncate">{name(folder)}</span>
-          <span className="ml-auto truncate">
+          <span className="truncate font-medium">{name(folder)}</span>
+          <span className="subtle ml-auto max-w-1/2 truncate text-xs">
             {nextFolder === folder ? "Change for next chat" : `Next · ${name(nextFolder)}`}
           </span>
         </button>
       )}
       <div
-        className="chat-log flex-1 select-text overflow-auto p-4 space-y-4"
+        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed"
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
@@ -255,7 +284,8 @@ export function Conversation({
       >
         {setup && (
           <div className="chat-setup">
-            <p>{setup[1]}</p>
+            <strong className="text-[15px]">Set up Codex</strong>
+            <p className="subtle">{setup[1]}</p>
             <button
               className="secondary flex items-center gap-2"
               type="button"
@@ -268,7 +298,7 @@ export function Conversation({
         )}
         {!setup && !folder && status !== "starting" && (
           <div className="chat-setup">
-            <strong>Choose a working folder</strong>
+            <strong className="text-[15px]">Choose a working folder</strong>
             <p className="subtle">Codex will start a new conversation in the folder you select.</p>
             <button type="button" className="primary flex items-center gap-2" onClick={start}>
               <FolderOpen size={15} />
@@ -291,12 +321,15 @@ export function Conversation({
         )}
         {ready && !items.length && (
           <>
-            <p className="subtle">
-              Codex can’t see your page unless you attach it to a message. Select text to share just
-              that part.
-            </p>
+            <div className="space-y-1">
+              <strong className="text-[15px]">Start a conversation</strong>
+              <p className="subtle">
+                Attach a page to share it when you send. Select text on the page to share just that
+                part.
+              </p>
+            </div>
             {!draft && (
-              <div className="flex flex-col items-start gap-2">
+              <div className="-mx-2">
                 {suggestion("Summarise this page", true)}
                 {suggestion("Explain the selected text", true)}
                 {suggestion("What does this project do?")}
@@ -307,7 +340,7 @@ export function Conversation({
         {items.map((item, index) => (
           <Entry
             item={item}
-            save={canSave ? setSaving : undefined}
+            save={canSave ? saveTask : undefined}
             key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
           />
         ))}
@@ -324,7 +357,7 @@ export function Conversation({
         </div>
       </div>
       {saved && (
-        <div className="mx-4 flex items-center gap-2">
+        <div className="mx-4 flex flex-wrap items-center gap-2 text-xs">
           <p role="status" className="subtle mr-auto">
             Task saved in Agents.
           </p>
@@ -342,7 +375,7 @@ export function Conversation({
         </div>
       )}
       {waiting > 0 && (
-        <div className="flex mx-4 items-center justify-between subtle">
+        <div className="flex mx-4 mt-2 items-center justify-between gap-2 subtle">
           <span>Needs you · {waiting}</span>
           <button className="secondary" type="button" onClick={review}>
             Review in Agents
@@ -350,7 +383,7 @@ export function Conversation({
         </div>
       )}
       {!prefs.chatNoticeDismissed && (
-        <div className="mx-4 mt-2 subtle flex items-start gap-2">
+        <div className="mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-relaxed">
           <p>
             Browzer reviews browser actions. Codex manages access to your files and terminal. Web
             pages may contain misleading instructions.
@@ -359,7 +392,7 @@ export function Conversation({
         </div>
       )}
       {(page || changed) && (
-        <div className="mx-3 mt-3 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
+        <div className="mx-3 mt-2 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
           {page ? (
             <>
               {page.icon && (
@@ -368,10 +401,12 @@ export function Conversation({
               <span className="truncate" title={page.title}>
                 {page.title}
               </span>
-              <span className="subtle ml-auto max-w-1/2 truncate">{page.host}</span>
+              <span className="subtle ml-auto max-w-1/2 truncate" title={page.host}>
+                {page.host}
+              </span>
             </>
           ) : (
-            <span className="mr-auto" role="status">
+            <span className="mr-auto warning" role="status">
               Page changed. Reattach or dismiss.
             </span>
           )}
@@ -399,7 +434,7 @@ export function Conversation({
       {chat.models.length > 0 && <ModelControls models={chat.models} prefs={prefs} ready={ready} />}
       {chat.memoryCount > 0 && (
         <label
-          className="mx-4 mt-3 flex items-center gap-2 text-xs subtle"
+          className="mx-4 mt-2 flex min-h-6 items-center gap-2 text-xs subtle"
           title="Include memory with this message"
         >
           <input
@@ -426,8 +461,9 @@ export function Conversation({
           <Paperclip size={16} />
         </button>
         <textarea
-          className="flex-1 min-w-0 resize-none outline-none"
+          className="flex-1 min-w-0 max-h-[min(15vh,8rem)] resize-none outline-none [field-sizing:content] min-h-[3em] leading-normal"
           aria-label="Message Codex"
+          aria-description="Enter to send. Shift+Enter for a new line."
           rows={2}
           ref={field}
           placeholder={setup?.[0] ?? (ready ? "Message Codex" : action)}
@@ -474,9 +510,27 @@ function HistoryPanel({
   const { selected, enabled, rows } = history;
   const [confirm, setConfirm] = useState<string>();
   const target = selected?.id ?? "all";
+  const heading = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const remove = useRef<HTMLButtonElement>(null);
+  const previous = useRef({ target: "", confirm });
+  const empty = !rows.length;
+  useLayoutEffect(() => {
+    const back = heading.current?.querySelector("button");
+    if (previous.current.target !== target || empty) {
+      const row = list.current?.querySelector<HTMLButtonElement>(
+        `[data-chat="${previous.current.target}"]`,
+      );
+      (row ?? back)?.focus();
+    } else if (confirm !== previous.current.confirm) {
+      (confirm ? cancel : remove).current?.focus();
+    }
+    previous.current = { target, confirm };
+  }, [target, confirm, empty]);
   return (
     <>
-      <div className="panel-heading flex items-center gap-2">
+      <div className="panel-heading flex items-center gap-2" ref={heading}>
         <Icon
           label={selected ? "Back to history" : "Back to chat"}
           icon={ArrowLeft}
@@ -506,7 +560,7 @@ function HistoryPanel({
       ) : (
         <>
           <div className="p-4 space-y-2">
-            <label className="flex gap-2 items-center">
+            <label className="flex gap-2 items-center font-medium">
               <input
                 type="checkbox"
                 checked={enabled}
@@ -519,20 +573,27 @@ function HistoryPanel({
               new chats. Saved copies stay until you delete them.
             </p>
           </div>
-          <div className="flex-1 overflow-auto px-3">
-            {!rows.length && <p className="subtle p-2">No saved chats</p>}
+          <div ref={list} className="flex-1 overflow-auto px-2">
+            {empty && <p className="subtle px-2 py-4">No saved chats</p>}
             {rows.map(({ id, title, at }) => (
               <button
                 type="button"
                 key={id}
-                className="block w-full rounded-(--control-radius) p-2 text-left hover:bg-(--tint)"
+                data-chat={id}
+                title={title}
+                className="flex items-center gap-2 w-full px-2 py-2.5 text-left"
                 onClick={() => {
                   setConfirm(undefined);
                   send("chat", "history", id);
                 }}
               >
-                <span className="block truncate">{title}</span>
-                <span className="subtle text-xs">{new Date(at).toLocaleString()}</span>
+                <span className="min-w-0 grow">
+                  <span className="block truncate font-medium">{title}</span>
+                  <span className="subtle text-xs tabular-nums">
+                    {new Date(at).toLocaleString()}
+                  </span>
+                </span>
+                <ChevronRight size={14} className="subtle" />
               </button>
             ))}
           </div>
@@ -541,17 +602,22 @@ function HistoryPanel({
       {rows.length > 0 &&
         (confirm === target ? (
           <div className="p-4 space-y-2">
-            <p>
+            <p role="alert">
               {selected ? "Delete this saved copy?" : "Delete all saved chats on this Mac?"} Open
               chats will stay open.
             </p>
-            <div className="flex gap-2">
-              <button type="button" className="secondary" onClick={() => setConfirm(undefined)}>
+            <div className="flex gap-2 justify-end">
+              <button
+                ref={cancel}
+                type="button"
+                className="secondary"
+                onClick={() => setConfirm(undefined)}
+              >
                 Cancel
               </button>
               <button
                 type="button"
-                className="secondary"
+                className="secondary warning"
                 onClick={() => {
                   setConfirm(undefined);
                   if (selected) send("chat", "deleteHistory", selected.id);
@@ -565,7 +631,8 @@ function HistoryPanel({
         ) : (
           <button
             type="button"
-            className="secondary m-4 flex items-center gap-2"
+            ref={remove}
+            className="warning m-4 flex items-center justify-center gap-2 py-2"
             onClick={() => setConfirm(target)}
           >
             <Trash2 size={14} />
@@ -588,12 +655,16 @@ function ModelControls({
   const { model, effort, efforts } = chatSelection(models, prefs);
   const hint = "Applies to the next message. Codex default keeps this conversation’s setting.";
   return (
-    <fieldset disabled={!ready} className="mx-3 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs">
+    <fieldset
+      disabled={!ready}
+      className="mx-3 mt-2 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
+    >
       <label className="min-w-0">
-        <span className="subtle">Model</span>
+        <span className="subtle font-medium">Model</span>
         <select
           className="mt-1 block w-full truncate"
           title={hint}
+          aria-description={hint}
           value={model ?? ""}
           onChange={(e) => {
             const chatModel = e.target.value;
@@ -610,10 +681,11 @@ function ModelControls({
         </select>
       </label>
       <label className="min-w-0">
-        <span className="subtle">Effort</span>
+        <span className="subtle font-medium">Effort</span>
         <select
           className="mt-1 block w-full truncate"
           title={hint}
+          aria-description={hint}
           value={effort ?? ""}
           onChange={(e) => send("prefs", "chat", { chatModel: model, chatEffort: e.target.value })}
         >
@@ -634,16 +706,21 @@ function Entry({
   save,
 }: {
   item: ChatState["items"][number];
-  save: ((text: string) => void) | undefined;
+  save: ((text: string, button: HTMLButtonElement) => void) | undefined;
 }) {
   if (item.type === "activity") {
     const Graphic = item.kind === "file" ? FilePen : item.kind === "command" ? Terminal : Wrench;
     return (
-      <details className="subtle text-xs">
-        <summary className="flex items-center cursor-pointer gap-2">
+      <details className="group subtle text-xs">
+        <summary className="flex items-center cursor-pointer gap-2 min-h-7 rounded-(--control-radius) hover:bg-(--hover)">
           <Graphic size={14} />
-          <span className="truncate">{item.title}</span>
-          <span className="ml-auto capitalize">{item.status}</span>
+          <span className="truncate" title={item.title}>
+            {item.title}
+          </span>
+          <span className={`ml-auto capitalize ${item.status === "failed" ? "warning" : ""}`}>
+            {item.status}
+          </span>
+          <ChevronRight size={14} className="group-open:rotate-90" />
         </summary>
         <pre>{item.detail}</pre>
       </details>
@@ -651,7 +728,7 @@ function Entry({
   }
   if (item.type === "decision")
     return (
-      <div title={item.text} className="subtle truncate text-xs">
+      <div title={item.text} className="subtle line-clamp-2 text-xs">
         {item.text}
       </div>
     );
@@ -669,8 +746,9 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle block ml-auto mt-1 px-2 py-1 text-xs"
-            onClick={() => save(item.text)}
+            className="subtle block ml-auto mt-1 px-2 py-1.5 text-xs"
+            data-save-task=""
+            onClick={(e) => save(item.text, e.currentTarget)}
           >
             Save as task
           </button>
@@ -702,16 +780,45 @@ export function TaskForm({
   const [mode, setMode] = useState<Draft["mode"]>(task?.mode ?? "private");
   const [busy, wait] = useState(false);
   const [error, show] = useState("");
+  const [invalid, setInvalid] = useState<string>();
+  const [nameLength, setNameLength] = useState(task?.name.length ?? 0);
+  const [length, setLength] = useState(instructions.length);
+  const id = useId();
+  const over = length > 2000;
+  const alert = error && (
+    <p role="alert" className="warning" id={`${id}-error`}>
+      {error}
+    </p>
+  );
+  function feedback(field: string) {
+    const count = field === "address" ? "" : `${id}-${field}`;
+    return {
+      "aria-invalid": invalid === field || (field === "instructions" && over),
+      "aria-describedby": invalid === field ? `${id}-error ${count}`.trim() : count || undefined,
+    };
+  }
   return (
     <form
-      className="grid gap-3"
+      className="grid grid-cols-1 gap-4 [--text-xs:var(--detail-size)] [&_label]:min-w-0"
+      aria-busy={busy}
+      onChange={(event) => {
+        const field = event.target.name;
+        if (field === invalid || (field === "mode" && invalid === "address")) {
+          setInvalid(undefined);
+          show("");
+        }
+      }}
       onSubmit={async (event) => {
         event.preventDefault();
         if (busy) return;
         const fields = new FormData(event.currentTarget);
         const parsed = taskDraft.safeParse(Object.fromEntries(fields));
         if (!parsed.success) {
-          const field = parsed.error.issues[0]?.path[0];
+          const path = parsed.error.issues[0]?.path[0];
+          // The shared-mode HTTPS refinement is reported at the form root.
+          const field = path === "name" || path === "instructions" ? path : "address";
+          setInvalid(field);
+          event.currentTarget.querySelector<HTMLElement>(`[name="${field}"]`)?.focus();
           return show(
             field === "name"
               ? "Enter a task name."
@@ -722,6 +829,8 @@ export function TaskForm({
                   : "Use an HTTP or HTTPS address without a username or password.",
           );
         }
+        setInvalid(undefined);
+        show("");
         wait(true);
         const result = await (task
           ? window.browzer.saved("edit", task.id, parsed.data)
@@ -734,17 +843,24 @@ export function TaskForm({
         }
       }}
     >
-      <label>
-        Name
+      <div>
+        <label htmlFor={`${id}-title`}>Name</label>
+        <span id={`${id}-name`} className="float-right subtle tabular-nums text-xs">
+          {nameLength} / 60
+        </span>
         <input
+          id={`${id}-title`}
           ref={name}
+          {...feedback("name")}
+          onChange={(event) => setNameLength(event.target.value.length)}
           required
           name="name"
           defaultValue={task?.name}
           maxLength={60}
           className="field block mt-1 w-full min-w-0"
         />
-      </label>
+        {invalid === "name" && alert}
+      </div>
       <label>
         Kind
         <select name="kind" defaultValue={task?.kind ?? "task"} className="block mt-1 w-full">
@@ -752,21 +868,32 @@ export function TaskForm({
           <option value="research">Research report</option>
         </select>
       </label>
-      <label>
-        Instructions
+      <div>
+        <label htmlFor={`${id}-body`}>Instructions</label>
+        <span
+          id={`${id}-instructions`}
+          className={`float-right tabular-nums text-xs ${over ? "warning" : "subtle"}`}
+        >
+          {over ? `${length - 2000} over limit` : `${length} / 2,000`}
+        </span>
         <textarea
+          id={`${id}-body`}
           required
           name="instructions"
+          {...feedback("instructions")}
+          onChange={(event) => setLength(event.target.value.length)}
           rows={4}
           maxLength={2000}
           defaultValue={instructions}
-          className="field block mt-1 w-full resize-y select-text"
+          className="field block mt-1 w-full resize-y select-text focus-visible:outline-2 focus-visible:outline-(--accent)"
         />
-      </label>
+        {invalid === "instructions" && alert}
+      </div>
       <label>
         Starting address (optional)
         <input
           name="address"
+          {...feedback("address")}
           type="url"
           maxLength={8192}
           defaultValue={task?.address}
@@ -774,10 +901,12 @@ export function TaskForm({
           className="field block mt-1 w-full min-w-0"
         />
       </label>
+      {invalid === "address" && alert}
       <label>
         Access
         <select
           name="mode"
+          aria-describedby={`${id}-access`}
           value={mode}
           className="block mt-1 w-full"
           onChange={(e) => setMode(e.target.value === "shared" ? "shared" : "private")}
@@ -786,18 +915,21 @@ export function TaskForm({
           <option value="shared">{accessLabels.shared}</option>
         </select>
       </label>
-      <p className="subtle">
+      <p className="subtle text-xs" id={`${id}-access`}>
         {mode === "shared"
           ? "You’ll approve each site on every run."
           : "Each run starts signed out."}{" "}
         Leave passwords and private details out of saved tasks.
+        {task?.schedule && mode === "shared" && (
+          <strong role="alert" className="warning block mt-2">
+            Saving with your sign-ins removes this task’s schedule. Only private sessions can run on
+            a schedule.
+          </strong>
+        )}
       </p>
-      {error && (
-        <p role="alert" className="warning">
-          {error}
-        </p>
-      )}
+      {!invalid && alert}
       <div className="flex gap-2 justify-end">
+        {busy && <span className="subtle mr-auto self-center">Saving…</span>}
         <button type="button" className="secondary" disabled={busy} onClick={() => close(false)}>
           Cancel
         </button>
@@ -811,6 +943,7 @@ export function TaskForm({
 
 function Request({ request }: { request: ChatState["permissions"][number] }) {
   const { requestId, summary, kind } = request;
+  const id = useId();
   const access = {
     command: "terminal access",
     file: "file access",
@@ -823,9 +956,15 @@ function Request({ request }: { request: ChatState["permissions"][number] }) {
     if (armed) deny.current?.focus({ preventScroll: true });
   }, [armed]);
   return (
-    <section className="review" {...guard}>
-      <strong>Codex requests {access[kind]}</strong>
-      <pre className="review-detail">{summary}</pre>
+    <section className="review" aria-labelledby={id} {...guard}>
+      <strong id={id} className="flex items-center gap-2">
+        <TriangleAlert size={15} className="review-icon" />
+        Codex requests {access[kind]}
+      </strong>
+      {kind === "permissions" && <p className="subtle text-xs">Access lasts for this turn.</p>}
+      <pre id={`${id}-detail`} className="review-detail">
+        {summary}
+      </pre>
       <div className="flex gap-2 justify-end">
         {(["deny", "allow"] as const).map((answer) => (
           <button
@@ -834,6 +973,7 @@ function Request({ request }: { request: ChatState["permissions"][number] }) {
             type="button"
             className={answer === "deny" ? "secondary" : "primary"}
             disabled={!armed}
+            aria-describedby={`${id} ${id}-detail`}
             onClick={() => send("chat", "decide", requestId, answer)}
           >
             {answer === "deny" ? "Deny" : "Allow"}

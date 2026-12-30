@@ -8,6 +8,7 @@ import {
   CircleStop,
   Ellipsis,
   Eye,
+  History,
   LayoutGrid,
   List,
   Minus,
@@ -36,7 +37,6 @@ import {
   type Approval,
   activity,
   activityLog,
-  agentMark,
   agentName,
   approvalTab,
   type Card,
@@ -48,6 +48,7 @@ import {
   gridTabs,
   group,
   inboxTarget,
+  labels,
   orderedTasks,
   pageEvidence,
   pending,
@@ -74,7 +75,7 @@ import { accessLabels, TaskForm } from "./chat";
 import { type AgentAction, type Chooser, takeoverReady } from "./contract";
 import type { Project } from "./projects";
 import type { SavedAction, SavedRow } from "./saved-tasks";
-import { Icon, run, send, useArming, WatchContext } from "./ui";
+import { Icon, openSettings, send, useArming, WatchContext } from "./ui";
 
 type Act = (...args: AgentAction) => Promise<boolean>;
 const at = (ms: number) => new Date(ms).toLocaleTimeString();
@@ -134,6 +135,7 @@ function VerificationCard({
       className="agent-card review"
       aria-label="Pending verification"
       data-review-task={taskId}
+      tabIndex={-1}
     >
       <div className="agent-row">
         <TriangleAlert className="review-icon" size={17} />
@@ -272,10 +274,14 @@ function Review({
   const host = tabId && watchLabel(tabId, "", watch?.frame);
   const viewing = watch?.stage && !watch.narrow && watch.selected === tabId;
   const [busy, setBusy] = useState(false);
-  async function decide(choice: "approve_once" | "reject") {
+  const [failure, setFailure] = useState("");
+  async function decide(choice: "approve_once" | "reject" | "always_allow") {
     if (!pending(request, Date.now()) || busy) return;
+    setFailure("");
     setBusy(true);
-    if (!(await act(choice, id))) setBusy(false);
+    const ok = await act(choice, id).catch(() => false);
+    if (!ok) setFailure(choice);
+    if (!ok || choice === "always_allow") setBusy(false);
   }
   return (
     <section
@@ -340,12 +346,7 @@ function Review({
               className="secondary site-access"
               disabled={!armed || busy}
               {...guard}
-              onClick={async () => {
-                if (busy || !pending(request, Date.now())) return;
-                setBusy(true);
-                await act("always_allow", id);
-                setBusy(false);
-              }}
+              onClick={() => decide("always_allow")}
             >
               Always allow{" "}
               {{ submit: "submissions", send: "sending", delete: "deletions" }[site.operation]} on{" "}
@@ -361,6 +362,13 @@ function Review({
             This action still needs your approval.
           </p>
         </div>
+      )}
+      {failure && pending(request, Date.now()) && !(failure === "always_allow" && allowed) && (
+        <p role="alert" className="warning mt-2">
+          {failure === "always_allow"
+            ? "Browzer couldn’t confirm the permission. Check Permissions before granting it again."
+            : "Browzer couldn’t confirm your decision. Check the task before deciding again."}
+        </p>
       )}
     </section>
   );
@@ -571,6 +579,7 @@ function WatchDock({
 
 const handback =
   "The agent can’t watch you. When you hand back, Browzer masks edited fields, but the agent can see what the site displays.";
+const leavePreview = "Press Shift+Tab to move focus out of the preview.";
 
 function LiveView({
   tabId,
@@ -892,6 +901,9 @@ function LiveView({
           </button>
         )}
       </div>
+      {driving && status === "Live" && !retry && (
+        <p className="subtle mb-1 text-xs">{leavePreview}</p>
+      )}
       {retry && generation !== null && (
         <p role="alert" className="agent-row agent-notice">
           <TriangleAlert size={16} /> Check the page before retrying your last action.
@@ -987,6 +999,7 @@ function LiveView({
         ref={surface}
         type="button"
         aria-label="Agent page"
+        aria-description={driving && status === "Live" && !retry ? leavePreview : undefined}
         data-driving={!!task && driving && status === "Live"}
         aria-disabled={generation === null}
         tabIndex={generation === null ? -1 : 0}
@@ -1128,6 +1141,7 @@ function Task({
   const docked = watch && card.tabs.includes(selected);
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
+  const logLabel = open ? "Hide activity log" : "Full activity log";
   const [failed, failure] = useState(false);
   function held(tabId: string) {
     const generation = data.held[tabId];
@@ -1172,6 +1186,9 @@ function Task({
   const effects = taskEffects(card, "card");
   const controlled = card.tabs.some((tab) => data.held[tab] !== undefined);
   const status = taskStatus(card, data);
+  const showOrigin = live && tabs > 0 && !controlled && state !== "human_controlled";
+  const signIn =
+    state === "waiting_auth" && status === "Needs you" && !controlled && !card.handoffs.length;
   const mark = data.display?.[id];
   const pinned = mark === "pinned";
   let pinLabel = pinned ? "Unpin task" : "Pin task";
@@ -1179,52 +1196,74 @@ function Task({
     pinLabel += `. Finished tasks are kept for ${finishedTaskRetentionDays} days.`;
   const edit = (action: "pin" | "unpin" | "archive" | "restore") => act("display", action, id);
   return (
-    <section className="agent-card" data-task={id}>
+    <section
+      className="agent-card focus:outline-2 focus:outline-(--accent) focus:outline-offset-2"
+      data-task={id}
+      data-attention={status === "Needs you"}
+      tabIndex={-1}
+      aria-labelledby={`task-name-${id}`}
+    >
       {heading && <h3 className="subtle mb-3 font-semibold">{heading}</h3>}
       <div className="agent-row">
-        <strong>
+        <strong id={`task-name-${id}`}>
           <bdi>{taskName(card, data)}</bdi>
         </strong>
         {card.sharedSites && <span>{sharedLabel}</span>}
         <span className="agent-status" data-group={status}>
-          {status}
+          {signIn ? labels.waiting_auth : status}
         </span>
-        <div className="ml-auto flex">
-          {mark === "archived" ? (
-            <Icon icon={ArchiveRestore} label="Restore task" click={() => edit("restore")} />
-          ) : (
-            <>
-              <Icon
-                icon={pinned ? PinOff : Pin}
-                active={pinned}
-                label={pinLabel}
-                click={() => edit(pinned ? "unpin" : "pin")}
-              />
-              {canArchive(card, data) && (
-                <Icon icon={Archive} label="Archive task" click={() => edit("archive")} />
-              )}
-            </>
-          )}
+        <div className="ml-auto flex items-center">
+          <div className="task-tools flex">
+            {mark === "archived" ? (
+              <Icon icon={ArchiveRestore} label="Restore task" click={() => edit("restore")} />
+            ) : (
+              <>
+                <Icon
+                  icon={pinned ? PinOff : Pin}
+                  active={pinned}
+                  label={pinLabel}
+                  click={() => edit(pinned ? "unpin" : "pin")}
+                />
+                {canArchive(card, data) && (
+                  <Icon icon={Archive} label="Archive task" click={() => edit("archive")} />
+                )}
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            className="task-log flex items-center gap-2 px-2 h-8"
+            aria-expanded={open}
+            aria-label={logLabel}
+            title={logLabel}
+            onClick={() => setOpen(!open)}
+          >
+            <History size={16} />
+            {logLabel}
+          </button>
         </div>
       </div>
-      <p className="subtle mt-1">
-        {card.objective && (
-          <>
-            <bdi>{agentName(data, card.agent.id)}</bdi> ·{" "}
-          </>
-        )}
-        {live && tabs && !controlled && state !== "human_controlled" ? (
-          <>
-            <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi> ·{" "}
-          </>
-        ) : null}
-        {site && (
-          <>
-            Destination · <bdi>{site}</bdi> ·{" "}
-          </>
-        )}
-        {tabs} {tabs === 1 ? "tab" : "tabs"} · {elapsed(card, now)}
-        {card.engine === "hosted" && " · In app"}
+      <p className="task-meta subtle mt-1">
+        <span>
+          {card.objective && <bdi>{agentName(data, card.agent.id)}</bdi>}
+          {showOrigin && (
+            <>
+              {card.objective && " · "}
+              <bdi>{card.currentOrigin ?? "Site unavailable"}</bdi>
+            </>
+          )}
+          {site && (
+            <>
+              {(card.objective || showOrigin) && " · "}
+              Destination · <bdi>{site}</bdi>
+            </>
+          )}
+        </span>
+        <span>
+          {tabs > 0 && `${tabs} ${tabs === 1 ? "tab" : "tabs"} · `}
+          {elapsed(card, now)}
+          {card.engine === "hosted" && " · In app"}
+        </span>
       </p>
       {!!card.sharedSites?.length && (
         <div className="mt-2">
@@ -1252,37 +1291,62 @@ function Task({
         </p>
       )}
       {!live && !stopped && <p>This task was interrupted and hasn’t resumed.</p>}
-      {!!tabs && (
-        <div className="agent-row mt-3" id={`task-tabs-${id}`}>
-          {card.tabs.map((tabId, i) => {
-            const requested = card.handoffs.some((h) => h.request?.tabId === tabId);
-            return (
-              <Fragment key={tabId}>
-                {requested && (
-                  <button
-                    type="button"
-                    className="primary"
-                    aria-description={`Tab ${i + 1}`}
-                    onClick={() => watch?.select(tabId, true)}
-                  >
-                    Open tab to take over
-                  </button>
-                )}
-                {(!requested || selected === tabId) && (
-                  <button
-                    type="button"
-                    className="secondary"
-                    aria-expanded={selected === tabId}
-                    onClick={() => select(selected === tabId ? "" : tabId)}
-                  >
-                    {selected === tabId ? "Close preview" : `Watch tab ${i + 1}`}
-                  </button>
-                )}
-              </Fragment>
-            );
-          })}
+      {!privateMode && <TaskSummary card={card} />}
+      <div className="task-actions agent-row mt-3">
+        {card.tabs.map((tabId, i) => {
+          const requested = card.handoffs.some((h) => h.request?.tabId === tabId);
+          return (
+            <Fragment key={tabId}>
+              {requested && (
+                <button
+                  type="button"
+                  className="primary"
+                  aria-description={`Tab ${i + 1}`}
+                  onClick={() => watch?.select(tabId, true)}
+                >
+                  Open tab to take over
+                  {tabs > 1 && <span aria-hidden="true"> · Tab {i + 1}</span>}
+                </button>
+              )}
+              {(!requested || selected === tabId) && (
+                <button
+                  type="button"
+                  className="secondary watch-tab agent-row"
+                  aria-expanded={selected === tabId}
+                  onClick={() => select(selected === tabId ? "" : tabId)}
+                >
+                  <Eye size={15} aria-hidden="true" />
+                  {selected === tabId
+                    ? "Close preview"
+                    : signIn && tabs === 1
+                      ? "View sign-in"
+                      : `Watch tab ${i + 1}`}
+                </button>
+              )}
+            </Fragment>
+          );
+        })}
+        <div className="task-controls flex items-center gap-2 ml-auto">
+          {live && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => act(state === "paused" ? "resume" : "pause", id)}
+            >
+              {state === "paused" ? "Resume" : "Pause"}
+            </button>
+          )}
+          {!stopped &&
+            !docked &&
+            (card.sharedSites ? (
+              <RevokeAccess card={card} act={act} />
+            ) : (
+              <button type="button" className="secondary warning" onClick={() => act("stop", id)}>
+                Stop
+              </button>
+            ))}
         </div>
-      )}
+      </div>
       {card.tabs.map((tab) => tab !== selected && held(tab))}
       {card.tabs.includes(selected) && (
         <LiveView
@@ -1292,35 +1356,6 @@ function Task({
           task={docked ? { card, data, act } : null}
         />
       )}
-      {!privateMode && <TaskSummary card={card} />}
-      <div className="agent-row mt-3">
-        <button
-          type="button"
-          className="link mr-auto"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? "Hide activity log" : "Full activity log"}
-        </button>
-        {live && (
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => act(state === "paused" ? "resume" : "pause", id)}
-          >
-            {state === "paused" ? "Resume" : "Pause"}
-          </button>
-        )}
-        {!stopped &&
-          !docked &&
-          (card.sharedSites ? (
-            <RevokeAccess card={card} act={act} />
-          ) : (
-            <button type="button" className="secondary warning" onClick={() => act("stop", id)}>
-              Stop
-            </button>
-          ))}
-      </div>
       {open && <Timeline card={card} />}
     </section>
   );
@@ -1370,7 +1405,9 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
   return (
     <section aria-label="Saved sign-ins">
       <div className="agent-row mt-8 mb-3">
-        <h2>Saved sign-ins</h2>
+        <h2 id="agent-sign-ins" tabIndex={-1}>
+          Saved sign-ins
+        </h2>
         {!login && !adding && (
           <button type="button" className="secondary agent-row ml-auto" onClick={() => add(true)}>
             <Plus size={14} /> Add sign-in
@@ -1515,6 +1552,7 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
                 <button
                   type="button"
                   className="secondary warning"
+                  aria-description={`Stop the task using ${i.name}`}
                   onClick={() => i.taskId && act("stop", i.taskId)}
                 >
                   Stop
@@ -1556,6 +1594,7 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
               <button
                 type="button"
                 className="link warning mt-2"
+                aria-description={`Delete saved sign-in ${i.name}`}
                 disabled={busy}
                 onClick={() => confirm({ id: i.id })}
               >
@@ -1564,7 +1603,11 @@ function Identities({ data, act, adding, add }: { data: Centre; act: Act } & Sig
             ))}
         </div>
       ))}
-      {!identities.length && !adding && <p className="subtle">No saved sign-ins yet.</p>}
+      {!identities.length && !adding && (
+        <p className="subtle">
+          No saved sign-ins yet. Adding a sign-in doesn’t give agents access to it.
+        </p>
+      )}
     </section>
   );
 }
@@ -1588,7 +1631,9 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
   return (
     <>
       <div className="agent-row mt-8">
-        <h2>Permissions</h2>
+        <h2 id="agent-permissions" tabIndex={-1}>
+          Permissions
+        </h2>
         {!creating && (
           <button
             type="button"
@@ -1624,7 +1669,7 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
             setBusy(false);
           }}
         >
-          <label>
+          <label className="min-w-0">
             Agent
             <select
               className="block w-full mt-1"
@@ -1641,7 +1686,8 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
               ))}
             </select>
           </label>
-          <label>
+          {!agents.length && <p className="subtle">Connect an agent to create a permission.</p>}
+          <label className="min-w-0">
             Saved sign-in
             <select
               className="block w-full mt-1"
@@ -1667,6 +1713,12 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
                 </button>
               )}
             </div>
+          )}
+          {!available.length && data.signIn && (
+            <p className="subtle">
+              {data.signIn.saved ? "Close" : "Finish"} the open sign-in in Saved sign-ins to use it
+              here.
+            </p>
           )}
           <label>
             <input type="checkbox" name="reuse" /> Allow more than one use
@@ -1694,8 +1746,8 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
       )}
       {!data.grants.length && !creating && <p className="subtle">No active permissions.</p>}
       {data.grants.map((g) => (
-        <div className="row" key={g.id}>
-          <div>
+        <div className="row flex-wrap" key={g.id}>
+          <div className="min-w-0 flex-auto basis-48">
             <strong>
               <bdi>{agentName(data, g.agentId)}</bdi>
             </strong>{" "}
@@ -1718,7 +1770,11 @@ function Grants({ data, act, adding, add }: { data: Centre; act: Act } & SignInF
             </details>
             {g.operation === "identity" && <p className="subtle">{revokeWarning(data, g)}</p>}
           </div>
-          <button type="button" onClick={() => act("revoke", g.id)}>
+          <button
+            type="button"
+            aria-description={`Revoke “${grants[g.operation]}” for ${agentName(data, g.agentId)}`}
+            onClick={() => act("revoke", g.id)}
+          >
             Revoke
           </button>
         </div>
@@ -1739,7 +1795,10 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
   return (
     <section aria-label="Inbox" className="mb-4">
       <div className="agent-row task-heading">
-        <h2 className="flex-1">Inbox</h2>
+        <h2 id="agent-inbox" tabIndex={-1}>
+          Inbox
+        </h2>
+        {!inbox.length && <p className="subtle">No updates yet.</p>}
         {!!inbox.length && (
           <>
             <button
@@ -1750,13 +1809,17 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
             >
               Mark all read
             </button>
-            <button type="button" className="link" onClick={() => send("inbox", "clear")}>
+            <button
+              type="button"
+              className="link"
+              title="Clear all inbox updates"
+              onClick={() => send("inbox", "clear")}
+            >
               Clear
             </button>
           </>
         )}
       </div>
-      {!inbox.length && <p className="subtle">No updates yet.</p>}
       <ol className="max-h-64 overflow-y-auto">
         {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => {
           const target = inboxTarget(state, taskId);
@@ -1794,7 +1857,12 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
               {target === "gone" ? (
                 <div className={row}>{content}</div>
               ) : (
-                <button type="button" className={row} onClick={select}>
+                <button
+                  type="button"
+                  className={row}
+                  aria-description={target === "open" ? "Go to task" : "Mark read"}
+                  onClick={select}
+                >
                   {content}
                 </button>
               )}
@@ -1837,9 +1905,11 @@ function Usage({ data }: { data: Centre }) {
   }, [days, tasks, live]);
 
   return (
-    <section aria-label="Usage" className="mb-4">
+    <section aria-label="Usage" className="mb-4 pt-4 border-t border-(--edge)">
       <div className="agent-row task-heading">
-        <h2 className="mr-auto">Usage</h2>
+        <h2 id="agent-usage" tabIndex={-1} className="mr-auto">
+          Usage
+        </h2>
         <div className="flex rounded-lg bg-(--field) p-0.5">
           {([1, 7] as const).map((n) => (
             <button
@@ -1868,11 +1938,14 @@ function Usage({ data }: { data: Centre }) {
                 : "No agent activity in the last 7 days."}
         </p>
       ) : (
-        <div className="max-h-56 overflow-auto">
-          <table className="w-full text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
-            <thead className="subtle sticky top-0 bg-(--paper) text-xs [&_th]:font-medium">
+        <div className="max-h-56 overflow-auto focus-visible:outline-2 focus-visible:outline-(--accent)">
+          <p className="subtle sticky left-0 mb-1 text-xs hidden @max-[40rem]:block">
+            Scroll sideways for more columns.
+          </p>
+          <table className="w-full min-w-[40rem] text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
+            <thead className="subtle sticky top-0 z-10 bg-(--paper) text-xs [&_th]:font-medium">
               <tr>
-                <th className="text-left">Agent</th>
+                <th className="sticky left-0 bg-(--paper) text-left">Agent</th>
                 <th>Tasks</th>
                 <th>Actions</th>
                 <th title="New tabs">Pages</th>
@@ -1888,7 +1961,7 @@ function Usage({ data }: { data: Centre }) {
                   <tr key={agentId} className="border-t border-(--edge)">
                     <th
                       scope="row"
-                      className="max-w-44 text-left font-medium"
+                      className="sticky left-0 max-w-[min(40cqw,11rem)] bg-(--paper) pr-2 text-left font-medium"
                       title={names.get(agentId) ?? agentId}
                     >
                       <bdi className="block truncate">{names.get(agentId) || "Agent"}</bdi>
@@ -1933,7 +2006,6 @@ function Tile({
   const live = watch?.selected === id;
   const driving = data.held[id] !== undefined;
   const status = taskStatus(card, data);
-  const mark = agentMark(status);
   const [frame, show] = useState<PreviewFrame>();
   useLayoutEffect(() => {
     if (driving || live) {
@@ -1949,44 +2021,41 @@ function Tile({
   return (
     <button
       type="button"
-      className="min-w-0 p-1 text-left"
+      className="task-tile flex flex-col min-w-0 text-left"
       data-tile={id}
       onClick={() => open(id)}
       aria-description={`Watch ${label.toLowerCase()}`}
     >
-      <span className="relative flex aspect-video items-center justify-center overflow-hidden rounded-lg border border-(--edge) bg-(--field) subtle">
-        {driving ? (
-          "You’re driving"
-        ) : live ? (
-          "Live"
-        ) : frame ? (
-          <img
-            alt=""
-            draggable={false}
-            className="size-full object-contain"
-            src={`data:image/jpeg;base64,${frame.base64}`}
-            onError={() => show(undefined)}
-          />
-        ) : (
-          "No preview yet"
-        )}
-      </span>
-      <span className="mt-2 flex items-center gap-2">
-        <span className="agent-icon" aria-hidden="true">
-          <Activity size={16} />
-          {mark && (
-            <span data-mark={mark} data-status={status}>
-              {mark === "cursor" && <MousePointer2 size={10} fill="currentColor" />}
-            </span>
-          )}
-        </span>
-        <bdi className="flex-1 truncate font-semibold">{agentName(data, card.agent.id)}</bdi>
+      <span className="flex w-full items-center gap-2">
+        <Activity size={15} aria-hidden="true" className="subtle" />
+        <bdi className="subtle flex-1 truncate">{agentName(data, card.agent.id)}</bdi>
         <span className="agent-status" data-group={status}>
           {status}
         </span>
       </span>
-      <bdi className="block truncate">{taskName(card, data)}</bdi>
-      <bdi className="subtle block truncate">{host}</bdi>
+      <bdi className="my-2 line-clamp-2 font-semibold wrap-anywhere" title={taskName(card, data)}>
+        {taskName(card, data)}
+      </bdi>
+      {frame && !driving && !live && (
+        <img
+          alt=""
+          draggable={false}
+          className="mb-2 aspect-video w-full rounded-md bg-(--field) object-contain"
+          src={`data:image/jpeg;base64,${frame.base64}`}
+          onError={() => show(undefined)}
+        />
+      )}
+      <span className="mt-auto flex w-full items-center gap-2">
+        <bdi className="subtle truncate">
+          {driving ? "You’re driving" : live ? "Live" : host === label ? "No preview yet" : host}
+        </bdi>
+        <span
+          aria-hidden="true"
+          className="ml-auto flex shrink-0 items-center gap-1.5 font-medium text-(--accent)"
+        >
+          <Eye size={14} /> Watch {label.toLowerCase()}
+        </span>
+      </span>
     </button>
   );
 }
@@ -1998,9 +2067,9 @@ function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
   useLayoutEffect(() => {
     if (active) return window.browzer.thumbnails((frame) => tiles.get(frame.tabId)?.(frame));
   }, [tiles, active]);
-  if (!active) return <p className="subtle">No active tabs.</p>;
+  if (!active) return <p className="subtle">No active tabs. Switch to List to search tasks.</p>;
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,210px),1fr))] gap-3">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,270px),1fr))] gap-3">
       {tabs.map((tab) => (
         <Tile key={tab.id} tab={tab} data={data} tiles={tiles} open={open} />
       ))}
@@ -2093,17 +2162,23 @@ function SavedResult({
               {deleting && (
                 <>
                   <span>Delete this result?</span>
-                  <button type="button" className="secondary" onClick={() => confirm(false)}>
+                  <button
+                    type="button"
+                    ref={focusCancel}
+                    className="secondary"
+                    onClick={() => confirm(false)}
+                  >
                     Cancel
                   </button>
                 </>
               )}
               <button
                 type="button"
+                key={deleting ? "confirm" : "delete"}
                 className={deleting ? "secondary warning" : "link warning"}
                 onClick={() => (deleting ? remove() : confirm(true))}
               >
-                Delete result
+                {deleting ? "Confirm delete" : "Delete result"}
               </button>
             </div>
           )}
@@ -2174,13 +2249,23 @@ function Schedule({ task, act }: { task: SavedRow; act: (...args: SavedAction) =
           Save schedule
         </button>
       )}
-      {task.next !== undefined && (
-        <span className="subtle">
-          Next run{" "}
-          {new Date(task.next).toLocaleString(undefined, {
-            dateStyle: "medium",
-            timeStyle: "short",
-          })}
+      {(dirty || task.next !== undefined) && (
+        <span className="subtle basis-full" role="status">
+          {dirty && <strong>Unsaved changes. </strong>}
+          {!time && "Enter a local time to save. "}
+          {task.next !== undefined ? (
+            <>
+              {dirty ? "Next run on the saved schedule" : "Next run"}{" "}
+              {new Date(task.next).toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })}{" "}
+              local time.
+            </>
+          ) : (
+            "Scheduling is still off."
+          )}{" "}
+          Browzer must be open to run scheduled tasks.
         </span>
       )}
     </fieldset>
@@ -2258,11 +2343,6 @@ export function ProjectPicker({
   );
 }
 
-function Saved({ tasks }: { tasks: SavedRow[] }) {
-  const [editing, edit] = useState("");
-  return <SavedList tasks={tasks} editing={editing} edit={edit} />;
-}
-
 export function SavedList({
   tasks,
   editing,
@@ -2284,18 +2364,10 @@ export function SavedList({
   return (
     <section aria-label="Saved tasks" className="mb-4">
       <div className="agent-row task-heading">
-        <h2>Saved</h2>
-        {editing !== "new" && (
-          <button type="button" className="secondary agent-row" onClick={() => edit("new")}>
-            <Plus size={14} /> New task
-          </button>
-        )}
+        <h2 id="agent-saved" tabIndex={-1}>
+          Saved
+        </h2>
       </div>
-      {editing === "new" && (
-        <div className="agent-card">
-          <TaskForm instructions="" close={() => edit("")} />
-        </div>
-      )}
       {error && (
         <p role="alert" className="warning">
           {error}
@@ -2305,7 +2377,7 @@ export function SavedList({
         {tasks.map((task) => {
           const { id, name, mode, last, progress } = task;
           return (
-            <div className="agent-card" key={id}>
+            <section className="agent-card" key={id} aria-label={name}>
               {editing === id && (
                 <TaskForm instructions={task.instructions} task={task} close={() => edit("")} />
               )}
@@ -2349,7 +2421,9 @@ export function SavedList({
                     </button>
                   ) : deleting === id ? (
                     <>
-                      <span>Delete this saved task?</span>
+                      <span>
+                        Delete the saved task “<bdi>{name}</bdi>”?
+                      </span>
                       <button type="button" className="secondary" onClick={() => confirm("")}>
                         Cancel
                       </button>
@@ -2389,11 +2463,36 @@ export function SavedList({
                   remove={() => act("deleteResult", id)}
                 />
               )}
-            </div>
+            </section>
           );
         })}
       </div>
     </section>
+  );
+}
+
+function focusCancel(button: HTMLButtonElement | null) {
+  button?.focus({ preventScroll: true });
+}
+
+function focusItem(target: HTMLElement | null) {
+  if (!target) return;
+  const header = document.querySelector<HTMLElement>(".agent-heading");
+  // The sticky controls can wrap to several lines in a narrow pane.
+  target.style.scrollMarginTop = `${(header?.offsetHeight ?? 0) + 12}px`;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: "start" });
+}
+
+function jumpTo(id: string, label: string) {
+  return (
+    <button
+      type="button"
+      className="link py-1 text-(--accent)"
+      onClick={() => focusItem(document.getElementById(id))}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -2405,6 +2504,8 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     ? data?.cards.find((c) => c.tabs.includes(watch.selected))
     : undefined;
   const [showGrid, setGrid] = useState(preferGrid);
+  const [editing, edit] = useState("");
+  const saved = privateMode ? undefined : state.saved;
   const grid = showGrid && !privateMode && !!data?.agents.length && status === "connected";
   const layout = focused ? `${watch?.selected}:${watch?.panel}` : grid ? "grid" : "list";
   const arming = useArming(
@@ -2427,8 +2528,8 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
       setQuery("");
       setFilter(id && data?.display?.[id] === "archived" ? "Archived" : "All tasks");
       requestAnimationFrame(() => {
-        const target = id ? `[data-review-task="${id}"], [data-task="${id}"]` : ".agents";
-        document.querySelector(target)?.scrollIntoView({ block: id ? "center" : "start" });
+        if (!id) return document.querySelector(".agents")?.scrollIntoView({ block: "start" });
+        focusItem(document.querySelector(`[data-review-task="${id}"], [data-task="${id}"]`));
       });
     },
     [select, data?.display],
@@ -2439,6 +2540,8 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     reveal(state.reveal.taskId);
   }, [state.reveal, reveal]);
   useLayoutEffect(() => {
+    // Full watch unmounts the editor. Do not reopen a blank form on return.
+    if (focused?.id) edit("");
     window.browzer.send("watchingTask", focused?.id ?? null);
   }, [focused?.id]);
   const [now, setNow] = useState(Date.now);
@@ -2458,7 +2561,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
     if (
       result !== true &&
       !engineUnavailable(result) &&
-      !["approve_once", "reject"].includes(args[0])
+      !["approve_once", "reject", "always_allow"].includes(args[0])
     )
       setError(typeof result === "object" && "signInError" in result ? result : args[0]);
     return result === true;
@@ -2509,16 +2612,19 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const headings: Record<number, string> = list?.pinned
     ? { 0: "Pinned", [list.pinned]: "Other tasks" }
     : {};
-  const overview = (
-    <>
-      <Inbox state={state} reveal={reveal} />
-      {status === "connected" && data && <Usage data={data} />}
-    </>
-  );
+  const inbox = <Inbox state={state} reveal={reveal} />;
+  const showInboxFirst = !grid && !!state.inbox?.length;
   return (
     <article className="agents" data-grid={grid}>
       <div className="agent-row agent-heading">
-        <h1 className="mr-auto">Agents</h1>
+        <h1>Agents</h1>
+        <div className="mr-auto">
+          {saved && editing !== "new" && !saved.some((task) => task.id === editing) && (
+            <button type="button" className="primary agent-row" onClick={() => edit("new")}>
+              <Plus size={16} /> New task
+            </button>
+          )}
+        </div>
         {!privateMode && status === "connected" && !!data?.agents.length && (
           <div className="flex rounded-lg bg-(--field) p-0.5">
             {Object.entries(views).map(([name, Graphic]) => (
@@ -2526,6 +2632,8 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                 type="button"
                 key={name}
                 className="flex items-center gap-1 rounded-md px-3 py-1 aria-pressed:bg-(--paper) aria-pressed:font-semibold aria-pressed:text-(--accent) aria-pressed:shadow-(--shadow)"
+                aria-label={name}
+                title={name}
                 aria-pressed={grid === (name === "Grid")}
                 onClick={() => {
                   preferGrid = name === "Grid";
@@ -2540,7 +2648,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         {status === "connected" && !data?.emergencyStopped && (
           <button
             type="button"
-            className={activeTasks ? "secondary warning agent-row" : "link subtle agent-row"}
+            className={activeTasks ? "link warning agent-row stop-all" : "link subtle agent-row"}
             title="Command or Control + Option or Alt + Shift + ."
             onClick={() => act("emergency_stop")}
           >
@@ -2560,6 +2668,16 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
           </div>
         )}
       </div>
+      {!privateMode && status === "connected" && data && (
+        <nav aria-label="Agent sections" className="mb-3 flex flex-wrap items-center gap-x-4">
+          <span className="subtle">Jump to</span>
+          {!!state.inbox?.length && jumpTo("agent-inbox", "Inbox")}
+          {!!saved?.length && jumpTo("agent-saved", "Saved tasks")}
+          {jumpTo("agent-usage", "Usage")}
+          {!!data.agents.length && jumpTo("agent-permissions", "Permissions")}
+          {jumpTo("agent-sign-ins", "Sign-ins")}
+        </nav>
+      )}
       {engine !== "running" && (
         <div className="agent-row agent-notice" role={engine === "failed" ? "alert" : "status"}>
           <span className="flex-1">{engineMessages[engine]}</span>
@@ -2618,8 +2736,12 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
           ))}
         </>
       )}
-      {!grid && overview}
-      {!privateMode && state.saved && <Saved tasks={state.saved} />}
+      {saved && editing === "new" && (
+        <section className="agent-card mb-4" aria-label="New task">
+          <TaskForm instructions="" close={() => edit("")} />
+        </section>
+      )}
+      {showInboxFirst && inbox}
       {status === "connected" &&
         data &&
         (!data.agents.length ? (
@@ -2628,111 +2750,119 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
             {privateMode ? (
               "Open Settings in a regular window to connect an agent."
             ) : (
-              <button type="button" className="secondary" onClick={() => run("settings")}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => openSettings("connections")}
+              >
                 Open Agent connections in Settings
               </button>
             )}
           </div>
         ) : (
-          <>
-            <section className="task-list">
-              <div className="agent-row task-heading">
-                <h2 className="mr-auto">Tasks</h2>
-                {!grid && !privateMode && (
-                  <label className="page-search">
-                    <Search size={15} />
-                    <input
-                      type="search"
-                      aria-label="Search tasks"
-                      placeholder="Search tasks"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          e.stopPropagation();
-                          setQuery("");
-                        }
-                      }}
-                    />
-                  </label>
-                )}
-                <select
-                  hidden={grid}
-                  aria-label="Filter tasks"
-                  value={filter}
-                  onChange={(e) => setFilter(e.target.value)}
-                >
-                  {["All tasks", ...statuses, "Archived"].map((f) => (
-                    <option key={f}>{f}</option>
-                  ))}
-                </select>
-                {!grid &&
-                  filter !== "Archived" &&
-                  data.cards.some((c) => !data.display?.[c.id] && canArchive(c, data)) && (
-                    <TaskOptions act={act} />
-                  )}
-              </div>
-              {grid && <Grid data={data} open={viewPage} />}
-              {!grid && !list?.cards.length && !!matches && (
-                <p role="status">
-                  No results. {matches} archived {matches === 1 ? "task matches" : "tasks match"}.{" "}
-                  <button type="button" className="underline" onClick={() => setFilter("Archived")}>
-                    Show archived
-                  </button>
-                </p>
-              )}
-              {!grid && !list?.cards.length && !matches && (
-                <p className="subtle">
-                  {query.trim()
-                    ? "No tasks match."
-                    : data.cards.length
-                      ? "No tasks match this filter."
-                      : "No tasks yet."}
-                </p>
-              )}
-              {list?.cards.map((card, index) => (
-                <Task
-                  key={card.id}
-                  heading={headings[index]}
-                  privateMode={privateMode}
-                  card={card}
-                  data={data}
-                  act={act}
-                  now={now}
-                  selected={selected}
-                  select={select}
-                />
-              ))}
-            </section>
-            {grid && overview}
-            <Grants data={data} act={act} adding={adding} add={add} />
-            {!!data.changes.length && (
-              <details
-                className="agent-card mt-6"
-                open={connections}
-                onToggle={(e) => showConnections(e.currentTarget.open)}
-              >
-                <summary>Recent connections and permissions</summary>
-                <ol aria-label="Agent activity">
-                  {data.changes.map((e) => (
-                    <li
-                      className="agent-row"
-                      key={
-                        e.type === "connection"
-                          ? `${e.connectionId}-${e.operation}`
-                          : `${e.grantId}-${e.operation}`
+          <section className="task-list">
+            <div className="agent-row task-heading">
+              <h2 className="mr-auto">Tasks</h2>
+              {!grid && !privateMode && (
+                <label className="page-search">
+                  <Search size={15} />
+                  <input
+                    type="search"
+                    aria-label="Search tasks"
+                    placeholder="Search tasks"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        setQuery("");
                       }
-                    >
-                      <time className="subtle">{at(e.at)}</time>
-                      <bdi>{agentName(data, e.agentId)}</bdi>
-                      {activity(e)}
-                    </li>
-                  ))}
-                </ol>
-              </details>
+                    }}
+                  />
+                </label>
+              )}
+              <select
+                hidden={grid}
+                aria-label="Filter tasks"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              >
+                {["All tasks", ...statuses, "Archived"].map((f) => (
+                  <option key={f}>{f}</option>
+                ))}
+              </select>
+              {!grid &&
+                filter !== "Archived" &&
+                data.cards.some((c) => !data.display?.[c.id] && canArchive(c, data)) && (
+                  <TaskOptions act={act} />
+                )}
+            </div>
+            {grid && <Grid data={data} open={viewPage} />}
+            {!grid && !list?.cards.length && !!matches && (
+              <p role="status">
+                No results. {matches} archived {matches === 1 ? "task matches" : "tasks match"}.{" "}
+                <button type="button" className="underline" onClick={() => setFilter("Archived")}>
+                  Show archived
+                </button>
+              </p>
             )}
-          </>
+            {!grid && !list?.cards.length && !matches && (
+              <p className="subtle">
+                {query.trim()
+                  ? "No tasks match."
+                  : data.cards.length
+                    ? "No tasks match this filter."
+                    : "No tasks yet."}
+              </p>
+            )}
+            {list?.cards.map((card, index) => (
+              <Task
+                key={card.id}
+                heading={headings[index]}
+                privateMode={privateMode}
+                card={card}
+                data={data}
+                act={act}
+                now={now}
+                selected={selected}
+                select={select}
+              />
+            ))}
+          </section>
         ))}
+      {!!saved?.length && <SavedList tasks={saved} editing={editing} edit={edit} />}
+      {!showInboxFirst && inbox}
+      {status === "connected" && data && <Usage data={data} />}
+      {status === "connected" && data && !!data.agents.length && (
+        <>
+          <Grants data={data} act={act} adding={adding} add={add} />
+          {!!data.changes.length && (
+            <details
+              className="agent-card mt-6"
+              open={connections}
+              onToggle={(e) => showConnections(e.currentTarget.open)}
+            >
+              <summary>Recent connections and permissions</summary>
+              <ol aria-label="Agent activity">
+                {data.changes.map((e) => (
+                  <li
+                    className="agent-row"
+                    key={
+                      e.type === "connection"
+                        ? `${e.connectionId}-${e.operation}`
+                        : `${e.grantId}-${e.operation}`
+                    }
+                  >
+                    <time className="subtle">{at(e.at)}</time>
+                    <bdi>{agentName(data, e.agentId)}</bdi>
+                    {activity(e)}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+        </>
+      )}
       {status === "connected" && data && (
         <Identities data={data} act={act} adding={adding} add={add} />
       )}

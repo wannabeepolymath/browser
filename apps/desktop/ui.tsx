@@ -22,7 +22,29 @@ export const WatchContext = createContext<{
 } | null>(null);
 
 export const { send } = window.browzer;
+export function pageLink(url: string) {
+  return {
+    onClick: (e: React.MouseEvent) => {
+      if (e.metaKey || e.ctrlKey) send("background", url);
+      else send("navigate", url);
+    },
+    onAuxClick: (e: React.MouseEvent) => {
+      if (e.button === 1) send("background", url);
+    },
+  };
+}
 export const run = (c: Command) => send("command", c);
+let settingsTarget: "connections" | "privacy" | "import" | undefined;
+export function openSettings(target: NonNullable<typeof settingsTarget>) {
+  settingsTarget = target;
+  run("settings");
+}
+export function takeSettingsTarget() {
+  const target = settingsTarget;
+  settingsTarget = undefined;
+  return target;
+}
+
 const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
 
 export function SiteIcon({ url }: { url: string }) {
@@ -78,12 +100,14 @@ export function AddressDisplay({ url }: { url: string }) {
 export function Icon({
   label,
   icon: Graphic,
+  description,
   click,
   disabled = false,
   active = false,
 }: {
   label: string;
   icon: LucideIcon;
+  description?: string;
   click: () => void;
   disabled?: boolean;
   active?: boolean;
@@ -94,6 +118,7 @@ export function Icon({
       className="icon"
       title={label}
       aria-label={label}
+      aria-description={description}
       data-active={active}
       disabled={disabled}
       onClick={click}

@@ -65,7 +65,7 @@ import {
 import { Control } from "./control";
 import { filePath } from "./download";
 import { browserImport, type FolderChoice } from "./import";
-import { closeInOrder, handleUnload } from "./leave";
+import { closeInOrder, closeOlderTabs, handleUnload } from "./leave";
 import {
   answerLogin,
   type Binding,
@@ -1071,7 +1071,16 @@ class Shell {
     if ((article?.ready || article?.translated) && !this.peek)
       data.reader = article.view ? "active" : "available";
     const menu = Menu.getApplicationMenu()?.getMenuItemById("reader");
-    if (menu && this === focused()) menu.enabled = !!data.reader;
+    if (menu && this === focused()) {
+      menu.enabled = !!data.reader;
+      const bookmark = Menu.getApplicationMenu()?.getMenuItemById("bookmark");
+      if (bookmark) {
+        bookmark.enabled = web(url);
+        bookmark.label = data.bookmarks.some((b) => b.url === url)
+          ? "Remove Bookmark"
+          : "Bookmark This Page";
+      }
+    }
     updateTranslate();
     if (this.findRequest && this.findRequest.wc === this.displayed && this.findRequest.result)
       data.findResult = this.findRequest.result;
@@ -1715,6 +1724,13 @@ class Shell {
     if (!this.page) this.attach(this.tabs.active);
     this.changed();
   }
+  toggleMute(t: Tab) {
+    if (!this.tabs.current.tabs.includes(t)) return;
+    t.muted = !t.muted;
+    const view = this.views.get(t.id);
+    if (view && !view.webContents.isDestroyed()) view.webContents.audioMuted = t.muted;
+    this.changed();
+  }
   tabMenu(t: Tab) {
     const option = (label: string, command: Command): Item => ({
       label,
@@ -1737,9 +1753,9 @@ class Shell {
     };
     Menu.buildFromTemplate([
       split,
-      option("Duplicate", "duplicate"),
+      { label: "Duplicate", click: () => this.open(t.url) },
       option(t.pinned ? "Unpin" : "Pin", "pin"),
-      option(t.muted ? "Unmute" : "Mute", "mute"),
+      { label: t.muted ? "Unmute" : "Mute", click: () => this.toggleMute(t) },
       { label: "Close Tab", click: () => this.close(t.id) },
       option("Reopen Closed Tab", "reopen"),
     ]).popup({ window: this.win });
@@ -2076,7 +2092,16 @@ class Shell {
       case "bookmarks":
         return this.open(`browzer://${command}/`);
       case "menu":
-        if (!hidden) popup().popup({ window: this.win });
+        if (!hidden) {
+          const menu = popup();
+          const bookmark = menu.getMenuItemById("bookmark");
+          const current = Menu.getApplicationMenu()?.getMenuItemById("bookmark");
+          if (bookmark && current) {
+            bookmark.label = current.label;
+            bookmark.enabled = current.enabled;
+          }
+          menu.popup({ window: this.win });
+        }
         return;
       case "directory":
         if (!hidden)
@@ -2215,6 +2240,13 @@ class Shell {
         if (space !== this.tabs.current) this.tabs.select(space.active);
         return this.open(site);
       }
+      case "background":
+        return this.open(a[1], true);
+      case "muteTab": {
+        const tab = this.tabs.current.tabs.find((t) => t.id === a[1]);
+        if (tab) this.toggleMute(tab);
+        return;
+      }
       case "navigate": {
         const url = resolve(a[1], this.profile.prefs.engine);
         if (url && destination(url)) this.navigate(this.tabs.active, url);
@@ -2261,13 +2293,11 @@ class Shell {
       case "reopen":
         return this.reopen(a[1]);
       case "clearStale":
-        for (const id of this.tabs.clearStale(a[1], a[2])) {
-          const view = this.views.get(id);
-          this.views.delete(id);
-          view?.webContents.close();
-        }
-        syncRecent();
-        break;
+        return closeOlderTabs(this, a[1], a[2]).then((closed) => {
+          if (!closed || this.win.isDestroyed()) return;
+          syncRecent();
+          this.changed();
+        });
       case "undoClear":
         for (const tab of this.tabs.undoClear(a[1])) this.attach(tab);
         syncRecent();

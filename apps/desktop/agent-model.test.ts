@@ -1365,6 +1365,24 @@ async function activityStream() {
   return { control, client, task, refresh, emit };
 }
 
+test("sign-in previews identify a single waiting tab without guessing between tabs", async () => {
+  const { control, emit } = await activityStream();
+  try {
+    const single = await emit({ state: "waiting_auth" });
+    expect(single).toContain("View sign-in");
+    expect(single).not.toContain("Watch tab 1");
+    const running = await emit({ state: "running" });
+    expect(running).toContain("Watch tab 1");
+    expect(running).not.toContain("View sign-in");
+    const multiple = await emit({ operation: "tab_create", tabId: "other", state: "waiting_auth" });
+    expect(multiple).toContain("Watch tab 1");
+    expect(multiple).toContain("Watch tab 2");
+    expect(multiple).not.toContain("View sign-in");
+  } finally {
+    await control.close();
+  }
+});
+
 test("requests wait for the matching tab, survive other work and count once per task", async () => {
   const { control, client, task, emit } = await activityStream();
   const counts = () => {

@@ -1,20 +1,31 @@
 import {
   Activity,
+  ArrowDownToLine,
   Bookmark,
+  Brain,
   Clock3,
   Download,
   FileText,
+  Folder,
   FolderOpen,
+  Globe2,
   Import,
+  KeyRound,
   LockKeyholeOpen,
+  type LucideIcon,
   Pause,
   Play,
+  Plug,
+  RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  TriangleAlert,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
 import { accessLabels } from "./chat";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
@@ -32,30 +43,36 @@ import {
 } from "./model";
 import { type Mode, modes } from "./notify";
 import type { PasswordEntry, PasswordReply, PasswordRequest } from "./passwords";
-import { Icon, run, SiteIcon, send } from "./ui";
+import { Icon, openSettings, pageLink, run, SiteIcon, send, takeSettingsTarget } from "./ui";
 import { updateMessage } from "./update-message";
 import type { NoteTitle } from "./vault";
 
 export function useHistory(q: string, enabled: boolean, revision = 0) {
-  const [entries, set] = useState<{ revision: number; rows: StoredVisit[] }>();
+  const [entries, set] = useState<{ q: string; revision: number; rows: StoredVisit[] }>();
   useEffect(() => {
     let valid = true;
     if (enabled)
       void window.browzer.history(q).then((rows) => {
-        if (valid) set({ revision, rows });
+        if (valid) set({ q, revision, rows });
       });
     return () => {
       valid = false;
     };
   }, [q, enabled, revision]);
-  return entries?.revision === revision ? entries.rows : [];
+  return enabled && entries?.q === q && entries.revision === revision ? entries.rows : [];
+}
+// An action can move focus to another row before the key is released.
+function preventRepeatedEnter(e: React.KeyboardEvent) {
+  if (e.key === "Enter" && e.repeat) e.preventDefault();
 }
 function Link({ entry }: { entry: Entry }) {
   return (
     <button
       type="button"
       className="link flex-1 min-w-0 text-left"
-      onClick={() => send("navigate", entry.url)}
+      title={entry.url}
+      onKeyDown={preventRepeatedEnter}
+      {...pageLink(entry.url)}
     >
       <SiteIcon url={entry.url} />
       <strong className="block truncate">{entry.title}</strong>
@@ -63,16 +80,66 @@ function Link({ entry }: { entry: Entry }) {
     </button>
   );
 }
-function focusVisit(row: HTMLDivElement | null) {
-  row?.querySelector("button")?.focus({ preventScroll: true });
-}
-function History({ q }: { q: string }) {
-  const [page, setPage] = useState<HistoryPage & { firstAdded?: number }>();
+function History({ q, revision }: { q: string; revision: number }) {
+  const dateFormat = new Intl.DateTimeFormat(undefined, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const timeFormat = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+  const [page, setPage] = useState<HistoryPage & { focusIndex?: number }>();
   const [loading, setLoading] = useState(false);
-  useEffect(() => {
-    void window.browzer.historyPage({ q }).then(setPage);
-  }, [q]);
-  if (!page) return null;
+  const focusRow = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (page?.focusIndex !== undefined)
+      focusRow.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [page]);
+  const removed = useRef<{ index: number; count: number; button: Element | null } | null>(null);
+  const latest = useRef(revision);
+  useLayoutEffect(() => {
+    latest.current = revision;
+    const pending = removed.current;
+    removed.current = null;
+    if (!pending) setPage(undefined);
+    setLoading(true);
+    let cancelled = false;
+    async function refresh() {
+      let result = await window.browzer.historyPage({ q });
+      // After deleting from an older page, restore the already-loaded range.
+      while (!cancelled && pending && result.more && result.rows.length < pending.count - 1) {
+        const last = result.rows.at(-1);
+        if (!last) break;
+        const next = await window.browzer.historyPage({
+          q,
+          after: { time: last.time, rowid: last.rowid },
+        });
+        result = { rows: result.rows.concat(next.rows), more: next.more };
+        if (!next.rows.length) break;
+      }
+      if (cancelled) return;
+      const focus = pending && document.activeElement === pending.button;
+      setPage({
+        ...result,
+        ...(focus ? { focusIndex: Math.min(pending.index, result.rows.length - 1) } : {}),
+      });
+      if (focus && !result.rows.length)
+        document
+          .querySelector<HTMLInputElement>('main input[aria-label="Search history"]')
+          ?.focus();
+      setLoading(false);
+    }
+    void refresh();
+    return () => {
+      cancelled = true;
+    };
+  }, [q, revision]);
+  if (!page)
+    return (
+      <p className="subtle" role="status">
+        Loading history…
+      </p>
+    );
   const last = page.rows.at(-1);
   const older = async (last: StoredVisit) => {
     setLoading(true);
@@ -80,7 +147,8 @@ function History({ q }: { q: string }) {
       q,
       after: { time: last.time, rowid: last.rowid },
     });
-    setPage({ rows: page.rows.concat(next.rows), more: next.more, firstAdded: page.rows.length });
+    if (latest.current !== revision) return;
+    setPage({ rows: page.rows.concat(next.rows), more: next.more, focusIndex: page.rows.length });
     setLoading(false);
   };
   return (
@@ -89,15 +157,30 @@ function History({ q }: { q: string }) {
         <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
       )}
       {page.rows.map((v, i) => (
-        <div key={v.rowid} ref={i === page.firstAdded ? focusVisit : null} className="row">
-          <Link entry={v} />
-          <time className="subtle">{new Date(v.time).toLocaleString()}</time>
-          <Icon
-            label={`Remove visit to ${v.title}`}
-            icon={Trash2}
-            click={() => send("deleteVisit", v)}
-          />
-        </div>
+        <Fragment key={v.rowid}>
+          {(!i || dateFormat.format(v.time) !== dateFormat.format(page.rows[i - 1]?.time)) && (
+            <h2>{dateFormat.format(v.time)}</h2>
+          )}
+          <div ref={i === page.focusIndex ? focusRow : null} className="row">
+            <Link entry={v} />
+            <time className="subtle" title={new Date(v.time).toLocaleString()}>
+              {timeFormat.format(v.time)}
+            </time>
+            <Icon
+              label={`Remove visit to ${v.title}`}
+              description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
+              icon={Trash2}
+              click={() => {
+                removed.current = {
+                  index: i,
+                  count: page.rows.length,
+                  button: document.activeElement,
+                };
+                send("deleteVisit", v);
+              }}
+            />
+          </div>
+        </Fragment>
       ))}
       {page.more && last && (
         <button
@@ -953,7 +1036,12 @@ function Connections({ rows }: { rows: State["connections"] }) {
         Restart the client after a change. Keep Browzer open while agents work.
       </p>
       {rows === "failed" ? (
-        <p role="alert">Couldn’t check connections. Reopen Settings to retry.</p>
+        <div className="row">
+          <p role="alert">Couldn’t check connections.</p>
+          <button type="button" onClick={() => send("connections")}>
+            Retry
+          </button>
+        </div>
       ) : (
         (Object.keys(clients) as (keyof typeof clients)[]).map((client) => {
           const row = rows && rows !== "busy" ? rows[client] : undefined;
@@ -965,7 +1053,9 @@ function Connections({ rows }: { rows: State["connections"] }) {
                   <span className="subtle">Checking…</span>
                 ) : "action" in row ? (
                   <>
-                    {row.action === "Remove" && <span className="subtle ml-auto">Connected</span>}
+                    {row.action === "Remove" && (
+                      <span className="connected ml-auto">Connected</span>
+                    )}
                     <button
                       type="button"
                       aria-label={`${row.action} ${clients[client]}`}
@@ -1137,171 +1227,352 @@ function Memory({ enabled, entries }: { enabled: boolean; entries: MemoryEntry[]
   );
 }
 
-let showImport = false;
-function Settings({ state: s }: { state: State }) {
-  useLayoutEffect(() => {
-    if (!showImport) return;
-    showImport = false;
-    document
-      .querySelector('section[aria-label="Import from another browser"]')
-      ?.scrollIntoView({ block: "center" });
+// Search only the names of settings. Personal data in forms and lists stays out of the index.
+function SettingsIndex({ state: s }: { state: State }) {
+  const nav = useRef<HTMLElement>(null);
+  const [query, search] = useState("");
+  const [current, setCurrent] = useState("browsing");
+  const selected = useRef<{ id: string; top: number } | null>(null);
+  const groups: [string, string, LucideIcon, string][] = [
+    [
+      "browsing",
+      "Browsing",
+      Globe2,
+      `${s.private ? "" : "Default browser, "}Search engine, Startup, Tabs, Appearance, Theme, Sleep inactive tabs, Bookmarks bar, Downloads folder`,
+    ],
+    [
+      "privacy",
+      "Privacy & security",
+      ShieldCheck,
+      `HTTPS, Secure connections, Block ads and trackers, ${s.filterRules ? "Filter rules, " : ""}Clear browsing data`,
+    ],
+    [
+      "permissions",
+      "Site permissions",
+      SlidersHorizontal,
+      "Camera, Microphone, Location, Notifications, Popups",
+    ],
+  ];
+  if (!s.private)
+    groups.push([
+      "connections",
+      "Agents",
+      Plug,
+      "Agent connections, Codex, Claude Code, Cursor, Capacity, Notifications",
+    ]);
+  if (s.memory) groups.push(["memory", "Memory", Brain, "Chat preferences, Saved entries"]);
+  if (s.fillTouchID)
+    groups.push([
+      "passwords",
+      "Passwords",
+      KeyRound,
+      "Touch ID, Secure notes, One-time codes, Logins, CSV, Import passwords, Export passwords",
+    ]);
+  if (!s.private)
+    groups.push([
+      "import",
+      "Import",
+      ArrowDownToLine,
+      "Browser profile, Bookmarks, History, Startup pages, HTML, JSON",
+    ]);
+  groups.push([
+    "updates",
+    "Updates",
+    RefreshCw,
+    s.private || s.update.status === "unavailable"
+      ? "Browzer version"
+      : "Browzer version, GitHub token, Restart",
+  ]);
+  const jump = useCallback((id: string) => {
+    const group = nav.current?.nextElementSibling?.querySelector<HTMLElement>(
+      `[data-setting="${id}"]`,
+    );
+    const scroller = nav.current?.nextElementSibling;
+    if (!group || !scroller) return;
+    group.focus({ preventScroll: true });
+    group.scrollIntoView({ block: "start" });
+    // Several end sections can share the same scroll position.
+    selected.current = { id, top: scroller.scrollTop };
+    setCurrent(id);
+    search("");
   }, []);
+  useLayoutEffect(() => {
+    const scroller = nav.current?.nextElementSibling;
+    if (!scroller) return;
+    const update = () => {
+      if (selected.current?.top === scroller.scrollTop) return;
+      selected.current = null;
+      const edge = scroller.getBoundingClientRect().top + 48;
+      let active = "browsing";
+      for (const section of scroller.querySelectorAll<HTMLElement>("[data-setting]")) {
+        if (section.getBoundingClientRect().top > edge) break;
+        active = section.dataset.setting ?? active;
+      }
+      if (
+        scroller.scrollTop > 0 &&
+        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1
+      )
+        active = "updates";
+      setCurrent(active);
+    };
+    scroller.addEventListener("scroll", update);
+    const target = takeSettingsTarget();
+    if (target) jump(target);
+    update();
+    return () => scroller.removeEventListener("scroll", update);
+  }, [jump]);
+  const term = query.trim().toLowerCase();
+  const matches = groups.filter(([, label, , keywords]) =>
+    `${label}, ${keywords}`.toLowerCase().includes(term),
+  );
+  return (
+    <nav ref={nav} aria-label="Settings sections" className="settings-index">
+      <h1>Settings</h1>
+      <label className="page-search">
+        <Search size={16} />
+        <input
+          type="search"
+          aria-label="Search settings"
+          placeholder="Search settings"
+          value={query}
+          onChange={(e) => search(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && matches[0]) jump(matches[0][0]);
+          }}
+        />
+      </label>
+      <div className="settings-links">
+        {matches.map(([id, label, Graphic, keywords]) => (
+          <button
+            key={id}
+            type="button"
+            aria-current={current === id ? "location" : undefined}
+            onClick={() => jump(id)}
+          >
+            <Graphic size={16} />
+            <span>
+              {label}
+              {term && !label.toLowerCase().includes(term) && (
+                <small className="block">
+                  {keywords
+                    .split(", ")
+                    .filter((k) => k.toLowerCase().includes(term))
+                    .join(", ")}
+                </small>
+              )}
+            </span>
+          </button>
+        ))}
+        {!matches.length && (
+          <p className="subtle" role="status">
+            No matching settings.
+          </p>
+        )}
+      </div>
+    </nav>
+  );
+}
+
+function Settings({ state: s }: { state: State }) {
   const p = s.prefs;
   return (
-    <>
-      <Updates state={s} />
-      {!s.private && <Connections rows={s.connections} />}
-      <h2>Browsing</h2>
-      {!s.private && (
-        <section className="row" aria-label="Default browser">
-          <div className="flex-1">
-            {s.defaultBrowser ? "Browzer is your default browser" : "Default browser"}
-            {s.defaultBrowser === undefined && (
-              <div className="subtle">Unavailable in a development run</div>
+    <article className="settings-page">
+      <div className="settings-layout">
+        <SettingsIndex state={s} />
+        <div className="settings-content">
+          <div data-setting="browsing" tabIndex={-1}>
+            <h2>Browsing</h2>
+            {!s.private && (
+              <section className="row" aria-label="Default browser">
+                <div className="flex-1">
+                  {s.defaultBrowser ? "Browzer is your default browser" : "Default browser"}
+                  {s.defaultBrowser === undefined && (
+                    <div className="subtle">Unavailable in a development run</div>
+                  )}
+                </div>
+                {!s.defaultBrowser && (
+                  <button
+                    type="button"
+                    disabled={s.defaultBrowser === undefined}
+                    onClick={() => send("makeDefault")}
+                  >
+                    Make default
+                  </button>
+                )}
+              </section>
             )}
-          </div>
-          {!s.defaultBrowser && (
-            <button
-              type="button"
-              disabled={s.defaultBrowser === undefined}
-              onClick={() => send("makeDefault")}
-            >
-              Make default
-            </button>
-          )}
-        </section>
-      )}
-      {(
-        [
-          ["engine", "Search engine", Object.keys(engines)],
-          ["startup", "On startup", ["restore", "new"]],
-          ["layout", "Tabs", ["vertical", "horizontal"]],
-          ["theme", "Appearance", ["system", "light", "dark"]],
-          ["sleep", "Sleep inactive tabs", Object.keys(sleepMinutes)],
-        ] as const
-      ).map(([key, label, values]) => (
-        <label key={key} className="row">
-          {label}
-          <select value={p[key]} onChange={(e) => send("prefs", { ...p, [key]: e.target.value })}>
-            {values.map((value) => (
-              <option key={value} value={value}>
-                {value === "restore"
-                  ? "Restore windows and tabs"
-                  : value === "new"
-                    ? "Open a new tab"
-                    : value.charAt(0).toUpperCase() + value.slice(1)}
-              </option>
-            ))}
-          </select>
-        </label>
-      ))}
-      <label className="row">
-        Always use secure connections
-        <input
-          type="checkbox"
-          checked={p.httpsFirst}
-          onChange={() => send("prefs", { ...p, httpsFirst: !p.httpsFirst })}
-        />
-      </label>
-      <label className="row">
-        <span>
-          <span id="blocking-label">Block ads and trackers</span>
-          {!s.blocking.available && (
-            <small role="status" className="ml-2">
-              Blocking lists could not be loaded
-            </small>
-          )}
-          <small id="blocking-description" className="block">
-            Blocks ads and trackers in your tabs using EasyList and EasyPrivacy. Agents' pages are
-            not filtered.
-          </small>
-        </span>
-        <input
-          type="checkbox"
-          aria-labelledby="blocking-label"
-          aria-describedby="blocking-description"
-          checked={p.blocking}
-          onChange={() => send("prefs", { ...p, blocking: !p.blocking })}
-        />
-      </label>
-      {s.filterRules && <FilterRules {...s.filterRules} />}
-      <label className="row">
-        Show bookmarks bar
-        <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
-      </label>
-      <div className="row">
-        <span className="truncate">
-          Downloads <span className="subtle ml-2">{s.folder}</span>
-        </span>
-        <button type="button" onClick={() => run("directory")}>
-          Change…
-        </button>
-      </div>
-      {!s.private && (
-        <label className="row">
-          Agent notifications
-          <select
-            value={s.notifications}
-            onChange={(e) => send("notifications", e.target.value as Mode)}
-          >
-            {Object.entries(modes).map(([key, label]) => (
-              <option key={key} value={key}>
+            {(
+              [
+                ["engine", "Search engine", Object.keys(engines)],
+                ["startup", "On startup", ["restore", "new"]],
+                ["layout", "Tabs", ["vertical", "horizontal"]],
+                ["theme", "Appearance", ["system", "light", "dark"]],
+                ["sleep", "Sleep inactive tabs", Object.keys(sleepMinutes)],
+              ] as const
+            ).map(([key, label, values]) => (
+              <label key={key} className="row">
                 {label}
-              </option>
+                <select
+                  value={p[key]}
+                  onChange={(e) => send("prefs", { ...p, [key]: e.target.value })}
+                >
+                  {values.map((value) => (
+                    <option key={value} value={value}>
+                      {value === "restore"
+                        ? "Restore windows and tabs"
+                        : value === "new"
+                          ? "Open a new tab"
+                          : value.charAt(0).toUpperCase() + value.slice(1)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             ))}
-          </select>
-        </label>
-      )}
-      {!s.private && (
-        <div className="row flex-wrap">
-          <div>
-            <label htmlFor="agent-capacity">Agent capacity</label>
-            <small className="block">
-              {s.agents.status === "external"
-                ? "A separate service controls these limits."
-                : s.agents.status !== "connected"
-                  ? "Available when the agent service connects."
-                  : "Limits apply across all agents. Current work continues."}
-            </small>
-            {s.agents.presetFailed && (
-              <small role="alert">Couldn’t change capacity. Try again.</small>
-            )}
+            <label className="row">
+              Show bookmarks bar
+              <input type="checkbox" checked={p.bar} onChange={() => run("bar")} />
+            </label>
+            <div className="row">
+              <span className="min-w-0 wrap-anywhere">
+                Downloads <span className="subtle ml-2">{s.folder}</span>
+              </span>
+              <button type="button" onClick={() => run("directory")}>
+                Change…
+              </button>
+            </div>
           </div>
-          <select
-            id="agent-capacity"
-            disabled={s.agents.status !== "connected"}
-            value={p.agentPreset}
-            onChange={(e) => send("agentPreset", e.target.value as typeof p.agentPreset)}
-          >
-            <option value="battery-saver">Battery saver · 2 sessions, 8 pages</option>
-            <option value="balanced">Balanced · 5 sessions, 20 pages</option>
-            <option value="performance">Performance · 8 sessions, 32 pages</option>
-          </select>
+          <div data-setting="privacy" tabIndex={-1}>
+            <h2>Privacy &amp; security</h2>
+            <label className="row">
+              Always use secure connections
+              <input
+                type="checkbox"
+                checked={p.httpsFirst}
+                onChange={() => send("prefs", { ...p, httpsFirst: !p.httpsFirst })}
+              />
+            </label>
+            <label className="row">
+              <span>
+                <span id="blocking-label">Block ads and trackers</span>
+                {!s.blocking.available && (
+                  <small role="status" className="ml-2">
+                    Blocking lists could not be loaded
+                  </small>
+                )}
+                <small id="blocking-description" className="block">
+                  Blocks ads and trackers in your tabs using EasyList and EasyPrivacy. Agents' pages
+                  are not filtered.
+                </small>
+              </span>
+              <input
+                type="checkbox"
+                aria-labelledby="blocking-label"
+                aria-describedby="blocking-description"
+                checked={p.blocking}
+                onChange={() => send("prefs", { ...p, blocking: !p.blocking })}
+              />
+            </label>
+            {s.filterRules && <FilterRules {...s.filterRules} />}
+
+            <button className="secondary warning" type="button" onClick={() => run("clear")}>
+              Clear browsing data…
+            </button>
+          </div>
+          <div data-setting="permissions" tabIndex={-1}>
+            <h2>Site permissions</h2>
+            {!s.grants.length && (
+              <p className="subtle">Sites must ask for permission before they get access.</p>
+            )}
+            {s.grants.map((g) => (
+              <div key={g.origin + g.right} className="row">
+                <bdi className="min-w-0 wrap-anywhere">{g.origin}</bdi>
+                <span className="ml-auto capitalize">
+                  {g.right} · {g.decision}
+                </span>
+                <button
+                  type="button"
+                  aria-description={`${g.right} for ${g.origin}`}
+                  onKeyDown={preventRepeatedEnter}
+                  onClick={(e) => {
+                    const row = e.currentTarget.parentElement;
+                    const next =
+                      row?.nextElementSibling?.querySelector("button") ??
+                      row?.previousElementSibling?.querySelector("button");
+                    (next ?? row?.parentElement)?.focus({ preventScroll: true });
+                    send("revoke", g.origin, g.right);
+                  }}
+                >
+                  Reset
+                </button>
+              </div>
+            ))}
+          </div>
+          {!s.private && (
+            <div data-setting="connections" tabIndex={-1}>
+              <Connections rows={s.connections} />
+
+              <label className="row">
+                Agent notifications
+                <select
+                  value={s.notifications}
+                  onChange={(e) => send("notifications", e.target.value as Mode)}
+                >
+                  {Object.entries(modes).map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="row flex-wrap">
+                <div>
+                  <label htmlFor="agent-capacity">Agent capacity</label>
+                  <small className="block">
+                    {s.agents.status === "external"
+                      ? "A separate service controls these limits."
+                      : s.agents.status !== "connected"
+                        ? "Available when the agent service connects."
+                        : "Limits apply across all agents. Current work continues."}
+                  </small>
+                  {s.agents.presetFailed && (
+                    <small role="alert">Couldn’t change capacity. Try again.</small>
+                  )}
+                </div>
+                <select
+                  id="agent-capacity"
+                  disabled={s.agents.status !== "connected"}
+                  value={p.agentPreset}
+                  onChange={(e) => send("agentPreset", e.target.value as typeof p.agentPreset)}
+                >
+                  <option value="battery-saver">Battery saver · 2 sessions, 8 pages</option>
+                  <option value="balanced">Balanced · 5 sessions, 20 pages</option>
+                  <option value="performance">Performance · 8 sessions, 32 pages</option>
+                </select>
+              </div>
+            </div>
+          )}
+          {s.memory && (
+            <div data-setting="memory" tabIndex={-1}>
+              <Memory enabled={p.chatMemory} entries={s.memory} />
+            </div>
+          )}
+          {s.fillTouchID && (
+            <div data-setting="passwords" tabIndex={-1}>
+              <PasswordSection {...s.fillTouchID} />
+            </div>
+          )}
+          {!s.private && (
+            <div data-setting="import" tabIndex={-1}>
+              <ImportSection />
+            </div>
+          )}
+          <div data-setting="updates" tabIndex={-1}>
+            <Updates state={s} />
+          </div>
         </div>
-      )}
-      {s.memory && <Memory enabled={p.chatMemory} entries={s.memory} />}
-      {!s.private && <ImportSection />}
-      {s.fillTouchID && <PasswordSection {...s.fillTouchID} />}
-      <h2>Site permissions</h2>
-      {!s.grants.length && (
-        <p className="subtle">Sites must ask for permission before they get access.</p>
-      )}
-      {s.grants.map((g) => (
-        <div key={g.origin + g.right} className="row">
-          <span className="truncate">{g.origin}</span>
-          <span className="ml-auto capitalize">
-            {g.right} · {g.decision}
-          </span>
-          <button type="button" onClick={() => send("revoke", g.origin, g.right)}>
-            Reset
-          </button>
-        </div>
-      ))}
-      <h2>Privacy</h2>
-      <button className="secondary warning" type="button" onClick={() => run("clear")}>
-        Clear browsing data…
-      </button>
-    </>
+      </div>
+    </article>
   );
 }
 function bytes(n: number) {
@@ -1327,9 +1598,10 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
       {projects?.map(({ id, name, pages, tasks }) => (
         <section key={id} aria-label={name} className="mt-6">
           <div className="row">
+            <Folder size={17} aria-hidden="true" className="text-(--accent)" />
             <input
               key={name}
-              className="field min-w-0 flex-1 font-semibold"
+              className="project-title field min-w-0 flex-1 font-semibold"
               aria-label={`Rename ${name}`}
               title={name}
               maxLength={40}
@@ -1365,7 +1637,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                   disabled={!pages.length}
                   onClick={() => send("openProject", id)}
                 >
-                  Open all
+                  Open all in new workspace
                 </button>
                 <Icon label={`Delete ${name}`} icon={Trash2} click={() => confirm(id)} />
               </>
@@ -1425,7 +1697,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   if (t.error || t.crashed) {
     if (t.error === "HTTPS unavailable")
       return (
-        <div className="center text-center">
+        <div className="center error-page text-center">
           <LockKeyholeOpen size={36} strokeWidth={1.5} />
           <h1>This site doesn’t offer a secure connection</h1>
           <p className="max-w-md wrap-anywhere">
@@ -1433,7 +1705,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             <bdi>{new URL(t.url).hostname}</bdi>. If you continue, Browzer will allow HTTP for this
             site until you {s.private ? "close this private window" : "quit"}.
           </p>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap justify-center gap-3">
             <button
               className="secondary"
               type="button"
@@ -1449,15 +1721,32 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       );
     const failure = loadFailure(t);
     return (
-      <div className="center text-center">
+      <div className="center error-page text-center">
+        <TriangleAlert size={32} strokeWidth={1.5} aria-hidden="true" />
         <h1>{failure.heading}</h1>
+        {!t.crashed && !failure.advice && (
+          <p className="max-w-md wrap-anywhere">
+            {t.error === "ERR_NAME_NOT_RESOLVED" ? (
+              <>
+                Check the spelling of <bdi>{URL.parse(t.url)?.host}</bdi> and your internet
+                connection.
+              </>
+            ) : t.error === "ERR_INTERNET_DISCONNECTED" ? (
+              "Reconnect to the internet, then reload this tab."
+            ) : t.error === "ERR_CONNECTION_REFUSED" ? (
+              "The site refused the connection. Check the address or try again later."
+            ) : (
+              "Check the address or try again in a moment."
+            )}
+          </p>
+        )}
         {failure.advice && (
           <>
             <p className="max-w-full wrap-anywhere select-text">{t.url}</p>
             <p>{failure.advice}</p>
           </>
         )}
-        <small>{t.error}</small>
+        {t.error && <small className="subtle font-mono select-text">{t.error}</small>}
         {failure.reload && (
           <button className="primary" type="button" onClick={() => run("reload")}>
             {failure.reload}
@@ -1475,15 +1764,22 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     );
   if (t.url === home)
     return (
-      <div className="center">
-        <div className="mark" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </div>
+      <div className="center start-page">
+        {s.private ? (
+          <ShieldCheck size={42} className="text-(--accent)" aria-hidden="true" />
+        ) : (
+          <div className="mark" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
         <h1>{s.private ? "Private window" : "Browzer"}</h1>
         {s.private && (
-          <p className="subtle">History isn’t saved. Files you download stay on your Mac.</p>
+          <p className="subtle max-w-sm text-center">
+            History isn’t saved. Bookmarks last until you close this window. Files you download stay
+            on your Mac.
+          </p>
         )}
         <button type="button" className="searchbox" onClick={() => run("address")}>
           <Search size={17} />
@@ -1501,8 +1797,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                     type="button"
                     className="flex items-center gap-1.5 px-2"
                     onClick={() => {
-                      showImport = importing;
-                      run(importing ? "settings" : "agents");
+                      if (importing) openSettings("import");
+                      else run("agents");
                     }}
                   >
                     <Graphic size={14} />
@@ -1520,44 +1816,91 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             })}
           </div>
         )}
-        <div className="flex gap-2 subtle">
-          <Icon label="History" icon={Clock3} click={() => run("history")} />
-          <Icon label="Bookmarks" icon={Bookmark} click={() => run("bookmarks")} />
-          <Icon label="Downloads" icon={Download} click={() => run("downloads")} />
-          <Icon label="Settings" icon={Settings2} click={() => run("settings")} />
-        </div>
+        <nav className="start-links" aria-label="Browser shortcuts">
+          {(
+            [
+              ["history", Clock3, "History"],
+              ["bookmarks", Bookmark, "Bookmarks"],
+              ["downloads", Download, "Downloads"],
+              ["settings", Settings2, "Settings"],
+            ] as const
+          ).map(([command, Graphic, label]) => (
+            <button type="button" key={command} onClick={() => run(command)}>
+              <Graphic size={19} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </nav>
       </div>
     );
+  if (t.url === "browzer://settings/") return <Settings state={s} />;
+  const bookmarks = t.url === "browzer://bookmarks/";
+  const history = t.url === "browzer://history/";
+  const term = q.trim().toLowerCase();
+  const matches = (text: string) => text.toLowerCase().includes(term);
   const folders = [...new Set(s.bookmarks.map((b) => b.folder))].sort();
+  const saved = bookmarks
+    ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(b.folder))
+    : [];
+  const downloads = s.downloads.filter((d) => matches(d.name));
+  const placeholder = history
+    ? "Search history"
+    : bookmarks
+      ? "Search bookmarks"
+      : "Search downloads";
   return (
-    <article>
+    <article className="library-page">
       <div className="page-heading">
-        <h1>{projects ? "Projects" : pages[t.url]}</h1>
-        {t.url === "browzer://bookmarks/" && s.projects && (
-          <button type="button" className="secondary" onClick={() => showProjects(!projects)}>
-            {projects ? "Bookmarks" : "Projects"}
-          </button>
-        )}
-        {t.url === "browzer://history/" && (
+        <h1>
+          {projects ? (
+            <>
+              <span className="subtle font-normal">Bookmarks / </span>Projects
+            </>
+          ) : (
+            pages[t.url]
+          )}
+        </h1>
+        {!projects && !(history && s.private) && (
           <label className="page-search">
             <Search size={15} />
             <input
               type="search"
               maxLength={8192}
               value={q}
-              aria-label="Search history"
-              placeholder="Search history"
+              aria-label={placeholder}
+              placeholder={placeholder}
               onChange={(e) => setQ(e.target.value)}
             />
           </label>
         )}
+        {bookmarks && s.projects && (
+          <button
+            type="button"
+            className="secondary inline-flex items-center gap-2"
+            onClick={() => showProjects(!projects)}
+          >
+            {projects ? <Bookmark size={15} /> : <Folder size={15} />}
+            {projects ? "Bookmarks" : "Projects"}
+          </button>
+        )}
       </div>
-      {t.url === "browzer://settings/" && <Settings state={s} />}
-      {t.url === "browzer://history/" && <History key={`${s.historyRevision}:${q}`} q={q} />}
+      {history &&
+        (s.private ? (
+          <p className="subtle">Pages you visit in a private window aren’t added to history.</p>
+        ) : (
+          <History key={q} q={q} revision={s.historyRevision} />
+        ))}
       {projects && s.projects && <Projects state={s} />}
       {t.url === "browzer://bookmarks/" && !projects && (
         <>
-          {!s.bookmarks.length && <p className="subtle">Press ⌘D on a page to save it here.</p>}
+          {s.private && (
+            <p className="subtle">Bookmarks in this window disappear when you close it.</p>
+          )}
+          {!saved.length && (
+            <p className="subtle" role="status">
+              {term ? "No matching bookmarks." : "Press ⌘D on a page to save it here."}
+            </p>
+          )}
           <datalist id="folders">
             {folders.map((f) => (
               <option key={f} value={f}>
@@ -1565,50 +1908,66 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               </option>
             ))}
           </datalist>
-          {folders.map((folder) => (
-            <section key={folder}>
-              <h2>{folder || "Bookmarks bar"}</h2>
-              {s.bookmarks
-                .filter((b) => b.folder === folder)
-                .map((b) => (
-                  <div key={b.url} className="row">
-                    <Link entry={b} />
-                    <input
-                      aria-label={`Folder for ${b.title}`}
-                      className="field w-36"
-                      placeholder="Add folder"
-                      defaultValue={b.folder}
-                      list="folders"
-                      maxLength={80}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") e.currentTarget.blur();
-                      }}
-                      onBlur={(e) => {
-                        if (e.target.value !== b.folder) send("folder", b.url, e.target.value);
-                      }}
-                    />
-                    <Icon
-                      label={`Remove ${b.title}`}
-                      icon={Trash2}
-                      click={() => send("remove", b.url)}
-                    />
-                  </div>
-                ))}
-            </section>
-          ))}
+          {folders.map((folder) => {
+            const items = saved.filter((b) => b.folder === folder);
+            return (
+              items.length > 0 && (
+                <section key={folder}>
+                  <h2 className="flex items-center gap-2">
+                    <Folder size={16} />
+                    <span className="wrap-anywhere">{folder || "Bookmarks bar"}</span>
+                    <small className="subtle">{items.length}</small>
+                  </h2>
+                  {items.map((b) => (
+                    <div key={b.url} className="row">
+                      <Link entry={b} />
+                      <input
+                        aria-label={`Folder for ${b.title}`}
+                        className="field w-36"
+                        placeholder="Add folder"
+                        defaultValue={b.folder}
+                        list="folders"
+                        maxLength={80}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") e.currentTarget.value = b.folder;
+                          if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+                        }}
+                        onBlur={(e) => {
+                          if (e.target.value !== b.folder) send("folder", b.url, e.target.value);
+                        }}
+                      />
+                      <Icon
+                        label={`Remove ${b.title}`}
+                        icon={Trash2}
+                        click={() => send("remove", b.url)}
+                      />
+                    </div>
+                  ))}
+                </section>
+              )
+            );
+          })}
         </>
       )}
       {t.url === "browzer://downloads/" && (
         <>
-          {!s.downloads.length && <p className="subtle">No downloads yet.</p>}
-          {s.downloads.map((d) => (
-            <div key={d.id} className="row">
+          {!downloads.length && (
+            <p className="subtle" role="status">
+              {term ? "No matching downloads." : "No downloads yet."}
+            </p>
+          )}
+          {downloads.map((d) => (
+            <fieldset key={d.id} className="row transfer" data-state={d.state} aria-label={d.name}>
               <FileText size={17} className="subtle" />
               <div className="flex-1 min-w-0">
-                <strong className="block truncate">{d.name}</strong>
+                <strong className="block truncate" title={d.name}>
+                  {d.name}
+                </strong>
                 <span className="subtle capitalize">
                   {d.state === "interrupted" ? (
                     <span className="warning font-semibold">{d.state}</span>
+                  ) : d.state === "progressing" ? (
+                    "Downloading"
                   ) : (
                     d.state
                   )}{" "}
@@ -1641,7 +2000,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                   <Icon label="Cancel" icon={X} click={() => send("download", d.id, "cancel")} />
                 </>
               )}
-            </div>
+            </fieldset>
           ))}
         </>
       )}

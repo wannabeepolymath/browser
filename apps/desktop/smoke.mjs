@@ -213,7 +213,7 @@ async function exercisePasswords(page, captures) {
     (await list(page)).entries.map((e) => e.username),
     ["lee@example.test"],
   );
-  const opened = app.waitForEvent("window", { timeout: 5000 });
+  const opened = nextChromeWindow();
   await page.evaluate(() => window.browzer.send("command", "private"));
   const privatePage = await opened;
   await privatePage.getByText("Private window", { exact: true }).waitFor();
@@ -575,7 +575,7 @@ async function exerciseLogins(page, cmd) {
       window.checkExclusion = true;
     });
     const reports = await agentLogins(page, origin, excluded);
-    const opened = app.waitForEvent("window", { timeout: 5000 });
+    const opened = nextChromeWindow();
     await cmd("private");
     const priv = await opened;
     await priv.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
@@ -938,7 +938,7 @@ async function exerciseLogins(page, cmd) {
   await page.getByRole("button", { name: "Local library", exact: true }).waitFor();
   assert.equal(await key(page).count(), 0);
   assert.ok(!(await page.evaluate(() => window.leaked)));
-  const opened = app.waitForEvent("window", { timeout: 5000 });
+  const opened = nextChromeWindow();
   await cmd("private");
   const priv = await opened;
   await priv.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
@@ -1077,6 +1077,13 @@ function watchFocus(pid) {
 }
 let app;
 let checkFocus;
+// A tab's WebContentsView can emit the first window event before its shell.
+function nextChromeWindow() {
+  return app.waitForEvent("window", {
+    timeout: 5000,
+    predicate: (p) => p.url() === "browzer://chrome/",
+  });
+}
 async function launch() {
   app = await _electron.launch({
     executablePath,
@@ -1511,9 +1518,18 @@ try {
     await append(503);
     await search.fill("guide");
     await append(502);
-    await page.getByLabel("Remove visit to Library guide 1", { exact: true }).click();
-    await older.waitFor();
-    assert.equal(await rows.count(), 500);
+    const removeLast = page.getByLabel("Remove visit to Library guide 1", { exact: true });
+    await removeLast.press("Enter");
+    await removeLast.waitFor({ state: "detached" });
+    assert.equal(await rows.count(), 501);
+    assert.equal(await older.count(), 0);
+    assert.ok(
+      await rows
+        .last()
+        .locator(".link")
+        .evaluate((el) => el === document.activeElement),
+    );
+    assert.ok((await top()) > 0);
     await search.fill("journal");
     await rows.getByText("Journal", { exact: true }).waitFor();
     assert.equal(await rows.count(), 1);
@@ -2666,7 +2682,7 @@ try {
     assert.deepEqual(await requests(), []);
     await send("makeDefault");
     const another = async (kind) => {
-      const opened = app.waitForEvent("window", { timeout: 5000 });
+      const opened = nextChromeWindow();
       await cmd(kind);
       const next = await opened;
       await next.locator("main h1").waitFor({ timeout: 5000 });
@@ -2881,7 +2897,7 @@ try {
       }
     }
     for (const first of [true, false]) {
-      const opened = app.waitForEvent("window", { timeout: 5000 });
+      const opened = nextChromeWindow();
       await cmd("private");
       const p = await opened;
       await p.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
@@ -3022,7 +3038,7 @@ try {
     await send("navigate", other);
     await loaded(other);
     for (const first of [true, false]) {
-      const opened = app.waitForEvent("window", { timeout: 5000 });
+      const opened = nextChromeWindow();
       await cmd("private");
       const incognito = await opened;
       incognito.setDefaultTimeout(7000);

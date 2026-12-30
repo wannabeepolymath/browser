@@ -8,6 +8,7 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   CircleStop,
   Clock3,
@@ -16,6 +17,7 @@ import {
   Copy,
   Download,
   Ellipsis,
+  ExternalLink,
   FileCode,
   FolderPlus,
   KeyRound,
@@ -40,8 +42,10 @@ import {
   ShieldCheck,
   ShieldMinus,
   ShieldOff,
+  ShieldQuestionMark,
   SquareTerminal,
   Star,
+  Trash2,
   TriangleAlert,
   Undo2,
   Volume2,
@@ -91,6 +95,8 @@ import {
   AddressDisplay,
   AddressSecurity,
   Icon,
+  openSettings,
+  pageLink,
   run,
   SiteIcon,
   send,
@@ -148,12 +154,25 @@ function Strip({
   }
   const { ordered, stale } = list;
   const nav = useRef<HTMLElement>(null);
+  const closing = useRef<{ space: string; id: string; neighbour: string | undefined } | null>(null);
   const order = ordered.map((t) => t.id).join(",");
   useLayoutEffect(() => {
     const strip = nav.current;
     if (!strip || !order) return;
-    const selected = strip.querySelector(`[data-tab="${space.active}"]`);
-    const reveal = () => selected?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const button = (id: string) =>
+      strip.querySelector<HTMLButtonElement>(`[data-tab="${id}"] .tab-select`);
+    let target = button(space.active);
+    // A page can cancel the close. Only recover focus after the requested row disappears.
+    const pending = closing.current;
+    if (pending && (pending.space !== space.id || !button(pending.id))) {
+      closing.current = null;
+      if (pending.space === space.id && document.activeElement === document.body) {
+        if (pending.neighbour) target = button(pending.neighbour) ?? target;
+        target?.focus({ preventScroll: true });
+      }
+    }
+    const reveal = () =>
+      target?.closest(".tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
     const column = strip.closest(".sidebar-list");
     if (column) {
       const observer = new ResizeObserver(reveal);
@@ -163,18 +182,30 @@ function Strip({
     }
     const fit = () => {
       // Reserve an integral number of slots, including the divider when present.
-      strip.style.setProperty("--slots", String(Math.max(1, Math.floor(strip.clientWidth / 150))));
+      const capacity = Math.floor(strip.clientWidth / 150);
+      strip.style.setProperty(
+        "--slots",
+        String(Math.max(1, Math.min(strip.children.length, capacity))),
+      );
       reveal();
     };
     const observer = new ResizeObserver(fit);
     fit();
     observer.observe(strip);
     return () => observer.disconnect();
-  }, [order, space.active]);
+  }, [order, space.active, space.id]);
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
       const title = tabTitle(t);
       const label = t.asleep ? `${title} · Asleep` : title;
+      const status = [
+        t.crashed || t.error ? "Page unavailable" : t.loading && "Loading",
+        t.pinned && "Pinned",
+        split?.ids.includes(t.id) && "Split view",
+        t.muted ? "Muted" : t.audio && "Playing audio",
+      ]
+        .filter(Boolean)
+        .join(", ");
       return (
         <fieldset
           data-stale={dimmed}
@@ -198,11 +229,25 @@ function Strip({
             type="button"
             title={label}
             aria-label={label}
+            aria-description={status || undefined}
+            aria-keyshortcuts="Delete Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight"
             aria-current={t.id === space.active ? "page" : undefined}
             className="tab-select flex items-center gap-2 flex-1 min-w-0"
             onClick={() => send("select", t.id)}
+            onBlur={(e) => {
+              if (e.relatedTarget) closing.current = null;
+            }}
             onKeyDown={(e) => {
-              if (e.key === "Delete") send("close", t.id);
+              if (e.key === "Delete" && !e.repeat) {
+                const i = ordered.indexOf(t);
+                const neighbour = ordered[i + 1] ?? ordered[i - 1];
+                closing.current = {
+                  space: space.id,
+                  id: t.id,
+                  neighbour: t.id !== space.active ? neighbour?.id : undefined,
+                };
+                send("close", t.id);
+              }
               if (e.altKey && ["ArrowUp", "ArrowLeft", "ArrowDown", "ArrowRight"].includes(e.key)) {
                 e.preventDefault();
                 const other =
@@ -214,7 +259,7 @@ function Strip({
             {t.crashed || t.error ? (
               <TriangleAlert size={15} />
             ) : t.loading ? (
-              <LoaderCircle className="animate-spin" size={15} />
+              <LoaderCircle className="motion-safe:animate-spin" size={15} />
             ) : t.url === "browzer://agents/" && activity ? (
               <AgentIcon status={activity} />
             ) : t.icon ? (
@@ -226,13 +271,22 @@ function Strip({
             {split?.ids.includes(t.id) && <Columns2 size={13} aria-label="Split view" />}
             {t.asleep && <Moon size={12} />}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
-            {(t.audio || t.muted) &&
-              (t.muted ? (
+          </button>
+          {(t.audio || t.muted) && (
+            <button
+              type="button"
+              className="tab-audio"
+              title={t.muted ? "Unmute tab" : "Mute tab"}
+              aria-label={`${t.muted ? "Unmute" : "Mute"} ${title}`}
+              onClick={() => send("muteTab", t.id)}
+            >
+              {t.muted ? (
                 <VolumeX size={13} aria-label="Muted" />
               ) : (
                 <Volume2 size={13} aria-label="Playing audio" />
-              ))}
-          </button>
+              )}
+            </button>
+          )}
           {!collapsed && !t.pinned && (
             <button
               type="button"
@@ -311,6 +365,8 @@ function Workspaces({
       )}
       <select
         aria-label="Workspace"
+        title={`Switch or manage workspaces · ${space.name}${space.separateLogins ? " · Separate logins" : ""}`}
+        aria-description={space.separateLogins ? "Separate logins" : undefined}
         value={space.id}
         onChange={(e) => {
           if (e.target.value === "new") run("workspace");
@@ -352,11 +408,12 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
     if (destination)
       return (
         <div className="tray">
+          <TriangleAlert size={17} className="text-(--attention)" aria-hidden="true" />
           <div className="min-w-0" id="delete-space">
             <strong className="block truncate" title={space.name}>
               Delete “{space.name}”?
             </strong>
-            <p className="truncate" title={destination.name}>
+            <p className="wrap-anywhere">
               {space.separateLogins || destination.separateLogins
                 ? `Tabs will reload in “${destination.name}” using its logins.`
                 : `All tabs will move to “${destination.name}”.`}
@@ -374,28 +431,38 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
           </button>
           <button
             type="button"
-            className="primary"
+            className="secondary warning inline-flex items-center gap-1.5"
             aria-describedby="delete-space"
             onClick={() => {
               send("deleteSpace", space.id);
               close();
             }}
           >
+            <Trash2 size={14} aria-hidden="true" />
             Delete
           </button>
         </div>
       );
   }
   return (
-    <section className="tray" aria-label="Manage workspaces">
-      <div className="max-h-44 min-w-0 max-w-xl flex-1 overflow-auto">
+    <section className="tray workspace-tray" aria-label="Manage workspaces">
+      <div className="flex items-center w-full">
+        <strong className="flex-1 text-[15px]">Workspaces</strong>
+        <Icon label="Cancel" icon={X} click={close} />
+      </div>
+      <div className="max-h-44 min-w-0 w-full overflow-auto">
         {s.spaces.map((w) => (
           <div className="flex items-center gap-2 py-1" key={w.id}>
             <span className="dot" data-colour={w.colour} />
-            <strong className="truncate" title={w.name}>
-              {w.name}
-            </strong>
-            {w.separateLogins && <span className="subtle shrink-0">Separate logins</span>}
+            <div className="min-w-0">
+              <strong className="block truncate" title={w.name}>
+                {w.name}
+              </strong>
+              <small className="subtle block">
+                {w.tabs.length} {w.tabs.length === 1 ? "tab" : "tabs"}
+                {w.separateLogins && " · Separate logins"}
+              </small>
+            </div>
             {w.id === s.current && <Check size={14} aria-label="Current workspace" />}
             <div className="ml-auto flex gap-2 whitespace-nowrap">
               {(["Rename", "Change colour", "Delete"] as const).map((action) => {
@@ -405,8 +472,9 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
                     key={action}
                     type="button"
                     ref={w.id === s.current && action === "Rename" ? focusButton : undefined}
-                    className="secondary"
+                    className={action === "Delete" ? "warning" : "link"}
                     aria-label={`${action} ${w.name}`}
+                    title={last ? "Keep at least one workspace." : `${action} ${w.name}`}
                     disabled={last}
                     aria-description={last ? "Keep at least one workspace." : undefined}
                     onClick={() => choose({ id: w.id, action })}
@@ -419,7 +487,6 @@ function ManageSpaces({ s, close }: { s: State; close: () => void }) {
           </div>
         ))}
       </div>
-      <Icon label="Cancel" icon={X} click={close} />
     </section>
   );
 }
@@ -445,7 +512,8 @@ function SpaceForm({
   }, [pickColour]);
   return (
     <form
-      className="tray flex-col"
+      className="tray flex-col workspace-tray"
+      aria-label={space ? "Edit workspace" : "New workspace"}
       onSubmit={(e) => {
         e.preventDefault();
         if (name.trim()) {
@@ -456,6 +524,7 @@ function SpaceForm({
       }}
     >
       <div className="flex w-full items-center gap-2">
+        <strong className="workspace-heading">{space ? "Edit workspace" : "New workspace"}</strong>
         <input
           className="field min-w-0 flex-1"
           ref={field}
@@ -466,7 +535,7 @@ function SpaceForm({
           value={name}
           onChange={(e) => setName(e.target.value)}
         />
-        <span className="dot" data-colour={colour} />
+        <span className="dot" data-colour={colour} aria-hidden="true" />
         <select
           ref={picker}
           value={colour}
@@ -525,8 +594,15 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
     }
   }
   return (
-    <div className="tray login-row" role="alert" {...guard}>
-      <span className="flex-1">
+    <div className="tray login-row" role="alert" aria-busy={busy} {...guard}>
+      {busy ? (
+        <LoaderCircle size={15} className="motion-safe:animate-spin" aria-label="Working" />
+      ) : error ? (
+        <TriangleAlert size={15} className="warning" aria-hidden="true" />
+      ) : (
+        <KeyRound size={15} className="subtle" aria-hidden="true" />
+      )}
+      <span className="min-w-0 flex-1" id="login-question">
         {error || (
           <>
             {save ? "Save password for " : "Update the saved password for "}
@@ -536,12 +612,19 @@ function LoginTray({ offer }: { offer: LoginOffer }) {
       </span>
       {!error && (
         <>
-          <button disabled={disabled} type="button" onClick={() => answer("never")}>
+          <button
+            disabled={disabled}
+            type="button"
+            aria-describedby="login-question"
+            title="Don’t offer to save passwords for this site"
+            onClick={() => answer("never")}
+          >
             Never for this site
           </button>
           <button
             disabled={disabled}
             className="primary"
+            aria-describedby="login-question"
             type="button"
             onClick={() => answer(offer.op)}
           >
@@ -557,9 +640,10 @@ function StrongPassword({ token }: { token: string }) {
   const [value, show] = useState<string>();
   return (
     <>
-      <span className="flex-1 font-mono">{value ?? "••••••••••••"}</span>
+      <span className="min-w-0 flex-1 break-all font-mono">{value ?? "••••••••••••"}</span>
       <button
         type="button"
+        title={value ? "Hide generated password" : "Reveal generated password"}
         onClick={async () => show(value ? undefined : await window.browzer.revealStrong(token))}
       >
         {value ? "Hide" : "Reveal"}
@@ -586,12 +670,13 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
   }, []);
   return (
     <section className="tray login-row fill-row" aria-label="Saved logins">
+      <KeyRound className="subtle" size={15} aria-hidden="true" />
       {Array.isArray(row) ? (
         <>
           <span className="subtle shrink-0">
             {row[0]?.otp ? "Fill one-time code for" : "Fill password for"}
           </span>
-          <div className="flex flex-1 gap-1 overflow-x-auto">
+          <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
             {row.map(({ id, username }) => (
               <button type="button" className="secondary" key={id} onClick={() => send("fill", id)}>
                 <bdi>{username || "Saved login"}</bdi>
@@ -618,18 +703,41 @@ function PromptTray({ prompt }: { prompt: Prompt }) {
   const { armed, guard } = useArming();
   return (
     <div className="tray permission" role="alert" {...guard}>
-      <span className="flex-1 break-all">
-        {prompt.external
-          ? `Open ${prompt.external} in another app?`
-          : `Allow ${prompt.origin} to use ${prompt.rights.join(" and ")}? This choice will be saved.`}
+      {prompt.external ? (
+        <ExternalLink size={16} aria-hidden="true" />
+      ) : (
+        <ShieldQuestionMark size={16} aria-hidden="true" />
+      )}
+      <span className="min-w-0 wrap-anywhere" id="permission-question">
+        {prompt.external ? (
+          <>
+            Open <bdi>{prompt.external}</bdi> in another app?
+          </>
+        ) : (
+          <>
+            Allow{" "}
+            <strong>
+              <bdi>{prompt.origin}</bdi>
+            </strong>{" "}
+            to use {prompt.rights.join(" and ")}?{" "}
+            <span className="subtle">This choice will be saved.</span>
+          </>
+        )}
       </span>
-      <button disabled={!armed} type="button" onClick={() => send("answer", prompt.id, "block")}>
+      <button
+        disabled={!armed}
+        type="button"
+        aria-describedby="permission-question"
+        className="secondary"
+        onClick={() => send("answer", prompt.id, "block")}
+      >
         {prompt.external ? "Cancel" : "Block"}
       </button>
       <button
         disabled={!armed}
         type="button"
         className="primary"
+        aria-describedby="permission-question"
         onClick={() => send("answer", prompt.id, "allow")}
       >
         {prompt.external ? "Open" : "Allow"}
@@ -728,6 +836,13 @@ function SuggestionRow({ item, palette }: { item: Suggestion; palette: boolean }
 }
 
 const titles: Partial<Record<Command, string>> = {
+  address: "Focus address bar",
+  find: "Find in page",
+  findNext: "Find next match",
+  findPrevious: "Find previous match",
+  next: "Next tab",
+  previous: "Previous tab",
+  zoomReset: "Zoom reset",
   pictureInPicture: "Picture in Picture",
   screenshot: "Screenshot visible page",
   fullScreenshot: "Screenshot full page",
@@ -776,49 +891,52 @@ function AgentGroups({
   }, [selected, order]);
   return (
     <nav ref={nav} aria-label="Agent tasks" className="agent-groups">
-      {groups.map(({ id, name, status, tabs, sharedLabel }) => (
-        <section key={id} data-agent-task={id} aria-label={name}>
-          <div className="group-title">
-            <AgentIcon status={tabs.length ? undefined : status} />
-            <bdi title={name} className="truncate">
-              {name}
-            </bdi>
-            {!tabs.length && (
-              <span className="task-status" data-status={status}>
-                {status}
-              </span>
-            )}
-          </div>
-          {sharedLabel && <bdi className="block px-2 text-xs">{sharedLabel}</bdi>}
-          {tabs.map((tab) => {
-            const state = tab.driving
-              ? "You’re driving"
-              : status === "You’re driving"
-                ? undefined
-                : status;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                data-watch={tab.id}
-                aria-label={`Watch ${tab.label} · ${name}`}
-                aria-description={state}
-                aria-current={selected === tab.id ? "page" : undefined}
-                title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
-                onClick={() => watch(tab.id)}
-              >
-                <AgentIcon status={state} site={tab.label} />
-                <bdi className="truncate">{tab.label}</bdi>
-                {state && (
-                  <span className="task-status" data-status={state}>
-                    {state}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </section>
-      ))}
+      {groups.map(({ id, name, status, tabs, sharedLabel }) => {
+        const firstAgentTab = tabs.find((tab) => !tab.driving);
+        return (
+          <section key={id} data-agent-task={id} aria-label={name}>
+            <div className="group-title">
+              {!tabs.length && <AgentIcon status={status} />}
+              <bdi title={name} className="line-clamp-2 break-words">
+                {name}
+              </bdi>
+              {!tabs.length && (
+                <span className="task-status" data-status={status}>
+                  {status}
+                </span>
+              )}
+            </div>
+            {sharedLabel && <bdi className="block px-2 text-xs">{sharedLabel}</bdi>}
+            {tabs.map((tab) => {
+              const state = tab.driving
+                ? "You’re driving"
+                : status === "You’re driving"
+                  ? undefined
+                  : status;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-watch={tab.id}
+                  aria-label={`Watch ${tab.label} · ${name}`}
+                  aria-description={state}
+                  aria-current={selected === tab.id ? "page" : undefined}
+                  title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
+                  onClick={() => watch(tab.id)}
+                >
+                  <AgentIcon status={state} site={tab.label} />
+                  <bdi className="truncate">{tab.label}</bdi>
+                  {state && (tab.driving || tab === firstAgentTab) && (
+                    <span className="task-status" data-status={state}>
+                      {state}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </section>
+        );
+      })}
     </nav>
   );
 }
@@ -831,6 +949,8 @@ function Divider({ width, left }: { width: number; left: number }) {
     <div className="divider" style={{ width: divider }}>
       <hr
         aria-label="Resize split view"
+        title="Drag or use ← and → to resize. Double-click to reset."
+        aria-keyshortcuts="ArrowLeft ArrowRight"
         aria-orientation="vertical"
         aria-valuemin={paneMin}
         aria-valuemax={available - paneMin}
@@ -860,7 +980,12 @@ function Divider({ width, left }: { width: number; left: number }) {
 function Peek({ state, page, width }: { state: State; page: Tab; width: number }) {
   const finish = (how: "tab" | "split" | "close") => () => send("peek", page.id, how);
   return (
-    <div className="absolute inset-0" role="dialog" aria-label="Link preview">
+    <div
+      className="absolute inset-0"
+      role="dialog"
+      aria-label="Link preview"
+      aria-describedby="preview-host"
+    >
       <button
         type="button"
         className="absolute inset-0 bg-black/35!"
@@ -873,18 +998,35 @@ function Peek({ state, page, width }: { state: State; page: Tab; width: number }
       >
         <div className="tray border-b border-(--edge)" style={{ height: peekBar }}>
           <AddressSecurity tab={page} />
-          <bdi className="min-w-0 flex-1 truncate" title={page.url}>
+          <bdi id="preview-host" className="min-w-0 flex-1 truncate font-medium" title={page.url}>
             {new URL(page.url).host}
           </bdi>
+          {page.loading && (
+            <LoaderCircle
+              size={14}
+              className="motion-safe:animate-spin"
+              aria-label="Loading preview"
+            />
+          )}
           {width < 440 ? (
             <Icon label="Open in New Tab" icon={ArrowUpRight} click={finish("tab")} />
           ) : (
-            <button type="button" className="secondary text-nowrap" onClick={finish("tab")}>
+            <button
+              type="button"
+              className="secondary inline-flex items-center gap-1.5 text-nowrap"
+              onClick={finish("tab")}
+            >
+              <ArrowUpRight size={14} aria-hidden="true" />
               Open in New Tab
             </button>
           )}
           {!!splitLeft(width, 0.5) && (
-            <button type="button" className="secondary" onClick={finish("split")}>
+            <button
+              type="button"
+              className="secondary inline-flex items-center gap-1.5 text-nowrap"
+              onClick={finish("split")}
+            >
+              <Columns2 size={14} aria-hidden="true" />
               Open in Split View
             </button>
           )}
@@ -898,6 +1040,18 @@ function Peek({ state, page, width }: { state: State; page: Tab; width: number }
   );
 }
 
+function useMedia(condition: string) {
+  const [matches, setMatches] = useState(() => matchMedia(condition).matches);
+  useEffect(() => {
+    const query = matchMedia(condition);
+    const resize = () => setMatches(query.matches);
+    resize();
+    query.addEventListener("change", resize);
+    return () => query.removeEventListener("change", resize);
+  }, [condition]);
+  return matches;
+}
+
 function Browser() {
   const [selected, setSelected] = useState("");
   const [frame, setFrame] = useState<WatchFrame | null>(null);
@@ -906,18 +1060,14 @@ function Browser() {
   const [chat, setChat] = useState(false);
   const [dockWidth, resizeDock] = useState(384);
   const [watchPanel, showPanel] = useState(true);
+  const [showTasks, setShowTasks] = useState<boolean>();
   const panel = watchPanel && !chat;
   function setPanel(open: boolean) {
     if (open) setChat(false);
     showPanel(open);
   }
-  const [narrow, setNarrow] = useState(() => matchMedia("(max-width: 1050px)").matches);
-  useEffect(() => {
-    const query = matchMedia("(max-width: 1050px)");
-    const resize = () => setNarrow(query.matches);
-    query.addEventListener("change", resize);
-    return () => query.removeEventListener("change", resize);
-  }, []);
+  const narrow = useMedia("(max-width: 1050px)");
+  const tall = useMedia("(min-height: 700px)");
   function select(id: string, full = false) {
     setSelected(id);
     expand(full);
@@ -1126,6 +1276,7 @@ function Browser() {
   // Watching temporarily borrows the sidebar space without changing the saved layout.
   const compactPanel = ((stage && panel) || chat) && narrow;
   const compact = !horizontal && (s.collapsed || compactPanel);
+  const tasksOpen = compact || (showTasks ?? stage);
   const secure = front.url.startsWith("https:") && !front.error && !front.crashed;
   const host =
     web(front.url) && !front.error && !front.crashed && s.blocking.available
@@ -1207,6 +1358,15 @@ function Browser() {
               go: () => send("pair", t.id),
             });
         }
+      const actions: Partial<Record<Command, string>> = {
+        pin: tab.pinned ? "Unpin tab" : "Pin tab",
+        mute: front.muted ? "Unmute tab" : "Mute tab",
+        bookmark: saved ? "Remove bookmark" : "Bookmark this page",
+        reader: s.reader === "active" ? "Exit Reader" : "Open Reader",
+        zoomReset: "Reset zoom to 100%",
+        bar: s.prefs.bar ? "Hide bookmarks bar" : "Show bookmarks bar",
+        chat: chat ? "Close agent chat" : "Open agent chat",
+      };
       const options = commands
         .filter((c) => c !== "reader" || s.reader)
         .filter(
@@ -1216,13 +1376,16 @@ function Browser() {
         .filter((c) => !["clear", "menu", "palette", "directory"].includes(c))
         .filter((c) => visible || (c !== "agents" && c !== "stopAgents"))
         .map((c) => ({
-          label: titles[c] ?? c.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
+          label:
+            actions[c] ??
+            titles[c] ??
+            c.replace(/([A-Z])/g, " $1").replace(/^./, (c) => c.toUpperCase()),
           group: "Commands" as const,
           command: c,
           detail: "",
           go: () => run(c),
         }))
-        .filter((item) => matches(item.label));
+        .filter((item) => matches(item.label) || matches(titles[item.command] ?? ""));
       suggestions.push(...options);
     }
   }
@@ -1243,6 +1406,17 @@ function Browser() {
     <input
       ref={address}
       type="text"
+      role="combobox"
+      aria-autocomplete="list"
+      aria-expanded={limit > 0}
+      aria-controls={limit ? "address-results" : undefined}
+      aria-activedescendant={index >= 0 && index < limit ? `suggestion-${index}` : undefined}
+      aria-keyshortcuts={palette ? "Meta+K" : "Meta+L"}
+      aria-description={
+        palette
+          ? "Use the arrow keys to choose a result. Enter opens it. Escape closes the palette."
+          : undefined
+      }
       aria-label="Address or search"
       aria-describedby={watched && !editing ? "watch-label" : undefined}
       autoComplete="off"
@@ -1280,14 +1454,29 @@ function Browser() {
       }}
     />
   );
-  const results = (
+  const results = !limit ? (
     <div className="results">
+      <p role="status" className="subtle p-3">
+        Press Enter to search or open an address.
+      </p>
+    </div>
+  ) : (
+    <div
+      className="results"
+      id="address-results"
+      role="listbox"
+      aria-label={palette ? "Command palette results" : "Address suggestions"}
+    >
       {suggestions.slice(0, limit).map((item, i) => (
         <Fragment key={item.key ?? `${item.group}-${item.label}-${item.detail}`}>
           {palette && suggestions[i - 1]?.group !== item.group && <h2>{item.group}</h2>}
           <button
             type="button"
             id={`suggestion-${i}`}
+            role="option"
+            aria-selected={i === index}
+            tabIndex={-1}
+            title={item.label}
             data-active={i === index}
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => choose(i)}
@@ -1299,8 +1488,19 @@ function Browser() {
           </button>
         </Fragment>
       ))}
-      {palette && !limit && <p className="subtle p-3">Press Enter to search or open an address.</p>}
     </div>
+  );
+  const sidebarBar = tall && !compact && !horizontal && bar.length <= 2;
+  const bookmarkBar = bar.length > 0 && (
+    <nav aria-label="Bookmarks bar" className="bar">
+      {sidebarBar && <strong className="bar-label">Bookmarks</strong>}
+      {bar.map((b) => (
+        <button type="button" key={b.url} className="truncate" title={b.url} {...pageLink(b.url)}>
+          {sidebarBar ? <Bookmark size={16} aria-hidden="true" /> : <TabIcon url={b.url} />}
+          <span>{b.title}</span>
+        </button>
+      ))}
+    </nav>
   );
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
   const manage = () => modeSet("manage");
@@ -1331,17 +1531,21 @@ function Browser() {
         </div>
       ) : (
         <aside>
-          <div className="traffic drag" />
-          <nav className="sections" aria-label="Browser sections">
+          <nav className="sections drag" aria-label="Browser sections">
             <Icon
-              label="Toggle sidebar"
+              label={
+                compactPanel && chat
+                  ? "Widen the window or close chat to expand the sidebar"
+                  : "Toggle sidebar"
+              }
+              disabled={compactPanel && chat}
               icon={PanelLeft}
               click={() => {
                 if (compactPanel) setPanel(false);
                 if (!compactPanel || s.collapsed) run("sidebar");
               }}
             />
-            {visible && (
+            {visible && compact && (
               <button
                 type="button"
                 title={agentLabel}
@@ -1384,7 +1588,57 @@ function Browser() {
           <Workspaces s={s} space={space} manage={manage} compact={compact} />
           <div className="sidebar-lists">
             <div className="sidebar-list">{strip}</div>
-            {!!groups.length && (
+            {!compact && (
+              <button
+                className="sidebar-action"
+                type="button"
+                aria-label="New tab"
+                onClick={() => run("new")}
+              >
+                <Plus size={16} />
+                New tab<kbd className="ml-auto">⌘T</kbd>
+              </button>
+            )}
+            {sidebarBar && bookmarkBar}
+            {visible && !compact && (
+              <div className="agent-section-heading">
+                <button
+                  type="button"
+                  className="agent-link"
+                  aria-current={tab.url === "browzer://agents/" && !stage ? "page" : undefined}
+                  data-waiting={waiting > 0}
+                  onClick={agents}
+                  title={agentLabel}
+                >
+                  <span className="flex items-center gap-2">
+                    <Activity size={16} />
+                    <strong>Agents</strong>
+                    {unread > 0 && <small className="ml-auto">{unread} unread</small>}
+                  </span>
+                  <small className="block">
+                    {summary.split(" · ").map((count, i) => (
+                      <Fragment key={count}>
+                        {i > 0 && " · "}
+                        <span className="whitespace-nowrap">{count}</span>
+                      </Fragment>
+                    ))}
+                  </small>
+                </button>
+                {!!groups.length && (
+                  <button
+                    type="button"
+                    className="icon"
+                    aria-expanded={tasksOpen}
+                    title={tasksOpen ? "Hide agent tabs" : "Show agent tabs"}
+                    aria-label={tasksOpen ? "Hide agent tabs" : "Show agent tabs"}
+                    onClick={() => setShowTasks(!tasksOpen)}
+                  >
+                    {tasksOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                  </button>
+                )}
+              </div>
+            )}
+            {tasksOpen && !!groups.length && (
               <AgentGroups
                 groups={groups}
                 selected={selected}
@@ -1395,44 +1649,23 @@ function Browser() {
               />
             )}
           </div>
-          {visible && !compact && (
-            <button type="button" className="agent-link" onClick={agents}>
-              <strong>Agents</strong>
-              {unread > 0 && <small> · {unread} unread</small>}
-              <small className="block">
-                {summary.split(" · ").map((count, i, parts) => (
-                  <Fragment key={count}>
-                    {i > 0 && " "}
-                    <span className="whitespace-nowrap">
-                      {count}
-                      {i < parts.length - 1 && " ·"}
-                    </span>
-                  </Fragment>
-                ))}
-              </small>
-            </button>
-          )}
           <footer>
+            {compact && plus}
             <button
-              className="new flex items-center gap-2"
               type="button"
-              title="New tab"
-              aria-label="New tab"
-              onClick={() => run("new")}
+              className="sidebar-action"
+              title="Settings"
+              aria-label="Settings"
+              data-active={tab.url === "browzer://settings/"}
+              onClick={() => run("settings")}
             >
-              <Plus size={16} />
+              <Settings2 size={16} />
               {!compact && (
                 <>
-                  New tab<kbd className="ml-auto">⌘T</kbd>
+                  Settings<kbd className="ml-auto">⌘,</kbd>
                 </>
               )}
             </button>
-            <Icon
-              label="Settings"
-              icon={Settings2}
-              active={tab.url === "browzer://settings/"}
-              click={() => run("settings")}
-            />
           </footer>
         </aside>
       )}
@@ -1481,7 +1714,14 @@ function Browser() {
               />
             )}
             {s.zoom !== 1 && (
-              <button type="button" onClick={() => run("zoomReset")}>
+              <button
+                type="button"
+                className="px-1 tabular-nums"
+                title="Reset zoom to 100% (⌘0)"
+                aria-label={`Zoom ${Math.round(s.zoom * 100)}%, reset to 100%`}
+                aria-keyshortcuts="Meta+0"
+                onClick={() => run("zoomReset")}
+              >
                 {Math.round(s.zoom * 100)}%
               </button>
             )}
@@ -1547,7 +1787,15 @@ function Browser() {
                   ) : (
                     <p>
                       Blocking is turned off in{" "}
-                      <button type="button" className="underline" onClick={() => run("settings")}>
+                      <button
+                        type="button"
+                        className="underline"
+                        title="Open privacy settings"
+                        onClick={() => {
+                          shield.current?.hidePopover();
+                          openSettings("privacy");
+                        }}
+                      >
                         Settings
                       </button>
                     </p>
@@ -1572,7 +1820,7 @@ function Browser() {
               />
             )}
           </div>
-          {visible && (horizontal || waiting > 0) && (
+          {visible && (horizontal || (waiting > 0 && (compact || stage))) && (
             <button
               type="button"
               className="agent-badge flex items-center gap-1"
@@ -1580,9 +1828,21 @@ function Browser() {
               aria-label={agentLabel}
               onClick={agents}
             >
-              <AgentIcon status={activity} />
-              {waiting > 0 && <strong>{waiting}</strong>}
-              {horizontal && unread > 0 && <small>{unread} unread</small>}
+              {waiting ? (
+                <>
+                  <Activity size={15} />
+                  <strong>{waiting}</strong>
+                  {!narrow && (waiting === 1 ? "task needs you" : "tasks need you")}
+                </>
+              ) : (
+                <AgentIcon status={activity} />
+              )}
+              {horizontal && unread > 0 && (
+                <small>
+                  {waiting ? "· " : ""}
+                  {unread} unread
+                </small>
+              )}
             </button>
           )}
           {stage && (
@@ -1623,6 +1883,7 @@ function Browser() {
               <div className="palette-search">
                 <Search size={18} />
                 {editor}
+                <kbd>Esc</kbd>
               </div>
               {results}
             </section>
@@ -1630,22 +1891,7 @@ function Browser() {
         ) : (
           limit > 0 && results
         )}
-        {bar.length > 0 && (
-          <nav aria-label="Bookmarks bar" className="bar">
-            {bar.map((b) => (
-              <button
-                type="button"
-                key={b.url}
-                className="truncate"
-                title={b.url}
-                onClick={() => send("navigate", b.url)}
-              >
-                <TabIcon url={b.url} />
-                <span>{b.title}</span>
-              </button>
-            ))}
-          </nav>
-        )}
+        {!sidebarBar && bookmarkBar}
         {mode === "project" && s.projects && web(front.url) && (
           <div className="tray justify-end">
             <ProjectPicker
@@ -1678,7 +1924,9 @@ function Browser() {
             </select>
             <button
               type="button"
-              aria-label="Serif type"
+              aria-label={s.prefs.reader.serif ? "Serif type" : "Sans serif type"}
+              title={s.prefs.reader.serif ? "Switch to sans serif" : "Switch to serif"}
+              className="secondary"
               aria-pressed={s.prefs.reader.serif}
               onClick={() => send("reading", { ...s.prefs.reader, serif: !s.prefs.reader.serif })}
             >
@@ -1688,10 +1936,16 @@ function Browser() {
         )}
         {mode === "find" && (
           <div className="tray justify-end">
+            <Search size={15} className="subtle" aria-hidden="true" />
             <input
-              className="field"
+              className="field min-w-0"
               ref={field}
               aria-label="Find in page"
+              title="Enter for next match · Shift+Enter for previous"
+              aria-description="Enter finds the next match. Shift+Enter finds the previous match."
+              aria-describedby="find-count"
+              autoComplete="off"
+              spellCheck={false}
               placeholder="Find in page"
               value={needle}
               maxLength={1024}
@@ -1700,7 +1954,13 @@ function Browser() {
                 if (e.key === "Enter") send("find", needle, e.shiftKey ? "previous" : "next");
               }}
             />
-            <small role="status" className="tabular-nums">
+            <small
+              id="find-count"
+              role="status"
+              className="shrink-0 tabular-nums data-[empty=true]:text-(--attention)"
+              data-empty={!!needle && s.findResult?.query === needle && !s.findResult.total}
+              aria-atomic="true"
+            >
               {findCount(needle, s.findResult)}
             </small>
             <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
@@ -1730,8 +1990,13 @@ function Browser() {
                   {backdrop && <img className="palette-still object-cover" src={backdrop} alt="" />}
                   <Peek state={s} page={s.peek} width={width} />
                 </>
-              ) : left && pair && !overlay ? (
-                <div className="panes">
+              ) : left && pair ? (
+                // Keep drafts mounted without taking layout space from the native still.
+                <div
+                  className="panes"
+                  inert={overlay}
+                  style={overlay && !internal(tab.url) ? { display: "none" } : undefined}
+                >
                   {pair.ids.map((id, i) => {
                     const pane = space.tabs.find((t) => t.id === id);
                     if (!pane) return null;

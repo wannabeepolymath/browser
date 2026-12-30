@@ -42,7 +42,7 @@ export function menus(
     item("Reload", "reload", "CmdOrCtrl+R"),
     item("Stop", "stop"),
     item("Toggle Sidebar", "sidebar", "CmdOrCtrl+S"),
-    item("Show Bookmarks Bar", "bar", "CmdOrCtrl+Shift+B"),
+    item("Toggle Bookmarks Bar", "bar", "CmdOrCtrl+Shift+B"),
     sep,
     item("Actual Size", "zoomReset", "CmdOrCtrl+0"),
     item("Zoom In", "zoomIn", "CmdOrCtrl+Plus"),
@@ -56,7 +56,7 @@ export function menus(
     item("Developer Tools", "tools", "CmdOrCtrl+Alt+I"),
   ];
   const library: Item[] = [
-    item("Bookmark This Page", "bookmark", "CmdOrCtrl+D"),
+    { ...item("Bookmark This Page", "bookmark", "CmdOrCtrl+D"), id: "bookmark" },
     item("Bookmarks", "bookmarks", "CmdOrCtrl+Alt+B"),
     item("History", "history", "CmdOrCtrl+Y"),
     {

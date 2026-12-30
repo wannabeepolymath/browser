@@ -51,7 +51,10 @@ test("open suggestions follow saved visits and clearing, not unrelated paints", 
     visits.unshift("Library guide");
     revision++;
     expect(await render()).toEqual(visits);
+    // A keystroke followed by Enter must not select a previous query's visit.
+    expect(renderHistory("guide", true, revision)).toEqual([]);
     expect(await render("guide")).toEqual(["Library guide"]);
+    expect(renderHistory("guide", false, revision)).toEqual([]);
     visits.length = 0;
     revision++;
     expect(await render("guide")).toEqual([]);
