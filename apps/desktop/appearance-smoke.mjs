@@ -64,7 +64,15 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await choose("Address bar", "Sidebar");
   await page.locator(".rail .address").waitFor();
   await page.waitForFunction(() => window.currentLook?.layout?.address === "Sidebar");
+  // Keep the virtual pointer away from the edge that intentionally reveals the sidebar.
+  await page.mouse.move(530, 270);
   await look.getByLabel("Auto-hide sidebar").press("Space");
+  await page.waitForFunction(() => window.currentLook?.layout?.autoHide === true);
+  await page.locator(".rail").waitFor({ state: "detached" });
+  await page.locator(".reveal-rail").hover();
+  await page.locator(".rail .address").waitFor();
+  await page.mouse.move(530, 270);
+  await page.locator(".rail").waitFor({ state: "detached" });
   await page.locator('.shell[data-no-rail="true"] header .address input').click();
   await page.waitForFunction(() => document.activeElement?.matches(".rail .address input"));
   await page.keyboard.press("Escape");
@@ -138,6 +146,19 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await category.selectOption("browsing");
   await category.selectOption("appearance");
   assert.equal(await category.inputValue(), "appearance");
+  assert.ok(
+    await page.locator(".settings-content").evaluate((container) => {
+      const previous = container.querySelector('[data-setting="browsing"] h2');
+      const title = container.querySelector(".look-title");
+      const box = container.getBoundingClientRect();
+      return (
+        previous.getBoundingClientRect().bottom <= box.top + 1 &&
+        title.getBoundingClientRect().top >= box.top - 1 &&
+        title.getBoundingClientRect().bottom <= box.bottom
+      );
+    }),
+    "The chosen category opens without a previous heading showing through",
+  );
   await capture("narrow");
   assert.equal(await look.evaluate((e) => e.scrollWidth <= e.clientWidth + 2), true);
   await button("Reset defaults").click();
@@ -202,7 +223,9 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     history,
     JSON.stringify({
       previous: [previous],
-      revision: createHash("sha256").update(remoteData).digest("hex"),
+      revision: createHash("sha256")
+        .update(previous + remoteData)
+        .digest("hex"),
     }),
   );
   writeFileSync(shared, remoteData);

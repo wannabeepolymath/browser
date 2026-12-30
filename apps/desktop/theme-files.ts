@@ -63,8 +63,10 @@ export async function readSnapshot(folder: string): Promise<Snapshot> {
     await readThemeFile(join(folder, historyFile)).catch(() => null),
   ).data;
   // A device can identify the base even when the companion file arrives late.
-  const revision = digest(JSON.stringify(data));
-  return { ...data, revision, previous: meta?.revision === revision ? meta.previous : [] };
+  const text = JSON.stringify(data);
+  if (meta?.previous[0] && meta.revision === digest(meta.previous[0] + text))
+    return { ...data, ...meta };
+  return { ...data, revision: digest(text), previous: [] };
 }
 async function replace(
   folder: string,
@@ -94,7 +96,9 @@ export async function publish(
   const data = JSON.stringify(clean);
   // Manual Send explicitly replaces even a missing or unreadable copy.
   const prior = parent === undefined ? await readSnapshot(folder).catch(() => undefined) : parent;
-  const revision = digest(data);
+  // Returning to an old palette is a new decision. Its identity depends on
+  // the immediate predecessor, not only the resulting colors.
+  const revision = digest((prior?.revision ?? "") + data);
   const previous = prior ? [prior.revision, ...prior.previous.slice(0, 63)] : [];
   if (prior) {
     try {

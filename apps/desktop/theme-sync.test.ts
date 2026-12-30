@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { preset, sharePack } from "./appearance";
@@ -95,7 +95,6 @@ test("independent cloud replicas do not erase a locally published change on reco
   const other = await mkdtemp(join(tmpdir(), "browzer-replicas-"));
   const a = device(folder),
     b = device(other);
-  const { copyFile } = await import("node:fs/promises");
   const file = (dir: string) => join(dir, "Browzer Appearance.json");
   try {
     await a.sync.enable();
@@ -121,7 +120,7 @@ test("first sync retries after the chosen folder becomes available", async () =>
   try {
     await a.sync.enable();
     expect(a.sync.status).toBe("offline");
-    await (await import("node:fs/promises")).mkdir(path);
+    await mkdir(path);
     await a.sync.check();
     expect(a.sync.status).toBe("synced");
     expect((await pull(path)).mode).toBe("system");
@@ -174,7 +173,7 @@ test("a peer that received settings before history can send a single edit back",
   try {
     await a.sync.enable();
     const copy = async (from: string, to: string, name: string) =>
-      (await import("node:fs/promises")).copyFile(join(from, name), join(to, name));
+      copyFile(join(from, name), join(to, name));
     await copy(folder, other, "Browzer Appearance.json");
     await b.sync.enable();
     b.profile.prefs.theme = "dark";
@@ -190,5 +189,59 @@ test("a peer that received settings before history can send a single edit back",
     a.sync.stop();
     b.sync.stop();
     for (const dir of [folder, other]) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("reverting to an earlier appearance is an independent edit on offline replicas", async () => {
+  const aDir = await mkdtemp(join(tmpdir(), "browzer-revert-"));
+  const bDir = await mkdtemp(join(tmpdir(), "browzer-branch-"));
+  const a = device(aDir),
+    b = device(bDir);
+  async function replicate(from: string, to: string) {
+    for (const name of ["Browzer Appearance.json", "Browzer Appearance.sync.json"])
+      await copyFile(join(from, name), join(to, name));
+  }
+  try {
+    await a.sync.enable();
+    a.profile.prefs.theme = "dark";
+    await a.sync.check();
+    await replicate(aDir, bDir);
+    b.profile.prefs.theme = "dark";
+    await b.sync.enable();
+    a.profile.prefs.theme = "system";
+    b.profile.prefs.theme = "light";
+    await Promise.all([a.sync.check(), b.sync.check()]);
+    await replicate(bDir, aDir);
+    await a.sync.check();
+    expect(a.profile.prefs.theme).toBe("system");
+    expect(a.sync.status).toBe("conflict");
+    expect((await pull(aDir)).mode).toBe("light");
+  } finally {
+    a.sync.stop();
+    b.sync.stop();
+    for (const dir of [aDir, bDir]) await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("published revert conflicts with unsent edits even when it matches the earlier colors", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "browzer-reverted-"));
+  const a = device(folder),
+    b = device(folder);
+  try {
+    await a.sync.enable();
+    await b.sync.enable();
+    b.profile.prefs.theme = "light";
+    a.profile.prefs.theme = "dark";
+    await a.sync.check();
+    a.profile.prefs.theme = "system";
+    await a.sync.check();
+    await b.sync.check();
+    expect(b.sync.status).toBe("conflict");
+    expect(b.profile.prefs.theme).toBe("light");
+    expect((await pull(folder)).mode).toBe("system");
+  } finally {
+    a.sync.stop();
+    b.sync.stop();
+    await rm(folder, { recursive: true, force: true });
   }
 });

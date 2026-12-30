@@ -84,7 +84,12 @@ export class ThemeSync {
         if (!current()) return;
         const local = portableLook(this.device.prefs);
         if (other && same(other, local)) {
-          if (!base || !same(local, base)) store.set("syncBase", other);
+          if (
+            !base ||
+            !same(local, base) ||
+            (other.previous.length && other.revision !== base.revision)
+          )
+            store.set("syncBase", other);
           report("synced");
           return;
         }
@@ -106,12 +111,12 @@ export class ThemeSync {
           store.set("prefs", p);
           store.set("syncBase", other);
           this.refresh();
-        } else if (!other || (base && same(other, base))) {
+        } else if (!other || other.revision === base?.revision) {
+          // The same colors can represent a newer, deliberate revert on another device.
           const prior = other;
           other = await read();
           if (!current()) return;
-          if (other?.revision !== prior?.revision || (other && (!base || !same(other, base))))
-            return report("conflict");
+          if (other?.revision !== prior?.revision) return report("conflict");
           const copy = await publish(folder, local, current, other ?? null);
           if (current()) store.set("syncBase", copy);
         } else return report("conflict");

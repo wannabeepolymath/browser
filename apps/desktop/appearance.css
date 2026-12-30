@@ -190,6 +190,7 @@
 }
 .look .look-title h2 {
   margin: 0 auto 0 0;
+  font-size: 22px;
 }
 .look-title button,
 .look-sample + span {
@@ -277,12 +278,6 @@
   margin-bottom: 5%;
   opacity: 0.15;
   border-radius: 3px;
-}
-.look-sample i:first-child {
-  height: 13%;
-  margin-bottom: 10%;
-  width: 100%;
-  opacity: 0.09;
 }
 .look-sample i:last-child {
   width: 46%;
@@ -381,13 +376,15 @@
   width: 100%;
   margin: 8px 0;
 }
-@container (max-width: 350px) {
+@container (max-width: 312px) {
   .look-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .look-scope {
     flex-direction: column;
   }
+}
+@container (max-width: 420px) {
   .look .look-paint .look-rgb {
     flex-basis: 100%;
     justify-content: end;
@@ -677,5 +674,80 @@
   }
   .shell .settings-page {
     padding-inline: 18px;
+  }
+}
+
+/* The tab target occupies just part of a row. Outline the full row in contrast mode. */
+.shell[data-contrast="true"] .rail .tab[data-pinned="false"] {
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.shell[data-contrast="true"] .rail .tab[data-pinned="false"] .tab-select:not(:focus-visible) {
+  outline: none;
+}
+.shell[data-contrast="true"] .rail .sections {
+  gap: 3px;
+}
+.look .look-title button,
+.look .look-sample + span {
+  font-size: 14px;
+}
+.look .look-grid button:focus-visible {
+  outline-offset: 4px;
+}
+.look > small {
+  max-width: none;
+}
+.look-sample .sample-bar {
+  margin-bottom: 8%;
+  height: 14%;
+  display: flex;
+  align-items: center;
+  gap: 5%;
+}
+.sample-bar::before {
+  content: "";
+  width: 7%;
+  height: 100%;
+  border-radius: 50%;
+  background: currentColor;
+}
+.sample-bar::after {
+  content: "";
+  flex: 1;
+  height: 100%;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+.look-sample i:nth-child(2) {
+  width: 52%;
+  height: 10%;
+  opacity: 0.35;
+}
+@container (313px <= width <= 490px) {
+  .settings-content .look > label.row > select {
+    width: 48%;
+  }
+  .look .look-scope button {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .look .look-sample + span {
+    font-size: 12px;
+  }
+  .look .look-title h2 {
+    font-size: 19px;
+  }
+  .look-grid {
+    gap: 10px;
+    margin-block: 10px;
+  }
+  .look .look-title {
+    margin-bottom: 8px;
+  }
+  .look .look-title button {
+    padding: 4px 7px;
+  }
+  .look-scope {
+    margin-bottom: 3px;
   }
 }

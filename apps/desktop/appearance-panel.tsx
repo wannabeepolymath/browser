@@ -210,6 +210,7 @@ function ThemeEditor({ value: t, change }: { value: Theme; change: (v: Theme) =>
           />
         </>
       )}
+      <h3>Surface and frame</h3>
       <Range
         label="Intensity"
         value={t.intensity}
@@ -260,6 +261,7 @@ function Preview({ value: t, dark }: { value: Theme; dark: boolean }) {
     >
       <span style={{ background: p.accent }} />
       <span style={{ background: p.paper, borderRadius: t.radius / 2 }}>
+        <span className="sample-bar" style={{ color: p.accent }} />
         <i />
         <i />
         <i />
