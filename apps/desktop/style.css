@@ -1544,7 +1544,7 @@ header .agent-badge:has(strong) {
   background: color-mix(in srgb, var(--accent) 85%, var(--ink));
 }
 .agents thead {
-  font-size: var(--detail-size);
+  font-size: max(13px, var(--detail-size));
 }
 .agents h1,
 .agent-row h2 {

@@ -96,7 +96,7 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       held: {},
     };
     function render(previews: boolean, selected = "") {
-      const grid = createElement(Grid, { data, open: () => {} });
+      const grid = createElement(Grid, { data, now: 184001, open: () => {} });
       const value = { previews, columns: "2" as const, badges: { [id]: custom } };
       const watch = {
         selected,
@@ -128,6 +128,7 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       expect(html.match(/class="tile-preview"/g) ?? []).toHaveLength(previews ? 2 : 0);
       expect(html).not.toContain("task-only.test");
       expect(html).not.toContain("<img");
+      expect(html).toContain("3m 4s elapsed");
       expect(html).toContain("Tab 1 of 2");
       expect(html).toContain("Tab 2 of 2");
       expect(html.match(/class="tile-position /g)).toHaveLength(2);
@@ -138,6 +139,10 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     }
     const card = data.cards[0];
     if (!card) throw Error("Missing task");
+    card.start = 0;
+    expect(render(true)).toContain("Time unavailable");
+    expect(render(true)).not.toContain("elapsed");
+    card.start = 1;
     const [watching, sibling] = render(true, "a").split("</button>");
     expect(watching).toContain("Preview open");
     expect(watching).not.toContain("Live");

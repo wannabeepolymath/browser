@@ -101,7 +101,7 @@ svg[data-agent-colour] {
 }
 .task-title .task-log,
 .task-list .task-meta {
-  font-size: var(--detail-size);
+  font-size: max(13px, var(--detail-size));
 }
 .task-list .task-title {
   row-gap: 2px;

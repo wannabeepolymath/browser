@@ -100,7 +100,7 @@ const consequence = {
 function elapsed(card: Card, now: number) {
   const end = card.live ? now : card.lastAt;
   if (!end || !card.start) return "Time unavailable";
-  return duration(end - card.start);
+  return `${duration(end - card.start)} elapsed`;
 }
 
 function duration(ms: number) {
@@ -1986,13 +1986,13 @@ function Usage({ data }: { data: Centre }) {
             Scroll sideways for more columns.
           </p>
           <table className="w-full min-w-[40rem] text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
-            <thead className="subtle sticky top-0 z-10 bg-(--paper) text-xs [&_th]:font-medium">
+            <thead className="subtle sticky top-0 z-10 bg-(--paper) [&_th]:font-medium">
               <tr>
                 <th className="sticky left-0 bg-(--paper) text-left">Agent</th>
                 <th>Tasks</th>
                 <th>Actions</th>
                 <th title="New tabs">Pages</th>
-                <th title="Time in the running state, summed across tasks">Run time</th>
+                <th title="Total time tasks spent running, excluding waits">Running time</th>
                 <th title="Approval requests">Approvals</th>
                 <th>Failed</th>
                 <th title="Tasks with an unknown outcome">Unknown</th>
