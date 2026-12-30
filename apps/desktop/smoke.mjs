@@ -2329,6 +2329,10 @@ try {
     await page.mouse.up();
     await grip.dblclick();
     await aligned(page, [notes, reading]);
+    await grip.press("ArrowRight");
+    await aligned(page, [notes, reading], 16);
+    await grip.press("Enter");
+    await aligned(page, [notes, reading]);
     await size(800);
     await grip.waitFor({ state: "detached" });
     await aligned(page, [notes]);
@@ -2402,7 +2406,16 @@ try {
     await dock.getByText("Not installed", { exact: true }).waitFor();
     const open = await aligned();
     assert.equal(full - open, 384);
-    const grip = await dock.getByRole("separator").boundingBox();
+    const separator = dock.getByRole("separator");
+    await separator.press("ArrowLeft");
+    assert.equal(await aligned(), open - 16);
+    await separator.press("Enter");
+    assert.equal(await aligned(), open);
+    await separator.press("ArrowRight");
+    assert.equal(await aligned(), open + 16);
+    await separator.dblclick();
+    assert.equal(await aligned(), open);
+    const grip = await separator.boundingBox();
     await page.mouse.move(grip.x + 3, grip.y + 24);
     await page.mouse.down();
     await page.mouse.move(grip.x - 45, grip.y + 24, { steps: 4 });
@@ -2704,7 +2717,6 @@ try {
     const nextPid = Number(readFileSync(join(bin, "pid"), "utf8"));
     assert.ok(nextPid > 1);
     assert.equal(await prompts.count(), 3);
-    const separator = dock.getByRole("separator");
     for (const [width, steps] of [
       [384, 3],
       [320, 4],

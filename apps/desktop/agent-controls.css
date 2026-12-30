@@ -165,6 +165,9 @@ svg[data-agent-colour] {
 .chat-dock {
   container-type: inline-size;
 }
+.chat-dock .chat-log {
+  scrollbar-width: thin;
+}
 .chat-log[data-align-end="true"] {
   display: flex;
   flex-direction: column;

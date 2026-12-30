@@ -2323,7 +2323,7 @@ main:has(.agent-panel) {
 }
 
 .chat-log pre {
-  margin-top: 6px;
+  margin-block: 6px;
   padding: 10px;
   font-size: var(--detail-size);
   white-space: pre-wrap;
@@ -2720,13 +2720,8 @@ main:has(.agent-panel) {
 .library-page .row + .row {
   border-top: 1px solid var(--hover);
 }
-.history-visits {
-  width: fit-content;
-  min-width: min(100%, 28rem);
-  max-width: 100%;
-}
-.history-visits .row .link {
-  flex-basis: auto;
+.library-page[data-history="true"] {
+  max-width: 660px;
 }
 .library-page .row time {
   flex: none;

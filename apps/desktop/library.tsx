@@ -2286,7 +2286,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       ? "Search bookmarks"
       : "Search downloads";
   return (
-    <article className="library-page">
+    <article className="library-page" data-history={history}>
       <div className="page-heading">
         <h1>
           {projects ? (

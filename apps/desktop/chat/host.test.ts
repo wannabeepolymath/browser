@@ -151,7 +151,9 @@ test("history status remains visible after the old notice was dismissed and trac
           prefs: { ...defaults, chatNoticeDismissed: true },
         }),
       );
-    expect(render(idle.state())).toContain("Chat history is saved on this Mac.");
+    expect(render(idle.state())).toContain(
+      'title="Chat history is saved on this Mac.">Saved on this Mac</span>',
+    );
     await setting.act(["chat", "saveHistory", false]);
     expect(render(idle.state())).toContain("This chat won’t be saved.");
     await setting.act(["chat", "saveHistory", true]);

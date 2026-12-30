@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   History,
+  Info,
   ListPlus,
   MessageSquare,
   Paperclip,
@@ -33,6 +34,8 @@ import { Icon, send, useArming } from "./ui";
 
 type Context = { close: () => void; review: () => void; waiting: number; prefs: Preferences };
 type Props = Context & { left?: boolean; width: number; resize: (width: number) => void };
+export const defaultChatWidth = 384;
+
 export function ChatDock({ left, width, resize, close, ...context }: Props) {
   const [chat, setChat] = useState<ChatState>();
   useEffect(() => window.browzer.chat(setChat), []);
@@ -50,7 +53,8 @@ export function ChatDock({ left, width, resize, close, ...context }: Props) {
         tabIndex={0}
         aria-valuenow={chatWidth(width, innerWidth)}
         aria-valuetext={`${chatWidth(width, innerWidth)} pixels`}
-        title="Drag or use the arrow keys to resize chat"
+        title="Drag or use ← and → to resize chat. Double-click or press Enter to reset."
+        aria-keyshortcuts="ArrowLeft ArrowRight Enter"
         aria-valuemin={320}
         aria-valuemax={Math.floor(innerWidth / 2)}
         onPointerDown={(e) => {
@@ -62,8 +66,12 @@ export function ChatDock({ left, width, resize, close, ...context }: Props) {
           if (e.currentTarget.hasPointerCapture(e.pointerId))
             resize(chatWidth(drag.current - (left ? -1 : 1) * e.clientX, innerWidth));
         }}
+        onDoubleClick={() => resize(defaultChatWidth)}
         onKeyDown={(e) => {
-          if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            resize(defaultChatWidth);
+          } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             e.preventDefault();
             resize(
               chatWidth(
@@ -290,10 +298,8 @@ export function Conversation({
       {(chat.savingHistory !== undefined || tools) && (
         <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {chat.savingHistory !== undefined && (
-            <span>
-              {chat.savingHistory
-                ? "Chat history is saved on this Mac."
-                : "This chat won’t be saved."}
+            <span title={chat.savingHistory ? "Chat history is saved on this Mac." : undefined}>
+              {chat.savingHistory ? "Saved on this Mac" : "This chat won’t be saved."}
             </span>
           )}
           {tools?.status === "connected" && (
@@ -538,10 +544,11 @@ export function Conversation({
       {chat.models.length > 0 ? (
         <ModelControls models={chat.models} prefs={prefs} ready={ready} />
       ) : (
-        ready &&
+        (status === "ready" || working) &&
         (prefs.chatModel || prefs.chatEffort) && (
-          <p role="status" className="mx-4 mt-2 text-xs subtle">
-            Using Codex defaults until model choices are available.
+          <p role="status" className="mx-4 mt-2 flex items-center gap-2 text-xs subtle">
+            <Info size={14} aria-hidden="true" />
+            Using Codex defaults · Model list unavailable
           </p>
         )
       )}
@@ -924,7 +931,7 @@ function Entry({
   return (
     <div className="whitespace-pre-wrap">
       {item.text
-        .split(/```[^\n]*\n([\s\S]*?)(?:```|$)/g)
+        .split(/(?:\r?\n){0,2}```[^\n]*\n([\s\S]*?)(?:```(?:\r?\n){0,2}|$)/g)
         // biome-ignore lint/suspicious/noArrayIndexKey: Code fences stream in order and may repeat.
         .map((part, i) => (i % 2 ? <pre key={i}>{part}</pre> : part))}
     </div>

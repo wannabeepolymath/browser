@@ -77,7 +77,7 @@ import {
 } from "./agent-model";
 import { ProjectPicker } from "./agents";
 import { resolveLook, sidebarGroups } from "./appearance";
-import { ChatDock } from "./chat";
+import { ChatDock, defaultChatWidth } from "./chat";
 import { type Command, captures, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
@@ -1072,12 +1072,8 @@ function Divider({ handle, root }: { handle: Handle; root: boolean }) {
     <div className="divider" data-down={down} style={rect}>
       <hr
         aria-label="Resize split view"
-        title={
-          down
-            ? "Drag or use ↑ and ↓ to resize. Double-click to reset."
-            : "Drag or use ← and → to resize. Double-click to reset."
-        }
-        aria-keyshortcuts={`${back} ${forward}`}
+        title={`Drag or use ${down ? "↑ and ↓" : "← and →"} to resize. Double-click or press Enter to reset.`}
+        aria-keyshortcuts={`${back} ${forward} Enter`}
         aria-orientation={down ? "horizontal" : "vertical"}
         aria-valuemin={min}
         aria-valuemax={max}
@@ -1094,7 +1090,10 @@ function Divider({ handle, root }: { handle: Handle; root: boolean }) {
         }}
         onDoubleClick={() => send("divider", 0.5, id)}
         onKeyDown={(e) => {
-          if (e.key === back || e.key === forward) {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            send("divider", 0.5, id);
+          } else if (e.key === back || e.key === forward) {
             e.preventDefault();
             resize(position + (e.key === back ? -16 : 16));
           }
@@ -1196,7 +1195,7 @@ function Browser() {
   const [expanded, expand] = useState(false);
   // ponytail: dock visibility and width live only for this window's renderer session.
   const [chat, setChat] = useState(false);
-  const [dockWidth, resizeDock] = useState(384);
+  const [dockWidth, resizeDock] = useState(defaultChatWidth);
   const [watchPanel, showPanel] = useState(true);
   const [showTasks, setShowTasks] = useState<boolean>();
   const panel = watchPanel && !chat;

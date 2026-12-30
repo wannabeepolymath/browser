@@ -268,7 +268,15 @@ test("chat keeps review and model controls available after the notice is dismiss
     const saved = { ...defaults, chatModel: "test" };
     const fallback = "Using Codex defaults";
     expect(view({ ...chat, models: [] }, saved)).toContain(fallback);
+    expect(view({ ...chat, models: [], status: "running" }, saved)).toContain(fallback);
+    expect(view({ ...chat, models: [], status: "closed" }, saved)).not.toContain(fallback);
     expect(view(chat, saved)).not.toContain(fallback);
+    const code = "  lines = 2\n  print(lines)";
+    const answer = ["Result", "", "```py", code, "```", "", "Done"].join("\n");
+    const response = (text: string) =>
+      view({ ...chat, items: [{ type: "assistant", text, at: 2 }] });
+    expect(response(answer)).toContain(`Result<pre>${code}\n</pre>Done`);
+    expect(response("First\n\nSecond")).toContain("First\n\nSecond");
     expect(view({ ...chat, models: [] })).not.toContain(fallback);
     expect(view({ ...chat, status: "closed", models: [] }, saved)).toContain(
       "Start a new conversation",
