@@ -64,6 +64,7 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
   try {
     const { Grid } = await import("./agents");
     const { AgentContext } = await import("./agent-controls");
+    const { WatchContext } = await import("./ui");
     const data: Centre = {
       agents: [{ id, name: "Scout", connected: true }],
       cards: [
@@ -94,10 +95,27 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       approvals: [],
       held: {},
     };
-    function render(previews: boolean) {
+    function render(previews: boolean, selected = "") {
       const grid = createElement(Grid, { data, open: () => {} });
       const value = { previews, columns: "2" as const, badges: { [id]: custom } };
-      return renderToStaticMarkup(createElement(AgentContext.Provider, { value }, grid));
+      const watch = {
+        selected,
+        frame: null,
+        setFrame() {},
+        select() {},
+        setPanel() {},
+        stage: false,
+        panel: false,
+        narrow: false,
+        clipped: false,
+      };
+      return renderToStaticMarkup(
+        createElement(
+          WatchContext.Provider,
+          { value: watch },
+          createElement(AgentContext.Provider, { value }, grid),
+        ),
+      );
     }
     for (const previews of [true, false]) {
       const html = render(previews);
@@ -116,6 +134,16 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     }
     const card = data.cards[0];
     if (!card) throw Error("Missing task");
+    const [watching, sibling] = render(true, "a").split("</button>");
+    expect(watching).toContain("Preview open");
+    expect(watching).not.toContain("Live");
+    expect(sibling).toContain("No preview yet");
+    data.held.b = 0;
+    const [other, held] = render(true).split("</button>");
+    expect(other).toContain("Driving tab 2");
+    expect(other).not.toContain(">You’re driving<");
+    expect(held).toContain(">You’re driving<");
+    delete data.held.b;
     card.handoffs = [
       { at: 1, text: "Asked you to take over", agent: false, request: { tabId: "b", reason: "" } },
     ];

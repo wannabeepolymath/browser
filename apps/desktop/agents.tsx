@@ -2043,9 +2043,13 @@ function Tile({
   const settings = useContext(AgentContext);
   const previews = settings?.previews !== false;
   const watch = useContext(WatchContext);
-  const live = watch?.selected === id;
+  const watching = watch?.selected === id;
   const driving = data.held[id] !== undefined;
   const status = taskStatus(card, data);
+  const otherDriver =
+    status === "You’re driving" && !driving
+      ? card.tabs.findIndex((tabId) => data.held[tabId] !== undefined)
+      : -1;
   const position = card.tabs.length > 1 ? `${label} of ${card.tabs.length}` : label;
   const requested = card.handoffs.some((row) => row.request?.tabId === id);
   const detail = requested
@@ -2054,10 +2058,14 @@ function Tile({
       ? labels[card.state]
       : "";
   const [frame, show] = useState<PreviewFrame>();
-  const thumbnail = previews && !driving && !live && frame?.tabId === id ? frame : undefined;
-  const caption = driving ? "You’re driving" : live ? "Live" : tileCaption(id, thumbnail, previews);
+  const thumbnail = previews && !driving && !watching && frame?.tabId === id ? frame : undefined;
+  const caption = driving
+    ? "You’re driving"
+    : watching
+      ? "Preview open"
+      : tileCaption(id, thumbnail, previews);
   useLayoutEffect(() => {
-    if (driving || live || !previews) {
+    if (driving || watching || !previews) {
       show(undefined);
       return;
     }
@@ -2065,7 +2073,7 @@ function Tile({
     return () => {
       tiles.delete(id);
     };
-  }, [tiles, id, driving, live, previews]);
+  }, [tiles, id, driving, watching, previews]);
   return (
     <button
       type="button"
@@ -2081,7 +2089,7 @@ function Tile({
         <AgentGlyph badge={agentBadge(settings, card.agent.id)} />
         <bdi className="subtle flex-1 truncate">{agentName(data, card.agent.id)}</bdi>
         <span className="agent-status" data-group={status}>
-          {status}
+          {otherDriver >= 0 ? `Driving tab ${otherDriver + 1}` : status}
           <StatusIcon status={status} card={card} />
         </span>
       </span>
@@ -2092,7 +2100,7 @@ function Tile({
       )}
       <span className="tile-position flex w-full items-center gap-2">
         <span className="shrink-0 font-medium tabular-nums">{position}</span>
-        {detail && !driving && !live && <span className="warning">{detail}</span>}
+        {detail && !driving && !watching && <span className="warning">{detail}</span>}
       </span>
       {previews && (
         <span className="tile-preview">
