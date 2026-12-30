@@ -286,7 +286,7 @@ export function Conversation({
           {chat.historyError}
         </p>
       )}
-      {(chat.savingHistory !== undefined || tools?.status === "connected") && (
+      {(chat.savingHistory !== undefined || tools) && (
         <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
           {chat.savingHistory !== undefined && (
             <span>
@@ -299,6 +299,11 @@ export function Conversation({
             <span className="flex items-center gap-1">
               <Wrench size={12} aria-hidden="true" />
               {tools.count} browser {tools.count === 1 ? "tool" : "tools"} connected
+            </span>
+          )}
+          {tools && tools.status !== "connected" && (
+            <span role="status" className="warning">
+              Browser tools unavailable · Chat still works
             </span>
           )}
         </div>
@@ -337,7 +342,7 @@ export function Conversation({
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
         aria-label="Conversation"
         tabIndex={items.length ? 0 : -1}
-        data-start={ready && !items.length}
+        data-align-end={!setup && (ready || working) && !chat.permissions.length}
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
@@ -381,9 +386,6 @@ export function Conversation({
             <strong>Claude Code {claude.version}</strong>
             <p className="subtle">Detected — chat support is not available yet</p>
           </div>
-        )}
-        {tools && tools.status !== "connected" && (
-          <p className="warning text-xs">Browser tools unavailable — chat continues without them</p>
         )}
         {ready && !items.length && !draft && (
           <>
@@ -906,7 +908,7 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle flex min-h-[30px] items-center gap-1 px-2 text-xs"
+            className="subtle flex min-h-[26px] items-center gap-1 px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
             data-save-task=""

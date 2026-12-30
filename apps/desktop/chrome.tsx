@@ -56,7 +56,15 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { type DragEvent, Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type DragEvent,
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AgentContext } from "./agent-controls";
@@ -167,7 +175,7 @@ function Strip({
   list: ReturnType<typeof tabList>;
   undo: State["undoClear"];
   collapsed: boolean;
-  compactNames: ReturnType<typeof compactTabNames> | undefined;
+  compactNames: ReturnType<typeof compactTabNames>;
   activity: string | undefined;
 }) {
   function drop(e: DragEvent, id: string) {
@@ -218,8 +226,9 @@ function Strip({
   }, [order, space.active, space.id]);
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
-      const compactName = compactNames?.get(t.id);
-      const title = compactName?.label ?? tabTitle(t);
+      const compactName = compactNames.get(t.id);
+      const subtitle = compactName?.subtitle;
+      const title = (collapsed || subtitle ? compactName?.label : undefined) ?? tabTitle(t);
       const label = t.asleep ? `${title} · Asleep` : title;
       const status = [
         t.crashed || t.error ? "Page unavailable" : t.loading && "Loading",
@@ -287,12 +296,20 @@ function Strip({
               <AgentIcon status={activity} />
             ) : t.icon ? (
               <img alt="" src={t.icon} width="16" height="16" />
-            ) : compactName?.position ? (
+            ) : (collapsed || subtitle) && compactName?.position ? (
               <SiteIcon url={t.url} position={compactName.position} />
             ) : (
               <TabIcon url={t.url} />
             )}
-            {!collapsed && <span className="truncate">{title}</span>}
+            {!collapsed &&
+              (subtitle && !t.pinned ? (
+                <span className="tab-identity min-w-0">
+                  <bdi>{compactName.heading}</bdi>
+                  <bdi className="subtle">{subtitle}</bdi>
+                </span>
+              ) : (
+                <span className="truncate">{title}</span>
+              ))}
             {split?.ids.includes(t.id) && <Columns2 size={13} aria-label="Split view" />}
             {t.asleep && <Moon size={12} />}
             {t.pinned && <Pin size={12} aria-label="Pinned" />}
@@ -1194,7 +1211,7 @@ function Browser() {
     expand(full);
     if (full) setPanel(true);
   }
-  const [, expire] = useState(0);
+  const [lastExpiry, expire] = useState(0);
   const [s, set] = useState<State>();
   const [revealed, reveal] = useState(false);
   const [hoverRail, hover] = useState(false);
@@ -1300,7 +1317,11 @@ function Browser() {
   );
   const now = Date.now();
   const groups = s?.agents.groups?.filter((g) => !g.expires || g.expires > now) ?? [];
-  const list = space && tabList(space, now);
+  const list = useMemo(
+    () => space && tabList(space, Math.max(lastExpiry, Date.now())),
+    [space, lastExpiry],
+  );
+  const compactNames = useMemo(() => compactTabNames(list?.ordered ?? []), [list]);
   const undo = s?.undoClear && s.undoClear.expires > now ? s.undoClear : null;
   const nextExpiry = Math.min(
     list?.expires ?? Infinity,
@@ -1310,7 +1331,7 @@ function Browser() {
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
     const timer = setTimeout(
-      () => expire((n) => n + 1),
+      () => expire(Date.now()),
       Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now())),
     );
     return () => clearTimeout(timer);
@@ -1733,19 +1754,19 @@ function Browser() {
     </div>
   );
   const sidebarBar = !hideRail && tall && !compact && !horizontal && bar.length <= 2;
-  const compactNames = compact ? compactTabNames(list.ordered) : undefined;
-  const showTitle = compact && !hideRail && !hideToolbar && bar.length > 0 && !stage;
+  const showTitle = compact && !hideRail && !hideToolbar && !stage;
+  const titlePicker = showTitle && !bar.length && compactPanel && tall && list.ordered.length > 1;
   function identify(target: EventTarget) {
-    if (!showTitle || !(target instanceof Element)) return;
+    if (!showTitle || (!bar.length && !titlePicker) || !(target instanceof Element)) return;
     const row = target.closest<HTMLElement>("[data-tab], [data-watch]");
     setRailTarget(row?.dataset.tab || row?.dataset.watch || "");
   }
   const agentTarget =
     railTarget && groups.find((group) => group.tabs.some((item) => item.id === railTarget));
-  const browserTarget = compactNames?.get(railTarget);
+  const browserTarget = compactNames.get(railTarget);
   const railTitle = agentTarget
     ? `${agentTarget.name} · ${agentTarget.tabs.find((item) => item.id === railTarget)?.label}`
-    : (browserTarget ?? compactNames?.get(space.active))?.label;
+    : (browserTarget ?? compactNames.get(space.active))?.label;
   const bookmarkBar = bar.length > 0 && (
     <nav aria-label="Bookmarks bar" className="bar">
       {showTitle && railTitle && (
@@ -1954,7 +1975,7 @@ function Browser() {
   const picker = list.ordered.length > 1 && (
     <label className="tab-picker flex items-center gap-1.5">
       {list.ordered.length}
-      {!compact && " tabs"}
+      {(!compact || titlePicker) && " tabs"}
       <ChevronDown size={13} aria-hidden="true" />
       <select
         aria-label="All tabs"
@@ -1964,7 +1985,7 @@ function Browser() {
       >
         {list.ordered.map((item, index) => (
           <option key={item.id} value={item.id}>
-            {index + 1}. {compactNames?.get(item.id)?.title ?? (tabTitle(item) || item.url)}
+            {index + 1}. {compactNames.get(item.id)?.title ?? (tabTitle(item) || item.url)}
             {item.pinned && " · Pinned"}
             {item.asleep && " · Asleep"}
           </option>
@@ -2144,7 +2165,7 @@ function Browser() {
               ))}
           </nav>
           <Workspaces s={s} space={space} manage={manage} compact={compact} />
-          {compact && picker}
+          {compact && !titlePicker && picker}
           {sideAddress && addressBar}
           <fieldset
             aria-label="Sidebar"
@@ -2293,6 +2314,15 @@ function Browser() {
           </div>
         ) : (
           limit > 0 && results
+        )}
+        {titlePicker && (
+          <div className="tab-context bar">
+            {picker}
+            {agentTarget ? <Activity size={14} /> : <PanelsTopLeft size={14} />}
+            <bdi className="truncate" title={railTitle}>
+              {railTitle}
+            </bdi>
+          </div>
         )}
         {!hideToolbar && !sidebarBar && bookmarkBar}
         {mode === "project" && s.projects && web(front.url) && (

@@ -600,9 +600,17 @@ test("compact tabs distinguish matching titles without adding query strings to l
     { id: "d", title: "New tab", url: home },
   ];
   expect([...compactTabNames(pages).values()]).toEqual([
-    { position: 1, title: "Library · example.test/", label: "Library · example.test/ · Tab 1" },
+    {
+      position: 1,
+      heading: "Library",
+      subtitle: "/",
+      title: "Library · example.test/",
+      label: "Library · example.test/ · Tab 1",
+    },
     {
       position: 2,
+      heading: "Library",
+      subtitle: "/books",
       title: "Library · example.test/books",
       label: "Library · example.test/books · Tab 2",
     },
@@ -620,6 +628,26 @@ test("compact fallback icons follow picker order for repeated sites with differe
   expect(names.get("a")?.position).toBe(3);
   expect(names.get("c")?.position).toBeUndefined();
   expect(compactTabNames([a]).get("a")?.position).toBeUndefined();
+});
+
+test("duplicate tab subtitles distinguish hosts, paths and otherwise identical pages", () => {
+  const tabs = [
+    { id: "a", title: "Inbox", url: "https://mail.test/inbox?token=private" },
+    { id: "b", title: "Inbox", url: "https://mail.test/saved#message" },
+    { id: "c", title: "Sent", url: "https://mail.test/sent" },
+  ];
+  const subtitles = () => [...compactTabNames(tabs).values()].map((item) => item.subtitle);
+  expect(subtitles()).toEqual(["/inbox", "/saved", undefined]);
+  tabs.push({ id: "d", title: "Inbox", url: "https://other.test/inbox" });
+  expect(subtitles()).toEqual([
+    "mail.test/inbox",
+    "mail.test/saved",
+    undefined,
+    "other.test/inbox",
+  ]);
+  tabs.push({ id: "e", title: "Inbox", url: "https://mail.test/inbox#last" });
+  expect(subtitles()[0]).toBe("Tab 1 · mail.test/inbox");
+  expect(subtitles()[4]).toBe("Tab 5 · mail.test/inbox");
 });
 
 test("compact tabs handle missing, loading and repeated URL titles", () => {

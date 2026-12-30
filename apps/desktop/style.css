@@ -298,6 +298,32 @@ aside .workspaces {
 .tab .lucide-triangle-alert {
   color: light-dark(#8f341c, #ffb19e);
 }
+.tab-identity {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+  text-align: start;
+}
+.tab-identity bdi {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.tab-identity bdi + bdi {
+  font-size: var(--detail-size);
+  font-weight: 400;
+  flex: 0 0 auto;
+}
+.horizontal .tab-identity,
+[data-density="Compact"] .tab-identity {
+  flex-direction: row;
+  gap: 6px;
+  align-items: baseline;
+}
+.horizontal .tab-identity bdi + bdi,
+[data-density="Compact"] .tab-identity bdi + bdi {
+  max-width: 60%;
+}
 aside .tab {
   font-size: 13.5px;
   letter-spacing: -0.01em;
@@ -830,6 +856,14 @@ header .address {
   padding: 3px 8px;
   font-size: var(--body-size);
   flex: none;
+}
+.tab-context.bar {
+  gap: 8px;
+  font-weight: 500;
+}
+.tab-context .tab-picker {
+  height: 26px;
+  background: var(--field);
 }
 .compact-title {
   display: flex;

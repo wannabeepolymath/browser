@@ -152,7 +152,7 @@ svg[data-agent-colour] {
   display: block;
 }
 .chat-log > .chat-user:has(button) {
-  margin-block-end: 4px;
+  margin-block-end: 2px;
 }
 .chat-log > details:has(+ .chat-decision) {
   margin-block-end: 2px;
@@ -165,12 +165,12 @@ svg[data-agent-colour] {
 .chat-dock {
   container-type: inline-size;
 }
-.chat-log[data-start="true"] {
+.chat-log[data-align-end="true"] {
   display: flex;
   flex-direction: column;
   justify-content: safe flex-end;
 }
-.chat-log[data-start="true"] > * {
+.chat-log[data-align-end="true"] > * {
   flex-shrink: 0;
 }
 .chat-log > details:has(+ details) {

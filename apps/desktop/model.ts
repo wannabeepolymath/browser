@@ -292,6 +292,9 @@ export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
 }
 export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error">[]) {
   const counts = new Map<string, number>();
+  const firstHost = new Map<string, string>();
+  const mixedHosts = new Set<string>();
+  const locations = new Map<string, number>();
   const sites = new Map<string, number>();
   const titles = tabs.map((tab) => {
     const name = tabTitle(tab);
@@ -303,17 +306,30 @@ export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error"
     if (site) sites.set(site, (sites.get(site) ?? 0) + 1);
     const title = fallback && url ? url.host + url.pathname : name || "Untitled";
     counts.set(title, (counts.get(title) ?? 0) + 1);
-    return { tab, title, site, url };
+    const destination = url && url.host + url.pathname;
+    const key = JSON.stringify([title, destination]);
+    if (url) {
+      if (!firstHost.has(title)) firstHost.set(title, url.host);
+      if (url.host !== firstHost.get(title)) mixedHosts.add(title);
+      locations.set(key, (locations.get(key) ?? 0) + 1);
+    }
+    return { tab, title, site, url, destination, key, heading: fallback && url ? url.host : title };
   });
-  const names = new Map<string, { title: string; label: string; position?: number }>();
-  titles.forEach(({ tab, title, site, url }, index) => {
+  const names = new Map<
+    string,
+    { title: string; label: string; position?: number; subtitle?: string; heading?: string }
+  >();
+  titles.forEach(({ tab, title, site, url, destination, key, heading }, index) => {
     const duplicate = counts.get(title) !== 1;
-    if (duplicate && url) {
-      const location = url.host + url.pathname;
-      if (title !== location) title += ` · ${location}`;
+    let subtitle: string | undefined;
+    if (duplicate && url && destination) {
+      subtitle = mixedHosts.has(title) ? destination : url.pathname;
+      if (locations.get(key) !== 1) subtitle = `Tab ${index + 1} · ${subtitle}`;
+      if (title !== destination) title += ` · ${destination}`;
     }
     names.set(tab.id, {
       title,
+      ...(subtitle && { subtitle, heading }),
       label: duplicate ? `${title} · Tab ${index + 1}` : title,
       // Match the picker when the same site would repeat its fallback initial.
       ...(site && sites.get(site) !== 1 && { position: index + 1 }),

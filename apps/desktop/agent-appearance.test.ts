@@ -236,6 +236,24 @@ test("chat keeps review and model controls available after the notice is dismiss
         createElement(Conversation, { chat: state, waiting: 0, prefs, close() {}, review() {} }),
       );
     }
+    const message = { type: "user" as const, at: 1, text: "Check the reading list." };
+    const offline = view({
+      ...chat,
+      items: [message],
+      tools: { type: "browserTools", status: "failed", message: "Disconnected" },
+    });
+    expect(offline).toContain("Browser tools unavailable");
+    expect(offline.indexOf("Browser tools unavailable")).toBeLessThan(
+      offline.indexOf('aria-label="Conversation"'),
+    );
+    expect(offline).toContain('data-align-end="true"');
+    const online = view({
+      ...chat,
+      tools: { type: "browserTools", status: "connected", count: 2 },
+    });
+    expect(online).toContain("2 browser tools connected");
+    expect(online).not.toContain("Browser tools unavailable");
+    expect(view({ ...chat, status: "signedOut" })).toContain('data-align-end="false"');
     expect(view(chat)).toContain("Open a webpage");
     const page = { key: "p", title: "Library", host: "example.test", icon: undefined };
     expect(view({ ...chat, page })).not.toContain("Open a webpage");
