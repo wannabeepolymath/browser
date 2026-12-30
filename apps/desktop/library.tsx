@@ -13,6 +13,7 @@ import {
   KeyRound,
   LockKeyholeOpen,
   type LucideIcon,
+  Palette,
   Pause,
   Play,
   Plug,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
+import { AppearancePanel } from "./appearance-panel";
 import { accessLabels } from "./chat";
 import type { Entry, HistoryPage, State, StoredVisit } from "./contract";
 import type { ImportReply, ImportRequest } from "./import";
@@ -1238,7 +1240,13 @@ function SettingsIndex({ state: s }: { state: State }) {
       "browsing",
       "Browsing",
       Globe2,
-      `${s.private ? "" : "Default browser, "}Search engine, Startup, Tabs, Appearance, Theme, Sleep inactive tabs, Bookmarks bar, Downloads folder`,
+      `${s.private ? "" : "Default browser, "}Search engine, Startup, Tabs, Sleep inactive tabs, Bookmarks bar, Downloads folder`,
+    ],
+    [
+      "appearance",
+      "Appearance",
+      Palette,
+      "Theme, Presets, Color, Workspace, Accent, Layout, Sidebar, Toolbar, Density, Wallpaper, Icon, Schedule, Accessibility, Contrast, Text size, Motion, Websites, Reader, CSS, Agent display, Grid, Chat, Gallery, Sync",
     ],
     [
       "privacy",
@@ -1406,7 +1414,6 @@ function Settings({ state: s }: { state: State }) {
                 ["engine", "Search engine", Object.keys(engines)],
                 ["startup", "On startup", ["restore", "new"]],
                 ["layout", "Tabs", ["vertical", "horizontal"]],
-                ["theme", "Appearance", ["system", "light", "dark"]],
                 ["sleep", "Sleep inactive tabs", Object.keys(sleepMinutes)],
               ] as const
             ).map(([key, label, values]) => (
@@ -1414,7 +1421,12 @@ function Settings({ state: s }: { state: State }) {
                 {label}
                 <select
                   value={p[key]}
-                  onChange={(e) => send("prefs", { ...p, [key]: e.target.value })}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    if (key === "layout") {
+                      send("adjustLayout", null, { tabs: value === "horizontal" ? "Top" : "Left" });
+                    } else send("prefs", { ...p, [key]: value });
+                  }}
                 >
                   {values.map((value) => (
                     <option key={value} value={value}>
@@ -1441,6 +1453,7 @@ function Settings({ state: s }: { state: State }) {
               </button>
             </div>
           </div>
+          <AppearancePanel state={s} />
           <div data-setting="privacy" tabIndex={-1}>
             <h2>Privacy &amp; security</h2>
             <label className="row">

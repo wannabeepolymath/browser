@@ -1,0 +1,19 @@
+.panes {
+  position: relative;
+}
+.panes > .pane,
+.panes > .divider {
+  position: absolute;
+}
+.divider[data-down="true"] hr {
+  cursor: row-resize;
+}
+.divider[data-down="true"] hr::after {
+  width: 36px;
+  height: 3px;
+}
+.divider[data-down="true"] .icon {
+  inset: 0 4px auto auto;
+  width: 24px;
+  height: 100%;
+}

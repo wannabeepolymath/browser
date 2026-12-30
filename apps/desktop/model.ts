@@ -1,4 +1,22 @@
 import { z } from "zod";
+// @ts-expect-error Native Node loads the desktop store with explicit TypeScript extensions.
+import { agentAppearance } from "./agent-appearance.ts";
+// @ts-expect-error Native Node loads the desktop store with explicit TypeScript extensions.
+import { appearance } from "./appearance.ts";
+import {
+  addPane,
+  type Direction,
+  divider,
+  findSplit,
+  paneLayout,
+  paneMin,
+  removePane,
+  type Split,
+  sibling,
+  // @ts-expect-error Native Node loads the desktop store with explicit TypeScript extensions.
+} from "./panes.ts";
+// @ts-expect-error Native Node loads the desktop store with explicit TypeScript extensions.
+import { siteAppearance } from "./site-appearance.ts";
 
 export const pages = {
   "browzer://new/": "New tab",
@@ -105,6 +123,9 @@ export const sleepMinutes = {
 };
 export const taskDisplay = z.record(z.uuid(), z.enum(["pinned", "archived"]));
 export const preferences = z.strictObject({
+  appearance: appearance.optional(),
+  sites: siteAppearance.optional(),
+  agentAppearance: agentAppearance.optional(),
   agentPreset: z.enum(["battery-saver", "balanced", "performance"]).default("balanced"),
   reader: z
     .object({ size: z.enum(["Small", "Medium", "Large"]), serif: z.boolean() })
@@ -327,9 +348,8 @@ type Closed = {
   items: { tab: Tab; index: number }[];
   undo?: { id: string; expires: number; count: number };
 };
-export type Split = { ids: [string, string]; ratio: number };
-export const paneMin = 384;
-export const divider = 20;
+
+export { divider, paneMin, type Split };
 export function splitLeft(width: number, ratio: number) {
   const available = width - divider;
   if (available < 2 * paneMin) return 0;
@@ -352,24 +372,48 @@ export class Tabs {
   get partner() {
     const ids = this.split?.ids;
     const { active, tabs } = this.current;
-    return ids?.includes(active)
-      ? tabs.find((t) => t.id !== active && ids.includes(t.id))
-      : undefined;
+    if (!ids?.includes(active)) return undefined;
+    const next = ids[(ids.indexOf(active) + 1) % ids.length];
+    return tabs.find((t) => t.id === next);
   }
-  pair(width: number, id = this.previous) {
+  pair(
+    width: number,
+    id = this.previous,
+    direction: Direction = "right",
+    height = Number.MAX_SAFE_INTEGER,
+  ) {
     // Only this workspace's owner tabs can resolve here, even in a private window.
     const other = this.current.tabs.find((t) => t.id === id);
     if (!other || other === this.active || !canPair(this.active) || !canPair(other))
       return "Choose another tab in this workspace.";
-    if (!splitLeft(width, 0.5)) return "Make the window wider to use split view.";
-    this.split = { ids: [this.active.id, other.id], ratio: 0.5 };
+    const next = addPane(this.split, this.active.id, other.id, direction, width, height);
+    if (typeof next === "string") return next;
+    this.split = next;
   }
-  layout(width: number) {
-    const other = this.partner;
-    const left = this.split && other ? splitLeft(width, this.split.ratio) : 0;
-    const active = this.active;
-    if (!other || !left) return { panes: [active], left: 0 };
-    return { panes: this.split?.ids[0] === other.id ? [other, active] : [active, other], left };
+  resizePane(ratio: number, id = this.split?.id) {
+    if (!id || !this.split || !this.partner || !(ratio >= 0 && ratio <= 1)) return false;
+    const node = findSplit(this.split, id);
+    if (!node) return false;
+    node.ratio = ratio;
+    return true;
+  }
+  detachPane(id: string) {
+    if (this.split?.ids.includes(id)) this.split = removePane(this.split, id);
+  }
+  paneViews(width: number, height: number) {
+    const { active, tabs } = this.current;
+    const { panes, handles } = paneLayout(this.split, active, width, height);
+    const views = [];
+    for (const [id, rect] of panes) {
+      const tab = tabs.find((t) => t.id === id);
+      if (tab) views.push({ tab, rect });
+    }
+    const root = handles[0];
+    return { views, left: root && !root.down ? root.position : 0 };
+  }
+  layout(width: number, height = Number.MAX_SAFE_INTEGER) {
+    const { views, left } = this.paneViews(width, height);
+    return { panes: views.map((v) => v.tab), left };
   }
   constructor(state?: WindowState) {
     this.state = state ?? newWindow();
@@ -441,12 +485,16 @@ export class Tabs {
     if (!background) this.select(t.id);
     return t;
   }
-  promote(page: Tab, width: number, split: boolean) {
-    if (split && !splitLeft(width, 0.5)) return false;
+  promote(page: Tab, width: number, split: boolean, height = Number.MAX_SAFE_INTEGER) {
+    if (split) {
+      if (!canPair(this.active) || !canPair(page)) return false;
+      const next = addPane(this.split, this.active.id, page.id, "right", width, height);
+      if (typeof next === "string") return false;
+      this.split = next;
+    }
     const { tabs } = this.current;
     tabs.splice(tabs.indexOf(this.active) + 1, 0, page);
     this.sort();
-    if (split) this.pair(width, page.id);
     this.select(page.id);
     return true;
   }
@@ -461,9 +509,9 @@ export class Tabs {
     if (!t) return;
     this.remember({ space: s.id, items: [{ index, tab: savedTab.parse(t) }] });
     if (this.split?.ids.includes(id)) {
-      const other = this.partner;
-      if (s.active === id && other) this.select(other.id);
-      this.split = undefined;
+      const other = sibling(this.split, id);
+      if (s.active === id && other) this.select(other);
+      this.detachPane(id);
     }
     if (s.active === id && s.tabs.length > 1) {
       const { ordered } = tabList(s);
@@ -479,7 +527,7 @@ export class Tabs {
     const requested = new Set(ids);
     const remove = new Set(tabList(s).stale.filter((t) => requested.has(t.id)));
     if (!remove.size) return [];
-    for (const t of remove) if (this.split?.ids.includes(t.id)) this.split = undefined;
+    for (const t of remove) this.detachPane(t.id);
     const items = s.tabs.flatMap((t, index) =>
       remove.has(t) ? [{ index, tab: savedTab.parse(t) }] : [],
     );

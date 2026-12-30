@@ -1,0 +1,78 @@
+[data-agent-colour="Teal"] {
+  --agent-colour: light-dark(#006d65, #65e0cd);
+}
+[data-agent-colour="Blue"] {
+  --agent-colour: light-dark(#235ab8, #91beff);
+}
+[data-agent-colour="Violet"] {
+  --agent-colour: light-dark(#7142ac, #ceb0ff);
+}
+[data-agent-colour="Rose"] {
+  --agent-colour: light-dark(#a6295a, #ff9fbf);
+}
+[data-agent-colour="Amber"] {
+  --agent-colour: light-dark(#924a06, #ffc376);
+}
+svg[data-agent-colour] {
+  color: var(--agent-colour, currentColor);
+}
+.preview-page[data-agent-colour]:not([data-driving="true"])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border: 2px solid color-mix(in srgb, var(--agent-colour, var(--accent)) 72%, transparent);
+}
+.agent-status[data-group],
+.watch-dock .task-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.agent-grid {
+  gap: 12px;
+  --tile-width: max(230px, calc((100% + 12px) / var(--agent-columns) - 12px));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-width, 270px)), 1fr));
+}
+
+/* An explicit panel theme must also override fixed colours from a workspace preset. */
+:is(.chat-dock, .agent-panel, .watch-dock)[data-theme] {
+  --paper: light-dark(#fff, #181b21);
+  --ink: light-dark(#161921, #f8faff);
+  --muted: light-dark(#535c69, #c7ced9);
+  --accent: light-dark(#14635d, #85dfcf);
+  --edge: color-mix(in srgb, var(--ink) 14%, transparent);
+  --field: color-mix(in srgb, var(--ink) 6%, var(--paper));
+  --hover: color-mix(in srgb, var(--ink) 8%, transparent);
+  --tint: color-mix(in srgb, var(--accent) 12%, var(--paper));
+  background: var(--paper);
+  color: var(--ink);
+}
+[data-agent-density="compact"] {
+  --panel-gap: 9px;
+}
+[data-agent-density="roomy"] {
+  --panel-gap: 21px;
+}
+[data-agent-density]:not([data-agent-density="normal"]) {
+  & .panel-content,
+  & .chat-log {
+    padding: var(--panel-gap);
+  }
+  & .task-steps li {
+    padding-block: calc(var(--panel-gap) / 3);
+  }
+  & .chat-log > :not(:last-child) {
+    margin-block-end: var(--panel-gap);
+  }
+}
+[data-agent-minimal="true"] {
+  & .agent-icon [data-mark="ring"] {
+    animation: none;
+    width: 7px;
+    height: 7px;
+  }
+  & .agent-link[data-waiting="false"] > small {
+    display: none;
+  }
+}

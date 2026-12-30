@@ -1,4 +1,7 @@
 @import "tailwindcss" source(none);
+@import "./appearance.css";
+@import "./agent-controls.css";
+@import "./panes.css";
 @source "./*.tsx";
 
 :root {
@@ -1837,7 +1840,7 @@ main:has(.agent-panel) {
   min-height: 0;
 }
 .page-split .watch-dock {
-  right: calc(12px + var(--chat-width));
+  right: calc(12px + var(--watch-space, var(--chat-width)));
 }
 .panes {
   display: flex;

@@ -3,6 +3,7 @@ import type { ChatState } from "./chat/host";
 import type { Bridge, PreviewUpdate, Signal, State } from "./contract";
 
 const bridge: Bridge = {
+  theme: (...args) => ipcRenderer.invoke("theme", ...args),
   update: (...args) => ipcRenderer.send("update", args),
   send: (...args) => ipcRenderer.send("action", args),
   agent: (...args) => ipcRenderer.invoke("agent", args),

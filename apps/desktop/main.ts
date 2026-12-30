@@ -25,7 +25,9 @@ import {
   WebContentsView,
 } from "electron";
 import { moveData } from "../../packages/storage/rename";
+import { agentNoticeOptions } from "./agent-appearance";
 import { sidebarTasks } from "./agent-model";
+import { layout as layoutSchema, resolveLook } from "./appearance";
 import { applyFilterRules, type Blocker, loadBlocker } from "./blocking";
 import { CodexChat, desktopLauncher } from "./chat/codex";
 import { discoverAgents } from "./chat/discovery";
@@ -87,7 +89,6 @@ import {
   canPeek,
   canSleep,
   destination,
-  divider,
   external,
   frameAllowed,
   home,
@@ -119,7 +120,9 @@ import { clock } from "./routines";
 import { clearTaskFolders, runTask, stopSession } from "./runner";
 import { SavedTasks } from "./saved-tasks";
 import { servicePaths } from "./service-paths";
+import { applySiteAppearance, readerCSS } from "./site-appearance";
 import { strongPassword } from "./strong-password";
+import { manageThemes, restoreIcon, selectWallpaper } from "./theme-service";
 import {
   canTranslate,
   runTranslation,
@@ -242,7 +245,11 @@ const notify = notifications({
   show: hidden
     ? (notice) => records.push(notice)
     : ({ title, body, taskId }) => {
-        const notice = new Notification({ title, body, silent: true });
+        const notice = new Notification({
+          title,
+          body,
+          ...agentNoticeOptions(regular.prefs.agentAppearance),
+        });
         notice.once("click", () => {
           const w = focused() ?? new Shell();
           w.reveal = { taskId, token: newId() };
@@ -510,7 +517,7 @@ class Shell {
   histories = new WeakMap<Tab, Electron.RestoreOptions>();
   visible: WebContentsView | undefined;
   attached: WebContentsView[] = [];
-  bounds = { x: 0, y: 0, inset: pageInset };
+  bounds = { x: 0, y: 0, inset: pageInset, bottom: pageInset };
   pending: {
     readyAt: number;
     prompt: Prompt;
@@ -890,7 +897,7 @@ class Shell {
   finishPeek(how: "close" | "tab" | "split") {
     if (!this.peek) return;
     if (how === "close") this.dropPeek();
-    else if (this.tabs.promote(this.peek.tab, this.pageWidth, how === "split")) {
+    else if (this.tabs.promote(this.peek.tab, this.pageWidth, how === "split", this.pageHeight)) {
       this.peek = undefined;
       if (!this.front.loading) void this.probe(this.front);
       this.visible = undefined;
@@ -899,7 +906,7 @@ class Shell {
   }
   sleepTabs(now: number) {
     let changed = false;
-    const { panes } = this.tabs.layout(this.pageWidth);
+    const { panes } = this.tabs.layout(this.pageWidth, this.pageHeight);
     // Hosted agent pages, previews and takeovers never enter the owner's views map.
     for (const t of this.tabs.all) {
       const wc = this.views.get(t.id)?.webContents;
@@ -937,11 +944,15 @@ class Shell {
   get pageWidth() {
     return this.win.getContentBounds().width - this.bounds.x - this.bounds.inset;
   }
+  get pageHeight() {
+    return this.win.getContentBounds().height - this.bounds.bottom - this.bounds.y;
+  }
   styleReader(state: Reader, wc: WebContents) {
     const { size, serif } = regular.prefs.reader;
     const { prefs, privateMode } = this.profile;
     const hue = { Sage: 172, Blue: 251, Clay: 38, Iris: 298, Gold: 83 }[this.tabs.current.colour];
-    const theme = privateMode ? "dark" : prefs.theme === "system" ? "light dark" : prefs.theme;
+    const scheme = resolveLook(prefs, this.tabs.current.id).scheme;
+    const theme = privateMode ? "dark" : scheme === "system" ? "light dark" : scheme;
     const css = `
       :root {color-scheme:${theme}; --hue:${privateMode ? 287 : hue};background:light-dark(white,oklch(21% 0.009 var(--hue)));color:light-dark(oklch(26% 0.038 var(--hue)),oklch(96% 0.012 var(--hue)))}
       body {font:${{ Small: 17, Medium: 20, Large: 24 }[size]}px/1.65 ${serif ? "Georgia,serif" : "-apple-system,system-ui,sans-serif"};max-width:min(68ch,33em);margin:auto;padding:clamp(24px,6vw,80px) 6vw;overflow-wrap:anywhere}
@@ -951,7 +962,8 @@ class Shell {
       img {max-width:100%;height:auto} figure {margin:1.5em 0}
       blockquote {margin-inline:0;padding-left:1em;border-left:3px solid}
       pre,table {display:block;overflow:auto;font-size:.9em}
-      pre,td,th {padding:.5em;background:color-mix(in srgb,currentColor 6%,transparent)}`;
+      pre,td,th {padding:.5em;background:color-mix(in srgb,currentColor 6%,transparent)}
+      ${readerCSS(prefs.sites, serif)}`;
     if (state.style === css) return;
     state.style = css;
     if (state.key) void wc.removeInsertedCSS(state.key).catch(() => {});
@@ -967,12 +979,23 @@ class Shell {
     const { y } = this.bounds;
     const x = this.bounds.x + inset;
     const width = this.pageWidth - 2 * inset;
-    const { panes, left } = this.peek ? { panes: [this.front], left: 0 } : this.tabs.layout(width);
-    const top = y + (this.peek ? inset + peekBar : left ? 3 : 0);
-    const height = this.win.getContentBounds().height - pageInset - top - inset;
+    const views = this.peek
+      ? [
+          {
+            tab: this.front,
+            rect: {
+              left: 0,
+              top: inset + peekBar,
+              width,
+              height: this.pageHeight - 2 * inset - peekBar,
+            },
+          },
+        ]
+      : this.tabs.paneViews(width, this.pageHeight).views;
+    const border = views.length > 1 ? 3 : 0;
     const next: WebContentsView[] = [];
     let active: WebContentsView | undefined;
-    for (const [index, t] of panes.entries()) {
+    for (const { tab: t, rect } of views) {
       if (t.asleep) this.attach(t);
       const article = this.readers.get(t);
       const view = article?.view ?? this.views.get(t.id);
@@ -980,14 +1003,13 @@ class Shell {
       if (!view || internal(t.url) || t.crashed || t.error) continue;
       if (t === this.front) active = view;
       next.push(view);
-      const offset = index ? left + divider : 0;
-      const size = index ? width - offset : left || width;
-      view.setVisible(y > 0 && height > 0 && size > 0);
+      const height = rect.height - border;
+      view.setVisible(y > 0 && height > 0 && rect.width > 0);
       if (y > 0)
         view.setBounds({
-          x: x + offset,
-          y: top,
-          width: Math.max(1, size),
+          x: x + rect.left,
+          y: y + rect.top + border,
+          width: Math.max(1, rect.width),
           height: Math.max(1, height),
         });
     }
@@ -1000,7 +1022,7 @@ class Shell {
       this.visible = active;
       if (!hidden && this.win.isFocused()) {
         if (active) active.webContents.focus();
-        else if (left) this.win.webContents.focus();
+        else if (border) this.win.webContents.focus();
       }
     }
   }
@@ -1013,6 +1035,8 @@ class Shell {
     this.chat.syncPage(this.tabs.active);
     const { store, prefs, folder, privateMode } = this.profile;
     const agents = control.state(true);
+    const agentChoices =
+      canImport(this) && agents.centre?.agents.map(({ id, name }) => ({ id, name }));
     if (!privateMode) {
       store.updateHints(prefs, !!agents.centre?.agents.length);
       agents.groups = sidebarTasks(agents);
@@ -1054,13 +1078,22 @@ class Shell {
       grants: store.grants,
       historyRevision: store.historyRevision,
       bookmarks: store.bookmarks,
-      ...savedTasks.projectState(privateMode, url, this.tabs.partner?.url),
+      ...savedTasks.projectState(
+        privateMode,
+        url,
+        this.tabs.partner &&
+          this.tabs.current.tabs.find(
+            (t) => t.url === "browzer://bookmarks/" && this.tabs.split?.ids.includes(t.id),
+          )?.url,
+      ),
       downloads: store.downloads,
       back: wc.navigationHistory.canGoBack(),
       forward: wc.navigationHistory.canGoForward(),
       zoom: this.displayed?.getZoomFactor() ?? 1,
       prompt: this.pending?.prompt ?? null,
     };
+    if (agentChoices) data.agentChoices = agentChoices;
+    if (canImport(this)) data.themeFolder = !!store.get("themeFolder");
     if (canImport(this)) data.fillTouchID = { enabled: store.fillTouchID, available: canAuth() };
     if (canImport(this)) data.memory = readMemory(this.profile);
     if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
@@ -1169,7 +1202,14 @@ class Shell {
     view.setBorderRadius(12);
     const wc = view.webContents;
     const activate = () => {
-      if (this.tabs.partner !== t || !this.attached.includes(view) || !view.getVisible()) return;
+      if (
+        this.peek ||
+        this.front === t ||
+        !this.attached.includes(view) ||
+        !view.getVisible() ||
+        !this.tabs.layout(this.pageWidth, this.pageHeight).panes.includes(t)
+      )
+        return;
       this.tabs.select(t.id);
       this.changed();
     };
@@ -1407,6 +1447,9 @@ class Shell {
       t.loading = false;
       this.paint();
     });
+    wc.on("dom-ready", () => {
+      if (!this.profile.privateMode) applySiteAppearance(wc, this.profile.prefs.sites);
+    });
     wc.on("did-navigate", (_, url) => {
       canGenerate.delete(wc);
       clearUpgrade();
@@ -1415,7 +1458,7 @@ class Shell {
       leave(url);
       if (!destination(url)) return;
       t.url = url;
-      if (!canPair(t) && this.tabs.split?.ids.includes(t.id)) this.tabs.split = undefined;
+      if (!canPair(t)) this.tabs.detachPane(t.id);
       t.title = internal(url) ? pages[url] : url;
       delete t.icon;
       delete t.error;
@@ -1742,7 +1785,7 @@ class Shell {
     });
     const paired = this.tabs.split?.ids.includes(t.id);
     const split: Item = {
-      label: paired ? "Close split view" : "Open in split view",
+      label: paired ? "Close split view" : this.tabs.partner ? "Split right" : "Open in split view",
       enabled: paired || (canPair(t) && canPair(this.tabs.active)),
       click: () => {
         if (paired) {
@@ -1753,6 +1796,11 @@ class Shell {
     };
     Menu.buildFromTemplate([
       split,
+      {
+        label: "Split down",
+        visible: !paired && t !== this.tabs.active && canPair(t) && canPair(this.tabs.active),
+        click: () => this.pair(t.id, "down"),
+      },
       { label: "Duplicate", click: () => this.open(t.url) },
       option(t.pinned ? "Unpin" : "Pin", "pin"),
       { label: t.muted ? "Unmute" : "Mute", click: () => this.toggleMute(t) },
@@ -1786,8 +1834,13 @@ class Shell {
     });
     this.findRequest = { wc, id };
   }
-  pair(id?: string) {
-    this.paint(undefined, undefined, this.tabs.pair(this.pageWidth, id));
+  pair(id?: string, direction: "right" | "down" = "right") {
+    if (this.peek) return;
+    this.paint(
+      undefined,
+      undefined,
+      this.tabs.pair(this.pageWidth, id, direction, this.pageHeight),
+    );
   }
   capturing = false;
   async capture(command: Capture, wc: WebContents) {
@@ -1974,6 +2027,8 @@ class Shell {
         return refresh();
       case "chat":
         return this.paint("chat");
+      case "revealChrome":
+        return this.paint("revealChrome");
       case "sidebar":
         tabs.state.collapsed = !tabs.state.collapsed;
         break;
@@ -2170,11 +2225,11 @@ class Shell {
         return;
       case "pair":
         return this.pair(a[1]);
+      case "splitPane":
+        if (a[1] === this.tabs.active.id) return this.pair(a[2], a[3]);
+        return;
       case "divider":
-        if (this.tabs.split && this.tabs.partner) {
-          this.tabs.split.ratio = a[1];
-          this.paint();
-        }
+        if (!this.peek && this.tabs.resizePane(a[1], a[2])) this.paint();
         return;
       case "filterRules":
         if (!canImport(this)) return;
@@ -2255,7 +2310,7 @@ class Shell {
       }
       case "bounds":
         if (a[2] > 0) this.paletteCapture = undefined;
-        this.bounds = { x: a[1], y: a[2], inset: a[3] };
+        this.bounds = { x: a[1], y: a[2], inset: a[3], bottom: a[4] ?? pageInset };
         return this.layout();
       case "ready":
         this.ready = true;
@@ -2361,7 +2416,47 @@ class Shell {
         regular.prefs.reader = a[1];
         regular.store.set("prefs", regular.prefs);
         return refresh();
-      case "prefs":
+      case "adjustLayout": {
+        const p = this.profile.prefs;
+        const id = a[1];
+        if (id && id !== this.tabs.current.id) return;
+        const base = resolveLook(p, id ?? "").arrangement;
+        const layout = layoutSchema.safeParse({ ...base, ...a[2] }).data;
+        if (!layout) return;
+        const look = p.appearance ?? {};
+        if (id) {
+          const workspaces = { ...look.workspaces, [id]: { ...look.workspaces?.[id], layout } };
+          if (Object.keys(workspaces).length > 256) return;
+          p.appearance = { ...look, workspaces };
+        } else {
+          p.appearance = { ...look, layout };
+          p.layout = layout.tabs === "Top" ? "horizontal" : "vertical";
+        }
+        store.set("prefs", p);
+        return refresh();
+      }
+      case "display": {
+        // A native picker may stay open while another window changes preferences.
+        const p = this.profile.prefs;
+        const { appearance, sites, agentAppearance, theme, layout } = a[1];
+        if (appearance) {
+          if ("wallpaper" in appearance && !selectWallpaper(this.profile, appearance.wallpaper))
+            return;
+          p.appearance = { ...p.appearance, ...appearance };
+        }
+        if (theme) p.theme = theme;
+        if (layout) p.layout = layout;
+        if (agentAppearance) p.agentAppearance = { ...p.agentAppearance, ...agentAppearance };
+        if (sites && !this.profile.privateMode) {
+          p.sites = { ...p.sites, ...sites };
+          for (const w of windows)
+            if (w.profile === this.profile)
+              for (const view of w.views.values()) applySiteAppearance(view.webContents, p.sites);
+        }
+        store.set("prefs", p);
+        return refresh();
+      }
+      case "prefs": {
         // Model changes and notice dismissal can arrive before either repaint.
         if (a[1] === "chat") {
           Object.assign(this.profile.prefs, a[2]);
@@ -2377,9 +2472,13 @@ class Shell {
         a[1].agentPreset = this.profile.prefs.agentPreset;
         // A stale settings window cannot bring back a retired suggestion.
         a[1].hints = this.profile.prefs.hints?.filter((h) => a[1].hints?.includes(h) ?? true);
+        // General settings can be older than edits made in another window.
+        const { theme, layout, appearance, sites, agentAppearance } = this.profile.prefs;
+        Object.assign(a[1], { theme, layout, appearance, sites, agentAppearance });
         this.profile.prefs = a[1];
         store.set("prefs", a[1]);
         return refresh();
+      }
       case "project": {
         if (this.profile.privateMode) return;
         const result = savedTasks.projects.change(a[1], false, this.front, savedTasks.list());
@@ -2440,6 +2539,23 @@ function sender(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
     trusted(w.win.webContents, e.sender, e.sender.mainFrame, e.senderFrame, e.senderFrame?.url),
   );
 }
+ipcMain.handle("theme", async (e, ...args) => {
+  const w = sender(e);
+  if (
+    !w ||
+    !canImport(w) ||
+    quitting ||
+    (hidden && (app.isPackaged || !process.env.BROWZER_APPEARANCE_CAPTURES))
+  )
+    return {};
+  const id = w.tabs.active.id;
+  const active = () =>
+    !quitting && windows.has(w) && sender(e) === w && canImport(w) && w.tabs.active.id === id;
+  const reply = await manageThemes(w.profile, w.win, args, active);
+  if (!active()) return {};
+  refresh();
+  return reply;
+});
 ipcMain.handle("chat-folder", async (e, ...args) => {
   const w = sender(e);
   if (!w || args.length || quitting || w.profile.privateMode) return null;
@@ -2847,11 +2963,19 @@ void app.whenReady().then(() => {
   ui.setPermissionRequestHandler((_, __, done) => done(false));
   ui.setPermissionCheckHandler(() => false);
   const csp =
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'";
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; object-src 'none'; form-action 'none'; frame-ancestors 'none'";
   const html =
     '<!doctype html><html lang="en"><meta charset="utf-8"><title>Browzer</title><link rel="stylesheet" href="/style.css"><body><div id="root"></div><script src="/chrome.js"></script></body></html>';
   ui.protocol.handle("browzer", ({ url }) => {
     const headers = { "Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff" };
+    if (url.startsWith(chromeURL + "wallpaper/")) {
+      const saved = regular.store.get("wallpaper") as { id: string; jpg: string } | null;
+      if (saved && url === chromeURL + "wallpaper/" + saved.id)
+        return new Response(Buffer.from(saved.jpg, "base64"), {
+          headers: { ...headers, "Content-Type": "image/jpeg", "Cache-Control": "no-store" },
+        });
+      return new Response(null, { status: 404 });
+    }
     if (url === chromeURL)
       return new Response(html, { headers: { ...headers, "Content-Type": "text/html" } });
     for (const file of ["chrome.js", "style.css"])
@@ -2866,6 +2990,7 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  if (!hidden) restoreIcon(regular);
   chatHistory = new ChatHistory(regular.store, (removed) => {
     for (const w of windows) if (w.profile === regular) w.chat.syncHistory(removed);
   });

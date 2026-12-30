@@ -9,6 +9,7 @@ import {
 import { z } from "zod";
 import type { Connections } from "../cli/connections";
 import type { AgentState } from "./agent-model";
+import { layout, type Pack, type Theme } from "./appearance";
 import type { ChatState } from "./chat/host";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
@@ -115,6 +116,7 @@ export const commands = [
   "checkUpdates",
   "agents",
   "stopAgents",
+  "revealChrome",
   "sidebar",
   "chat",
   "next",
@@ -169,6 +171,8 @@ export function chatSelection(
 export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
+  agentChoices?: { id: string; name: string | null }[];
+  themeFolder?: boolean;
   reader?: "available" | "active";
   split?: Split;
   peek?: Tab;
@@ -274,7 +278,8 @@ export const action = z.union([
   ]),
   z.tuple([z.enum(["select", "close", "muteTab", "tabsMenu", "space", "pair", "reopen"]), id]),
   z.tuple([z.literal("peek"), id, z.enum(["close", "tab", "split"])]),
-  z.tuple([z.literal("divider"), z.number().min(0).max(1)]),
+  z.tuple([z.literal("splitPane"), id, id, z.enum(["right", "down"])]),
+  z.tuple([z.literal("divider"), z.number().min(0).max(1), id.optional()]),
   z.tuple([z.literal("clearStale"), id, z.array(id)]),
   z.tuple([z.literal("undoClear"), id]),
   z.tuple([z.literal("move"), id, id]),
@@ -294,6 +299,19 @@ export const action = z.union([
   z.tuple([z.literal("watchingTask"), id.nullable()]),
   z.tuple([z.literal("reading"), preferences.shape.reader.removeDefault()]),
   z.tuple([z.literal("prefs"), preferences]),
+  z.tuple([z.literal("adjustLayout"), id.nullable(), layout.partial()]),
+  z.tuple([
+    z.literal("display"),
+    preferences
+      .pick({
+        appearance: true,
+        layout: true,
+        theme: true,
+        sites: true,
+        agentAppearance: true,
+      })
+      .partial(),
+  ]),
   z.tuple([
     z.literal("prefs"),
     z.literal("chat"),
@@ -312,6 +330,7 @@ export const action = z.union([
     z.int().min(0).max(4096),
     z.int().min(0).max(4096),
     z.int().min(0).max(16384),
+    z.int().min(0).max(128).optional(),
   ]),
   z.tuple([z.literal("takeoverReady"), id.nullable()]),
   z.tuple([z.literal("focusPage")]),
@@ -327,7 +346,7 @@ const historyQuery = z.object({
 export const query = z.union([searchTerm, historyQuery]);
 export type HistoryQuery = z.infer<typeof historyQuery>;
 export type HistoryPage = { rows: StoredVisit[]; more: boolean };
-export type Signal = "chat" | "address" | "palette" | "find" | "workspace";
+export type Signal = "revealChrome" | "chat" | "address" | "palette" | "find" | "workspace";
 const chooser = operations.files_answer.input.omit({ paths: true, fileId: true });
 export const remote = z.union([
   z.tuple([z.literal("takeover"), operations.takeover.input]),
@@ -389,7 +408,27 @@ export const updateAction = z.union([
   ]),
 ]);
 export type UpdateAction = z.infer<typeof updateAction>;
+export type ThemeReply = {
+  message?: string;
+  wallpaper?: string;
+  pack?: Pack;
+  gallery?: { name: string; theme: Theme }[];
+};
+export type ThemeRequest =
+  | [
+      | "wallpaper"
+      | "icon"
+      | "resetIcon"
+      | "import"
+      | "gallery"
+      | "upload"
+      | "download"
+      | "connect"
+      | "disconnect",
+    ]
+  | ["export" | "contribute", { name: string; theme: Theme }];
 export interface Bridge {
+  theme: (...args: ThemeRequest) => Promise<ThemeReply>;
   saved: (...args: SavedAction) => Promise<true | string>;
   savedResult: (id: string) => Promise<{ at: number; text: string } | null>;
   chooseChatFolder: () => Promise<string | null>;

@@ -1168,6 +1168,37 @@ try {
   assert.equal(await page.locator("main h1").textContent(), "Browzer");
   assert.equal(await page.locator(".workspaces > span").nth(1).textContent(), "Personal");
   console.log("PASS hidden chrome, default workspace and internal page");
+  if (process.env.BROWZER_APPEARANCE_CAPTURES) {
+    const { exerciseAppearance } = await import("./appearance-smoke.mjs");
+    await exerciseAppearance({
+      app,
+      page,
+      cmd,
+      send,
+      url,
+      output: process.env.BROWZER_APPEARANCE_CAPTURES,
+    });
+    assert.equal(await visible(), false);
+    await exit();
+    const restarted = await launch();
+    await restarted.evaluate(() =>
+      window.browzer.subscribe((s) => {
+        window.lastState = s;
+      }),
+    );
+    await restarted.waitForFunction(
+      () =>
+        window.lastState?.prefs.appearance?.theme?.preset === "Glass" &&
+        window.lastState.prefs.agentAppearance?.badges?.chat?.colour === "Amber" &&
+        window.lastState.prefs.sites?.readerSpacing === "relaxed",
+    );
+    assert.equal(await visible(), false);
+    await exit();
+    console.log("PASS appearance, agent and Reader settings persist across restart");
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+    process.exit(0);
+  }
   if (spaceShots) {
     // An interrupted deletion left a partition without a saved workspace.
     const startupIds = await app.evaluate(async ({ app }) => {
@@ -3869,6 +3900,9 @@ try {
   await page.getByText(/cancelled/i).waitFor();
   await cmd("close");
   console.log("PASS downloaded file, pause, resume and cancel");
+  await page.waitForFunction(() =>
+    document.querySelector(".address input")?.value.startsWith("http:"),
+  );
   await menu("Plus", "Zoom In");
   await page.getByRole("button", { name: "110%" }).waitFor();
   await menu("0", "Actual Size");
@@ -4067,7 +4101,7 @@ try {
   console.log("PASS custom download path and native folder and Finder requests");
   await page.getByRole("button", { name: "Reset", exact: true }).click();
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
-  await page.locator("article select").nth(2).selectOption("horizontal");
+  await page.getByRole("combobox", { name: "Tabs", exact: true }).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();
   await page.waitForFunction(() => {
     const strip = document.querySelector(".horizontal .tabs");
@@ -4075,7 +4109,7 @@ try {
     const active = strip.querySelector('[data-active="true"]').getBoundingClientRect();
     return active.left >= bounds.left && active.right <= bounds.right;
   });
-  await page.locator("article select").nth(3).selectOption("dark");
+  await page.getByRole("combobox", { name: "Appearance", exact: true }).selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
   await menu("K", "Command Palette…");
   const palette = page.locator(".palette");

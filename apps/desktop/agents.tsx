@@ -5,12 +5,15 @@ import {
   ArchiveRestore,
   Check,
   ChevronDown,
+  CirclePause,
   CircleStop,
+  Clock,
   Ellipsis,
   Eye,
   History,
   LayoutGrid,
   List,
+  type LucideIcon,
   Minus,
   MonitorOff,
   MousePointer2,
@@ -19,6 +22,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  Timer,
   TriangleAlert,
   X,
 } from "lucide-react";
@@ -32,6 +36,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { agentBadge, tileCaption } from "./agent-appearance";
+import { AgentContext, AgentGlyph, panelAttributes } from "./agent-controls";
 import {
   type AgentState,
   type Approval,
@@ -474,6 +480,19 @@ type Choices = {
 
 type WatchedTask = { card: Card; data: Centre; act: Act; reviews?: React.ReactNode[] | undefined };
 
+function StatusIcon({ status, card }: { status: string; card: Card }) {
+  const icons: Record<string, LucideIcon> = {
+    "Needs you": Clock,
+    "You’re driving": MousePointer2,
+    Paused: CirclePause,
+    Done: Check,
+    Stopped: card.state === "cancelled" ? CircleStop : TriangleAlert,
+    Working: card.state === "waiting_website" ? Timer : Activity,
+  };
+  const Graphic = icons[status] ?? Activity;
+  return <Graphic aria-hidden="true" size={13} />;
+}
+
 function RevokeAccess({ card, act }: { card: Card; act: Act }) {
   return (
     <div className="agent-row">
@@ -495,6 +514,8 @@ function WatchDock({
   children: React.ReactNode;
 }) {
   const { card, data, act } = task;
+  const settings = useContext(AgentContext);
+  const badge = agentBadge(settings, card.agent.id);
   const name = taskName(card, data);
   const review = data.approvals.find((a) => a.review.taskId === card.id);
   const status = driving && !review ? "You’re driving" : taskStatus(card, data);
@@ -506,9 +527,10 @@ function WatchDock({
       document.getElementById(`review-${review.id}`)?.scrollIntoView({ block: "nearest" });
   }, [panel, review?.id]);
   const dock = (
-    <fieldset className="watch-dock" aria-label="Watch controls">
+    <fieldset className="watch-dock" aria-label="Watch controls" {...panelAttributes(settings)}>
       <div className="dock-summary">
         <div className="group-title">
+          {!panel && settings?.badges?.[card.agent.id] && <AgentGlyph badge={badge} />}
           {!panel && (
             <bdi className="truncate" title={name}>
               {name}
@@ -516,6 +538,7 @@ function WatchDock({
           )}
           <span className="task-status" data-status={status}>
             {status}
+            <StatusIcon status={status} card={card} />
           </span>
         </div>
         {!panel && (latest || driving) && (
@@ -555,9 +578,9 @@ function WatchDock({
   );
   if (!panel) return dock;
   return (
-    <section className="agent-panel" aria-label="Agent panel">
+    <section className="agent-panel" aria-label="Agent panel" {...panelAttributes(settings)}>
       <div className="agent-row panel-heading">
-        <Activity size={16} />
+        <AgentGlyph badge={badge} />
         <bdi className="truncate flex-1">{agentName(data, card.agent.id)}</bdi>
         <Icon icon={X} label="Close agent panel" click={() => watch.setPanel(false)} />
       </div>
@@ -593,6 +616,7 @@ function LiveView({
   held?: React.ReactNode;
 }) {
   const watch = useContext(WatchContext);
+  const settings = useContext(AgentContext);
   const image = useRef<HTMLImageElement>(null);
   const mark = useRef<HTMLSpanElement>(null);
   const pendingHost = useRef<string | null>(null);
@@ -855,7 +879,7 @@ function LiveView({
     </button>
   );
   return (
-    <section ref={preview} aria-label="Page preview" className="mt-3 watch-view">
+    <section ref={preview} tabIndex={-1} aria-label="Page preview" className="mt-3 watch-view">
       {(status !== "Live" || generation === null) && held}
       <div className="agent-row preview-bar">
         <div
@@ -999,6 +1023,16 @@ function LiveView({
         ref={surface}
         type="button"
         aria-label="Agent page"
+        data-agent-colour={
+          settings?.border &&
+          task?.card.live &&
+          task.card.state !== "human_controlled" &&
+          status === "Live" &&
+          !driving &&
+          !held
+            ? agentBadge(settings, task.card.agent.id).colour
+            : undefined
+        }
         aria-description={driving && status === "Live" && !retry ? leavePreview : undefined}
         data-driving={!!task && driving && status === "Live"}
         aria-disabled={generation === null}
@@ -1138,6 +1172,7 @@ function Task({
 }) {
   const { id, state, live } = card;
   const watch = useContext(WatchContext);
+  const badge = useContext(AgentContext)?.badges?.[card.agent.id];
   const docked = watch && card.tabs.includes(selected);
   const tabs = card.tabs.length;
   const [open, setOpen] = useState(false);
@@ -1205,12 +1240,14 @@ function Task({
     >
       {heading && <h3 className="subtle mb-3 font-semibold">{heading}</h3>}
       <div className="agent-row">
+        {badge && <AgentGlyph badge={badge} />}
         <strong id={`task-name-${id}`}>
           <bdi>{taskName(card, data)}</bdi>
         </strong>
         {card.sharedSites && <span>{sharedLabel}</span>}
         <span className="agent-status" data-group={status}>
           {signIn ? labels.waiting_auth : status}
+          <StatusIcon status={status} card={card} />
         </span>
         <div className="ml-auto flex items-center">
           <div className="task-tools flex">
@@ -2002,13 +2039,15 @@ function Tile({
   open: (id: string) => void;
 }) {
   const { card, id, label } = tab;
+  const settings = useContext(AgentContext);
+  const previews = settings?.previews !== false;
   const watch = useContext(WatchContext);
   const live = watch?.selected === id;
   const driving = data.held[id] !== undefined;
   const status = taskStatus(card, data);
   const [frame, show] = useState<PreviewFrame>();
   useLayoutEffect(() => {
-    if (driving || live) {
+    if (driving || live || !previews) {
       show(undefined);
       return;
     }
@@ -2016,27 +2055,29 @@ function Tile({
     return () => {
       tiles.delete(id);
     };
-  }, [tiles, id, driving, live]);
-  const host = driving ? label : watchLabel(id, label, live ? watch.frame : frame);
+  }, [tiles, id, driving, live, previews]);
   return (
     <button
       type="button"
       className="task-tile flex flex-col min-w-0 text-left"
       data-tile={id}
+      onKeyDown={(e) => {
+        if (e.repeat && e.key === "Enter") e.preventDefault();
+      }}
       onClick={() => open(id)}
-      aria-description={`Watch ${label.toLowerCase()}`}
     >
       <span className="flex w-full items-center gap-2">
-        <Activity size={15} aria-hidden="true" className="subtle" />
+        <AgentGlyph badge={agentBadge(settings, card.agent.id)} />
         <bdi className="subtle flex-1 truncate">{agentName(data, card.agent.id)}</bdi>
         <span className="agent-status" data-group={status}>
           {status}
+          <StatusIcon status={status} card={card} />
         </span>
       </span>
       <bdi className="my-2 line-clamp-2 font-semibold wrap-anywhere" title={taskName(card, data)}>
         {taskName(card, data)}
       </bdi>
-      {frame && !driving && !live && (
+      {previews && frame && !driving && !live && (
         <img
           alt=""
           draggable={false}
@@ -2047,12 +2088,9 @@ function Tile({
       )}
       <span className="mt-auto flex w-full items-center gap-2">
         <bdi className="subtle truncate">
-          {driving ? "You’re driving" : live ? "Live" : host === label ? "No preview yet" : host}
+          {driving ? "You’re driving" : live ? "Live" : tileCaption(id, frame, previews)}
         </bdi>
-        <span
-          aria-hidden="true"
-          className="ml-auto flex shrink-0 items-center gap-1.5 font-medium text-(--accent)"
-        >
+        <span className="ml-auto flex shrink-0 items-center gap-1.5 font-medium text-(--accent)">
           <Eye size={14} /> Watch {label.toLowerCase()}
         </span>
       </span>
@@ -2060,16 +2098,26 @@ function Tile({
   );
 }
 
-function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
+export function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
+  const settings = useContext(AgentContext);
+  const columns = settings?.columns;
   const [tiles] = useState<Tiles>(() => new Map());
   const tabs = gridTabs(orderedTasks(data));
-  const active = tabs.length > 0;
+  const active = tabs.length > 0 && settings?.previews !== false;
   useLayoutEffect(() => {
     if (active) return window.browzer.thumbnails((frame) => tiles.get(frame.tabId)?.(frame));
   }, [tiles, active]);
-  if (!active) return <p className="subtle">No active tabs. Switch to List to search tasks.</p>;
+  if (!tabs.length)
+    return <p className="subtle">No active tabs. Switch to List to search tasks.</p>;
   return (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,270px),1fr))] gap-3">
+    <div
+      className="grid agent-grid"
+      style={
+        columns && columns !== "Auto"
+          ? ({ "--agent-columns": columns } as React.CSSProperties)
+          : undefined
+      }
+    >
       {tabs.map((tab) => (
         <Tile key={tab.id} tab={tab} data={data} tiles={tiles} open={open} />
       ))}
@@ -2520,9 +2568,27 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const [local, setLocal] = useState("");
   const [connections, showConnections] = useState(false);
   const { selected, select } = watch ?? { selected: local, select: setLocal };
+  const returnTile = useRef("");
+  const article = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (!returnTile.current) return;
+    if (focused?.id) {
+      if (selected === returnTile.current && document.activeElement === document.body)
+        document.querySelector<HTMLElement>(".watch-view")?.focus({ preventScroll: true });
+      return;
+    }
+    const id = returnTile.current;
+    returnTile.current = "";
+    // Closing Watch explicitly clears the selection. A task ending in the background doesn't.
+    if (grid && !selected) {
+      const tile = article.current?.querySelector<HTMLElement>(`[data-tile="${CSS.escape(id)}"]`);
+      if (tile) focusItem(tile);
+    }
+  }, [focused?.id, grid, selected]);
   const revealed = useRef("");
   const reveal = useCallback(
     (id: string | null) => {
+      returnTile.current = "";
       select("");
       if (id) setGrid(false);
       setQuery("");
@@ -2615,7 +2681,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const inbox = <Inbox state={state} reveal={reveal} />;
   const showInboxFirst = !grid && !!state.inbox?.length;
   return (
-    <article className="agents" data-grid={grid}>
+    <article ref={article} className="agents" data-grid={grid}>
       <div className="agent-row agent-heading">
         <h1>Agents</h1>
         <div className="mr-auto">
@@ -2762,7 +2828,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         ) : (
           <section className="task-list">
             <div className="agent-row task-heading">
-              <h2 className="mr-auto">Tasks</h2>
+              <h2 className="mr-auto">{grid ? "Active tabs" : "Tasks"}</h2>
               {!grid && !privateMode && (
                 <label className="page-search">
                   <Search size={15} />
@@ -2797,7 +2863,15 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
                   <TaskOptions act={act} />
                 )}
             </div>
-            {grid && <Grid data={data} open={viewPage} />}
+            {grid && (
+              <Grid
+                data={data}
+                open={(id) => {
+                  returnTile.current = id;
+                  viewPage(id);
+                }}
+              />
+            )}
             {!grid && !list?.cards.length && !!matches && (
               <p role="status">
                 No results. {matches} archived {matches === 1 ? "task matches" : "tasks match"}.{" "}

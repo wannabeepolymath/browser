@@ -17,6 +17,8 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { agentBadge } from "./agent-appearance";
+import { AgentGlyph, panelAttributes } from "./agent-controls";
 import type { ChatState } from "./chat/host";
 import { chatSelection } from "./contract";
 import { chatWidth, type Preferences } from "./model";
@@ -24,13 +26,17 @@ import { type Draft, type SavedRow, draft as taskDraft } from "./saved-tasks";
 import { Icon, send, useArming } from "./ui";
 
 type Context = { close: () => void; review: () => void; waiting: number; prefs: Preferences };
-type Props = Context & { width: number; resize: (width: number) => void };
-export function ChatDock({ width, resize, close, ...context }: Props) {
+type Props = Context & { left?: boolean; width: number; resize: (width: number) => void };
+export function ChatDock({ left, width, resize, close, ...context }: Props) {
   const [chat, setChat] = useState<ChatState>();
   useEffect(() => window.browzer.chat(setChat), []);
   const drag = useRef(0);
   return (
-    <aside className="chat-dock [--text-xs:var(--detail-size)]" aria-label="Agent chat">
+    <aside
+      className="chat-dock [--text-xs:var(--detail-size)]"
+      aria-label="Agent chat"
+      {...panelAttributes(context.prefs.agentAppearance)}
+    >
       <hr
         className="chat-resize"
         aria-label="Resize chat"
@@ -44,18 +50,18 @@ export function ChatDock({ width, resize, close, ...context }: Props) {
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = e.clientX + chatWidth(width, innerWidth);
+          drag.current = (left ? -1 : 1) * e.clientX + chatWidth(width, innerWidth);
         }}
         onPointerMove={(e) => {
           if (e.currentTarget.hasPointerCapture(e.pointerId))
-            resize(chatWidth(drag.current - e.clientX, innerWidth));
+            resize(chatWidth(drag.current - (left ? -1 : 1) * e.clientX, innerWidth));
         }}
         onKeyDown={(e) => {
           if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             e.preventDefault();
             resize(
               chatWidth(
-                chatWidth(width, innerWidth) + (e.key === "ArrowLeft" ? 16 : -16),
+                chatWidth(width, innerWidth) + (left ? -1 : 1) * (e.key === "ArrowLeft" ? 16 : -16),
                 innerWidth,
               ),
             );
@@ -226,7 +232,8 @@ export function Conversation({
   return (
     <>
       <div className="panel-heading flex items-center gap-1.5" ref={heading}>
-        <MessageSquare size={15} /> Codex
+        <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />{" "}
+        Codex
         <span className="subtle truncate text-xs font-normal" title={codex?.version ?? undefined}>
           {codex?.version}
         </span>

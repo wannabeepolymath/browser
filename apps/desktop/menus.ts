@@ -41,6 +41,7 @@ export function menus(
   const view = [
     item("Reload", "reload", "CmdOrCtrl+R"),
     item("Stop", "stop"),
+    item("Show or Hide Browser Controls", "revealChrome", "CmdOrCtrl+Shift+F"),
     item("Toggle Sidebar", "sidebar", "CmdOrCtrl+S"),
     item("Toggle Bookmarks Bar", "bar", "CmdOrCtrl+Shift+B"),
     sep,
