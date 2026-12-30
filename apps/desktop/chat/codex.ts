@@ -162,6 +162,8 @@ export class CodexChat {
     try {
       await this.rpc.request("initialize", {
         clientInfo: { name: "browzer", title: "Browzer", version: "0.1.0" },
+        // Codex requires this opt-in for the granular approval policy below.
+        ...(!task && { capabilities: { experimentalApi: true } }),
       });
       this.rpc.notify("initialized", {});
       const result = await this.rpc.request("account/read", { refreshToken: false });
