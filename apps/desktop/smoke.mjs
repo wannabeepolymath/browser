@@ -4277,7 +4277,7 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
-  for (const term of ["Search engine", "Tabs", "Agent notifications"]) {
+  for (const term of ["On startup", "Search engine", "Tabs", "Agent notifications"]) {
     await settingsSearch.fill(term);
     await settingsSearch.press("Enter");
     const match = page.getByRole("combobox", { name: term, exact: true });
@@ -4296,6 +4296,15 @@ try {
     assert.ok((await focused.innerText()).startsWith(name), term);
     if (term === "Workspace" || term === "Browser defaults")
       assert.equal(await focused.getAttribute("aria-pressed"), "true");
+  }
+  for (const term of ["Pinned toolbar buttons", "Sidebar shortcuts", "Sidebar sections"]) {
+    await settingsSearch.fill(term);
+    await settingsSearch.press("Enter");
+    const order = page
+      .locator(".look-order[open]")
+      .filter({ has: page.getByText(term, { exact: true }) });
+    const first = order.getByRole("checkbox").first();
+    assert.ok(await first.evaluate((el) => el === document.activeElement), term);
   }
   await settingsSearch.fill("reduce motion");
   await settingsSearch.press("Enter");
@@ -4369,6 +4378,13 @@ try {
     ),
   );
   assert.equal(await visible(), false);
+  await privateChrome.locator(".start-links").getByRole("button", { name: "Settings" }).click();
+  await privateChrome.getByRole("searchbox", { name: "Search settings" }).fill("On startup");
+  await privateChrome.getByText("No matching settings.", { exact: true }).waitFor();
+  assert.equal(
+    await privateChrome.getByRole("combobox", { name: "On startup", exact: true }).count(),
+    0,
+  );
   console.log("PASS private session and multiple hidden windows");
   const db = new DatabaseSync(join(dir, "browser.sqlite"), { readOnly: true });
   const saved = JSON.parse(db.prepare("SELECT value FROM kv WHERE key='session'").get().value);

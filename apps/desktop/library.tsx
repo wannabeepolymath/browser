@@ -1050,7 +1050,7 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
                 pattern="[!-~]+"
                 disabled={busy || staged}
               />
-              <button type="submit" className="primary" disabled={busy || staged}>
+              <button type="submit" className="secondary" disabled={busy || staged}>
                 Save
               </button>
             </form>
@@ -1486,6 +1486,11 @@ function SettingsIndex({ state: s }: { state: State }) {
       focus = target;
     if (target instanceof HTMLLabelElement && target.control?.matches(":enabled"))
       focus = target.control;
+    const order = target.closest<HTMLDetailsElement>("details.look-order");
+    if (order && target instanceof HTMLHeadingElement) {
+      order.open = true;
+      focus = order.querySelector<HTMLInputElement>('input[type="checkbox"]:enabled') ?? focus;
+    }
     if (target instanceof HTMLLegendElement) {
       focus =
         target
@@ -1893,7 +1898,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     return (
       <button
         type="button"
-        className="link subtle text-xs"
+        className="link subtle text-[13px]"
         aria-label={`Remove ${title} from project`}
         onKeyDown={preventRepeatedEnter}
         onClick={() => send("project", ["remove", id, key])}
@@ -1962,7 +1967,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 <button
                   type="button"
                   aria-label={`Delete ${name}`}
-                  className="link warning text-xs"
+                  className="link warning text-[13px]"
                   onClick={() => confirm(id)}
                 >
                   Delete project…
@@ -2225,7 +2230,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             </p>
           )}
           {saved.length > 0 && (
-            <p className="subtle text-xs">
+            <p className="subtle text-[13px]">
               Choose or type a folder beside a bookmark. Clear the field to move it to the bookmarks
               bar.
             </p>

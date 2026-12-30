@@ -65,6 +65,7 @@ import {
   pointerMark,
   type Recent,
   sharedLabel,
+  singleTabSite,
   siteAccess,
   siteDuration,
   siteGranted,
@@ -2007,7 +2008,7 @@ function Usage({ data }: { data: Centre }) {
                       title={names.get(agentId) ?? agentId}
                     >
                       <bdi className="block truncate">{names.get(agentId) || "Agent"}</bdi>
-                      <small className="subtle">{agentId.slice(0, 8)}</small>
+                      <small className="subtle">ID {agentId.slice(0, 8)}</small>
                     </th>
                     <td>{tasks}</td>
                     <td>{actions}</td>
@@ -2069,6 +2070,10 @@ function Tile({
     : watching
       ? "Preview open"
       : tileCaption(id, thumbnail, previews);
+  const site =
+    previews && card.live && !driving && !watching && !thumbnail
+      ? singleTabSite(card, data, status)
+      : null;
   useLayoutEffect(() => {
     if (driving || watching || !previews) {
       show(undefined);
@@ -2084,6 +2089,11 @@ function Tile({
       type="button"
       className="task-tile flex flex-col min-w-0 gap-2 text-left"
       data-tile={id}
+      aria-description={
+        card.tabs.length > 1
+          ? `Close the preview to return to ${position.toLowerCase()}.`
+          : undefined
+      }
       data-attention={status === "Needs you" && (requested || !card.handoffs.length)}
       onKeyDown={(e) => {
         if (e.repeat && e.key === "Enter") e.preventDefault();
@@ -2107,11 +2117,16 @@ function Tile({
       )}
       <span className="tile-position flex w-full items-center gap-2">
         <span className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="flex items-center gap-1.5 font-medium tabular-nums">
+          <span className="flex items-center gap-1.5 text-[15px] font-semibold tabular-nums">
             <Monitor size={15} aria-hidden="true" /> {position}
           </span>
+          {site && (
+            <bdi className="truncate" title={site}>
+              {site}
+            </bdi>
+          )}
           {detail && !driving && !watching && <span className="warning">{detail}</span>}
-          <bdi className="subtle truncate text-xs" title={caption}>
+          <bdi className="subtle truncate text-(length:--detail-size)" title={caption}>
             {caption}
           </bdi>
         </span>

@@ -736,6 +736,17 @@ export function taskList(data: Centre, filter: string, query: string, selected =
   return { cards: [...top, ...rest], pinned: top.length, archivedMatches };
 }
 
+export function singleTabSite(card: Card, data: Centre, status: ReturnType<typeof taskStatus>) {
+  // currentOrigin is task-wide. Never attribute it to one of several tabs or a held page.
+  return card.tabs.length === 1 &&
+    card.currentOrigin &&
+    status !== "You’re driving" &&
+    card.state !== "human_controlled" &&
+    !card.tabs.some((id) => data.held[id] !== undefined)
+    ? URL.parse(card.currentOrigin)?.host
+    : null;
+}
+
 // The sidebar gets no review details, grants, sign-ins, generations or event history.
 export function sidebarTasks(state: AgentState, now = Date.now()) {
   const data = state.centre;
@@ -745,15 +756,7 @@ export function sidebarTasks(state: AgentState, now = Date.now()) {
     const status = taskStatus(card, data);
     if (expires !== null && (expires <= now || (status !== "Done" && status !== "Stopped")))
       return [];
-    // currentOrigin is task-wide. Never attribute it to one of several tabs or a held page.
-    const site =
-      card.tabs.length === 1 &&
-      card.currentOrigin &&
-      status !== "You’re driving" &&
-      card.state !== "human_controlled" &&
-      !card.tabs.some((id) => data.held[id] !== undefined)
-        ? URL.parse(card.currentOrigin)?.host
-        : null;
+    const site = singleTabSite(card, data, status);
     return [
       {
         id: card.id,

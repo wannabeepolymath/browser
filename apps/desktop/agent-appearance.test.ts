@@ -162,11 +162,18 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     expect(render(true)).not.toContain("Waiting for sign-in");
     card.tabs = ["b"];
     expect(render(true)).toContain("Waiting for sign-in");
+    expect(render(true)).toContain("task-only.test");
+    expect(render(false)).not.toContain("task-only.test");
+    expect(render(true, "b")).not.toContain("task-only.test");
     card.state = "waiting_website";
     expect(render(true)).toContain("Waiting for the site");
     data.held.b = 0;
     expect(render(true)).toContain("You’re driving");
     expect(render(true)).not.toContain("Waiting for the site");
+    expect(render(true)).not.toContain("task-only.test");
+    delete data.held.b;
+    card.state = "human_controlled";
+    expect(render(true)).not.toContain("task-only.test");
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }

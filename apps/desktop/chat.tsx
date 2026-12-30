@@ -829,7 +829,7 @@ function Entry({
     const text = <span className="whitespace-pre-wrap wrap-anywhere">{item.text}</span>;
     return item.text.length > 64 || item.text.includes("\n") ? (
       <details className="chat-decision group subtle text-xs">
-        <summary className="flex min-h-7 cursor-pointer items-start gap-2">
+        <summary className="flex min-h-[30px] cursor-pointer items-start gap-2">
           <ChevronRight size={14} className="mt-0.5 shrink-0 group-open:rotate-90" />
           <span className="line-clamp-2 group-open:line-clamp-none">{text}</span>
         </summary>
@@ -852,7 +852,7 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle flex min-h-7 items-center gap-1 px-2 text-xs"
+            className="subtle flex min-h-[30px] items-center gap-1 px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
             data-save-task=""
