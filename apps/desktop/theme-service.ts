@@ -2,10 +2,14 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { app, type BrowserWindow, dialog, nativeImage } from "electron";
 import { z } from "zod";
-import { namedTheme, pack, resolveLook } from "./appearance";
+import { namedTheme } from "./appearance";
 import type { ThemeReply } from "./contract";
 import type { Profile } from "./profile";
 import { contribute, gallery, publish, pull, readThemeFile } from "./theme-files";
+import { community } from "./theme-gallery";
+import { portableLook, type ThemeSync } from "./theme-sync";
+
+import { readWallpaper, type Wallpaper } from "./wallpaper";
 
 const request = z.union([
   z.tuple([
@@ -15,20 +19,23 @@ const request = z.union([
       "resetIcon",
       "import",
       "gallery",
+      "community",
       "upload",
       "download",
       "disconnect",
+      "enableSync",
+      "disableSync",
       "connect",
     ]),
   ]),
   z.tuple([z.enum(["export", "contribute"]), namedTheme]),
 ]);
-// Only the active image persists. Keep recent JPEGs in memory for the 16-step undo history.
-type Wallpaper = { id: string; jpg: string };
+
+// Keep the previous wallpaper and one pending selection, including original animation bytes.
 const recent = new Map<string, Wallpaper>();
 function remember(image: Wallpaper) {
   recent.set(image.id, image);
-  if (recent.size > 16) recent.delete(recent.keys().next().value!);
+  if (recent.size > 2) recent.delete(recent.keys().next().value!);
 }
 export function selectWallpaper(profile: Profile, id: string | undefined) {
   if (profile.privateMode) return false;
@@ -50,6 +57,7 @@ export async function manageThemes(
   win: BrowserWindow,
   args: unknown[],
   active: () => boolean,
+  sync: ThemeSync,
 ): Promise<ThemeReply> {
   const parsed = request.safeParse(args);
   if (!parsed.success || profile.privateMode || !active()) return {};
@@ -66,31 +74,54 @@ export async function manageThemes(
         );
       return { message: "App icon reset." };
     }
+    if (cmd === "community") {
+      try {
+        const gallery = await community();
+        return {
+          gallery,
+          ...(!gallery.length && {
+            message: "No public themes are available yet. You can still open a local gallery.",
+          }),
+        };
+      } catch {
+        return {
+          message: "Couldn’t load GitHub themes. Check your connection or try again later.",
+        };
+      }
+    }
+    if (cmd === "enableSync") {
+      await sync.enable();
+      return {};
+    }
+    if (cmd === "disableSync") {
+      sync.disable();
+      return { message: "Automatic sync is off." };
+    }
     if (cmd === "disconnect") {
+      sync.disable();
       db.set("themeFolder", null);
       return { message: "Sync folder disconnected." };
     }
     if (cmd === "upload" || cmd === "download") {
       const folder = db.get("themeFolder");
       if (typeof folder !== "string") return { message: "Choose a sync folder first." };
-      if (cmd === "download") return { pack: await pull(folder) };
-      const p = profile.prefs;
-      const look = p.appearance ?? {};
+      if (cmd === "download") {
+        const pack = await pull(folder);
+        return db.get("themeFolder") === folder ? { pack } : {};
+      }
+      if (sync.status !== "off")
+        return { message: "Turn off automatic sync before sending manually." };
       await publish(
         folder,
-        pack(
-          !look.layout && p.layout === "horizontal"
-            ? { ...look, layout: resolveLook(p, "").arrangement }
-            : look,
-          p.theme,
-        ),
+        portableLook(profile.prefs),
+        () => active() && db.get("themeFolder") === folder,
       );
       return { message: "Appearance sent to the sync folder." };
     }
     if (cmd === "export") {
       if (!item) return {};
       const choice = await dialog.showSaveDialog(win, {
-        defaultPath: "Theme.browzer.json",
+        defaultPath: "theme.browzer.json",
         filters: [{ name: "Browzer theme", extensions: ["json"] }],
       });
       if (choice.canceled || !choice.filePath || !active()) return {};
@@ -107,14 +138,23 @@ export async function manageThemes(
             filters:
               cmd === "import"
                 ? [{ name: "Browzer theme", extensions: ["json"] }]
-                : [{ name: "Image", extensions: ["png", "jpg", "jpeg", "webp"] }],
+                : [
+                    {
+                      name: "Image",
+                      extensions:
+                        cmd === "wallpaper"
+                          ? ["png", "jpg", "jpeg", "gif", "webp"]
+                          : ["png", "jpg", "jpeg", "webp"],
+                    },
+                  ],
           },
     );
     const path = filePaths[0];
     if (!path || !active()) return {};
     if (cmd === "connect") {
+      sync.disable();
       db.set("themeFolder", path);
-      return { message: "Sync folder connected. Choose Send or Receive." };
+      return {};
     }
     if (cmd === "gallery") return { gallery: await gallery(path) };
     if (cmd === "contribute") {
@@ -122,24 +162,35 @@ export async function manageThemes(
       return { message: "Theme added to the shared folder." };
     }
     if (cmd === "import") return { gallery: [namedTheme.parse(await readThemeFile(path))] };
-    if (cmd === "icon" && !app.dock) return { message: "Custom Dock icons require macOS." };
+    if (cmd === "wallpaper") {
+      const image = await readWallpaper(path, win.webContents);
+      if (!active()) return {};
+      remember(image);
+      return {
+        wallpaper: image.id,
+        message: image.motion
+          ? "Animated wallpaper ready. Turn on motion to play it."
+          : "Wallpaper updated.",
+      };
+    }
+    if (!app.dock) return { message: "Custom Dock icons require macOS." };
     const image = nativeImage.createFromPath(path);
     if (image.isEmpty()) return { message: "Choose a PNG, JPEG or WebP image." };
     const { width, height } = image.getSize();
-    const limit = cmd === "icon" ? 512 : 2400;
+    const limit = 512;
     const scaled =
       Math.max(width, height) <= limit
         ? image
         : image.resize(width >= height ? { width: limit } : { height: limit });
-    if (cmd === "icon") {
-      db.set("dockIcon", scaled.toDataURL());
-      if (!process.env.BROWZER_SMOKE_DIR) app.dock?.setIcon(scaled);
-      return { message: "Dock icon updated." };
-    }
-    const wallpaper = crypto.randomUUID();
-    remember({ id: wallpaper, jpg: scaled.toJPEG(87).toString("base64") });
-    return { wallpaper };
+    db.set("dockIcon", scaled.toDataURL());
+    if (!process.env.BROWZER_SMOKE_DIR) app.dock.setIcon(scaled);
+    return { message: "Dock icon updated." };
   } catch {
+    if (cmd === "wallpaper")
+      return {
+        message:
+          "Choose a PNG, JPEG, GIF or WebP up to 12 MB and 40 megapixels. Try a shorter animation or a smaller image.",
+      };
     return {
       message: "Couldn’t open or save this theme. Check the format and folder permissions.",
     };

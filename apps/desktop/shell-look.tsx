@@ -42,7 +42,7 @@ export function surface(
   const opacity = glass ? (t.finish === "Glass" ? 74 : t.finish === "Frosted" ? 87 : 55) : 100;
   const background =
     a.wallpaper && !a.opaque && !a.contrast
-      ? `linear-gradient(color-mix(in srgb,${p.paper} 74%, transparent),color-mix(in srgb,${p.paper} 78%, transparent)), url("browzer://chrome/wallpaper/${a.wallpaper}") center / cover,${p.gradient}`
+      ? `linear-gradient(color-mix(in srgb,${p.paper} 74%, transparent),color-mix(in srgb,${p.paper} 78%, transparent)), var(--wallpaper-source,url("browzer://chrome/wallpaper/${a.wallpaper}")) center / cover,${p.gradient}`
       : p.gradient;
   return {
     ...style,
@@ -63,6 +63,11 @@ export function surface(
     "--field": `color-mix(in srgb,${p.ink} 6%,${p.paper})`,
     "--tint": `color-mix(in srgb,${p.accent} 12%,${p.paper})`,
     "--hover": `color-mix(in srgb,${p.ink} 8%,transparent)`,
+    ...(a.wallpaper &&
+      !a.opaque &&
+      !a.contrast && {
+        "--motion-source": `url("browzer://chrome/wallpaper/${a.wallpaper}/motion")`,
+      }),
     "--grain": String(a.opaque ? 0 : t.grain / 160),
     "--lift": `0 8px 28px -8px rgb(4 8 18 / ${t.shadow / 135})`,
     background,

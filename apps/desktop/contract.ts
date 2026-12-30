@@ -172,7 +172,8 @@ export const promptDelay = 500;
 export type Prompt = { id: string; origin: string; rights: Right[]; external: string };
 export type State = WindowState & {
   agentChoices?: { id: string; name: string | null }[];
-  themeFolder?: boolean;
+  themeFolder?: string;
+  themeSync?: import("./theme-sync").ThemeSync["status"];
   reader?: "available" | "active";
   split?: Split;
   peek?: Tab;
@@ -413,7 +414,7 @@ export type ThemeReply = {
   message?: string;
   wallpaper?: string;
   pack?: Pack;
-  gallery?: { name: string; theme: Theme }[];
+  gallery?: { name: string; theme: Theme; repository?: string }[];
 };
 export type ThemeRequest =
   | [
@@ -422,9 +423,12 @@ export type ThemeRequest =
       | "resetIcon"
       | "import"
       | "gallery"
+      | "community"
       | "upload"
       | "download"
       | "connect"
+      | "enableSync"
+      | "disableSync"
       | "disconnect",
     ]
   | ["export" | "contribute", { name: string; theme: Theme }];

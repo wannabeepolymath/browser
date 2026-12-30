@@ -1,4 +1,23 @@
-import { Check, RotateCcw, Undo2 } from "lucide-react";
+import {
+  Accessibility,
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  BookOpen,
+  Bot,
+  Check,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  FolderOpen,
+  Globe,
+  Image,
+  Palette,
+  RotateCcw,
+  Sparkles,
+  SunMoon,
+  SwatchBook,
+  Undo2,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { AgentControls } from "./agent-controls";
 import {
@@ -24,11 +43,27 @@ import { LayoutControls, Range, Select, Toggle } from "./layout-controls";
 import { SiteControls } from "./site-controls";
 import { run, send } from "./ui";
 
+const designs = [
+  {
+    name: "Tidepool",
+    theme: { ...preset("Glass"), colors: ["#65a9b0", "#d3ebb8", "#a8ceda"], accent: "#06675e" },
+  },
+  {
+    name: "Fig",
+    theme: { ...preset("Paper"), colors: ["#dc9b9e", "#976592"], accent: "#813d5c", intensity: 58 },
+  },
+  {
+    name: "Cobalt",
+    theme: { ...preset("Midnight"), colors: ["#18253f", "#343c8e"], accent: "#91bdff" },
+  },
+];
 function Paint({
+  channels,
   label,
   value,
   change,
 }: {
+  channels: boolean;
   label: string;
   value: string;
   change: (v: string) => void;
@@ -40,63 +75,106 @@ function Paint({
         {label}
         <input type="color" value={value} onChange={(e) => change(e.target.value)} />
       </label>
-      <input
-        className="field"
-        aria-label={label + " HEX"}
-        spellCheck={false}
-        maxLength={7}
-        value={draft ?? value}
-        aria-invalid={draft !== undefined && !hex.safeParse(draft).success}
-        onBlur={() => edit(undefined)}
-        onChange={(e) => {
-          const text = e.target.value;
-          edit(text);
-          if (hex.safeParse(text).success) change(text);
-        }}
-      />
-      <div className="look-rgb">
-        {rgb(value).map((v, i) => (
-          <label key={["R", "G", "B"][i]}>
-            {["R", "G", "B"][i]}
-            <input
-              className="field"
-              aria-label={label + " " + ["red", "green", "blue"][i]}
-              type="number"
-              min="0"
-              max="255"
-              value={v}
-              onChange={(e) => {
-                const next = rgb(value);
-                next[i] = e.target.valueAsNumber || 0;
-                change(color(next));
-              }}
-            />
-          </label>
-        ))}
-      </div>
+      {!channels ? (
+        <input
+          className="field"
+          aria-label={label + " HEX"}
+          spellCheck={false}
+          maxLength={7}
+          value={draft ?? value}
+          aria-invalid={draft !== undefined && !hex.safeParse(draft).success}
+          onBlur={() => edit(undefined)}
+          onChange={(e) => {
+            const text = e.target.value;
+            edit(text);
+            if (hex.safeParse(text).success) change(text);
+          }}
+        />
+      ) : (
+        <div className="look-rgb">
+          {rgb(value).map((v, i) => (
+            <label key={["R", "G", "B"][i]}>
+              {["R", "G", "B"][i]}
+              <input
+                className="field"
+                aria-label={label + " " + ["red", "green", "blue"][i]}
+                type="number"
+                min="0"
+                max="255"
+                value={v}
+                onChange={(e) => {
+                  const next = rgb(value);
+                  next[i] = e.target.valueAsNumber || 0;
+                  change(color(next));
+                }}
+              />
+            </label>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 function ThemeEditor({ value: t, change }: { value: Theme; change: (v: Theme) => void }) {
+  const [format, setFormat] = useState<"HEX" | "RGB">("HEX");
   const set = (part: Partial<Theme>) => change({ ...t, ...part });
   return (
     <details>
-      <summary>Colors and finish</summary>
+      <summary>
+        <Palette size={17} aria-hidden="true" />
+        Colors and finish
+        <ChevronRight size={16} aria-hidden="true" />
+      </summary>
       <Select
         label="Finish"
         value={t.finish}
         options={finishes}
         change={(finish) => set({ finish })}
       />
-      <Paint label="Accent" value={t.accent} change={(accent) => set({ accent })} />
+      <div className="row">
+        Color values
+        <fieldset className="look-format" aria-label="Color values">
+          {(["HEX", "RGB"] as const).map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={format === name}
+              onClick={() => setFormat(name)}
+            >
+              {name}
+            </button>
+          ))}
+        </fieldset>
+      </div>
+      <Paint
+        channels={format === "RGB"}
+        label="Accent"
+        value={t.accent}
+        change={(accent) => set({ accent })}
+      />
       <Toggle
         label="Derive accent from site hostname"
         value={t.siteAccent}
         change={(siteAccent) => set({ siteAccent })}
       />
+      {t.finish !== "Solid" && (
+        <div className="look-gradient">
+          <strong>Background gradient</strong>
+          <span
+            aria-hidden="true"
+            style={{
+              background:
+                t.colors.length > 1
+                  ? `linear-gradient(${t.angle}deg, ${t.colors.join(",")})`
+                  : t.colors[0],
+            }}
+          />
+        </div>
+      )}
       {t.colors.slice(0, t.finish === "Solid" ? 1 : 5).map((c, i) => (
         <Paint
+          channels={format === "RGB"}
           key={["first", "second", "third", "fourth", "fifth"][i]}
           label={i ? "Stop " + (i + 1) : "Background"}
           value={c}
@@ -107,7 +185,7 @@ function ThemeEditor({ value: t, change }: { value: Theme; change: (v: Theme) =>
       ))}
       {t.finish !== "Solid" && (
         <>
-          <div className="row">
+          <div className="row look-actions">
             <button
               type="button"
               disabled={t.colors.length === 5}
@@ -286,17 +364,29 @@ function ThemeLibrary({
   look: a,
   current,
   apply,
+  editTheme,
   change,
 }: {
   state: State;
   look: Look;
   current: Theme;
   apply: (t: Theme) => void;
+  editTheme: (t: Theme) => void;
   change: (part: Look, mode?: Pack["mode"]) => void;
 }) {
   const [name, setName] = useState("");
   const [reply, show] = useState<ThemeReply>({});
   const [busy, setBusy] = useState(false);
+  const [action, setAction] = useState<ThemeRequest[0]>();
+  const automatic = !!s.themeSync && s.themeSync !== "off";
+  const message = (...actions: ThemeRequest[0][]) =>
+    action &&
+    actions.includes(action) &&
+    reply.message && (
+      <p role="status" className="look-feedback">
+        {reply.message}
+      </p>
+    );
   const saved = a.saved ?? [];
   const item = { name: name.trim() || current.preset, theme: current };
   const valid = namedTheme.safeParse(item).success;
@@ -304,6 +394,8 @@ function ThemeLibrary({
   const file = async (...args: ThemeRequest) => {
     if (busy) return;
     setBusy(true);
+    setAction(args[0]);
+    show({});
     try {
       const r = await window.browzer.theme(...args);
       show(r);
@@ -317,7 +409,11 @@ function ThemeLibrary({
   return (
     <>
       <details>
-        <summary>Saved themes and sharing</summary>
+        <summary>
+          <SwatchBook size={17} aria-hidden="true" />
+          Saved themes and sharing
+          <ChevronRight size={16} aria-hidden="true" />
+        </summary>
         <label className="row">
           Theme name
           <input
@@ -358,83 +454,175 @@ function ThemeLibrary({
             </button>
           </div>
         ))}
+        {message("export", "import")}
         <h3>Community gallery</h3>
         <small>
-          Browse a shared folder of Browzer themes or add your own. Only colors and finish settings
-          are shared.
+          Apply a design from Browzer, browse public themes on GitHub or open a shared folder.
         </small>
-        <div className="row">
+        <div className="look-grid">
+          {designs.map((v) => (
+            <button key={v.name} type="button" onClick={() => apply(v.theme)}>
+              <Preview value={v.theme} dark={false} />
+              <span>{v.name}</span>
+            </button>
+          ))}
+        </div>
+        <div className="row look-actions">
+          <button type="button" disabled={busy} onClick={() => file("community")}>
+            <Globe size={15} />
+            {busy && action === "community" ? "Checking GitHub…" : "Browse GitHub"}
+          </button>
           <button type="button" disabled={busy} onClick={() => file("gallery")}>
+            <FolderOpen size={15} />
             Open gallery…
           </button>
           <button type="button" disabled={!valid || busy} onClick={() => file("contribute", item)}>
             Share to folder…
           </button>
         </div>
-        {reply.gallery?.length === 0 && <small>No valid themes found in that folder.</small>}
+        {message("gallery", "community", "contribute")}
+        {action === "gallery" && reply.gallery?.length === 0 && (
+          <small>No valid themes found in that folder.</small>
+        )}
+        <details className="look-help">
+          <summary>How to publish a public theme</summary>
+          <small>
+            Export your theme as <code>theme.browzer.json</code>. Put it at the root of a public
+            GitHub repository and add the topic <code>browzer-theme</code>. Browse GitHub lists up
+            to 12 repositories by stars. Browzer never uploads a theme for you.
+          </small>
+        </details>
         <div className="look-grid">
           {reply.gallery?.map((v, i) => (
             <button type="button" key={v.name + String(i)} onClick={() => apply(v.theme)}>
               <Preview value={v.theme} dark={false} />
-              {v.name}
+              <span>{v.name}</span>
+              {v.repository && <small>{v.repository}</small>}
             </button>
           ))}
         </div>
         <h3>Sync between devices</h3>
         <small>
-          Choose the same synced folder on each device. Send replaces the shared settings. Receive
-          imports global themes, display options and layout. Wallpapers, websites and workspace
-          overrides stay local.
+          {s.themeFolder
+            ? "Themes, layout and display settings sync. Wallpapers, site styles and workspace overrides stay local."
+            : "Choose the same iCloud Drive or shared folder on each device."}
         </small>
-        <div className="row">
-          <button type="button" disabled={busy} onClick={() => file("connect")}>
-            {s.themeFolder ? "Change sync folder…" : "Choose sync folder…"}
-          </button>
-          {s.themeFolder && (
-            <>
-              <button type="button" disabled={busy} onClick={() => file("upload")}>
-                Send
+        {s.themeFolder && (
+          <>
+            <div className="row look-actions look-folder">
+              <FolderOpen size={16} aria-hidden="true" />
+              <strong className="truncate" title={s.themeFolder}>
+                {s.themeFolder}
+              </strong>
+              <button type="button" disabled={busy} onClick={() => file("connect")}>
+                Change sync folder…
               </button>
-              <button type="button" disabled={busy} onClick={() => file("download")}>
-                Receive
-              </button>
-              <button type="button" onClick={() => file("disconnect")}>
+              <button
+                type="button"
+                className="link"
+                disabled={busy}
+                onClick={() => file("disconnect")}
+              >
                 Disconnect
               </button>
-            </>
-          )}
-        </div>
-        {reply.pack && (
-          <button
-            className="primary"
-            type="button"
-            onClick={() => {
-              if (!reply.pack) return;
-              change(
-                {
-                  theme: undefined,
-                  layout: undefined,
-                  schedule: undefined,
-                  saved: undefined,
-                  palette: undefined,
-                  reduceMotion: undefined,
-                  opaque: undefined,
-                  contrast: undefined,
-                  scale: undefined,
-                  sidebarText: undefined,
-                  ...reply.pack.appearance,
-                },
-                reply.pack.mode,
-              );
-              show({ message: "Synced appearance applied." });
-            }}
-          >
-            Apply received settings
-          </button>
+            </div>
+            <label className="row look-sync">
+              {automatic ? <Cloud size={17} /> : <CloudOff size={17} />} Automatic sync
+              <input
+                type="checkbox"
+                checked={automatic}
+                disabled={busy}
+                onChange={() => file(automatic ? "disableSync" : "enableSync")}
+              />
+            </label>
+            <small role="status">
+              {s.themeSync === "conflict"
+                ? "These copies differ. Turn off automatic sync, then send your settings or review the folder copy."
+                : s.themeSync === "offline"
+                  ? "Can’t read the shared file. Check the folder or turn sync off to send a new copy."
+                  : automatic
+                    ? "Connected. Browzer checks for changes every five seconds."
+                    : "Send replaces the folder copy. Receive lets you review it before applying."}
+            </small>
+          </>
+        )}
+        {!automatic && (
+          <div className="row look-actions">
+            {!s.themeFolder ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy}
+                onClick={() => file("connect")}
+              >
+                <FolderOpen size={16} />
+                Choose sync folder…
+              </button>
+            ) : (
+              <>
+                <button type="button" disabled={busy} onClick={() => file("upload")}>
+                  <ArrowUpFromLine size={15} />
+                  Send
+                </button>
+                <button type="button" disabled={busy} onClick={() => file("download")}>
+                  <ArrowDownToLine size={15} />
+                  Receive
+                </button>
+              </>
+            )}
+          </div>
+        )}
+        {message("connect", "upload", "download", "disconnect", "disableSync", "enableSync")}
+        {reply.pack && s.themeFolder && !automatic && (
+          <div className="look-received">
+            <Preview
+              value={reply.pack.appearance.theme ?? preset("Browzer")}
+              dark={reply.pack.mode === "dark"}
+            />
+            <p>
+              {reply.pack.appearance.theme?.preset ?? "Browzer"} · {reply.pack.mode} ·{" "}
+              {reply.pack.appearance.saved?.length ?? 0} saved themes. Applying replaces this
+              device’s browser defaults and saved themes.
+            </p>
+            <button
+              className="primary"
+              type="button"
+              onClick={() => {
+                if (!reply.pack) return;
+                change(
+                  {
+                    theme: undefined,
+                    layout: undefined,
+                    schedule: undefined,
+                    saved: undefined,
+                    palette: undefined,
+                    reduceMotion: undefined,
+                    opaque: undefined,
+                    contrast: undefined,
+                    scale: undefined,
+                    sidebarText: undefined,
+                    ...reply.pack.appearance,
+                  },
+                  reply.pack.mode,
+                );
+                show({ message: "Synced appearance applied." });
+              }}
+            >
+              Apply received settings
+            </button>
+          </div>
         )}
       </details>
       <details>
-        <summary>Wallpaper and Dock icon</summary>
+        <summary>
+          <Image size={17} aria-hidden="true" />
+          Wallpaper and Dock icon
+          <ChevronRight size={16} aria-hidden="true" />
+        </summary>
+        <small>
+          PNG, JPEG, GIF or WebP up to 12 MB and 40 megapixels. Animations can have up to 600 frames
+          and 300 megapixels in total.
+        </small>
         <div className="row">
           <button type="button" disabled={busy} onClick={() => file("wallpaper")}>
             Choose wallpaper…
@@ -445,6 +633,14 @@ function ThemeLibrary({
             </button>
           )}
         </div>
+        {a.wallpaper && (
+          <Toggle
+            label="Play wallpaper animation"
+            value={current.motion}
+            change={(motion) => editTheme({ ...current, motion })}
+          />
+        )}
+        {message("wallpaper")}
         <div className="row">
           <button type="button" disabled={busy} onClick={() => file("icon")}>
             Choose Dock icon…
@@ -453,8 +649,8 @@ function ThemeLibrary({
             Reset icon
           </button>
         </div>
+        {message("icon", "resetIcon")}
       </details>
-      {reply.message && <p role="status">{reply.message}</p>}
     </>
   );
 }
@@ -485,8 +681,11 @@ export function AppearancePanel({ state: s }: { state: State }) {
     // Undo only fields changed here, even if another window edited settings meanwhile.
     const before = Object.fromEntries(Object.keys(part).map((k) => [k, a[k as keyof Look]]));
     const tabs = "layout" in part;
+    // Keep one complete wallpaper replacement undoable, including its animation.
     remember((h) => [
-      ...h.slice(-15),
+      ...h
+        .slice("wallpaper" in part ? h.findLastIndex((v) => "wallpaper" in v.appearance) + 1 : -15)
+        .slice(-15),
       {
         appearance: before,
         ...(mode && { theme: p.theme }),
@@ -512,6 +711,11 @@ export function AppearancePanel({ state: s }: { state: State }) {
   };
   const { adjusted, accent } = palette(t, dark, a);
   const schedule = a.schedule;
+  const editTheme = (theme: Theme) => {
+    if (local || !schedule) return apply(theme);
+    const key = chosen === schedule.dayTheme ? "dayTheme" : "nightTheme";
+    change({ schedule: { ...schedule, [key]: theme } });
+  };
   const reset = () => {
     if (!local) {
       const { saved: _, workspaces: __, ...defaults } = a;
@@ -547,6 +751,8 @@ export function AppearancePanel({ state: s }: { state: State }) {
         <button
           type="button"
           disabled={!history.length}
+          aria-label="Undo"
+          title="Undo"
           onClick={() => {
             const last = history.at(-1);
             if (last) {
@@ -556,19 +762,25 @@ export function AppearancePanel({ state: s }: { state: State }) {
           }}
         >
           <Undo2 size={14} />
-          Undo
+          <span>Undo</span>
         </button>
-        <button type="button" onClick={reset}>
+        <button
+          type="button"
+          onClick={reset}
+          aria-label={local ? "Reset workspace" : "Reset defaults"}
+          title={local ? "Reset workspace" : "Reset defaults"}
+        >
           <RotateCcw size={14} />
-          Reset {local ? "workspace" : "defaults"}
+          <span>Reset {local ? "workspace" : "defaults"}</span>
         </button>
       </div>
       <div className="look-scope">
         <button type="button" aria-pressed={!local} onClick={() => scope(false)}>
-          Browser defaults
+          {!local && <Check aria-hidden="true" size={14} />} Browser defaults
         </button>
         <button type="button" className="truncate" aria-pressed={local} onClick={() => scope(true)}>
-          Workspace · {workspace?.name}
+          {local && <Check aria-hidden="true" size={14} />}{" "}
+          <span className="truncate">Workspace · {workspace?.name}</span>
         </button>
       </div>
       {local ? (
@@ -586,23 +798,28 @@ export function AppearancePanel({ state: s }: { state: State }) {
             change={(mode) => update({ mode: mode === "inherit" ? undefined : mode })}
           />
           {w.theme && (
-            <button type="button" className="link" onClick={() => update({ theme: undefined })}>
-              Use browser theme
+            <button
+              type="button"
+              className="look-inherit"
+              onClick={() => update({ theme: undefined })}
+            >
+              <Undo2 size={14} /> Use browser theme
             </button>
           )}
           {w.layout && (
             <button
               type="button"
-              className="link ml-3"
+              className="look-inherit ml-3"
               onClick={() => update({ layout: undefined })}
             >
-              Use browser layout
+              <Undo2 size={14} /> Use browser layout
             </button>
           )}
         </>
       ) : (
         <Select
           label="Appearance"
+          caption="Color mode"
           options={modes}
           value={p.theme}
           change={(mode) => change({}, mode)}
@@ -632,10 +849,14 @@ export function AppearancePanel({ state: s }: { state: State }) {
           ? "Private windows always use the dark private palette."
           : !local && w.theme
             ? "This workspace has its own theme."
-            : "Changes apply immediately."}{" "}
+            : schedule && !local
+              ? "Day and night is on. Choosing a preset turns off the schedule."
+              : local
+                ? "Changes apply to this workspace only."
+                : "Changes apply immediately. Midnight also switches to dark mode."}{" "}
         {adjusted && chosen ? "Accent adjusted to " + accent + " for readable text." : ""}
       </small>
-      <ThemeEditor value={t} change={apply} />
+      <ThemeEditor value={t} change={editTheme} />
       <LayoutControls
         layout={arrangement}
         change={(patch) => {
@@ -646,7 +867,11 @@ export function AppearancePanel({ state: s }: { state: State }) {
       {!local && (
         <>
           <details>
-            <summary>Day and night</summary>
+            <summary>
+              <SunMoon size={17} aria-hidden="true" />
+              Day and night
+              <ChevronRight size={16} aria-hidden="true" />
+            </summary>
             <Toggle
               label="Schedule themes"
               value={!!schedule}
@@ -707,7 +932,11 @@ export function AppearancePanel({ state: s }: { state: State }) {
             )}
           </details>
           <details>
-            <summary>Accessibility and text</summary>
+            <summary>
+              <Accessibility size={17} aria-hidden="true" />
+              Accessibility and text
+              <ChevronRight size={16} aria-hidden="true" />
+            </summary>
             <Range
               label="Browser interface size"
               min={85}
@@ -750,18 +979,37 @@ export function AppearancePanel({ state: s }: { state: State }) {
       )}
       {!s.private && (
         <>
-          <ThemeLibrary state={s} current={t} look={a} change={change} apply={apply} />
+          <ThemeLibrary
+            state={s}
+            current={t}
+            look={a}
+            change={change}
+            apply={apply}
+            editTheme={editTheme}
+          />
           <details onToggle={(e) => openGenerator(e.currentTarget.open)}>
-            <summary>Generate with Codex</summary>
+            <summary>
+              <Sparkles size={17} aria-hidden="true" />
+              Generate with Codex
+              <ChevronRight size={16} aria-hidden="true" />
+            </summary>
             {generator && <Generate choose={apply} />}
           </details>
           <details hidden={local}>
-            <summary>Websites and Reader</summary>
+            <summary>
+              <BookOpen size={17} aria-hidden="true" />
+              Websites and Reader
+              <ChevronRight size={16} aria-hidden="true" />
+            </summary>
             <SiteControls state={s} />
           </details>
           {!local && (
             <details>
-              <summary>Agent display and alerts</summary>
+              <summary>
+                <Bot size={17} aria-hidden="true" />
+                Agent display and alerts
+                <ChevronRight size={16} aria-hidden="true" />
+              </summary>
               <AgentControls state={s} />
             </details>
           )}

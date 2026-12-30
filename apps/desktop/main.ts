@@ -123,6 +123,7 @@ import { servicePaths } from "./service-paths";
 import { applySiteAppearance, readerCSS } from "./site-appearance";
 import { strongPassword } from "./strong-password";
 import { manageThemes, restoreIcon, selectWallpaper } from "./theme-service";
+import { ThemeSync } from "./theme-sync";
 import {
   canTranslate,
   runTranslation,
@@ -179,6 +180,7 @@ function missingWebScheme() {
   return ["http", "https"].find((scheme) => !app.isDefaultProtocolClient(scheme));
 }
 let regular: Profile;
+let themeSync: ThemeSync;
 let chatHistory: ChatHistory;
 let inbox: ReturnType<typeof createInbox>;
 let updates: ReturnType<typeof updater>;
@@ -1094,7 +1096,11 @@ class Shell {
       prompt: this.pending?.prompt ?? null,
     };
     if (agentChoices) data.agentChoices = agentChoices;
-    if (canImport(this)) data.themeFolder = !!store.get("themeFolder");
+    if (canImport(this)) {
+      const folder = store.get("themeFolder");
+      if (typeof folder === "string") data.themeFolder = basename(folder) || folder;
+      data.themeSync = themeSync.status;
+    }
     if (canImport(this)) data.fillTouchID = { enabled: store.fillTouchID, available: canAuth() };
     if (canImport(this)) data.memory = readMemory(this.profile);
     if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
@@ -2556,7 +2562,7 @@ ipcMain.handle("theme", async (e, ...args) => {
   const id = w.tabs.active.id;
   const active = () =>
     !quitting && windows.has(w) && sender(e) === w && canImport(w) && w.tabs.active.id === id;
-  const reply = await manageThemes(w.profile, w.win, args, active);
+  const reply = await manageThemes(w.profile, w.win, args, active, themeSync);
   if (!active()) return {};
   refresh();
   return reply;
@@ -2918,6 +2924,7 @@ function prepareQuit() {
   const pending = regular?.store.runs.find((r) => !r.imported);
   if (pending) regular.store.undo(pending.id);
   quitting = true;
+  themeSync?.stop();
   savedTasks?.suspend();
   return Promise.allSettled([
     savedTasks ? savedTasks.stopAll().then(() => control.close()) : control.close(),
@@ -2974,11 +2981,20 @@ void app.whenReady().then(() => {
   ui.protocol.handle("browzer", ({ url }) => {
     const headers = { "Content-Security-Policy": csp, "X-Content-Type-Options": "nosniff" };
     if (url.startsWith(chromeURL + "wallpaper/")) {
-      const saved = regular.store.get("wallpaper") as { id: string; jpg: string } | null;
-      if (saved && url === chromeURL + "wallpaper/" + saved.id)
-        return new Response(Buffer.from(saved.jpg, "base64"), {
-          headers: { ...headers, "Content-Type": "image/jpeg", "Cache-Control": "no-store" },
-        });
+      const saved = regular.store.get("wallpaper") as import("./wallpaper").Wallpaper | null;
+      if (saved) {
+        const base = chromeURL + "wallpaper/" + saved.id;
+        if (url === base || url === base + "/motion") {
+          const motion = url === base ? undefined : saved.motion;
+          return new Response(Buffer.from(motion?.data ?? saved.jpg, "base64"), {
+            headers: {
+              ...headers,
+              "Content-Type": motion?.type ?? "image/jpeg",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+      }
       return new Response(null, { status: 404 });
     }
     if (url === chromeURL)
@@ -2995,6 +3011,8 @@ void app.whenReady().then(() => {
   });
   reading = readerSession();
   regular = profile(false);
+  themeSync = new ThemeSync(regular, refresh);
+  themeSync.start();
   if (!hidden) restoreIcon(regular);
   chatHistory = new ChatHistory(regular.store, (removed) => {
     for (const w of windows) if (w.profile === regular) w.chat.syncHistory(removed);

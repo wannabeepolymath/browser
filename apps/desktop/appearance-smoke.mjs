@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export async function exerciseAppearance({ app, page, cmd, send, url, output }) {
@@ -45,6 +46,14 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await look.getByLabel("Accent HEX").blur();
   await button("Add color").click();
   await look.getByLabel("Stop 3 HEX").waitFor();
+  await capture("colors");
+  await button("RGB").click();
+  assert.equal(await look.getByLabel("Accent blue").inputValue(), "102");
+  await look.getByLabel("Accent red").fill("17");
+  await button("HEX").click();
+  await page.waitForFunction(
+    () => document.querySelector('[aria-label="Accent HEX"]').value.toLowerCase() === "#112266",
+  );
   await expand("Colors and finish");
   await expand("Layout and controls");
   await page.evaluate(() => {
@@ -54,10 +63,12 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await page.locator('.shell[data-side="Right"]').waitFor();
   await choose("Address bar", "Sidebar");
   await page.locator(".rail .address").waitFor();
-  await look.getByLabel("Auto-hide sidebar").click();
-  await page.locator("header .address input").click();
-  await page.waitForFunction(() => document.activeElement?.matches(".address input"));
+  await page.waitForFunction(() => window.currentLook?.layout?.address === "Sidebar");
+  await look.getByLabel("Auto-hide sidebar").press("Space");
+  await page.locator('.shell[data-no-rail="true"] header .address input').click();
+  await page.waitForFunction(() => document.activeElement?.matches(".rail .address input"));
   await page.keyboard.press("Escape");
+  await page.locator('.shell[data-no-rail="true"] header .address input').waitFor();
   await look.getByLabel("Auto-hide sidebar").click();
   await page.waitForFunction(() => window.currentLook?.layout?.autoHide === false);
   await choose("Chat position", "Left");
@@ -86,6 +97,8 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     return conflicts;
   });
   assert.deepEqual(overlaps, []);
+  await capture("layout");
+  await expand("Sidebar sections");
   await button("Move New tab button earlier").click();
   await page.locator(".sidebar-lists > .sidebar-action:first-child").waitFor();
   await look.getByLabel("Tab list", { exact: true }).click();
@@ -121,7 +134,10 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await choose("Color palette", "Blue & orange");
   await look.getByLabel("Browser interface size").press("End");
   await resize(760, 690);
-  await jump();
+  const category = page.getByLabel("Settings category");
+  await category.selectOption("browsing");
+  await category.selectOption("appearance");
+  assert.equal(await category.inputValue(), "appearance");
   await capture("narrow");
   assert.equal(await look.evaluate((e) => e.scrollWidth <= e.clientWidth + 2), true);
   await button("Reset defaults").click();
@@ -166,13 +182,38 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await button("Open gallery…").click();
   await button("Library").nth(1).waitFor();
   await button("Choose sync folder…").click();
+  await button("Send").waitFor();
+  await capture("gallery");
   await button("Send").click();
   await look.getByText(/Appearance sent/).waitFor();
   await button("Professional").click();
   await button("Receive").click();
   await button("Apply received settings").click();
   await look.getByText("Synced appearance applied.").waitFor();
+  const sync = look.getByLabel("Automatic sync", { exact: true });
+  await sync.check();
+  await look.getByText(/Browzer checks for changes/).waitFor();
+  const shared = join(location, "Browzer Appearance.json");
+  const remote = JSON.parse(readFileSync(shared, "utf8"));
+  const remoteData = JSON.stringify({ ...remote, mode: "dark" });
+  const history = join(location, "Browzer Appearance.sync.json");
+  const previous = createHash("sha256").update(JSON.stringify(remote)).digest("hex");
+  writeFileSync(
+    history,
+    JSON.stringify({
+      previous: [previous],
+      revision: createHash("sha256").update(remoteData).digest("hex"),
+    }),
+  );
+  writeFileSync(shared, remoteData);
+  await page.locator('.shell[data-theme="dark"]').waitFor({ timeout: 15000 });
+  await choose("Appearance", "light");
+  const until = Date.now() + 16000;
+  while (JSON.parse(readFileSync(shared, "utf8")).mode !== "light" && Date.now() < until)
+    await new Promise((done) => setTimeout(done, 200));
+  assert.equal(JSON.parse(readFileSync(shared, "utf8")).mode, "light");
   await button("Disconnect").click();
+  console.log("PASS automatic inbound and outbound theme sync, manual review and disconnect");
   await button("Choose sync folder…").waitFor();
   await expand("Saved themes and sharing");
   await page.screenshot({ path: join(location, "wallpaper.png"), scale: "css" });
@@ -210,6 +251,63 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   assert.ok(await hasWallpaper());
   await button("Remove wallpaper").click();
   await button("Remove wallpaper").waitFor({ state: "detached" });
+  // Two one-pixel frames, black then white, with an infinite loop.
+  const gif = Buffer.from(
+    "47494638396101000100800000000000ffffff21ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b",
+    "hex",
+  );
+  writeFileSync(join(location, "loop.gif"), gif);
+  await app.evaluate(({ app, dialog }) => {
+    dialog.showOpenDialog = async () => ({
+      canceled: false,
+      filePaths: [app.getPath("userData") + "/loop.gif"],
+    });
+  });
+  await button("Choose wallpaper…").click();
+  await look.getByText(/Animated wallpaper ready/).waitFor();
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expand("Day and night");
+  const schedule = look.getByLabel("Schedule themes", { exact: true });
+  await schedule.check();
+  await look.getByLabel("Play wallpaper animation").check();
+  const moving = () =>
+    getComputedStyle(document.querySelector(".shell")).backgroundImage.includes("/motion");
+  await page.waitForFunction(moving);
+  assert.ok(await schedule.isChecked(), "Animation should preserve day and night scheduling");
+  const pixels = await shell.evaluate(async (e) => {
+    const url = getComputedStyle(e).backgroundImage.match(
+      /browzer:\/\/chrome\/wallpaper\/[\da-f-]+\/motion/,
+    )?.[0];
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    img.id = "animated-test";
+    img.style.cssText = "position:fixed;top:0;left:0;width:24px;height:24px;z-index:99999";
+    document.body.append(img);
+    return [img.naturalWidth, img.naturalHeight];
+  });
+  assert.deepEqual(pixels, [1, 1]);
+  const seen = new Set();
+  for (let i = 0; i < 12 && seen.size < 2; i++) {
+    const png = await page.screenshot({ clip: { x: 6, y: 6, width: 8, height: 8 } });
+    seen.add(png.toString("base64"));
+    await page.waitForTimeout(57);
+  }
+  await page.locator("#animated-test").evaluate((el) => el.remove());
+  assert.equal(seen.size, 2, "The wallpaper must render both GIF frames");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(
+    () => !getComputedStyle(document.querySelector(".shell")).backgroundImage.includes("/motion"),
+  );
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.waitForFunction(moving);
+  await button("Remove wallpaper").click();
+  await button("Remove wallpaper").waitFor({ state: "detached" });
+  await schedule.uncheck();
+  await expand("Day and night");
+  console.log(
+    "PASS animated GIF decodes, preserves scheduling and uses the still frame under reduced motion",
+  );
   await expand("Wallpaper and Dock icon");
   console.log(
     "PASS named themes, file picker export/import, shared gallery, sync and local wallpaper",

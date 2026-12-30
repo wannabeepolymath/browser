@@ -1,22 +1,28 @@
-import { ArrowDown, ArrowUp, GripVertical } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronRight, GripVertical, PanelsTopLeft } from "lucide-react";
 import { useState } from "react";
 import { type Layout, sections, sidebarGroups, toolbar } from "./appearance";
 
 export function Select<T extends string>({
   label,
+  caption,
   value,
   options,
   change,
 }: {
   label: string;
+  caption?: string;
   value: T;
   options: readonly T[];
   change: (v: T) => void;
 }) {
   return (
     <label className="row">
-      {label}
-      <select value={value} onChange={(e) => change(e.target.value as T)}>
+      {caption ?? label}
+      <select
+        aria-label={caption ? label : undefined}
+        value={value}
+        onChange={(e) => change(e.target.value as T)}
+      >
         {options.map((v) => (
           <option key={v} value={v}>
             {v.charAt(0).toUpperCase() + v.slice(1)}
@@ -94,8 +100,15 @@ function Order<T extends string>({
     change(next);
   };
   return (
-    <fieldset className="look-order">
-      <legend>{label}</legend>
+    <details className="look-order">
+      <summary>
+        <h3>{label}</h3>
+        <small>
+          {order.length} of {all.length} shown
+        </small>
+        <ChevronRight size={16} aria-hidden="true" />
+      </summary>
+      <small>Drag to reorder or use the arrows. Uncheck an item to hide it.</small>
       {[...order, ...all.filter((x) => !order.includes(x))].map((v) => {
         const i = order.indexOf(v);
         return (
@@ -148,7 +161,7 @@ function Order<T extends string>({
           </fieldset>
         );
       })}
-    </fieldset>
+    </details>
   );
 }
 
@@ -162,7 +175,11 @@ export function LayoutControls({
   const set = change;
   return (
     <details>
-      <summary>Layout and controls</summary>
+      <summary>
+        <PanelsTopLeft size={17} aria-hidden="true" />
+        Layout and controls
+        <ChevronRight size={16} aria-hidden="true" />
+      </summary>
       <Select
         label="Tab position"
         options={["Left", "Right", "Top"] as const}

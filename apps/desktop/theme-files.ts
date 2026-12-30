@@ -1,6 +1,8 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { link, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { z } from "zod";
 import { namedTheme, type Pack, sharePack } from "./appearance";
 
 // Only portable display options cross the folder boundary. Never follow a
@@ -40,16 +42,69 @@ export async function contribute(folder: string, value: unknown) {
   });
 }
 const filename = "Browzer Appearance.json";
+export const snapshot = sharePack.extend({
+  revision: z.string().length(64),
+  previous: z.array(z.string().length(64)).max(64),
+});
+export type Snapshot = z.infer<typeof snapshot>;
+// Keep the original file readable by older releases. Metadata is useful only
+// when both files have arrived and refer to exactly the same settings.
+const historyFile = "Browzer Appearance.sync.json";
+const history = snapshot.pick({ revision: true, previous: true });
+function digest(data: string) {
+  return createHash("sha256").update(data).digest("hex");
+}
 export async function pull(folder: string) {
   return sharePack.parse(await readThemeFile(join(folder, filename)));
 }
-export async function publish(folder: string, value: Pack) {
-  const data = JSON.stringify(sharePack.parse(value));
+export async function readSnapshot(folder: string): Promise<Snapshot> {
+  const data = await pull(folder);
+  const meta = history.safeParse(
+    await readThemeFile(join(folder, historyFile)).catch(() => null),
+  ).data;
+  // A device can identify the base even when the companion file arrives late.
+  const revision = digest(JSON.stringify(data));
+  return { ...data, revision, previous: meta?.revision === revision ? meta.previous : [] };
+}
+async function replace(
+  folder: string,
+  name: string,
+  data: string,
+  current: () => boolean,
+  createOnly = false,
+) {
   const temp = join(folder, ".browzer-" + crypto.randomUUID());
-  await writeFile(temp, data, { flag: "wx", mode: 0o600 });
   try {
-    await rename(temp, join(folder, filename));
+    await writeFile(temp, data, { flag: "wx", mode: 0o600 });
+    if (!current()) throw Error("Disconnected");
+    // A simultaneous first sync must never clobber the file another peer just created.
+    if (createOnly) await link(temp, join(folder, name));
+    else await rename(temp, join(folder, name));
   } finally {
     await rm(temp, { force: true });
   }
+}
+export async function publish(
+  folder: string,
+  value: Pack,
+  current = () => true,
+  parent?: Snapshot | null,
+) {
+  const clean = sharePack.parse(value);
+  const data = JSON.stringify(clean);
+  // Manual Send explicitly replaces even a missing or unreadable copy.
+  const prior = parent === undefined ? await readSnapshot(folder).catch(() => undefined) : parent;
+  const revision = digest(data);
+  const previous = prior ? [prior.revision, ...prior.previous.slice(0, 63)] : [];
+  if (prior) {
+    try {
+      await replace(folder, historyFile, JSON.stringify({ revision, previous }), current);
+    } catch (error) {
+      // Manual Send works with the legacy file alone. Automatic peers will
+      // request confirmation when they cannot establish common history.
+      if (parent !== undefined) throw error;
+    }
+  }
+  await replace(folder, filename, data, current, parent === null);
+  return { ...clean, revision, previous };
 }
