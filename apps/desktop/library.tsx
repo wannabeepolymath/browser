@@ -1577,6 +1577,20 @@ function SettingsIndex({ state: s }: { state: State }) {
           }}
         />
       </label>
+      {!term && (
+        <select
+          className="settings-jump"
+          aria-label="Settings category"
+          value={current}
+          onChange={(event) => choose(event.target.value)}
+        >
+          {groups.map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      )}
       <div className="settings-links">
         {matches.map(([id, label, Graphic, keywords]) => (
           <button
