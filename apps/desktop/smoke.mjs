@@ -2412,6 +2412,15 @@ try {
     await toolbar.click();
     await dock.getByText("Not installed", { exact: true }).waitFor();
     assert.equal((await dock.boundingBox()).width, 432);
+    const checkGuide = async (name, path) => {
+      assert.equal(
+        await button(name).getAttribute("title"),
+        `Open https://developers.openai.com/codex/${path}/ in a background tab`,
+      );
+      assert.ok(await button(name).isEnabled());
+      assert.ok(await dock.locator(".chat-compose").isHidden());
+    };
+    await checkGuide("Install guide", "cli");
     await shot("missing");
     for (const file of ["codex", "claude"]) {
       const bun = join(import.meta.dirname, "../../node_modules/.bin/bun");
@@ -2426,6 +2435,15 @@ try {
       writeFileSync(join(bin, "state"), fixture);
       await button("Retry").click();
       await heading.getByText(label, { exact: true }).waitFor();
+      if (fixture === "old") await checkGuide("Update guide", "cli");
+      if (fixture === "signedOut") {
+        await checkGuide("Sign-in help", "auth");
+        assert.equal(await dock.locator("code").innerText(), "codex login");
+      }
+      if (fixture === "installed") {
+        assert.equal(await dock.getByTitle(/in a background tab/).count(), 0);
+        assert.ok(await dock.locator(".chat-compose").isVisible());
+      }
       assert.equal(await prompts.count(), 0);
       await dock.getByText("Detected — chat support is not available yet").waitFor();
       await shot(fixture);
@@ -2495,9 +2513,12 @@ try {
       .getByText("I’ll check the working tree before comparing it with the open page.")
       .waitFor();
     await page.waitForFunction(() => document.activeElement?.textContent === "Deny");
+    await heading.getByText("Needs approval", { exact: true }).waitFor();
+    assert.equal(await input.getAttribute("placeholder"), "Needs approval");
     await shot("permission");
     await allow.click();
     await dock.getByText("Allowed · git status --short").waitFor();
+    assert.equal(await heading.getByText("Needs approval").count(), 0);
     const activity = dock.locator("summary").filter({ hasText: "tabs" });
     await activity.click();
     await dock.getByText("browzer", { exact: true }).waitFor();

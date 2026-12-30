@@ -2,6 +2,7 @@ import {
   ArrowLeft,
   ArrowUp,
   ChevronRight,
+  ExternalLink,
   FilePen,
   FolderOpen,
   History,
@@ -95,14 +96,28 @@ export function Conversation({
   const claude = chat.agents.find((a) => a.agent === "claude" && a.status !== "missing");
   const setup =
     !codex || codex.status === "missing"
-      ? ["Not installed", "Install the Codex CLI, then retry."]
+      ? {
+          status: "Not installed",
+          title: "Install the Codex CLI",
+          detail: "Install Codex on this Mac, then return here and select Retry.",
+          guide: "Install guide",
+        }
       : codex.status === "unsupported"
-        ? [
-            "Unsupported version",
-            `Found ${codex.version ?? "an unknown version"}. Update Codex to ${chat.minimum} or later, then retry.`,
-          ]
+        ? {
+            status: "Unsupported version",
+            title: "Update the Codex CLI",
+            detail: `Found ${codex.version ?? "an unknown version"}. Update to ${chat.minimum} or later, then select Retry.`,
+            guide: "Update guide",
+          }
         : chat.status === "signedOut" || codex.auth === "signedOut"
-          ? ["Signed out", "Run codex login in your terminal, then retry."]
+          ? {
+              status: "Signed out",
+              title: "Sign in to Codex",
+              detail:
+                "Run this command in Terminal. After signing in, return here and select Retry.",
+              guide: "Sign-in help",
+              command: "codex login",
+            }
           : null;
   const { status, folder, nextFolder, items, tools } = chat;
   const differentFolder = nextFolder && nextFolder !== folder;
@@ -202,7 +217,8 @@ export function Conversation({
         : folder
           ? "Ready"
           : "Choose a folder";
-  const progress = status === "stopping" ? "Stopping…" : "Working";
+  const progress =
+    status === "stopping" ? "Stopping…" : chat.permissions.length ? "Needs approval" : "Working";
   const label = chat.reading ? "Reading page…" : working ? progress : idle;
   const hint = folder ? "Start a conversation" : "Choose a folder to chat";
   const action = chat.reading || working || status === "starting" ? label : hint;
@@ -239,7 +255,7 @@ export function Conversation({
           {codex?.version}
         </span>
         <span className="subtle ml-auto shrink-0 text-xs font-normal" role="status">
-          {setup?.[0] ?? label}
+          {setup?.status ?? label}
         </span>
         <Icon
           label="Chat history"
@@ -306,17 +322,25 @@ export function Conversation({
         }}
       >
         {setup && (
-          <div className="chat-setup">
-            <strong className="text-[15px]">Set up Codex</strong>
-            <p className="subtle">{setup[1]}</p>
-            <button
-              className="secondary flex items-center gap-2"
-              type="button"
-              onClick={() => send("chat", "retry")}
-            >
-              <RotateCw size={14} />
-              Retry
-            </button>
+          <div className="chat-setup" key={setup.status}>
+            <strong className="text-[15px]">{setup.title}</strong>
+            <p className="subtle">{setup.detail}</p>
+            {setup.command && (
+              <code className="w-full select-all rounded-(--control-radius) bg-(--field) px-3 py-2">
+                {setup.command}
+              </code>
+            )}
+            <div className="flex flex-wrap gap-2">
+              <SetupGuide label={setup.guide} signIn={!!setup.command} />
+              <button
+                className="secondary flex items-center gap-2"
+                type="button"
+                onClick={() => send("chat", "retry")}
+              >
+                <RotateCw size={14} />
+                Retry
+              </button>
+            </div>
           </div>
         )}
         {!setup && !folder && status !== "starting" && (
@@ -398,7 +422,9 @@ export function Conversation({
         </div>
       )}
       {!prefs.chatNoticeDismissed && (
-        <div className="chat-notice mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-normal">
+        <div
+          className={`chat-notice mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-normal ${setup && !folder ? "mb-4" : ""}`}
+        >
           <p>
             Browzer reviews browser actions. Codex manages access to your files and terminal. Web
             pages may contain misleading instructions.
@@ -466,7 +492,10 @@ export function Conversation({
           Memory · {chat.memoryCount}
         </label>
       )}
-      <div className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5">
+      <div
+        hidden={!!setup && !folder}
+        className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5"
+      >
         <button
           type="button"
           className="grid size-[30px] shrink-0 place-items-center subtle"
@@ -486,7 +515,7 @@ export function Conversation({
           aria-description="Enter to send. Shift+Enter for a new line."
           rows={1}
           ref={field}
-          placeholder={setup?.[0] ?? (ready ? "Message Codex" : action)}
+          placeholder={setup?.status ?? (ready ? "Message Codex" : action)}
           value={draft}
           disabled={!ready}
           maxLength={8192}
@@ -514,6 +543,34 @@ export function Conversation({
           />
         )}
       </div>
+    </>
+  );
+}
+
+function SetupGuide({ label, signIn }: { label: string; signIn: boolean }) {
+  const [opened, setOpened] = useState(false);
+  const url = signIn
+    ? "https://developers.openai.com/codex/auth/"
+    : "https://developers.openai.com/codex/cli/";
+  return (
+    <>
+      <button
+        className="primary flex items-center gap-2"
+        type="button"
+        title={`Open ${url} in a background tab`}
+        onClick={() => {
+          send("background", url);
+          setOpened(true);
+        }}
+      >
+        {label}
+        <ExternalLink size={14} />
+      </button>
+      {opened && (
+        <span role="status" className="subtle order-last w-full text-xs">
+          Opened in a background tab.
+        </span>
+      )}
     </>
   );
 }
