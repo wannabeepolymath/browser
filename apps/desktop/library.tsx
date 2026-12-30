@@ -1321,8 +1321,9 @@ const appearanceSections = {
 };
 const regularSections = {
   "Saved themes and sharing":
-    "Theme name, Save theme, Import theme, Community gallery, Sync between devices",
-  "Wallpaper and Dock icon": "Choose wallpaper, Choose Dock icon, Reset icon",
+    "Theme name, Save theme, Import theme, Community gallery, Browse GitHub, Automatic sync, Sync between devices",
+  "Wallpaper and Dock icon":
+    "Choose wallpaper, Play wallpaper animation, Choose Dock icon, Reset icon",
   "Generate with Codex": "Describe your theme",
   "Websites and Reader": "Website colors, Reader typefaces, Reader line spacing",
   "Customize a website":
