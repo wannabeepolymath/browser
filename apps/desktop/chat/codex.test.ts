@@ -52,6 +52,7 @@ function session(
         case "initialize":
           assert.equal(params.clientInfo.name,"browzer");
           assert(params.clientInfo.version);
+          assert.equal(params.capabilities?.experimentalApi, true);
           return reply({userAgent:"fake"});
         case "initialized": return assert.equal(id,undefined);
         case "account/read":
@@ -549,7 +550,10 @@ for (const [name, failure] of [
         assert(!line.includes(process.env.BROWZER_TASK_TOKEN));
         const {method,id,params}=JSON.parse(line);
         const reply=result=>console.log(JSON.stringify({id,result}));
-        if(method==="initialize") reply({});
+        if(method==="initialize") {
+          assert(!params.capabilities?.experimentalApi);
+          reply({});
+        }
         if(method==="account/read") reply({account:{type:"chatgpt"}});
         if(method==="thread/start") {
           const {browzer}=params.config.mcp_servers;
