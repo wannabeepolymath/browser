@@ -125,11 +125,25 @@ function TabIcon({ url }: { url: string }) {
   return <Graphic size={16} />;
 }
 
-function AgentIcon({ status, site }: { status: string | undefined; site?: string }) {
+function AgentIcon({
+  status,
+  site,
+  number,
+}: {
+  status: string | undefined;
+  site?: string;
+  number?: number | undefined;
+}) {
   const mark = agentMark(status);
   return (
     <span className="agent-icon" aria-hidden="true">
-      {site ? <SiteIcon url={`https://${site}`} /> : <Activity size={16} />}
+      {number ? (
+        <span className="agent-ordinal">{number}</span>
+      ) : site ? (
+        <SiteIcon url={`https://${site}`} />
+      ) : (
+        <Activity size={16} />
+      )}
       {mark && (
         <span data-mark={mark} data-status={status}>
           {mark === "cursor" && <MousePointer2 size={10} fill="currentColor" />}
@@ -992,7 +1006,7 @@ function AgentGroups({
               )}
             </div>
             {sharedLabel && <bdi className="block px-2 text-xs">{sharedLabel}</bdi>}
-            {tabs.map((tab) => {
+            {tabs.map((tab, index) => {
               const state = tab.driving
                 ? "You’re driving"
                 : status === "You’re driving"
@@ -1009,7 +1023,11 @@ function AgentGroups({
                   title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
                   onClick={() => watch(tab.id)}
                 >
-                  <AgentIcon status={state} site={tab.label} />
+                  <AgentIcon
+                    status={state}
+                    site={tab.label}
+                    number={tab.label === `Tab ${index + 1}` ? index + 1 : undefined}
+                  />
                   <bdi className="truncate">{tab.label}</bdi>
                   {state && (tab.driving || tab === firstAgentTab) && (
                     <span className="task-status" data-status={state}>
@@ -1180,6 +1198,7 @@ function Browser() {
   const [s, set] = useState<State>();
   const [revealed, reveal] = useState(false);
   const [hoverRail, hover] = useState(false);
+  const [railTarget, setRailTarget] = useState("");
   const darkSystem = useMedia("(prefers-color-scheme: dark)");
   const scheduled = !!s?.prefs.appearance?.schedule;
   useEffect(() => {
@@ -1714,8 +1733,27 @@ function Browser() {
     </div>
   );
   const sidebarBar = !hideRail && tall && !compact && !horizontal && bar.length <= 2;
+  const compactNames = compact ? compactTabNames(list.ordered) : undefined;
+  const showTitle = compact && !hideRail && !hideToolbar && bar.length > 0 && !stage;
+  function identify(target: EventTarget) {
+    if (!showTitle || !(target instanceof Element)) return;
+    const row = target.closest<HTMLElement>("[data-tab], [data-watch]");
+    setRailTarget(row?.dataset.tab || row?.dataset.watch || "");
+  }
+  const agentTarget =
+    railTarget && groups.find((group) => group.tabs.some((item) => item.id === railTarget));
+  const browserTarget = compactNames?.get(railTarget);
+  const railTitle = agentTarget
+    ? `${agentTarget.name} · ${agentTarget.tabs.find((item) => item.id === railTarget)?.label}`
+    : (browserTarget ?? compactNames?.get(space.active))?.label;
   const bookmarkBar = bar.length > 0 && (
     <nav aria-label="Bookmarks bar" className="bar">
+      {showTitle && railTitle && (
+        <span className="compact-title" title={railTitle}>
+          {agentTarget ? <Activity size={14} /> : <PanelsTopLeft size={14} />}
+          <bdi className="truncate">{railTitle}</bdi>
+        </span>
+      )}
       {sidebarBar && <strong className="bar-label">Bookmarks</strong>}
       {bar.map((b) => (
         <button type="button" key={b.url} className="truncate" title={b.url} {...pageLink(b.url)}>
@@ -1913,7 +1951,6 @@ function Browser() {
     managing.current = true;
     run("workspace");
   };
-  const compactNames = compact ? compactTabNames(list.ordered) : undefined;
   const picker = list.ordered.length > 1 && (
     <label className="tab-picker flex items-center gap-1.5">
       {list.ordered.length}
@@ -2109,11 +2146,18 @@ function Browser() {
           <Workspaces s={s} space={space} manage={manage} compact={compact} />
           {compact && picker}
           {sideAddress && addressBar}
-          <div className="sidebar-lists">
+          <fieldset
+            aria-label="Sidebar"
+            className="sidebar-lists"
+            onPointerOver={(event) => identify(event.target)}
+            onPointerLeave={() => setRailTarget("")}
+            onFocus={(event) => identify(event.target)}
+            onBlur={() => setRailTarget("")}
+          >
             {order.map((key) => (
               <Fragment key={key}>{lists[key]}</Fragment>
             ))}
-          </div>
+          </fieldset>
           <footer>
             {compact && plus}
             <button

@@ -30,49 +30,64 @@ svg[data-agent-colour] {
   gap: 4px;
 }
 .agent-grid {
+  display: flex;
+  flex-wrap: wrap;
   gap: 12px;
-  --tile-width: max(230px, calc((100% + 12px) / var(--agent-columns) - 12px));
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--tile-width, 270px)), 1fr));
+  --tile-width: max(250px, calc((100% + 12px) / var(--agent-columns, 4) - 12px));
+}
+.grid-task {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--panel-radius);
+  border: 1px solid var(--edge);
+  flex: var(--tab-count) 1 calc((var(--tile-width) + 12px) * var(--tab-count) - 12px);
+}
+.grid-task-tabs {
+  display: grid;
+  flex: 1;
+  gap: 10px;
+  --tab-width: max(220px, calc((100% + 10px) / var(--agent-columns, 4) - 10px));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--tab-width)), 1fr));
 }
 .agent-grid .task-tile {
   padding: 12px;
   min-height: auto;
+  background: var(--field);
 }
 .task-tile[data-attention="true"]:not(:hover) {
-  border-color: color-mix(in srgb, var(--attention) 36%, var(--edge));
+  border-color: color-mix(in srgb, var(--attention) 45%, var(--edge));
 }
 .tile-preview {
   position: relative;
   grid-column: 2;
   grid-row: 1 / 3;
-  height: 100%;
   border-radius: var(--control-radius);
-  background: var(--field);
-}
-.tile-preview:empty {
-  display: none;
 }
 .tile-preview img {
   border-radius: inherit;
 }
 .tile-position {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--edge);
+  flex: 1;
+  grid-template-rows: 1fr auto;
 }
 .tile-position:has(.tile-preview) {
-  min-height: 100px;
+  grid-template-columns: minmax(110px, 1fr) minmax(0, 1fr);
+  min-height: 112px;
 }
-.tile-position:has(img) {
-  display: grid;
-  grid-template-columns: minmax(96px, 42%) minmax(0, 1fr);
+.tile-position:has(.tile-preview:empty) > :first-child {
+  grid-column: 1 / -1;
+}
+.tile-preview:empty {
+  display: none;
 }
 .tile-watch {
+  grid-column: 1;
+  grid-row: 2;
   width: fit-content;
   min-height: 30px;
   font-size: 13px;
-}
-.tile-position:not(:has(img)) .tile-watch {
   border-radius: var(--control-radius);
   padding: 5px 8px;
   background: var(--tint);

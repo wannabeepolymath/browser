@@ -2045,17 +2045,12 @@ function Tile({
   open: (id: string) => void;
 }) {
   const { card, id, label } = tab;
-  const name = agentName(data, card.agent.id);
   const settings = useContext(AgentContext);
   const previews = settings?.previews !== false;
   const watch = useContext(WatchContext);
   const watching = watch?.selected === id;
   const driving = data.held[id] !== undefined;
   const status = taskStatus(card, data);
-  const otherDriver =
-    status === "You’re driving" && !driving
-      ? card.tabs.findIndex((tabId) => data.held[tabId] !== undefined)
-      : -1;
   const position = card.tabs.length > 1 ? `${label} of ${card.tabs.length}` : label;
   const requested = card.handoffs.some((row) => row.request?.tabId === id);
   const detail = requested
@@ -2100,22 +2095,10 @@ function Tile({
       }}
       onClick={() => open(id)}
     >
-      <span className="flex w-full items-center gap-2">
-        <AgentGlyph badge={agentBadge(settings, card.agent.id)} />
-        <bdi className="subtle flex-1 truncate" title={name}>
-          {name}
-        </bdi>
-        <span className="agent-status" data-group={status}>
-          {otherDriver >= 0 ? `Driving tab ${otherDriver + 1}` : status}
-          <StatusIcon status={status} card={card} />
-        </span>
+      <span className="sr-only">
+        {taskName(card, data)} · {status !== "You’re driving" && status}
       </span>
-      {card.objective && (
-        <bdi className="line-clamp-2 font-semibold wrap-anywhere" title={card.objective}>
-          {card.objective}
-        </bdi>
-      )}
-      <span className="tile-position flex w-full items-center gap-2">
+      <span className="tile-position grid w-full gap-2">
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex items-center gap-1.5 text-[15px] font-semibold tabular-nums">
             <Monitor size={15} aria-hidden="true" /> {position}
@@ -2144,14 +2127,29 @@ function Tile({
           </span>
         )}
         <span className="tile-watch flex shrink-0 items-center gap-1.5 font-medium text-(--accent)">
-          <Eye size={14} /> Watch {label.toLowerCase()}
+          <Eye size={14} />
+          {driving || watching
+            ? "View tab"
+            : requested
+              ? "View request"
+              : card.tabs.length === 1 && card.state === "waiting_auth"
+                ? "View sign-in"
+                : `Watch ${label.toLowerCase()}`}
         </span>
       </span>
     </button>
   );
 }
 
-export function Grid({ data, open }: { data: Centre; open: (id: string) => void }) {
+export function Grid({
+  data,
+  open,
+  now = Date.now(),
+}: {
+  data: Centre;
+  open: (id: string) => void;
+  now?: number;
+}) {
   const settings = useContext(AgentContext);
   const columns = settings?.columns;
   const [tiles] = useState<Tiles>(() => new Map());
@@ -2164,16 +2162,60 @@ export function Grid({ data, open }: { data: Centre; open: (id: string) => void 
     return <p className="subtle">No active tabs. Switch to List to search tasks.</p>;
   return (
     <div
-      className="grid agent-grid"
+      className="agent-grid"
       style={
         columns && columns !== "Auto"
           ? ({ "--agent-columns": columns } as React.CSSProperties)
           : undefined
       }
     >
-      {tabs.map((tab) => (
-        <Tile key={tab.id} tab={tab} data={data} tiles={tiles} open={open} />
-      ))}
+      {Array.from(
+        Map.groupBy(tabs, (tab) => tab.card),
+        ([card, group]) => {
+          const name = agentName(data, card.agent.id);
+          const status = taskStatus(card, data);
+          const driver = card.tabs.findIndex((id) => data.held[id] !== undefined);
+          const width =
+            columns && columns !== "Auto" ? Math.min(Number(columns), group.length) : group.length;
+          return (
+            <fieldset
+              key={card.id}
+              aria-label={taskName(card, data)}
+              className="grid-task min-w-0"
+              style={{ "--tab-count": width } as React.CSSProperties}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <AgentGlyph badge={agentBadge(settings, card.agent.id)} />
+                <bdi className="subtle flex-1 truncate" title={name}>
+                  {name}
+                </bdi>
+                <span className="agent-status" data-group={status}>
+                  {status === "You’re driving" && driver >= 0 && group.length > 1
+                    ? `Driving tab ${driver + 1}`
+                    : status}
+                  <StatusIcon status={status} card={card} />
+                </span>
+              </div>
+              <div className="flex items-baseline gap-3">
+                <bdi
+                  className="line-clamp-2 flex-1 font-semibold wrap-anywhere"
+                  title={card.objective || name}
+                >
+                  {taskName(card, data)}
+                </bdi>
+                <span className="subtle text-(length:--detail-size) tabular-nums">
+                  {elapsed(card, now)}
+                </span>
+              </div>
+              <div className="grid-task-tabs">
+                {group.map((tab) => (
+                  <Tile key={tab.id} tab={tab} data={data} tiles={tiles} open={open} />
+                ))}
+              </div>
+            </fieldset>
+          );
+        },
+      )}
     </div>
   );
 }
@@ -2409,9 +2451,7 @@ export function ProjectPicker({
           onChange={(e) => edit(e.target.value)}
         />
         <button
-          className={
-            source ? "secondary" : "primary inline-flex items-center gap-2 disabled:opacity-65"
-          }
+          className={source ? "secondary" : "primary project-create inline-flex items-center gap-2"}
           type="submit"
           disabled={!name.trim() || projects.length === 50}
         >
@@ -2923,6 +2963,7 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
             </div>
             {grid && (
               <Grid
+                now={now}
                 data={data}
                 open={(id) => {
                   returnTile.current = id;

@@ -121,6 +121,9 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
       const html = render(previews);
       expect(html).toContain('data-agent-colour="Violet"');
       expect(html).toContain('title="Scout"');
+      expect(html.match(/title="Compare two routes"/g)).toHaveLength(1);
+      expect(html.match(/data-tile="/g)).toHaveLength(2);
+      expect(html.match(/<fieldset/g)).toHaveLength(1);
       expect(html).toContain(previews ? "No preview yet" : "Previews off");
       expect(html.match(/class="tile-preview"/g) ?? []).toHaveLength(previews ? 2 : 0);
       expect(html).not.toContain("task-only.test");
@@ -161,6 +164,8 @@ test("grid reserves previews by preference and keeps each Watch target distinct"
     card.state = "waiting_auth";
     expect(render(true)).not.toContain("Waiting for sign-in");
     card.tabs = ["b"];
+    expect(render(true)).toContain("View sign-in");
+    expect(render(true, "b")).not.toContain("View sign-in");
     expect(render(true)).toContain("Waiting for sign-in");
     expect(render(true)).toContain("task-only.test");
     expect(render(false)).not.toContain("task-only.test");

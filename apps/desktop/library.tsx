@@ -1891,6 +1891,21 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
   const [deleting, confirm] = useState("");
   const trigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLElement>(null);
+  const removing = useRef<{ button: HTMLButtonElement; index: number } | null>(null);
+  function remember(button: HTMLButtonElement, id: string) {
+    removing.current = { button, index: projects?.findIndex((p) => p.id === id) ?? 0 };
+  }
+  useLayoutEffect(() => {
+    const pending = removing.current;
+    const root = list.current;
+    if (!pending || !root || pending.button.isConnected) return;
+    removing.current = null;
+    if (document.activeElement !== document.body) return;
+    const rows = root.querySelectorAll<HTMLElement>("[data-project]");
+    const next = rows[Math.min(pending.index, (projects?.length ?? 0) - 1)];
+    (next ?? root.querySelector("input"))?.focus();
+  }, [projects]);
   function cancelDelete() {
     flushSync(() => confirm(""));
     trigger.current?.focus();
@@ -1904,24 +1919,27 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     return (
       <button
         type="button"
-        className="link subtle text-[13px]"
+        className="link inline-flex items-center gap-1.5 text-[13px]"
         aria-label={`Remove ${title} from project`}
         title={`Remove ${title} from project`}
         onKeyDown={preventRepeatedEnter}
-        onClick={() => send("project", ["remove", id, key])}
+        onClick={(e) => {
+          remember(e.currentTarget, id);
+          send("project", ["remove", id, key]);
+        }}
       >
-        Remove from project
+        <CircleX size={14} aria-hidden="true" /> Remove from project
       </button>
     );
   }
   return (
-    <section aria-label="Projects">
+    <section ref={list} aria-label="Projects">
       <ProjectPicker projects={projects ?? []} />
       {!projects?.length && (
         <p className="subtle">Create a project to keep pages and saved tasks together.</p>
       )}
       {projects?.map(({ id, name, pages, tasks }) => (
-        <section key={id} aria-label={name} className="mt-6">
+        <section key={id} data-project={id} tabIndex={-1} aria-label={name} className="mt-6">
           <div className="row">
             <Folder size={17} aria-hidden="true" className="text-(--accent)" />
             <label
@@ -1978,7 +1996,10 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 <button
                   type="button"
                   className="warning"
-                  onClick={() => send("project", ["delete", id])}
+                  onClick={(e) => {
+                    remember(e.currentTarget, id);
+                    send("project", ["delete", id]);
+                  }}
                 >
                   Delete project
                 </button>
@@ -1997,7 +2018,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               type="button"
               aria-label={`Delete ${name}`}
               title={`Delete ${name}`}
-              className="link subtle text-[13px]"
+              className="link inline-flex items-center gap-1.5 text-[13px]"
               onKeyDown={preventRepeatedEnter}
               onClick={(e) => {
                 trigger.current = e.currentTarget;
@@ -2005,7 +2026,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 cancel.current?.focus();
               }}
             >
-              Delete project…
+              <Trash2 size={14} aria-hidden="true" /> Delete project…
             </button>
           </div>
           {!pages.length && !tasks.length && (
