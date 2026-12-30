@@ -1,10 +1,12 @@
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowUp,
   ChevronRight,
   CircleStop,
   ExternalLink,
   FilePen,
+  FileText,
   FolderOpen,
   History,
   ListPlus,
@@ -14,6 +16,7 @@ import {
   Square,
   SquarePen,
   Terminal,
+  TextSelect,
   Trash2,
   TriangleAlert,
   Wrench,
@@ -142,12 +145,13 @@ export function Conversation({
     }
   }, [chat.sent]);
   const field = useRef<HTMLTextAreaElement>(null);
-  const log = useRef<HTMLDivElement>(null);
+  const log = useRef<HTMLElement>(null);
   const heading = useRef<HTMLDivElement>(null);
   const returnTo = useRef({ top: 0, taskIndex: -1 });
   const panel = canSave && (!!chat.history || saving !== undefined);
   const wasInPanel = useRef(panel);
   const follow = useRef(true);
+  const [earlier, readingEarlier] = useState(false);
   const focus = useRef(true);
   useLayoutEffect(() => {
     const node = log.current;
@@ -185,6 +189,7 @@ export function Conversation({
     skip(false);
     focus.current = true;
     follow.current = true;
+    readingEarlier(false);
   }
   function submit() {
     if (!ready || !draft.trim() || changed) return;
@@ -192,9 +197,9 @@ export function Conversation({
     else if (attached) send("chat", "send", draft, attached);
     else send("chat", "send", draft);
   }
-  function suggestion(text: string, withPage = false) {
+  function suggestion(text: string, Graphic: typeof FolderOpen, withPage = false) {
     if (withPage && !canAttach) return null;
-    const Graphic = withPage ? Paperclip : FolderOpen;
+
     return (
       <button
         type="button"
@@ -328,12 +333,15 @@ export function Conversation({
           </span>
         </button>
       )}
-      <div
-        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-4 leading-relaxed border-t border-(--edge)"
+      <section
+        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
+        aria-label="Conversation"
+        tabIndex={items.length ? 0 : -1}
         data-start={ready && !items.length}
         ref={log}
         onScroll={({ currentTarget: n }) => {
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
+          readingEarlier(!follow.current);
         }}
       >
         {setup && (
@@ -381,6 +389,11 @@ export function Conversation({
           <>
             <div className="space-y-1">
               <strong className="text-[15px]">Start a conversation</strong>
+              {!chat.page && !changed && (
+                <p className="subtle">
+                  Ask about your project here. Open a webpage to attach it or share selected text.
+                </p>
+              )}
               {canAttach && !changed && (
                 <p className="subtle">
                   Attach this page to share it when you send. Select text first to share only the
@@ -389,9 +402,9 @@ export function Conversation({
               )}
             </div>
             <div className="space-y-2">
-              {suggestion("Summarise this page", true)}
-              {suggestion("Explain the selected text", true)}
-              {suggestion("What does this project do?")}
+              {suggestion("Summarise this page", FileText, true)}
+              {suggestion("Explain the selected text", TextSelect, true)}
+              {suggestion("What does this project do?", FolderOpen)}
             </div>
           </>
         )}
@@ -419,7 +432,23 @@ export function Conversation({
         <div className="sr-only" aria-live="polite">
           {ready && last && "text" in last ? last.text : ""}
         </div>
-      </div>
+      </section>
+      {earlier && items.length > 0 && (
+        <button
+          type="button"
+          className="mx-auto flex min-h-[30px] shrink-0 items-center gap-1 px-3 text-xs text-(--accent)"
+          onClick={() => {
+            const node = log.current;
+            if (!node) return;
+            follow.current = true;
+            readingEarlier(false);
+            if (ready) field.current?.focus({ preventScroll: true });
+            else node.focus({ preventScroll: true });
+          }}
+        >
+          <ArrowDown size={14} aria-hidden="true" /> Jump to latest
+        </button>
+      )}
       {saved && (
         <div className="mx-4 flex flex-wrap items-center gap-2 text-xs">
           <p role="status" className="subtle mr-auto">
@@ -494,7 +523,25 @@ export function Conversation({
           </button>
         </div>
       )}
-      {chat.models.length > 0 && <ModelControls models={chat.models} prefs={prefs} ready={ready} />}
+      {!setup && status === "closed" && folder && (
+        <button
+          type="button"
+          className="secondary mx-4 mt-2 flex items-center justify-center gap-2"
+          onClick={start}
+        >
+          <SquarePen size={15} aria-hidden="true" /> Start a new conversation
+        </button>
+      )}
+      {chat.models.length > 0 ? (
+        <ModelControls models={chat.models} prefs={prefs} ready={ready} />
+      ) : (
+        ready &&
+        (prefs.chatModel || prefs.chatEffort) && (
+          <p role="status" className="mx-4 mt-2 text-xs subtle">
+            Using Codex defaults until model choices are available.
+          </p>
+        )
+      )}
       {chat.memoryCount > 0 && (
         <label
           className="mx-4 mt-2 flex min-h-6 items-center gap-2 text-xs subtle"
@@ -821,7 +868,14 @@ function Entry({
           </span>
           <ChevronRight size={14} className="group-open:rotate-90" />
         </summary>
-        <pre>{item.detail}</pre>
+        {item.detail && (
+          <div className="ml-1 border-l-2 border-(--edge) py-1 pl-3 wrap-anywhere">
+            <span className="font-medium text-(--ink)">
+              {item.kind === "mcp" ? "Server" : item.kind === "file" ? "Files" : "Command"}
+            </span>
+            <code className="ml-2 whitespace-pre-wrap">{item.detail}</code>
+          </div>
+        )}
       </details>
     );
   }

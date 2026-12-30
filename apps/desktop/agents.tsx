@@ -2386,6 +2386,8 @@ export function ProjectPicker({
 }) {
   const [creating, create] = useState(false);
   const [name, edit] = useState("");
+  if (!source && projects.length === 50)
+    return <p className="subtle">You have 50 projects. Delete one to create another.</p>;
   if (!source || creating || (!projects.length && close))
     return (
       <form
@@ -2407,10 +2409,13 @@ export function ProjectPicker({
           onChange={(e) => edit(e.target.value)}
         />
         <button
-          className="secondary"
+          className={
+            source ? "secondary" : "primary inline-flex items-center gap-2 disabled:opacity-65"
+          }
           type="submit"
           disabled={!name.trim() || projects.length === 50}
         >
+          {!source && <Plus size={15} aria-hidden="true" />}
           {source ? "Create and add" : "Create project"}
         </button>
         {source && !close && <Icon label="Cancel" icon={X} click={() => create(false)} />}

@@ -1889,6 +1889,12 @@ function bytes(n: number) {
 }
 function Projects({ state: { projects, projectTasks } }: { state: State }) {
   const [deleting, confirm] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  function cancelDelete() {
+    flushSync(() => confirm(""));
+    trigger.current?.focus();
+  }
   const [error, show] = useState<{ id: string; message: string }>();
   async function runTask(id: string) {
     const result = await window.browzer.saved("run", id).catch(() => "Couldn’t run saved task.");
@@ -1900,6 +1906,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
         type="button"
         className="link subtle text-[13px]"
         aria-label={`Remove ${title} from project`}
+        title={`Remove ${title} from project`}
         onKeyDown={preventRepeatedEnter}
         onClick={() => send("project", ["remove", id, key])}
       >
@@ -1925,26 +1932,47 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 key={name}
                 className="field font-semibold min-w-0"
                 aria-label={`Rename ${name}`}
+                aria-description="Enter to save, Escape to cancel"
+                readOnly={deleting === id}
                 title={name}
                 maxLength={40}
                 defaultValue={name}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Escape") e.currentTarget.value = name;
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    e.currentTarget.value = name;
+                  }
                   if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
                 }}
                 onBlur={(e) => {
                   const value = e.target.value.trim();
-                  e.target.value = value || name;
+                  // Show the saved title until the desktop confirms a rename.
+                  e.target.value = name;
                   if (value && value !== name) send("project", ["rename", id, value]);
                 }}
               />
-              <Pencil className="subtle shrink-0" aria-hidden="true" size={13} />
+              {deleting !== id && (
+                <span className="subtle flex shrink-0 items-center gap-1 text-[13px]">
+                  <Pencil aria-hidden="true" size={15} />
+                  Rename
+                </span>
+              )}
             </label>
             {deleting === id ? (
-              <>
+              <fieldset
+                className="flex min-w-0 flex-wrap items-center gap-2"
+                aria-label={`Delete ${name}?`}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation();
+                    cancelDelete();
+                  }
+                  preventRepeatedEnter(e);
+                }}
+              >
                 <span>Delete this project? Bookmarks and saved tasks will stay.</span>
-                <button type="button" onClick={() => confirm("")}>
+                <button ref={cancel} type="button" onClick={cancelDelete}>
                   Cancel
                 </button>
                 <button
@@ -1954,26 +1982,31 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 >
                   Delete project
                 </button>
-              </>
+              </fieldset>
             ) : (
-              <>
-                {pages.length > 0 && (
-                  <button type="button" onClick={() => send("openProject", id)}>
-                    {tasks.length
-                      ? `Open ${pages.length} ${pages.length === 1 ? "page" : "pages"} in new workspace`
-                      : "Open all in new workspace"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  aria-label={`Delete ${name}`}
-                  className="link warning text-[13px]"
-                  onClick={() => confirm(id)}
-                >
-                  Delete project…
+              pages.length > 0 && (
+                <button type="button" onClick={() => send("openProject", id)}>
+                  {tasks.length
+                    ? `Open ${pages.length} ${pages.length === 1 ? "page" : "pages"} in new workspace`
+                    : "Open all in new workspace"}
                 </button>
-              </>
+              )
             )}
+            <button
+              hidden={deleting === id}
+              type="button"
+              aria-label={`Delete ${name}`}
+              title={`Delete ${name}`}
+              className="link subtle text-[13px]"
+              onKeyDown={preventRepeatedEnter}
+              onClick={(e) => {
+                trigger.current = e.currentTarget;
+                flushSync(() => confirm(id));
+                cancel.current?.focus();
+              }}
+            >
+              Delete project…
+            </button>
           </div>
           {!pages.length && !tasks.length && (
             <p className="subtle">Add a page from the address bar or a saved task from Agents.</p>

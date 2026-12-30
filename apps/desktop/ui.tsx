@@ -50,14 +50,27 @@ export function takeSettingsTarget() {
 
 const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
 
-export function SiteIcon({ url }: { url: string }) {
+export function SiteIcon({ url, position }: { url: string; position?: number }) {
   const host = URL.parse(url)?.hostname.replace(/^www\./, "");
   if (!host) return <Globe2 size={16} />;
   let hue = 0;
   for (const char of host) hue = (31 * hue + char.charCodeAt(0)) % tileColours.length;
   return (
-    <span aria-hidden="true" className="site-icon" style={{ backgroundColor: tileColours[hue] }}>
-      {host.charAt(0).toUpperCase()}
+    <span
+      aria-hidden="true"
+      className="site-icon"
+      style={{
+        backgroundColor: tileColours[hue],
+        ...(position && {
+          width: "auto",
+          minWidth: 20,
+          height: 20,
+          paddingInline: 2,
+          fontSize: position < 100 ? 12 : 10,
+        }),
+      }}
+    >
+      {position ?? host.charAt(0).toUpperCase()}
     </span>
   );
 }

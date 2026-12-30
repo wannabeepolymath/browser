@@ -226,6 +226,23 @@ test("chat keeps review and model controls available after the notice is dismiss
       expect(html).toContain('aria-label="Attach this page"');
       expect(html).toContain('aria-label="Send"');
     }
+    function view(state: ChatState, prefs = defaults) {
+      return renderToStaticMarkup(
+        createElement(Conversation, { chat: state, waiting: 0, prefs, close() {}, review() {} }),
+      );
+    }
+    expect(view(chat)).toContain("Open a webpage");
+    const page = { key: "p", title: "Library", host: "example.test", icon: undefined };
+    expect(view({ ...chat, page })).not.toContain("Open a webpage");
+    const saved = { ...defaults, chatModel: "test" };
+    const fallback = "Using Codex defaults";
+    expect(view({ ...chat, models: [] }, saved)).toContain(fallback);
+    expect(view(chat, saved)).not.toContain(fallback);
+    expect(view({ ...chat, models: [] })).not.toContain(fallback);
+    expect(view({ ...chat, status: "closed", models: [] }, saved)).toContain(
+      "Start a new conversation",
+    );
+    expect(view(chat)).not.toContain("Start a new conversation");
     for (const nextFolder of ["", "/work/reading"]) {
       const html = renderToStaticMarkup(
         createElement(Conversation, {

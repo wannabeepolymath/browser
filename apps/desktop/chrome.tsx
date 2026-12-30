@@ -204,7 +204,8 @@ function Strip({
   }, [order, space.active, space.id]);
   function rows(items: Tab[], dimmed = false) {
     return items.map((t) => {
-      const title = compactNames?.get(t.id)?.label ?? tabTitle(t);
+      const compactName = compactNames?.get(t.id);
+      const title = compactName?.label ?? tabTitle(t);
       const label = t.asleep ? `${title} · Asleep` : title;
       const status = [
         t.crashed || t.error ? "Page unavailable" : t.loading && "Loading",
@@ -272,6 +273,8 @@ function Strip({
               <AgentIcon status={activity} />
             ) : t.icon ? (
               <img alt="" src={t.icon} width="16" height="16" />
+            ) : compactName?.position ? (
+              <SiteIcon url={t.url} position={compactName.position} />
             ) : (
               <TabIcon url={t.url} />
             )}

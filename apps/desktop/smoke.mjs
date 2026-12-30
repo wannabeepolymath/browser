@@ -2477,6 +2477,7 @@ try {
     const pid = Number(readFileSync(join(bin, "pid"), "utf8"));
     assert.ok(pid > 1);
     await model.waitFor();
+    await dock.getByText(/Open a webpage to attach/).waitFor();
     await shot("ready");
     assert.ok(await input.evaluate((el) => el === document.activeElement));
     assert.deepEqual(await options(model), ["Codex default", "Fast <preview>", "Deep reasoning"]);
@@ -2543,6 +2544,7 @@ try {
     assert.equal(await heading.getByText("Needs approval").count(), 0);
     const activity = dock.locator("summary").filter({ hasText: "tabs" });
     await activity.click();
+    await dock.getByText("Server", { exact: true }).waitFor();
     await dock.getByText("browzer", { exact: true }).waitFor();
     await dock.getByText("The working tree is clean.", { exact: false }).first().waitFor();
     await ready.waitFor();
@@ -2592,6 +2594,10 @@ try {
             assert.deepEqual(options, [
               `1. Local library · ${new URL(url).host}/`,
               `2. Local library · ${new URL(url).host}/books`,
+            ]);
+            assert.deepEqual(await page.locator(".tab-select .site-icon").allTextContents(), [
+              "1",
+              "2",
             ]);
             const labels = await page
               .locator(".tab-select")
@@ -2775,6 +2781,7 @@ try {
     await dock.getByText("Still here.", { exact: true }).first().waitFor();
     await ready.waitFor();
     assert.equal(await model.or(effort).count(), 0);
+    await dock.getByText(/Using Codex defaults/).waitFor();
     await shot("unavailable");
     await cmd("private");
     const privateChrome = () =>

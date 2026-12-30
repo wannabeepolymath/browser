@@ -600,11 +600,26 @@ test("compact tabs distinguish matching titles without adding query strings to l
     { id: "d", title: "New tab", url: home },
   ];
   expect([...compactTabNames(pages).values()]).toEqual([
-    { title: "Library · example.test/", label: "Library · example.test/ · Tab 1" },
-    { title: "Library · example.test/books", label: "Library · example.test/books · Tab 2" },
+    { position: 1, title: "Library · example.test/", label: "Library · example.test/ · Tab 1" },
+    {
+      position: 2,
+      title: "Library · example.test/books",
+      label: "Library · example.test/books · Tab 2",
+    },
     { title: "Notes", label: "Notes" },
     { title: "New tab", label: "New tab" },
   ]);
+});
+
+test("compact fallback icons follow picker order for repeated sites with different titles", () => {
+  const a = { id: "a", title: "Books", url: "https://library.test/books?q=one" };
+  const b = { id: "b", title: "Saved", url: "https://library.test/saved" };
+  const c = { id: "c", title: "Books", url: "https://other.test/read" };
+  const names = compactTabNames([b, c, a]);
+  expect(names.get("b")?.position).toBe(1);
+  expect(names.get("a")?.position).toBe(3);
+  expect(names.get("c")?.position).toBeUndefined();
+  expect(compactTabNames([a]).get("a")?.position).toBeUndefined();
 });
 
 test("compact tabs handle missing, loading and repeated URL titles", () => {

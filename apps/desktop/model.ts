@@ -292,25 +292,32 @@ export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
 }
 export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error">[]) {
   const counts = new Map<string, number>();
+  const sites = new Map<string, number>();
   const titles = tabs.map((tab) => {
     const name = tabTitle(tab);
     // A loading or untitled page uses the URL as its title. A fragment change
     // can leave the old URL in place until the page supplies its own title.
     const fallback = !name || name === tab.url || /^https?:\/\//i.test(name);
-    const url = fallback && web(tab.url) ? new URL(tab.url) : null;
-    const title = url ? url.host + url.pathname : name || "Untitled";
+    const url = web(tab.url) ? new URL(tab.url) : null;
+    const site = url?.hostname.replace(/^www\./, "");
+    if (site) sites.set(site, (sites.get(site) ?? 0) + 1);
+    const title = fallback && url ? url.host + url.pathname : name || "Untitled";
     counts.set(title, (counts.get(title) ?? 0) + 1);
-    return { tab, title };
+    return { tab, title, site, url };
   });
-  const names = new Map<string, { title: string; label: string }>();
-  titles.forEach(({ tab, title }, index) => {
+  const names = new Map<string, { title: string; label: string; position?: number }>();
+  titles.forEach(({ tab, title, site, url }, index) => {
     const duplicate = counts.get(title) !== 1;
-    if (duplicate && web(tab.url)) {
-      const url = new URL(tab.url);
+    if (duplicate && url) {
       const location = url.host + url.pathname;
       if (title !== location) title += ` · ${location}`;
     }
-    names.set(tab.id, { title, label: duplicate ? `${title} · Tab ${index + 1}` : title });
+    names.set(tab.id, {
+      title,
+      label: duplicate ? `${title} · Tab ${index + 1}` : title,
+      // Match the picker when the same site would repeat its fallback initial.
+      ...(site && sites.get(site) !== 1 && { position: index + 1 }),
+    });
   });
   return names;
 }
