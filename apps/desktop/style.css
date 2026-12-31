@@ -176,9 +176,20 @@ aside :is(.icon, .sidebar-action)[data-active="true"] {
   flex: none;
 }
 aside .tab-picker {
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-rows: 14px 15px;
+  align-content: center;
   justify-content: center;
   padding-inline: 0;
-  gap: 2px;
+  gap: 0 2px;
+  line-height: 1;
+}
+:where(aside .tab-picker) > span {
+  grid-column: 1 / -1;
+  text-align: center;
+  font-size: 11px;
+  line-height: 14px;
 }
 aside .workspaces {
   font-size: 15px;
@@ -1007,7 +1018,7 @@ header > .bar {
   align-items: center;
   flex: none;
   gap: 7px;
-  width: min(32%, 260px);
+  width: min(55%, 320px);
   padding-inline: 6px 12px;
   margin-right: 5px;
   border-right: 1px solid var(--edge);
@@ -1018,9 +1029,7 @@ header > .bar {
   color: var(--accent);
 }
 .compact-title[data-preview="true"] {
-  width: max-content;
-  min-width: min(32%, 260px);
-  max-width: min(65%, 460px);
+  color: var(--accent);
 }
 aside .bar {
   flex-direction: column;
@@ -1944,11 +1953,10 @@ header .agent-badge:has(strong) {
 .sidebar-list:has(~ .agent-groups > :where(section:only-child)) {
   max-height: max(156px, 100% - 190px - var(--bookmarks-space, 0px));
 }
-/* Compact rails have no intervening headers or bookmark rows. Share the space
-   between the two scrolling lists and keep at least one row of each in reach. */
+/* Keep one row of each list in reach, allowing for the Tasks label. */
 [data-compact="true"] .sidebar-list:has(~ .agent-groups) {
-  min-height: min(50%, 50px);
-  max-height: max(50%, 100% - 52px);
+  min-height: min(50% - 10px, 50px);
+  max-height: max(50%, 100% - 60px);
 }
 .agent-groups {
   overflow: auto;
@@ -1977,12 +1985,25 @@ header .agent-badge:has(strong) {
   padding-inline: 27px 8px;
   gap: 10px;
 }
+.rail-task-label {
+  flex: none;
+  text-align: center;
+  line-height: 20px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
 [data-compact="true"] .agent-groups:has(button) {
   flex-shrink: 0;
-  max-height: 50%;
-  margin-top: 6px;
-  padding-top: 8px;
-  border-top: 1px solid var(--edge);
+  max-height: calc(50% - 10px);
+}
+@container tab-column (height < 120px) {
+  .rail-task-label {
+    display: none;
+  }
+  [data-compact="true"] .agent-groups:has(button) {
+    max-height: 50%;
+  }
 }
 [data-compact="true"] .agent-groups section:has(button) {
   margin-bottom: 4px;
@@ -2657,6 +2678,9 @@ main:has(.agent-panel) {
 .settings-return {
   display: none;
 }
+.settings-count {
+  display: none;
+}
 .settings-index h1 {
   margin: 0 0 20px 8px;
 }
@@ -2815,6 +2839,9 @@ main:has(.agent-panel) {
 .settings-content label.row > input[type="checkbox"]:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+.settings-content label.row > input[type="checkbox"]:enabled:not(:checked) {
+  box-shadow: inset 0 0 0 1px var(--muted);
 }
 .settings-content [aria-label="Passwords"] :is(.secondary, .field):disabled {
   cursor: not-allowed;
@@ -2978,6 +3005,25 @@ main:has(.agent-panel) {
   }
   .settings-links button > svg {
     display: none;
+  }
+  .settings-page .settings-index:has(.settings-count) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    max-height: 65%;
+    & .page-search {
+      grid-column: 2;
+      width: 100%;
+    }
+    & .settings-count {
+      display: block;
+    }
+    & .settings-links {
+      grid-column: 1 / -1;
+      align-self: stretch;
+      overflow-y: auto;
+      scrollbar-width: thin;
+    }
   }
 }
 @container (width < 635px) {
@@ -3372,6 +3418,22 @@ main:has(.agent-panel) {
 .library-page .history-visits .row .icon {
   width: 34px;
   height: 34px;
+}
+@container (width < 560px) {
+  .history-visits .row .icon > span {
+    display: none;
+  }
+}
+@container (width >= 560px) {
+  .library-page .history-visits .row .icon {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    width: auto;
+    padding-inline: 8px;
+    font-size: var(--detail-size);
+    color: var(--muted);
+  }
 }
 .history-visits .row:last-child {
   border-bottom: 1px solid var(--hover);

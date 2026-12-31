@@ -269,6 +269,21 @@ export function Conversation({
     wasInPanel.current = panel;
     if (node && follow.current && !onboarding && !starter) node.scrollTop = node.scrollHeight;
   });
+  useLayoutEffect(() => {
+    const node = log.current;
+    if (!node || panel || onboarding || starter) return;
+    // A resize can reveal the last line without changing the scroll offset.
+    const observer = new ResizeObserver(() => {
+      if (follow.current) node.scrollTop = node.scrollHeight;
+      if (node.scrollHeight - node.scrollTop - node.clientHeight < 2) {
+        follow.current = true;
+        readingEarlier(false);
+        setAbove(node.scrollTop > 1);
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [panel, onboarding, starter]);
   // Only reveal a focused draft when its geometry changes. Streaming replies
   // must leave a reader's scroll position alone.
   useLayoutEffect(() => {
@@ -314,6 +329,10 @@ export function Conversation({
     focus.current = true;
     follow.current = true;
     readingEarlier(false);
+  }
+  function setAttachment(key?: string) {
+    attach(key);
+    field.current?.focus();
   }
   function submit() {
     if (!ready || !draft.trim() || changed) return;
@@ -690,12 +709,6 @@ export function Conversation({
             <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
           </div>
         )}
-        {page && !condensed && (
-          <p className="mx-4 mt-1 text-xs subtle" role="status">
-            Sends selected text, or page text if nothing is selected. Includes the title, site and
-            path.
-          </p>
-        )}
         {!onboarding && !condensed && notice}
         {chat.memoryDeleted && (
           <div className="mx-4 mt-3 flex items-center gap-2 text-xs subtle" role="status">
@@ -753,11 +766,6 @@ export function Conversation({
                 <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />
               )}
               <span className="min-w-0 flex-1 py-1">
-                {condensed && (
-                  <span className="block font-medium" role="status">
-                    Sends selected text, or page text if none is selected.
-                  </span>
-                )}
                 <bdi className="block truncate font-medium" title={page.title}>
                   {page.title}
                 </bdi>
@@ -765,18 +773,42 @@ export function Conversation({
                   {page.host}
                   {page.path}
                 </bdi>
+                <span className={condensed ? "block" : "block mt-1"} role="status">
+                  Sends selected text, or page text if none is selected.
+                  {!condensed && " Includes the title, site and path."}
+                </span>
               </span>
             </>
           ) : (
-            <span className="mr-auto warning" role="status">
-              Page changed. Reattach or dismiss.
-            </span>
+            <>
+              <span className="min-w-0 flex-1 py-1" role="status">
+                <span className="warning font-medium">Page changed.</span>
+                {chat.page ? (
+                  <bdi dir="ltr" className="block truncate" title={chat.page.host + chat.page.path}>
+                    {chat.page.host}
+                    {chat.page.path}
+                  </bdi>
+                ) : (
+                  " This page can’t be attached."
+                )}
+              </span>
+              {canAttach && (
+                <button
+                  type="button"
+                  aria-label="Attach this page"
+                  className="link shrink-0"
+                  onClick={() => setAttachment(chat.page?.key)}
+                >
+                  Attach page
+                </button>
+              )}
+            </>
           )}
           <Icon
             label={page ? "Remove attached page" : "Dismiss page change"}
             icon={X}
             disabled={chat.reading}
-            click={() => attach(undefined)}
+            click={() => setAttachment(undefined)}
           />
         </div>
       )}
@@ -784,20 +816,19 @@ export function Conversation({
         hidden={!!setup && (onboarding || !folder)}
         className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5"
       >
-        <button
-          type="button"
-          className="chat-attach flex size-[30px] shrink-0 items-center justify-center gap-1 subtle text-xs"
-          title="Attach this page"
-          aria-label="Attach this page"
-          disabled={!canAttach}
-          onClick={() => {
-            attach(chat.page?.key);
-            field.current?.focus();
-          }}
-        >
-          <Paperclip size={16} />
-          {canAttach && !condensed && <span>Attach page</span>}
-        </button>
+        {!changed && (
+          <button
+            type="button"
+            className="chat-attach flex size-[30px] shrink-0 items-center justify-center gap-1 subtle text-xs"
+            title="Attach this page"
+            aria-label="Attach this page"
+            disabled={!canAttach}
+            onClick={() => setAttachment(chat.page?.key)}
+          >
+            <Paperclip size={16} />
+            {canAttach && !condensed && <span>Attach page</span>}
+          </button>
+        )}
         <textarea
           className="flex-1 min-w-0 max-h-[min(15vh,8rem)] resize-none outline-none [field-sizing:content] min-h-[30px] py-[5px] leading-normal"
           aria-label="Message Codex"

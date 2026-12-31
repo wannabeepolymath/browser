@@ -17,8 +17,8 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   const shell = page.locator(".shell");
   const look = page.locator('[data-setting="appearance"]');
   const button = (name) => look.getByRole("button", { name, exact: true });
-  const choose = (label, value) =>
-    look.getByRole("combobox", { name: label, exact: true }).selectOption(value);
+  const choice = (name) => look.getByRole("combobox", { name, exact: true });
+  const choose = (label, value) => choice(label).selectOption(value);
   const expand = (name) => look.getByText(name, { exact: true }).click();
   const jump = async () => {
     await page
@@ -443,7 +443,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     await choose("Browser color mode", mode);
     await page.waitForFunction(
       ([node, mode]) => node.value === mode,
-      [await look.getByLabel("Browser color mode", { exact: true }).elementHandle(), mode],
+      [await choice("Browser color mode").elementHandle(), mode],
     );
     assert.equal(await galleryPaper(), paper);
     assert.ok(await schedule.isChecked());
@@ -602,6 +602,16 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   const query = page.getByRole("searchbox", { name: "Search settings" });
   const draft = "a { color: #117755; }";
   await css.fill(draft);
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  await query.fill("sidebar");
+  await sections.getByRole("button", { name: /Accessibility and text/ }).press("Enter");
+  assert.ok(
+    await look
+      .getByRole("slider", { name: "Sidebar text", exact: true })
+      .evaluate((el) => el === document.activeElement),
+  );
+  assert.equal(await query.inputValue(), "");
+  assert.equal(await css.inputValue(), draft);
   await query.fill("Workspace icon");
   await query.press("Enter");
   assert.ok(await editor.isHidden());

@@ -1891,7 +1891,7 @@ function Browser() {
   const showTitle = compact && !hideRail && !hideToolbar && !stage;
   // Keep the picker in the rail when a separate title row would take space from panes.
   const titlePicker =
-    showTitle && !pair && !s.peek && !bar.length && compactPanel && tall && list.ordered.length > 1;
+    showTitle && !pair && !s.peek && !bar.length && tall && list.ordered.length > 1;
   function identify(target: EventTarget | null) {
     const row =
       showTitle && (bar.length || titlePicker) && target instanceof Element
@@ -1909,6 +1909,12 @@ function Browser() {
     agentTarget && agentTab
       ? sidebarWatchLabel(agentTarget.name, agentTab.label, agentPositions?.get(railTarget))
       : (browserTarget ?? compactNames.get(space.active))?.label;
+  const links = bar.map((b) => (
+    <button type="button" key={b.url} className="truncate" title={b.url} {...pageLink(b.url)}>
+      {sidebarBar ? <Bookmark size={16} aria-hidden="true" /> : <TabIcon url={b.url} />}
+      <span>{b.title}</span>
+    </button>
+  ));
   const bookmarkBar = bar.length > 0 && (
     <nav aria-label="Bookmarks bar" className="bar">
       {showTitle && railTitle && (
@@ -1922,12 +1928,11 @@ function Browser() {
         </span>
       )}
       {sidebarBar && <strong className="bar-label">Bookmarks</strong>}
-      {bar.map((b) => (
-        <button type="button" key={b.url} className="truncate" title={b.url} {...pageLink(b.url)}>
-          {sidebarBar ? <Bookmark size={16} aria-hidden="true" /> : <TabIcon url={b.url} />}
-          <span>{b.title}</span>
-        </button>
-      ))}
+      {showTitle && railTitle ? (
+        <div className="flex min-w-0 gap-[3px] overflow-x-auto [scrollbar-width:none]">{links}</div>
+      ) : (
+        links
+      )}
     </nav>
   );
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
@@ -2142,6 +2147,7 @@ function Browser() {
   };
   const picker = list.ordered.length > 1 && (
     <label className="tab-picker flex items-center gap-1.5">
+      {compact && !titlePicker && <span>Tabs</span>}
       {list.ordered.length}
       {(!compact || titlePicker) && " tabs"}
       <ChevronDown size={13} aria-hidden="true" />
@@ -2228,6 +2234,11 @@ function Browser() {
               </button>
             )}
           </div>
+        )}
+        {compact && groups.some((group) => group.tabs.length) && (
+          <span className="rail-task-label" aria-hidden="true">
+            Tasks
+          </span>
         )}
         {tasksOpen && !!groups.length && (
           <AgentGroups

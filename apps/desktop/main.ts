@@ -651,7 +651,7 @@ class Shell {
   watchingTask: string | null = null;
   reveal: State["agents"]["reveal"];
   approvalList = "";
-  filterResult = "";
+  filterResult: Omit<NonNullable<State["filterRules"]>, "text"> = { result: "" };
   previewKey = "";
   private paletteCapture: symbol | undefined;
   takeoverTab: string | null = null;
@@ -1103,8 +1103,8 @@ class Shell {
     }
     if (canImport(this)) data.fillTouchID = { enabled: store.fillTouchID, available: canAuth() };
     if (canImport(this)) data.memory = readMemory(this.profile);
-    if (canImport(this)) data.filterRules = { text: filterRules, result: this.filterResult };
-    else this.filterResult = "";
+    if (canImport(this)) data.filterRules = { text: filterRules, ...this.filterResult };
+    else this.filterResult = { result: "" };
     if (canImport(this) && !hidden && app.isPackaged) data.defaultBrowser = !missingWebScheme();
     if (canImport(this) && connections) data.connections = connections;
     const article = this.readers.get(this.front);
@@ -2241,15 +2241,20 @@ class Shell {
       case "divider":
         if (!this.peek && this.tabs.resizePane(a[1], a[2])) this.paint();
         return;
-      case "filterRules":
+      case "filterRules": {
         if (!canImport(this)) return;
-        this.filterResult = applyFilterRules(bundled, a[1], (engine) => {
+        const feedback: typeof this.filterResult = { result: "" };
+        feedback.result = applyFilterRules(bundled, a[1], (engine, skipped, line) => {
           store.set("filterRules", a[1]);
           filterRules = a[1];
           blocker = engine;
-          for (const w of windows) w.filterResult = "";
+          for (const w of windows) w.filterResult = { result: "" };
+          if (skipped) feedback.skipped = skipped;
+          if (line) feedback.line = line;
         });
+        this.filterResult = feedback;
         return refresh();
+      }
       case "exemptSite": {
         const { exemptHosts, privateMode } = this.profile;
         const [, id, host, exempt] = a;

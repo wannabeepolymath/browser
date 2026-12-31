@@ -268,6 +268,7 @@ function History({ q, day, revision }: { q: string; day: string | undefined; rev
                 </time>
                 <Icon
                   label={`Remove visit to ${v.title}`}
+                  caption="Remove"
                   description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
                   icon={Trash2}
                   click={() => {
@@ -1348,13 +1349,24 @@ function Connections({ rows }: { rows: State["connections"] }) {
     </section>
   );
 }
-function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
+function FilterRules({ text, result, skipped, line }: NonNullable<State["filterRules"]>) {
   const field = useRef<HTMLTextAreaElement>(null);
   const id = useId();
   const [draft, edit] = useState<string>();
   const [submitted, submit] = useState(false);
   const changed = draft !== undefined && draft !== text;
   const failed = submitted && changed && !!result;
+  const partial = submitted && !changed && !!skipped;
+  function selectRule() {
+    const editor = field.current;
+    if (!editor || !line) return;
+    const lines = editor.value.split("\n");
+    const rule = lines[line - 1];
+    if (rule === undefined) return;
+    const start = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    editor.focus();
+    editor.setSelectionRange(start, start + rule.length);
+  }
   // A list or storage failure leaves the draft unsaved but doesn't invalidate its contents.
   const tooLarge = failed && new Blob([draft]).size > maxFilterRuleBytes;
   useEffect(() => {
@@ -1385,12 +1397,26 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
           </small>
           <small
             id={`${id}-result`}
-            className={failed ? "flex items-start gap-2 warning font-medium" : "block font-medium"}
+            className={
+              failed || partial ? "flex items-start gap-2 warning font-medium" : "block font-medium"
+            }
             role="status"
           >
-            {failed && <TriangleAlert size={16} aria-hidden="true" />}
-            {submitted && result}
+            {(failed || partial) && <TriangleAlert size={16} aria-hidden="true" />}
+            {submitted && (
+              <span>
+                {result}
+                {partial && (
+                  <span className="block">Only network blocking and exception rules apply.</span>
+                )}
+              </span>
+            )}
           </small>
+          {partial && line && (
+            <button type="button" className="link" onClick={selectRule}>
+              Go to line {line}
+            </button>
+          )}
         </div>
         {changed && (
           <button
@@ -1631,6 +1657,8 @@ function SettingsIndex({ state: s }: { state: State }) {
   const sections = Object.entries(
     s.private ? appearanceSections : { ...appearanceSections, ...regularSections },
   );
+  const appearanceKeywords =
+    "Theme, Presets, Browser defaults, Browser color mode, Workspace, Workspace icon, Workspace mode";
   const groups: [string, string, LucideIcon, string][] = [
     [
       "browsing",
@@ -1638,12 +1666,7 @@ function SettingsIndex({ state: s }: { state: State }) {
       Globe2,
       `${s.private ? "" : "Default browser, On startup, Restore windows and tabs, Open a new tab, "}Search engine, Tabs, Sleep inactive tabs, Show bookmarks bar, Downloads folder`,
     ],
-    [
-      "appearance",
-      "Appearance",
-      Palette,
-      `Theme, Presets, Browser defaults, Browser color mode, Workspace, Workspace icon, Workspace mode, ${sections.flat().join(", ")}`,
-    ],
+    ["appearance", "Appearance", Palette, `${appearanceKeywords}, ${sections.flat().join(", ")}`],
     [
       "privacy",
       "Privacy & security",
@@ -1815,7 +1838,30 @@ function SettingsIndex({ state: s }: { state: State }) {
   const matches = groups
     .filter(([, label, , keywords]) => `${label}, ${keywords}`.toLowerCase().includes(term))
     .sort((a, b) => rank(a) - rank(b));
-  function choose(id: string) {
+  const hits = term
+    ? sections.filter(([name, labels]) => `${name}, ${labels}`.toLowerCase().includes(term))
+    : [];
+  const exact = hits.find(([name, labels]) =>
+    `${name}, ${labels}`.toLowerCase().split(", ").includes(term),
+  );
+  // A broad search such as “sidebar” spans several closed panels. Keep the
+  // category shortcut, and let the user choose which panel to reveal.
+  const results = matches.flatMap(([id, label, Graphic, keywords]) => {
+    const panels = id === "appearance" && term.length >= 2 && hits.length > 1 && !exact;
+    return [
+      { id, label, Graphic, keywords: panels ? appearanceKeywords : keywords, panel: "" },
+      ...(panels
+        ? hits.map(([name, labels]) => ({
+            id,
+            label: name,
+            Graphic: ArrowRight,
+            keywords: labels,
+            panel: name,
+          }))
+        : []),
+    ];
+  });
+  function choose(id: string, panel?: string) {
     // Restore the full navigation before measuring the available content height.
     if (query) flushSync(() => search(""));
     if (
@@ -1824,18 +1870,13 @@ function SettingsIndex({ state: s }: { state: State }) {
     )
       return jump(id, undefined, "on startup");
     if (id === "appearance" && term) {
+      if (panel) return jump(id, panel, term);
       if (term === "browser defaults") return jump(id, "Browser defaults");
       if (term === "color mode" || term === "browser color mode")
         return jump(id, "Browser defaults", "color mode");
       if (term === "website color mode") return jump(id, "Customize a website", "color mode");
       if (["workspace", "workspace icon", "workspace mode", "icon"].includes(term))
         return jump(id, "Workspace", term);
-      const hits = sections.filter(([name, labels]) =>
-        `${name}, ${labels}`.toLowerCase().includes(term),
-      );
-      const exact = hits.find(([name, labels]) =>
-        `${name}, ${labels}`.toLowerCase().split(", ").includes(term),
-      );
       const section = exact ?? (hits.length === 1 ? hits[0] : undefined);
       return jump(id, section?.[0], section ? term : "");
     }
@@ -1884,19 +1925,24 @@ function SettingsIndex({ state: s }: { state: State }) {
           ))}
         </select>
       )}
-      <div className="settings-links">
-        {matches.map(([id, label, Graphic, keywords], index) => (
+      {term && results.length > 0 && (
+        <span className="settings-count subtle text-xs" role="status">
+          {results.length} {results.length === 1 ? "result" : "results"}
+        </span>
+      )}
+      <div className="settings-links" key={term}>
+        {results.map(({ id, label, Graphic, keywords, panel }, index) => (
           <button
-            key={id}
+            key={panel || id}
             type="button"
             ref={current === id && !term ? showCurrentSection : undefined}
             aria-current={!term && current === id ? "location" : undefined}
-            onClick={() => choose(id)}
+            onClick={() => choose(id, panel)}
           >
             <Graphic size={16} />
             <span className="min-w-0 wrap-anywhere">
               {label}
-              {term && !label.toLowerCase().includes(term) && (
+              {term && keywords && !label.toLowerCase().includes(term) && (
                 <small className="block">
                   {keywords
                     .split(", ")

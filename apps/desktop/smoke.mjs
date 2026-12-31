@@ -2935,7 +2935,16 @@ try {
     await owner.evaluate((wc) => wc.executeJavaScript('location.hash = "fragment2"'));
     await button("Dismiss page change").waitFor();
     assert.ok(await button("Send").isDisabled());
+    assert.equal(
+      await dock
+        .locator(".chat-attachment")
+        .getByRole("button", { name: "Attach this page" })
+        .count(),
+      1,
+    );
     await attach.click();
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
+    assert.equal(await input.inputValue(), "Summarize the reading list.");
     await cmd("previous");
     await button("Dismiss page change").waitFor();
     await cmd("next");
@@ -2980,6 +2989,23 @@ try {
     );
     await jumpToStart.press("Enter");
     const latest = button("Jump to latest");
+    await latest.waitFor();
+    // Resizing at scrollTop zero may not emit a scroll event.
+    await win.evaluate((w) => w.setSize(760, 850));
+    await page.waitForFunction(() => {
+      const log = document.querySelector(".chat-log");
+      return log.scrollHeight <= log.clientHeight + 1;
+    });
+    await latest.waitFor({ state: "hidden" });
+    assert.equal(await heading.locator("[data-conversation-title]").count(), 0);
+    await win.evaluate((w) => w.setSize(760, 660));
+    await jumpToStart.waitFor();
+    assert.ok(
+      await transcript.evaluate(
+        (node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2,
+      ),
+    );
+    await jumpToStart.press("Enter");
     await latest.waitFor();
     assert.ok(
       await transcript.evaluate((node) => node === document.activeElement && node.scrollTop === 0),
@@ -3327,7 +3353,18 @@ try {
         await region.getByText(/Check line 3\./).waitFor();
         assert.ok(await saveButton.isDisabled());
         await capture(theme, "saved");
+        const locate = region.getByRole("button", { name: "Go to line 3" });
+        assert.ok(await region.getByRole("status").locator("svg").isVisible());
+        await locate.press("Enter");
+        assert.equal(
+          await field.evaluate(
+            (el) =>
+              el === document.activeElement && el.value.slice(el.selectionStart, el.selectionEnd),
+          ),
+          "||ads.example.org^$unknown",
+        );
         await save("||ads.example.org^\n".repeat(15000), "Use 256 KB or less");
+        assert.equal(await locate.count(), 0);
         assert.equal(await field.getAttribute("aria-invalid"), "true");
         assert.ok(
           await region.getByRole("status").evaluate((el) => {

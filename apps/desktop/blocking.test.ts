@@ -177,12 +177,21 @@ news.example.org##.banner
 });
 
 test("filter feedback uses physical line numbers only where the engine supplies them", () => {
-  const save = (text: string) => applyFilterRules(blocker, text, () => {});
+  const feedback: unknown[] = [];
+  const save = (text: string) =>
+    applyFilterRules(blocker, text, (_, skipped, line) => {
+      feedback.push([skipped, line]);
+    });
   expect(save("! Allow analytics\r\n\r\n||ads.example^$unknown\r\n||other.example^")).toBe(
     "1 rule saved, 1 line not understood. Check line 3.",
   );
   expect(save("example.org##.banner")).toBe("0 rules saved, 1 line not understood");
   expect(save("! My rules\n||ads.example^$script")).toBe("1 rule saved");
+  expect(feedback).toEqual([
+    [1, 3],
+    [1, undefined],
+    [0, undefined],
+  ]);
 });
 
 test("the UTF-8 limit and failed builds leave the last save intact", () => {

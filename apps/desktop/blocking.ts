@@ -81,7 +81,7 @@ export async function loadBlocker(directory: string, cache?: string): Promise<Bl
 export function applyFilterRules(
   bundled: Blocker,
   text: string,
-  commit: (engine: FiltersEngine) => void,
+  commit: (engine: FiltersEngine, skipped: number, line?: number) => void,
 ): string {
   const excess = Buffer.byteLength(text) - maxFilterRuleBytes;
   if (excess > 0)
@@ -103,12 +103,13 @@ export function applyFilterRules(
       notSupportedFilters.length + cosmeticFilters.length + networkFilters.length - rules.length;
     const engine = rules.length ? FiltersEngine.deserialize(bundled.serialize()) : bundled;
     if (rules.length) engine.update({ newNetworkFilters: rules });
-    commit(engine);
-    const saved = `${rules.length} rule${rules.length === 1 ? "" : "s"} saved`;
-    if (!skipped) return saved;
     // Only unsupported entries carry a source location. Don't guess for cosmetic rules.
     const first = notSupportedFilters[0];
-    const hint = first ? `. Check line ${first.lineNumber + 1}.` : "";
+    const line = first && first.lineNumber + 1;
+    commit(engine, skipped, line);
+    const saved = `${rules.length} rule${rules.length === 1 ? "" : "s"} saved`;
+    if (!skipped) return saved;
+    const hint = line ? `. Check line ${line}.` : "";
     return `${saved}, ${skipped} line${skipped === 1 ? "" : "s"} not understood${hint}`;
   } catch {
     return "Couldn’t apply your rules. Your previous rules are still in use.";

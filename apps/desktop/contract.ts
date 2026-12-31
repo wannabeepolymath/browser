@@ -190,7 +190,7 @@ export type State = WindowState & {
   connections?: Connections | "busy" | "failed";
   notifications: Mode;
   blocking: { available: boolean; blocked: number; exempt: boolean };
-  filterRules?: { text: string; result: string };
+  filterRules?: { text: string; result: string; skipped?: number; line?: number };
   prefs: Preferences;
   memory?: MemoryEntry[];
   folder: string;

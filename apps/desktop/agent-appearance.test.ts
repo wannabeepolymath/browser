@@ -355,10 +355,10 @@ test("chat keeps review and model controls available after the notice is dismiss
         skipMemory: true,
       },
     };
-    function reopen(patch: Partial<ChatState>, short = false) {
+    function reopen(patch: Partial<ChatState>, short = false, withPage = true) {
       return renderToStaticMarkup(
         createElement(Conversation, {
-          chat: { ...chat, page, sent: 2, memoryCount: 1, ...patch },
+          chat: { ...chat, ...(withPage && { page }), sent: 2, memoryCount: 1, ...patch },
           short,
           reply,
           waiting: 0,
@@ -390,6 +390,15 @@ test("chat keeps review and model controls available after the notice is dismiss
     const changed = reopen({ page: { ...page, key: "other" } });
     expect(changed).toContain("Compare these guides");
     expect(changed).toContain("Dismiss page change");
+    expect(changed).toContain("example.test/books");
+    expect(changed.match(/aria-label="Attach this page"/g)).toHaveLength(1);
+    expect(changed).toContain(">Attach page<");
+    const unavailable = reopen({}, false, false);
+    expect(unavailable).toContain("Dismiss page change");
+    expect(unavailable).toContain("can’t be attached");
+    expect(unavailable).not.toContain('aria-label="Attach this page"');
+    expect(unavailable).toContain("Compare these guides");
+    expect(unavailable.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0]).toContain("disabled");
     expect(changed.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0]).toContain("disabled");
     for (const patch of [{ sent: 3 }, { folder: "/elsewhere" }, { status: "closed" as const }]) {
       const fresh = reopen(patch);
