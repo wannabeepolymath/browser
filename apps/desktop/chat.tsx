@@ -191,6 +191,7 @@ export function Conversation({
   const wasInPanel = useRef(panel);
   const follow = useRef(true);
   const [earlier, readingEarlier] = useState(false);
+  const [above, setAbove] = useState(false);
   const focus = useRef(true);
   // A setup step can replace a scrolled conversation, including after sign-out.
   const step = onboarding ? (setup?.status ?? "folder") : undefined;
@@ -217,6 +218,30 @@ export function Conversation({
     wasInPanel.current = panel;
     if (node && follow.current && !onboarding) node.scrollTop = node.scrollHeight;
   });
+  // Only reveal a focused draft when its geometry changes. Streaming replies
+  // must leave a reader's scroll position alone.
+  useLayoutEffect(() => {
+    const input = field.current;
+    const compose = input?.parentElement;
+    const dock = input?.closest(".chat-dock");
+    if (!input || !compose || !dock || panel || !ready) return;
+    const reveal = () => {
+      if (input === document.activeElement && dock.scrollHeight > dock.clientHeight) {
+        compose.scrollIntoView({ block: "nearest" });
+      }
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(dock);
+    observer.observe(compose);
+    // Attaching a page can move the composer without changing its size.
+    const preview = attached && dock.querySelector(".chat-attachment");
+    if (preview) observer.observe(preview);
+    input.addEventListener("focus", reveal);
+    return () => {
+      input.removeEventListener("focus", reveal);
+      observer.disconnect();
+    };
+  }, [ready, panel, attached]);
   const name = (path: string) => path.split("/").at(-1) || "/";
   function saveTask(text: string, button: HTMLButtonElement) {
     const node = log.current;
@@ -363,7 +388,7 @@ export function Conversation({
           click={start}
         />
         <Icon label="Close chat" icon={X} click={close} />
-        {title && first && (
+        {title && first && above && (
           <button
             type="button"
             className="flex min-h-6 w-full items-center gap-2 text-left"
@@ -373,7 +398,7 @@ export function Conversation({
               const node = log.current;
               if (!node) return;
               node.scrollTop = 0;
-              node.focus({ preventScroll: true });
+              node.focus();
             }}
           >
             <bdi
@@ -384,6 +409,11 @@ export function Conversation({
             </bdi>
             <ArrowUp className="subtle ml-auto shrink-0" size={14} aria-hidden="true" />
           </button>
+        )}
+        {title && first && !above && (
+          <bdi data-conversation-title="" className="w-full truncate leading-6" title={title}>
+            {title}
+          </bdi>
         )}
       </div>
       <div className="chat-meta">
@@ -450,8 +480,10 @@ export function Conversation({
         data-align-end={
           !!items.length && !setup && (status === "ready" || working) && !chat.permissions.length
         }
+        data-starter={ready && !items.length && !draft && !attached}
         ref={log}
         onScroll={({ currentTarget: n }) => {
+          setAbove(n.scrollTop > 1);
           if (onboarding) return;
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
           readingEarlier(!follow.current);
@@ -549,8 +581,8 @@ export function Conversation({
             if (!node) return;
             follow.current = true;
             readingEarlier(false);
-            if (ready) field.current?.focus({ preventScroll: true });
-            else node.focus({ preventScroll: true });
+            if (ready) field.current?.focus();
+            else node.focus();
           }}
         >
           <ArrowDown size={14} aria-hidden="true" /> Jump to latest

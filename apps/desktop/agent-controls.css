@@ -166,6 +166,9 @@ svg[data-agent-colour] {
 .chat-log > .chat-user:has(button) {
   margin-block-end: 2px;
 }
+.chat-log > details:has(+ details) {
+  margin-block-end: 4px;
+}
 .chat-log > details:has(+ .chat-decision) {
   margin-block-end: 2px;
 }
@@ -175,7 +178,7 @@ svg[data-agent-colour] {
   margin-inline-start: 6px;
 }
 .chat-dock {
-  container-type: inline-size;
+  container: chat / size;
   overflow-y: auto;
   scrollbar-width: thin;
 }
@@ -208,8 +211,8 @@ svg[data-agent-colour] {
 .chat-log[data-align-end="true"] > * {
   flex-shrink: 0;
 }
-.chat-log > details:has(+ details) {
-  margin-block-end: 4px;
+.chat-log[data-starter="true"] {
+  align-content: safe center;
 }
 @container (min-width: 368px) {
   .chat-models label {
@@ -229,6 +232,62 @@ svg[data-agent-colour] {
 .chat-dock .chat-compose.field {
   padding: 7px;
   background: var(--paper);
+}
+/* Use less padding between turns in narrow side panels. Keep all action
+   targets and the user's explicit roomy spacing intact. */
+@container chat (width < 368px) {
+  .chat-dock:not([data-agent-density="roomy"]) {
+    & .panel-heading {
+      padding-block: 4px;
+    }
+    & .chat-meta > button:not(.chat-review) {
+      padding-block: 5px;
+      min-height: 30px;
+    }
+    & .chat-log {
+      padding-block: 6px;
+    }
+    & .chat-user > p {
+      padding-block: 5px;
+    }
+    & .chat-log > :is(div, p):not(.chat-user, :last-child) {
+      margin-block-end: 5px;
+    }
+    & .chat-models {
+      margin-top: 5px;
+    }
+    & .chat-compose.field {
+      margin-bottom: 8px;
+    }
+  }
+}
+@container chat (height <= 480px) {
+  .chat-dock .panel-heading {
+    padding-block: 3px;
+    min-height: 36px;
+  }
+  .chat-dock .chat-log {
+    padding-block: 6px;
+    min-height: 3lh;
+  }
+  .chat-dock .chat-notice {
+    padding-top: 4px;
+    margin-top: 0;
+  }
+  .chat-dock .chat-meta > button {
+    min-height: 28px;
+    padding-block: 4px;
+  }
+  .chat-dock .chat-meta:has(.chat-review) {
+    min-height: 48px;
+  }
+  .chat-dock .chat-compose.field {
+    padding: 4px;
+    margin-block: 5px 8px;
+  }
+  .chat-dock .chat-models {
+    margin-top: 4px;
+  }
 }
 
 /* An explicit panel theme must also override fixed colours from a workspace preset. */

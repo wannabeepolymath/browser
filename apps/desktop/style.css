@@ -804,10 +804,15 @@ header .address {
   margin-left: auto;
 }
 .body > .results {
-  width: min(800px, 100% - 2 * clamp(12px, 8%, 120px));
-  margin-inline: clamp(12px, 8%, 120px);
+  zoom: var(--ui-scale, 1);
+  width: min(800px, 100% - 20px);
+  max-height: calc(42vh / var(--ui-scale, 1));
+  margin-inline: 10px 0;
   container-type: inline-size;
   scrollbar-width: thin;
+}
+.shell[data-side="Right"] .body > .results {
+  margin-inline: auto 10px;
 }
 :where(.body) > .results button {
   display: grid;
@@ -824,6 +829,14 @@ header .address {
 .body > .results .result-source {
   grid-column: 4;
   justify-self: end;
+}
+@container (min-width: 800px) {
+  :where(.body) > .results button {
+    grid-template-columns: 16px minmax(0, 280px) minmax(0, 320px) minmax(90px, 1fr);
+  }
+  .body > .results .result-source {
+    justify-self: start;
+  }
 }
 :where(.body) > .results kbd {
   position: absolute;
@@ -1573,6 +1586,9 @@ header .agent-badge:has(strong) {
   scroll-snap-type: x mandatory;
   scroll-padding-inline-start: var(--name-width);
 }
+.usage-scroll:focus-visible {
+  outline-offset: 3px;
+}
 .usage-scroll table {
   table-layout: fixed;
   width: calc(var(--name-width) + (100cqi - var(--name-width)) * 7 / var(--columns));
@@ -1982,6 +1998,27 @@ main:has(.watch-dock) {
   }
   .agent-heading {
     margin-bottom: 8px;
+  }
+  .agents .usage-scroll:focus-visible {
+    scroll-margin-top: calc(var(--agent-clearance, var(--agent-header)) + 48px);
+  }
+  @container (width < 570px) {
+    .agents .usage-scroll {
+      max-height: 9.5rem;
+    }
+    .agents .usage-scroll th {
+      padding-block: 4px;
+      line-height: 1.25;
+    }
+    .agents .usage-scroll tbody th {
+      font-size: 13px;
+    }
+    .usage-scroll tbody bdi {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+    }
   }
 }
 
@@ -2960,6 +2997,15 @@ main:has(.agent-panel) {
 .library-page .bookmark-folder :where(.field) {
   font-size: 13px;
   padding-right: 32px;
+}
+.bookmark-folder .folder-choices::before {
+  content: "";
+  position: absolute;
+  inset: 6px auto 6px 0;
+  border-left: 1px solid var(--edge);
+}
+.bookmark-folder button.folder-choices[aria-expanded="true"] > svg {
+  rotate: 180deg;
 }
 .folder-options {
   position: absolute;

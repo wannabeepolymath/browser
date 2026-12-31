@@ -2019,9 +2019,7 @@ function Usage({ data }: { data: Centre }) {
             if (target !== undefined) box.scrollLeft = target;
           }}
         >
-          <p className="subtle sticky left-0 mb-1 text-xs">
-            Scroll sideways or use the arrow keys for more columns.
-          </p>
+          <p className="subtle sticky left-0 mb-1 text-xs">More columns · Scroll or press ← →</p>
           <table className="text-right tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-2 [&_tr>*+*]:text-right">
             <thead className="subtle sticky top-0 z-10 bg-(--paper) [&_th]:font-medium">
               <tr>

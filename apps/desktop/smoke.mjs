@@ -1637,7 +1637,9 @@ try {
     await bookmarks.nth(1).waitFor({ state: "detached" });
     assert.equal(await bookmarks.getAttribute("data-bookmark"), "https://journal.test/review");
     assert.ok(
-      await bookmarks.locator("button.link").evaluate((link) => link === document.activeElement),
+      await bookmarks
+        .getByTitle("https://journal.test/review", { exact: true })
+        .evaluate((link) => link === document.activeElement),
     );
     await remove.press("Enter");
     await dialog.getByText("Remove bookmark", { exact: true }).press("Enter");
@@ -2807,6 +2809,17 @@ try {
     await latest.waitFor({ state: "detached" });
     assert.ok(await input.evaluate((node) => node === document.activeElement));
     assert.ok(
+      await input.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const panel = node.closest(".chat-dock").getBoundingClientRect();
+        return (
+          box.top >= panel.top - 1 &&
+          box.bottom <= panel.bottom + 1 &&
+          document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) === node
+        );
+      }),
+    );
+    assert.ok(
       await transcript.evaluate(
         (node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2,
       ),
@@ -3908,6 +3921,13 @@ try {
   await address.press("ArrowDown");
   assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-0");
   assert.equal(await page.locator("#suggestion-0 kbd").innerText(), "↵");
+  assert.ok(
+    await address.evaluate((input) => {
+      const box = input.closest(".address").getBoundingClientRect();
+      const list = document.getElementById("address-results").getBoundingClientRect();
+      return Math.abs(list.left - box.left) < 1.5 && Math.abs(list.right - box.right) < 1.5;
+    }),
+  );
   await address.press("ArrowUp");
   assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-input");
   assert.equal(await address.inputValue(), url);

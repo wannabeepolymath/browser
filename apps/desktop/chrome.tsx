@@ -1265,6 +1265,7 @@ function Browser() {
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
   const address = useRef<HTMLInputElement>(null);
+  const addressResults = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLElement>(null);
@@ -1392,6 +1393,22 @@ function Browser() {
     run("agents");
   }
   const ready = Boolean(s);
+  // Keep results in the layout so native page bounds still start below them.
+  // Toolbar buttons and the sidebar can move the field without resizing the window.
+  useLayoutEffect(() => {
+    const list = addressResults.current;
+    const body = list?.parentElement;
+    if (!list || !body) return;
+    const box = address.current?.closest("header .address")?.getBoundingClientRect();
+    if (!box) {
+      list.style.removeProperty("width");
+      list.style.removeProperty("margin-inline-start");
+      return;
+    }
+    const scale = list.currentCSSZoom;
+    list.style.marginInlineStart = `${(box.left - body.getBoundingClientRect().left) / scale}px`;
+    list.style.width = `${box.width / scale}px`;
+  });
   useLayoutEffect(() => {
     // Removing an open popover (tab switch or navigation) doesn't fire beforetoggle.
     if (still && !palette && !workspaceOpen && !shield.current?.matches(":popover-open"))
@@ -1739,6 +1756,7 @@ function Browser() {
   ) : (
     <div
       className="results"
+      ref={palette ? undefined : addressResults}
       id="address-results"
       role="listbox"
       aria-label={palette ? "Command palette results" : "Address suggestions"}

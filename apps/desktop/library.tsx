@@ -2224,7 +2224,7 @@ function BookmarkFolder({
           aria-activedescendant={selected !== undefined ? `${id}-${active}` : undefined}
           className="field w-full min-w-0"
           placeholder="Bookmarks bar"
-          aria-description="Choose or type a folder. Down arrow shows folders. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
+          aria-description="Press Down to choose a folder or type a new name to create one. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
           defaultValue={displayed}
           autoComplete="off"
           maxLength={80}
@@ -2262,7 +2262,7 @@ function BookmarkFolder({
         />
         <button
           type="button"
-          className="link absolute inset-y-0 right-0 grid w-8 place-items-center"
+          className="folder-choices link absolute inset-y-0 right-0 grid w-8 place-items-center"
           aria-label={`Choose destination for ${entry.title}`}
           title="Choose a folder"
           aria-expanded={open}
@@ -2575,7 +2575,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               </>
             ) : (
               saved.length > 0 &&
-              "Choose or type a folder. Leave it empty for the bookmarks bar. Enter or clicking away saves. Esc cancels."
+              "Choose a folder or type a new name to create one. Clear for the bookmarks bar. Enter or clicking away saves. Esc cancels."
             )}
           </p>
           {folders.map((folder) => {
