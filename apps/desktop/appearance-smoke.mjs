@@ -421,6 +421,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await button("Remove wallpaper").waitFor({ state: "detached" });
   await schedule.click();
   await page.waitForFunction(() => !window.currentLook?.schedule);
+  await guidance.filter({ hasText: "Changes apply immediately" }).waitFor();
   assert.equal(await schedule.isChecked(), false);
   await expand("Day and night");
   console.log(

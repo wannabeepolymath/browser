@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   BookmarkPlus,
+  Check,
   ChevronRight,
   CircleStop,
   ExternalLink,
@@ -518,105 +519,109 @@ export function Conversation({
           </button>
         )}
       </div>
-      <section
-        className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
-        aria-label="Conversation"
-        tabIndex={items.length || onboarding ? 0 : -1}
-        data-align-end={
-          !!items.length && !setup && (status === "ready" || working) && !chat.permissions.length
-        }
-        data-starter={ready && !items.length && !draft && !attached}
-        ref={log}
-        onScroll={({ currentTarget: n }) => {
-          setAbove(n.scrollTop > 1);
-          if (onboarding) return;
-          follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
-          readingEarlier(!follow.current);
-        }}
-      >
-        {setup && (
-          <div className="chat-setup" key={setup.status}>
-            <strong className="text-[15px]">{setup.title}</strong>
-            <p className="subtle">{setup.detail}</p>
-            {setup.command && <SetupCommand command={setup.command} />}
-            <div className="flex flex-wrap gap-2">
-              <SetupGuide label={setup.guide} signIn={!!setup.command} />
-              <button
-                className="secondary flex items-center gap-2"
-                type="button"
-                onClick={() => send("chat", "retry")}
-              >
-                <RotateCw size={14} />
-                Retry
+      <div className="chat-viewport flex-1">
+        <section
+          className="chat-log select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
+          aria-label="Conversation"
+          tabIndex={items.length || onboarding ? 0 : -1}
+          data-align-end={
+            !!items.length && !setup && (status === "ready" || working) && !chat.permissions.length
+          }
+          data-starter={ready && !items.length && !draft && !attached}
+          ref={log}
+          onScroll={({ currentTarget: n }) => {
+            setAbove(n.scrollTop > 1);
+            if (onboarding) return;
+            follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
+            readingEarlier(!follow.current);
+          }}
+        >
+          {setup && (
+            <div className="chat-setup" key={setup.status}>
+              <strong className="text-[15px]">{setup.title}</strong>
+              <p className="subtle">{setup.detail}</p>
+              {setup.command && <SetupCommand command={setup.command} />}
+              <div className="flex flex-wrap gap-2">
+                <SetupGuide label={setup.guide} signIn={!!setup.command} />
+                <button
+                  className="secondary flex items-center gap-2"
+                  type="button"
+                  onClick={() => send("chat", "retry")}
+                >
+                  <RotateCw size={14} />
+                  Retry
+                </button>
+              </div>
+            </div>
+          )}
+          {!setup && !folder && status !== "starting" && (
+            <div className="chat-setup">
+              <strong className="text-[15px]">Choose a working folder</strong>
+              <p className="subtle">
+                Codex will start a new conversation in the folder you select.
+              </p>
+              <button type="button" className="primary flex items-center gap-2" onClick={start}>
+                <FolderOpen size={15} />
+                Choose folder
               </button>
             </div>
-          </div>
-        )}
-        {!setup && !folder && status !== "starting" && (
-          <div className="chat-setup">
-            <strong className="text-[15px]">Choose a working folder</strong>
-            <p className="subtle">Codex will start a new conversation in the folder you select.</p>
-            <button type="button" className="primary flex items-center gap-2" onClick={start}>
-              <FolderOpen size={15} />
-              Choose folder
-            </button>
-          </div>
-        )}
-        {onboarding && notice}
-        {claude && !folder && (
-          <div className="chat-other">
-            <strong>Claude Code {claude.version}</strong>
-            <p className="subtle">Detected — chat support is not available yet</p>
-          </div>
-        )}
-        {ready && !items.length && !draft && !attached && (
-          <>
-            <div className="space-y-1">
-              <strong className="text-[15px]">Start a conversation</strong>
-              {!chat.page && (
-                <p className="subtle">
-                  Ask about your project here. Open a webpage to attach it or share selected text.
+          )}
+          {onboarding && notice}
+          {claude && !folder && (
+            <div className="chat-other">
+              <strong>Claude Code {claude.version}</strong>
+              <p className="subtle">Detected — chat support is not available yet</p>
+            </div>
+          )}
+          {ready && !items.length && !draft && !attached && (
+            <>
+              <div className="space-y-1">
+                <strong className="text-[15px]">Start a conversation</strong>
+                {!chat.page && (
+                  <p className="subtle">
+                    Ask about your project here. Open a webpage to attach it or share selected text.
+                  </p>
+                )}
+                {canAttach && (
+                  <p className="subtle">
+                    Page prompts create a draft. Send includes the title, site and path, plus
+                    selected text or page text if nothing is selected.
+                  </p>
+                )}
+              </div>
+              <div className="space-y-2">
+                {suggestion("Summarise this page", FileText, true)}
+                {suggestion("Explain the selected text", TextSelect, true)}
+                {suggestion("What does this project do?", FolderOpen)}
+              </div>
+            </>
+          )}
+          {items.map((item, index) => (
+            <Fragment
+              key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
+            >
+              <Entry item={item} save={canSave ? saveTask : undefined} />
+              {item.interrupted && (
+                <p className="flex items-center gap-2 text-xs font-medium text-(--attention)">
+                  <CircleStop size={14} aria-hidden="true" />
+                  Response stopped
                 </p>
               )}
-              {canAttach && (
-                <p className="subtle">
-                  Page prompts create a draft. Send includes the title, site and path, plus selected
-                  text or page text if nothing is selected.
-                </p>
-              )}
-            </div>
-            <div className="space-y-2">
-              {suggestion("Summarise this page", FileText, true)}
-              {suggestion("Explain the selected text", TextSelect, true)}
-              {suggestion("What does this project do?", FolderOpen)}
-            </div>
-          </>
-        )}
-        {items.map((item, index) => (
-          <Fragment
-            key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
-          >
-            <Entry item={item} save={canSave ? saveTask : undefined} />
-            {item.interrupted && (
-              <p className="flex items-center gap-2 text-xs font-medium text-(--attention)">
-                <CircleStop size={14} aria-hidden="true" />
-                Response stopped
-              </p>
-            )}
-          </Fragment>
-        ))}
-        {chat.permissions.map((p) => (
-          <Request key={p.requestId} request={p} />
-        ))}
-        {!setup && !changed && chat.message && chat.message !== "Stopped" && (
-          <p role="status" className="warning">
-            {chat.message}
-          </p>
-        )}
-        <div className="sr-only" aria-live="polite">
-          {ready && last && "text" in last ? last.text : ""}
-        </div>
-      </section>
+            </Fragment>
+          ))}
+          {chat.permissions.map((p) => (
+            <Request key={p.requestId} request={p} />
+          ))}
+          {!setup && !changed && chat.message && chat.message !== "Stopped" && (
+            <p role="status" className="warning">
+              {chat.message}
+            </p>
+          )}
+          <div className="sr-only" aria-live="polite">
+            {ready && last && "text" in last ? last.text : ""}
+          </div>
+        </section>
+      </div>
       {earlier && items.length > 0 && (
         <button
           type="button"
@@ -1129,7 +1134,12 @@ function Entry({
           <span className="truncate" title={item.title}>
             {item.title}
           </span>
-          <span className={`ml-auto capitalize ${item.status === "failed" ? "warning" : ""}`}>
+          <span
+            className={`ml-auto flex items-center gap-1 capitalize ${item.status === "failed" ? "warning" : ""}`}
+          >
+            {item.status === "done" && (
+              <Check size={13} className="text-(--accent)" aria-hidden="true" />
+            )}
             {item.status === "running" ? started : item.status}
           </span>
           <ChevronRight size={14} className="group-open:rotate-90" />

@@ -641,6 +641,19 @@ test("compact fallback icons follow picker order for repeated sites with differe
   expect(compactTabNames([a]).get("a")?.position).toBeUndefined();
 });
 
+test("compact tabs number matching fallback tiles across sites, including loading and failed pages", () => {
+  const a = { id: "a", title: "Inbox", url: "https://www.app.test/inbox" };
+  const b = { id: "b", title: "Docs", url: "https://api.test/v1" };
+  const c = { id: "c", title: "Gallery", url: "https://art.test/" };
+  const positions = (tabs: Parameters<typeof compactTabNames>[0]) =>
+    [...compactTabNames(tabs).values()].map((entry) => entry.position);
+  expect(positions([a, c, b])).toEqual([1, undefined, 3]);
+  expect(positions([a, { ...b, icon: "docs" }])).toEqual([undefined, undefined]);
+  expect(positions([{ ...b, icon: "docs", loading: true }, a])).toEqual([1, 2]);
+  expect(positions([a, { ...b, icon: "docs", error: "ERR_FAILED" }])).toEqual([1, 2]);
+  expect(positions([a, { ...b, icon: "docs", crashed: true }])).toEqual([1, 2]);
+});
+
 test("compact tabs distinguish identical site icons while preserving distinct ones", () => {
   const books = { id: "a", title: "Books", url: "https://library.test/books", icon: "book" };
   const notes = { id: "b", title: "Notes", url: "https://library.test/notes", icon: "note" };

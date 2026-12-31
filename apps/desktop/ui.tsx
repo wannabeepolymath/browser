@@ -2,7 +2,7 @@ import { Globe2, LockKeyhole, type LucideIcon, Shield, TriangleAlert } from "luc
 import { createContext, type HTMLAttributes, useLayoutEffect, useRef, useState } from "react";
 import { activation, type WatchFrame } from "./agent-model";
 import { type Bridge, type Command, promptDelay } from "./contract";
-import { internal, type Tab } from "./model";
+import { internal, siteTile, type Tab } from "./model";
 
 declare global {
   interface Window {
@@ -48,19 +48,16 @@ export function takeSettingsTarget() {
   return target;
 }
 
-const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
-
-export function SiteIcon({ url, position }: { url: string; position?: number }) {
+export function SiteIcon({ url, position }: { url: string; position?: number | undefined }) {
   const host = URL.parse(url)?.hostname.replace(/^www\./, "");
   if (!host) return <Globe2 size={16} />;
-  let hue = 0;
-  for (const char of host) hue = (31 * hue + char.charCodeAt(0)) % tileColours.length;
+  const tile = siteTile(host);
   return (
     <span
       aria-hidden="true"
       className="site-icon"
       style={{
-        backgroundColor: tileColours[hue],
+        backgroundColor: tile.color,
         ...(position && {
           width: "auto",
           minWidth: 20,
@@ -70,7 +67,7 @@ export function SiteIcon({ url, position }: { url: string; position?: number }) 
         }),
       }}
     >
-      {position ?? host.charAt(0).toUpperCase()}
+      {position ?? tile.letter}
     </span>
   );
 }

@@ -1845,6 +1845,12 @@ header .agent-badge:has(strong) {
 .sidebar-list:has(~ .agent-groups > section:only-child) {
   max-height: max(156px, 100% - 190px - var(--bookmarks-space, 0px));
 }
+/* Compact rails have no intervening headers or bookmark rows. Share the space
+   between the two scrolling lists and keep at least one row of each in reach. */
+[data-compact="true"] .sidebar-list:has(~ .agent-groups) {
+  min-height: min(50%, 50px);
+  max-height: max(50%, 100% - 52px);
+}
 .agent-groups {
   overflow: auto;
   min-height: 0;
@@ -3011,9 +3017,43 @@ main:has(.agent-panel) {
   border-top: 1px solid var(--hover);
 }
 .library-page[data-bookmarks="true"] {
-  max-width: 760px;
+  max-width: 884px;
   & > .page-heading {
     margin-bottom: 8px;
+  }
+}
+.library-page .folder-filter {
+  width: min(180px, 27%);
+  min-width: 0;
+  min-height: 36px;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+@container (max-width: 680px) {
+  .library-page .page-heading:has(.folder-filter) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    & .page-search {
+      grid-row: 2;
+      width: 100%;
+      min-width: 0;
+    }
+    & .folder-filter {
+      grid-area: 2 / 2;
+      width: min(180px, 41cqw);
+    }
+  }
+}
+@container (max-width: 380px) {
+  .library-page .page-heading:has(.folder-filter) {
+    & .page-search {
+      grid-column: 1 / -1;
+    }
+    & .folder-filter {
+      grid-area: 3 / 1 / 4 / -1;
+      width: 100%;
+    }
   }
 }
 .library-page[data-bookmarks="true"] section > :where(h2) {
@@ -3160,7 +3200,7 @@ main:has(.agent-panel) {
 .bookmark-folder :where(.field):not(:hover, :focus) {
   background: color-mix(in srgb, var(--field) 45%, var(--paper));
   color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--edge);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 33%, transparent);
 }
 .library-page .row :where(strong) {
   font-weight: 600;
@@ -3231,6 +3271,9 @@ main:has(.agent-panel) {
   min-height: 32px;
   max-width: 42%;
   margin-left: 0;
+}
+.library-page .project-remove:is(:hover, :focus-visible) {
+  color: light-dark(#9a3929, #ffa795);
 }
 [data-project]:focus-visible {
   outline: 2px solid var(--accent);

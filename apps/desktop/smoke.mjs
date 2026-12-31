@@ -2677,9 +2677,18 @@ try {
     await toolbar.click();
     await activity.waitFor();
     assert.equal(await button("Dismiss notice").count(), 0);
+    const opening = dock.locator(".chat-log .chat-user").first();
+    const turnHeight = () => opening.evaluate((node) => node.getBoundingClientRect().height);
+    const duringReply = await turnHeight();
+    assert.equal(await opening.getByRole("button", { name: "Save as task" }).count(), 0);
     await button("Stop response").click();
     await dock.locator(".chat-log").getByText("Response stopped", { exact: true }).waitFor();
     await ready.waitFor();
+    await opening.getByRole("button", { name: "Save as task" }).waitFor();
+    assert.ok(
+      Math.abs((await turnHeight()) - duringReply) < 1,
+      "Saving keeps earlier turns stable",
+    );
     assert.ok(await input.isEnabled());
     assert.ok(await attach.isDisabled());
     await send("navigate", `${url}books?private=1#fragment`);
@@ -2983,6 +2992,14 @@ try {
     await ready.waitFor();
     assert.equal(await model.or(effort).count(), 0);
     await dock.getByText(/Using Codex defaults/).waitFor();
+    assert.ok(
+      await opening.evaluate((el) => {
+        const viewport = el.closest(".chat-viewport").getBoundingClientRect();
+        const offset = el.getBoundingClientRect().top - viewport.top;
+        return offset >= 0 && offset < 30;
+      }),
+      "Short exchanges start below the conversation heading",
+    );
     await shot("unavailable");
     await button("Chat history").click();
     const copies = dock.locator("[data-chat]");

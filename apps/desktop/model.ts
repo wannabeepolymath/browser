@@ -290,12 +290,23 @@ export function restore(raw: unknown): WindowState[] {
 export function tabTitle(t: Pick<Tab, "url" | "title" | "error">) {
   return t.error ? URL.parse(t.url)?.host || t.url : t.title;
 }
-export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error" | "icon">[]) {
+const tileColours = ["#315eb6", "#7642b1", "#ad394c", "#965018", "#146e63", "#44683b", "#5554a9"];
+
+export function siteTile(host: string) {
+  let hue = 0;
+  for (const char of host) hue = (31 * hue + char.charCodeAt(0)) % tileColours.length;
+  return { color: tileColours[hue], letter: host.charAt(0).toUpperCase() };
+}
+
+export function compactTabNames(
+  tabs: Pick<Tab, "id" | "title" | "url" | "error" | "icon" | "loading" | "crashed">[],
+) {
   const counts = new Map<string, number>();
   const firstHost = new Map<string, string>();
   const mixedHosts = new Set<string>();
   const locations = new Map<string, number>();
   const sites = new Map<string, Map<string, number>>();
+  const tiles = new Map<string, number>();
   const titles = tabs.map((tab) => {
     const name = tabTitle(tab);
     // A loading or untitled page uses the URL as its title. A fragment change
@@ -303,12 +314,18 @@ export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error"
     const fallback = !name || name === tab.url || /^https?:\/\//i.test(name);
     const url = web(tab.url) ? new URL(tab.url) : null;
     const site = url?.hostname.replace(/^www\./, "");
-    if (site) {
-      const icons = sites.get(site) ?? new Map<string, number>();
-      const icon = tab.icon || "";
-      icons.set(icon, (icons.get(icon) ?? 0) + 1);
-      sites.set(site, icons);
+    // A pending or failed navigation must not reuse the previous page's favicon.
+    const icon = tab.loading || tab.crashed || tab.error ? undefined : tab.icon;
+    let matches = tiles;
+    let image = icon;
+    if (site && !icon) {
+      const tile = siteTile(site);
+      image = tile.color + tile.letter;
+    } else if (site) {
+      matches = sites.get(site) ?? new Map<string, number>();
+      sites.set(site, matches);
     }
+    if (site && image) matches.set(image, (matches.get(image) ?? 0) + 1);
     const title = fallback && url ? url.host + url.pathname : name || "Untitled";
     counts.set(title, (counts.get(title) ?? 0) + 1);
     const destination = url && url.host + url.pathname;
@@ -318,13 +335,14 @@ export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error"
       if (url.host !== firstHost.get(title)) mixedHosts.add(title);
       locations.set(key, (locations.get(key) ?? 0) + 1);
     }
-    return { tab, title, site, url, destination, key, heading: fallback && url ? url.host : title };
+    const heading = fallback && url ? url.host : title;
+    return { tab, title, url, destination, key, heading, matches, image };
   });
   const names = new Map<
     string,
     { title: string; label: string; position?: number; subtitle?: string; heading?: string }
   >();
-  titles.forEach(({ tab, title, site, url, destination, key, heading }, index) => {
+  titles.forEach(({ tab, title, url, destination, key, heading, matches, image }, index) => {
     const duplicate = counts.get(title) !== 1;
     let subtitle: string | undefined;
     if (duplicate && url && destination) {
@@ -336,8 +354,7 @@ export function compactTabNames(tabs: Pick<Tab, "id" | "title" | "url" | "error"
       title,
       ...(subtitle && { subtitle, heading }),
       label: duplicate ? `${title} · Tab ${index + 1}` : title,
-      // Use picker positions only for indistinguishable icons on the same site.
-      ...(site && sites.get(site)?.get(tab.icon || "") !== 1 && { position: index + 1 }),
+      ...(image && (matches.get(image) ?? 0) > 1 && { position: index + 1 }),
     });
   });
   return names;

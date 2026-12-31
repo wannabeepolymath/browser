@@ -163,12 +163,20 @@ svg[data-agent-colour] {
 .chat-models:has(select:focus-visible) .chat-model-hint {
   display: block;
 }
-.chat-log > .chat-user:has(button) {
+.chat-viewport .chat-user {
+  --task-height: max(24px, calc(25px / var(--ui-scale, 1)));
   margin-block-end: 2px;
 }
-.chat-dock:not([data-agent-density="roomy"]) .chat-user > [data-save-task] {
-  /* Keep the label and at least 25 physical pixels even at reduced zoom. */
-  min-height: max(24px, calc(25px / var(--ui-scale, 1)));
+.chat-dock[data-agent-density="roomy"] .chat-user {
+  --task-height: 30px;
+}
+.chat-viewport .chat-user > [data-save-task] {
+  min-height: var(--task-height);
+}
+/* Save is unavailable during a reply. Keep older messages in place as it returns. */
+.chat-viewport .chat-user:not(:has([data-save-task]))::after {
+  content: "";
+  height: var(--task-height);
 }
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;
@@ -197,8 +205,14 @@ svg[data-agent-colour] {
 .chat-dock .chat-compose {
   flex-shrink: 0;
 }
-.chat-dock .chat-log {
+.chat-viewport,
+.chat-dock > .chat-log {
   min-height: clamp(3lh, 30%, 4lh + 24px);
+}
+.chat-viewport > .chat-log {
+  height: 100%;
+}
+.chat-dock .chat-log {
   scrollbar-width: thin;
 }
 .chat-dock .chat-meta:not(:empty) {
@@ -207,7 +221,11 @@ svg[data-agent-colour] {
 .chat-dock .chat-options:not(:empty) {
   min-height: 40px;
 }
+/* Keep the opening exchange near its heading as a reply grows. Once full,
+   the log scrolls independently of the composer and follows the latest turn. */
 .chat-log[data-align-end="true"] {
+  height: fit-content;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   justify-content: safe flex-end;
@@ -286,6 +304,9 @@ svg[data-agent-colour] {
   }
   .chat-dock .chat-log {
     padding-block: 6px;
+  }
+  .chat-viewport,
+  .chat-dock > .chat-log {
     min-height: 3lh;
   }
   .chat-dock .chat-notice {
@@ -325,8 +346,10 @@ svg[data-agent-colour] {
   & [data-conversation-title] {
     -webkit-line-clamp: 1;
   }
-  & ~ .chat-log {
+  & ~ .chat-viewport {
     min-height: max(30px, 1lh + 10px);
+  }
+  & ~ :where(.chat-viewport) .chat-log {
     padding: 4px 10px;
   }
   & ~ .chat-compose.field {

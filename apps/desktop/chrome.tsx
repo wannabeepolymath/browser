@@ -296,10 +296,13 @@ function Strip({
               }
             }}
           >
+            {iconOnly && (t.crashed || t.error || t.loading) && (
+              <SiteIcon url={t.url} position={compactName?.position} />
+            )}
             {t.crashed || t.error ? (
-              <TriangleAlert size={15} />
+              <TriangleAlert size={iconOnly ? 12 : 15} />
             ) : t.loading ? (
-              <LoaderCircle className="motion-safe:animate-spin" size={15} />
+              <LoaderCircle className="motion-safe:animate-spin" size={iconOnly ? 12 : 15} />
             ) : t.url === "browzer://agents/" && activity ? (
               <AgentIcon status={activity} />
             ) : t.icon && !(iconOnly && compactName?.position) ? (
@@ -2270,7 +2273,18 @@ function Browser() {
           </footer>
         </aside>
       )}
-      <div className="body" data-inline-find={mode === "find" && toolbarWidth >= 1100}>
+      <div
+        className="body"
+        data-inline-find={mode === "find" && toolbarWidth >= 1100}
+        onPointerMove={
+          // The pointer can leave the reveal button before its replacement receives pointerenter.
+          hoverRail
+            ? () => {
+                if (!document.activeElement?.closest(".rail")) hover(false);
+              }
+            : undefined
+        }
+      >
         <header
           ref={toolbar}
           className="drag"

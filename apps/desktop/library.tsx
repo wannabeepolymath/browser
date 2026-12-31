@@ -13,7 +13,6 @@ import {
   FileImage,
   FileText,
   Folder,
-  FolderInput,
   FolderOpen,
   Globe2,
   Import,
@@ -2167,7 +2166,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               type="button"
               aria-label={`Delete ${name}`}
               title={`Delete ${name}`}
-              className="warning inline-flex items-center gap-1.5 text-[13px]"
+              className="project-remove subtle inline-flex items-center gap-1.5 text-[13px]"
               onKeyDown={preventRepeatedEnter}
               onClick={(e) => {
                 trigger.current = e.currentTarget;
@@ -2273,10 +2272,6 @@ function BookmarkFolder({
   }
   return (
     <div className="bookmark-folder flex items-center gap-2">
-      <label htmlFor={id} className="subtle shrink-0" title="Move to folder">
-        <FolderInput size={15} aria-hidden="true" />
-        <span className="sr-only">Move to</span>
-      </label>
       <div className="relative min-w-0 flex-1">
         <input
           ref={input}
@@ -2387,6 +2382,13 @@ function BookmarkFolder({
 
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
+  const bookmarks = t.url === "browzer://bookmarks/";
+  const groups = Map.groupBy(bookmarks ? s.bookmarks : [], (b) => b.folder);
+  const [scope, setScope] = useState<string>();
+  const selected = groups.size > 1 && scope !== undefined && groups.has(scope) ? scope : undefined;
+  useEffect(() => {
+    if (scope !== selected) setScope(undefined);
+  }, [scope, selected]);
   const [projects, showProjects] = useState(false);
   const [removing, askToRemove] = useState<State["bookmarks"][number]>();
   const confirmation = useRef<HTMLDialogElement>(null);
@@ -2592,14 +2594,19 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       </div>
     );
   if (t.url === "browzer://settings/") return <Settings state={s} />;
-  const bookmarks = t.url === "browzer://bookmarks/";
   const history = t.url === "browzer://history/";
   const term = q.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(term);
-  const folders = [...new Set(["", ...s.bookmarks.map((b) => b.folder)])].sort();
-  const saved = bookmarks
-    ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(folderName(b.folder)))
-    : [];
+  const populated = [...groups.keys()].sort();
+  const folders = groups.has("") ? populated : ["", ...populated];
+  const visible = (selected === undefined ? populated : [selected]).flatMap((folder) => {
+    const items = groups.get(folder) ?? [];
+    const results =
+      !term || (selected === undefined && matches(folderName(folder)))
+        ? items
+        : items.filter((b) => matches(b.title) || matches(b.url));
+    return results.length ? [{ folder, items: results }] : [];
+  });
   const downloads = s.downloads.filter((d) => matches(d.name));
   const placeholder = history
     ? "Search history"
@@ -2631,6 +2638,21 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             />
           </label>
         )}
+        {bookmarks && !projects && populated.length > 1 && (
+          <select
+            className="field folder-filter"
+            aria-label="Filter bookmarks by folder"
+            value={selected === undefined ? "" : `folder:${selected}`}
+            onChange={(e) => setScope(populated[e.currentTarget.selectedIndex - 1])}
+          >
+            <option value="">All folders</option>
+            {populated.map((folder) => (
+              <option key={folder} value={`folder:${folder}`}>
+                {folderName(folder)} ({groups.get(folder)?.length})
+              </option>
+            ))}
+          </select>
+        )}
         {bookmarks && s.projects && (
           <button
             type="button"
@@ -2654,7 +2676,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           {s.private && (
             <p className="subtle">Bookmarks in this window disappear when you close it.</p>
           )}
-          {!saved.length && (
+          {!visible.length && (
             <p className="subtle" role="status">
               {term ? "No matching bookmarks." : "Press ⌘D on a page to save it here."}
             </p>
@@ -2666,50 +2688,45 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                 <bdi className="whitespace-break-spaces">{folderName(moved.folder)}</bdi>.
               </>
             ) : (
-              saved.length > 0 &&
+              visible.length > 0 &&
               "Pick or type a folder. Clear for the bookmarks bar. Enter or click away to save. Esc cancels."
             )}
           </p>
-          {folders.map((folder) => {
-            const items = saved.filter((b) => b.folder === folder);
-            return (
-              items.length > 0 && (
-                <section key={folder}>
-                  <h2 className="flex items-center gap-2">
-                    {folder ? <Folder size={16} /> : <Bookmark size={16} />}
-                    <span className="wrap-anywhere whitespace-break-spaces">
-                      {highlight(folderName(folder), q)}
-                    </span>
-                    <small className="subtle">{items.length}</small>
-                  </h2>
-                  {items.map((b) => (
-                    <div key={b.url} className="row" data-bookmark={b.url}>
-                      <Link entry={b} query={q} />
-                      <BookmarkFolder
-                        entry={b}
-                        folders={folders}
-                        move={(folder, existing, follow) => {
-                          followMove.current = follow;
-                          setMove({ url: b.url, folder });
-                          if (existing) send("folder", b.url, folder, "existing");
-                          else send("folder", b.url, folder);
-                        }}
-                      />
-                      <Icon
-                        label={`Remove ${b.title || b.url}`}
-                        description={b.url}
-                        icon={Trash2}
-                        click={() => {
-                          flushSync(() => askToRemove(b));
-                          confirmation.current?.showModal();
-                        }}
-                      />
-                    </div>
-                  ))}
-                </section>
-              )
-            );
-          })}
+          {visible.map(({ folder, items }) => (
+            <section key={folder}>
+              <h2 className="flex items-center gap-2">
+                {folder ? <Folder size={16} /> : <Bookmark size={16} />}
+                <span className="wrap-anywhere whitespace-break-spaces">
+                  {highlight(folderName(folder), q)}
+                </span>
+                <small className="subtle">{items.length}</small>
+              </h2>
+              {items.map((b) => (
+                <div key={b.url} className="row" data-bookmark={b.url}>
+                  <Link entry={b} query={q} />
+                  <BookmarkFolder
+                    entry={b}
+                    folders={folders}
+                    move={(folder, existing, follow) => {
+                      followMove.current = follow;
+                      setMove({ url: b.url, folder });
+                      if (existing) send("folder", b.url, folder, "existing");
+                      else send("folder", b.url, folder);
+                    }}
+                  />
+                  <Icon
+                    label={`Remove ${b.title || b.url}`}
+                    description={b.url}
+                    icon={Trash2}
+                    click={() => {
+                      flushSync(() => askToRemove(b));
+                      confirmation.current?.showModal();
+                    }}
+                  />
+                </div>
+              ))}
+            </section>
+          ))}
           {removing && (
             <dialog
               ref={confirmation}
