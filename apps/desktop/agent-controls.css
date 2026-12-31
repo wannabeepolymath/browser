@@ -143,10 +143,15 @@ svg[data-agent-colour] {
   padding: 4px 6px;
   border-color: transparent;
 }
+.chat-models {
+  anchor-name: --model-picker;
+}
 .chat-model-hint {
   display: none;
   position: absolute;
-  inset: auto 0 calc(100% + 6px);
+  position-anchor: --model-picker;
+  inset: auto 14px calc(anchor(top) + 6px);
+  z-index: 1;
   pointer-events: none;
   padding: 8px 12px;
   border: 1px solid var(--edge);
@@ -171,9 +176,29 @@ svg[data-agent-colour] {
 }
 .chat-dock {
   container-type: inline-size;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+/* Preserve a readable transcript when the window is short or chrome is enlarged. */
+.chat-dock :is(.chat-meta, .chat-options) {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.chat-dock :is(.chat-meta, .chat-options) > *,
+.chat-dock .chat-compose {
+  flex-shrink: 0;
 }
 .chat-dock .chat-log {
+  min-height: clamp(3lh, 30%, 4lh + 24px);
   scrollbar-width: thin;
+}
+.chat-dock .chat-meta:not(:empty) {
+  min-height: 28px;
+}
+.chat-dock .chat-options:not(:empty) {
+  min-height: 40px;
 }
 .chat-log[data-align-end="true"] {
   display: flex;
@@ -183,10 +208,11 @@ svg[data-agent-colour] {
 .chat-log[data-align-end="true"] > * {
   flex-shrink: 0;
 }
-/* Give short exchanges some space below the reply. Yield it all before scrolling. */
-.chat-log[data-align-end="true"]:has(> .chat-user)::after {
+/* Balance short conversations without reserving space in a scrolling transcript. */
+.chat-log[data-align-end="true"]::before,
+.chat-log[data-align-end="true"]::after {
   content: "";
-  flex: 0 1 clamp(0px, 25% - 72px, 64px);
+  flex: 1 1 0;
 }
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;

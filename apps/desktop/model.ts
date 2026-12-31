@@ -652,6 +652,6 @@ export class Tabs {
   }
 }
 
-export function chatWidth(request: number, windowWidth: number) {
-  return Math.max(320, Math.min(Math.round(request), Math.floor(windowWidth / 2)));
+export function chatWidth(request: number, available: number) {
+  return Math.max(320, Math.min(Math.round(request), Math.floor(available / 2)));
 }

@@ -319,6 +319,8 @@ export const action = z.union([
     preferences.pick({ chatModel: true, chatEffort: true }),
   ]),
   z.tuple([z.literal("folder"), text.refine(web), z.string().trim().max(80)]),
+  // Firefox imports up to 80 Unicode characters, which may occupy 160 UTF-16 units.
+  z.tuple([z.literal("folder"), text.refine(web), z.string().max(160), z.literal("existing")]),
   z.tuple([z.literal("deleteVisit"), storedVisit]),
   z.tuple([z.literal("remove"), text.refine(web)]),
   z.tuple([z.literal("download"), id, z.enum(["cancel", "pause", "resume", "show"])]),

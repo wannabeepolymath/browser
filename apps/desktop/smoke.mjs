@@ -2655,6 +2655,13 @@ try {
         await win.evaluate((w, width) => w.setSize(width, 850), width);
         await page.waitForFunction((width) => innerWidth === width, width);
         await shot(`${name}-${width}`);
+        const available = await page.locator(".page-split").evaluate((el) => el.clientWidth);
+        const limit = Math.max(320, Math.floor(available / 2));
+        const size = Math.min(432, limit);
+        assert.equal(await separator.getAttribute("aria-valuemax"), String(limit));
+        assert.equal(await separator.getAttribute("aria-valuenow"), String(size));
+        assert.equal((await dock.boundingBox()).width, size);
+        assert.equal(await aligned(), available - size);
         if (name === "sent") {
           if (width === 760) {
             const picker = page.getByRole("combobox", { name: "All tabs" });
@@ -2706,6 +2713,12 @@ try {
     await attach.click();
     await remove.click();
     await attach.click();
+    await button("Close chat").click();
+    await dock.waitFor({ state: "detached" });
+    await toolbar.click();
+    await remove.waitFor();
+    assert.equal(await input.inputValue(), "Summarize the reading list.");
+    assert.ok(await input.evaluate((el) => el === document.activeElement));
     await owner.evaluate((wc) => wc.executeJavaScript('location.hash = "fragment2"'));
     await button("Dismiss page change").waitFor();
     assert.ok(await button("Send").isDisabled());
@@ -4296,7 +4309,25 @@ try {
     assert.equal(await destination.inputValue(), folder.trim());
   };
   await moveTo("  Research  ", "Research");
+  const chooseFolder = page.getByRole("button", {
+    name: "Choose destination for Local library",
+    exact: true,
+  });
+  await chooseFolder.click();
+  const folderMenu = page.getByRole("listbox", { name: "Bookmark folders" });
+  await folderMenu.getByRole("option", { name: "Bookmarks bar", exact: true }).click();
+  await folderMenu.waitFor({ state: "detached" });
+  await page
+    .locator("article [role=status]")
+    .filter({ hasText: "Moved Local library to Bookmarks bar." })
+    .waitFor();
+  assert.equal(await destination.inputValue(), "");
   await moveTo("Bookmarks bar", "Bookmarks bar (folder)");
+  await destination.press("ArrowDown");
+  await folderMenu.getByRole("option", { name: "Bookmarks bar (folder)" }).waitFor();
+  await destination.press("Escape");
+  await folderMenu.waitFor({ state: "detached" });
+  assert.equal(await destination.inputValue(), "Bookmarks bar");
   await moveTo("", "Bookmarks bar");
   await cmd("close");
   await tabCount(1);
@@ -4495,7 +4526,24 @@ try {
   await importSection(page);
   await nativeAction("Change…", ["command", "directory"]);
   console.log("PASS custom download path and native folder and Finder requests");
-  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  const permissions = page.locator('[data-setting="permissions"]');
+  const resetPermission = permissions.getByRole("button", { name: "Reset", exact: true });
+  await resetPermission.scrollIntoViewIfNeeded();
+  await resetPermission.press("Enter");
+  await permissions.getByText("No saved permissions.", { exact: false }).waitFor();
+  assert.ok(
+    await permissions.evaluate((section) => {
+      const title = section.querySelector("h2");
+      const box = title.getBoundingClientRect();
+      return (
+        document.activeElement === section &&
+        section.matches(":focus-visible") &&
+        parseFloat(getComputedStyle(title).borderInlineStartWidth) >= 2 &&
+        title.contains(document.elementFromPoint(box.left + 10, box.top + box.height / 2))
+      );
+    }),
+    "The last reset leaves a visible focus marker at Site permissions",
+  );
   await page.getByRole("button", { name: "Reset", exact: true }).waitFor({ state: "detached" });
   await page.getByRole("combobox", { name: "Tabs", exact: true }).selectOption("horizontal");
   await page.locator(".horizontal").waitFor();

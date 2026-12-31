@@ -2508,8 +2508,10 @@ class Shell {
         break;
       }
       case "folder": {
-        const b = store.bookmarks.find((b) => b.url === a[1]);
-        if (b) store.save({ ...b, folder: a[2] });
+        const bookmarks = store.bookmarks;
+        const b = bookmarks.find((item) => item.url === a[1]);
+        if (a[3] && !bookmarks.some((item) => item.folder === a[2])) return refresh();
+        if (b && b.folder !== a[2]) store.save({ ...b, folder: a[2] });
         return refresh();
       }
       case "deleteVisit":

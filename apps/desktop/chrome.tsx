@@ -78,7 +78,7 @@ import {
 } from "./agent-model";
 import { ProjectPicker } from "./agents";
 import { resolveLook, sidebarGroups } from "./appearance";
-import { ChatDock, defaultChatWidth } from "./chat";
+import { ChatDock, type ChatReply, defaultChatWidth } from "./chat";
 import { type Command, captures, commands, type Prompt, type Signal, type State } from "./contract";
 import { Library, passwordErrors, useHistory } from "./library";
 import type { LoginChoice, LoginOffer } from "./login";
@@ -789,8 +789,19 @@ function FillTray({ row }: { row: NonNullable<State["fill"]> }) {
     </section>
   );
 }
-function PromptTray({ prompt, fullWidth }: { prompt: Prompt; fullWidth: boolean }) {
+function PromptTray({
+  prompt,
+  fullWidth,
+  privateMode,
+}: {
+  prompt: Prompt;
+  fullWidth: boolean;
+  privateMode: boolean;
+}) {
   const { armed, guard } = useArming();
+  const dismiss = prompt.external
+    ? "Keep this link closed"
+    : "Decline once without saving a choice";
   const tray = useRef<HTMLDivElement>(null);
   // A single-row header can be narrower than the question and its controls.
   // Use the existing title bar across both columns, keeping the page in place.
@@ -823,7 +834,11 @@ function PromptTray({ prompt, fullWidth }: { prompt: Prompt; fullWidth: boolean 
             </strong>{" "}
             to use <strong>{prompt.rights.join(" and ")}</strong>?{" "}
             <span className="subtle">
-              {fullWidth ? "Choice will be saved." : "This choice will be saved."}
+              {privateMode
+                ? "Private session only."
+                : fullWidth
+                  ? "Choice will be saved."
+                  : "Block or Allow saves your choice."}
             </span>
           </>
         )}
@@ -848,12 +863,17 @@ function PromptTray({ prompt, fullWidth }: { prompt: Prompt; fullWidth: boolean 
         {!prompt.external && <ShieldCheck size={15} aria-hidden="true" />}
         {prompt.external ? "Open" : "Allow"}
       </button>
-      <Icon
+      <button
+        type="button"
+        className="icon"
         disabled={!armed}
-        label="Dismiss"
-        icon={X}
-        click={() => send("answer", prompt.id, "dismiss")}
-      />
+        aria-label="Dismiss"
+        aria-description={dismiss}
+        title={dismiss}
+        onClick={() => send("answer", prompt.id, "dismiss")}
+      >
+        <X size={16} aria-hidden="true" />
+      </button>
     </div>
   );
 }
@@ -1197,6 +1217,7 @@ function Browser() {
   const [expanded, expand] = useState(false);
   // ponytail: dock visibility and width live only for this window's renderer session.
   const [chat, setChat] = useState(false);
+  const reply = useRef<ChatReply | undefined>(undefined);
   const [dockWidth, resizeDock] = useState(defaultChatWidth);
   const [watchPanel, showPanel] = useState(true);
   const [showTasks, setShowTasks] = useState<boolean>();
@@ -1247,6 +1268,7 @@ function Browser() {
   const field = useRef<HTMLInputElement>(null);
   const content = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLElement>(null);
+  const [splitWidth, setSplitWidth] = useState(0);
   const [toolbarWidth, setToolbarWidth] = useState(0);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
@@ -1388,6 +1410,7 @@ function Browser() {
       setHeight(Math.round(bottom) - Math.round(y));
       // The toolbar spans both the page and chat. offsetWidth is in unscaled CSS pixels.
       setToolbarWidth(bar.offsetWidth);
+      setSplitWidth(node.parentElement?.clientWidth ?? innerWidth);
       setWidth(Math.round(right) - Math.round(x));
       // The native web view sits above the shell. A zero top inset hides it.
       send(
@@ -1401,6 +1424,7 @@ function Browser() {
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(node);
+    if (node.parentElement) observer.observe(node.parentElement);
     observer.observe(bar);
     return () => observer.disconnect();
   }, [
@@ -1486,6 +1510,7 @@ function Browser() {
     chat &&
     innerWidth - chatWidth(dockWidth, innerWidth) - rail.width * ((options.scale ?? 100) / 100) <
       260;
+  const dockSize = chatWidth(dockWidth, splitWidth);
   const compactPanel = (((stage && panel) || chat) && narrow) || tightPreview;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const sideAddress = rail.address === "Sidebar" && !horizontal && !compact && !hideRail;
@@ -2280,7 +2305,12 @@ function Browser() {
           )}
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
           {prompt && !editing && (
-            <PromptTray key={`${prompt.id}-${fullPrompt}`} prompt={prompt} fullWidth={fullPrompt} />
+            <PromptTray
+              key={`${prompt.id}-${fullPrompt}`}
+              prompt={prompt}
+              fullWidth={fullPrompt}
+              privateMode={s.private}
+            />
           )}
         </header>
         {message?.id === tab.id && !prompt && !editing && !s.fill && !s.login && (
@@ -2418,9 +2448,7 @@ function Browser() {
         )}
         <div
           className="page-split"
-          style={
-            { "--chat-width": chat ? `min(${dockWidth}px, 50vw)` : "0px" } as React.CSSProperties
-          }
+          style={{ "--chat-width": chat ? `${dockSize}px` : "0px" } as React.CSSProperties}
         >
           <main ref={content} className={s.peek ? "relative" : undefined}>
             {still?.src && still.id === tab.id && still.url === tab.url && (
@@ -2499,11 +2527,13 @@ function Browser() {
           </main>
           {chat && (
             <ChatDock
+              reply={reply}
               review={agents}
               waiting={waiting}
               prefs={s.prefs}
               left={rail.chat === "Left"}
-              width={dockWidth}
+              width={dockSize}
+              available={splitWidth}
               resize={resizeDock}
               close={() => setChat(false)}
             />

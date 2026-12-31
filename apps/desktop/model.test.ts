@@ -524,6 +524,17 @@ test("download filenames stay in the chosen directory without replacing an exist
   );
   expect(filePath("/Downloads", "..", () => false)).toBe("/Downloads/download");
 });
+test("existing bookmark destinations retain imported spelling while typed names are trimmed", () => {
+  expect(action.parse(["folder", url, "  Research  "])).toEqual(["folder", url, "Research"]);
+  for (const name of ["Research ", "   ", "📚".repeat(80)]) {
+    const selection: ["folder", string, string, "existing"] = ["folder", url, name, "existing"];
+    expect(action.parse(selection)).toEqual(selection);
+  }
+  expect(action.safeParse(["folder", url, "x".repeat(81)]).success).toBeFalse();
+  expect(action.safeParse(["folder", url, "x".repeat(161), "existing"]).success).toBeFalse();
+  expect(action.safeParse(["folder", "invalid", "Research", "existing"]).success).toBeFalse();
+});
+
 test("validated preferences, bookmark and permission changes", () => {
   const id = crypto.randomUUID();
   for (const [valid, invalid] of [
@@ -799,7 +810,9 @@ test("only the attempted upgrade can offer HTTP, and only that warning can grant
   expect(canContinueHttp(tab, tab.id, `${http}login`)).toBeFalse();
 });
 
-test("agent chat leaves at least half the window for browsing", () => {
+test("agent chat reserves half the space inside the browser frame for the page", () => {
+  expect(chatWidth(384, 760 - 56 - 8)).toBe(348);
+  expect(chatWidth(384, 761 - 56 - 8)).toBe(348);
   expect(chatWidth(230, 760)).toBe(320);
   expect(chatWidth(412.8, 1250)).toBe(413);
   expect(chatWidth(900, 901)).toBe(450);

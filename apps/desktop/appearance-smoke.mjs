@@ -169,6 +169,19 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await category.selectOption("browsing");
   await category.selectOption("appearance");
   assert.equal(await category.inputValue(), "appearance");
+  const sectionTop = page.getByRole("button", { name: "Go to top of Appearance", exact: true });
+  await sectionTop.waitFor();
+  await page.locator(".settings-content").evaluate((el) => {
+    el.scrollTop += 180;
+  });
+  await page.waitForFunction(() => {
+    const content = document.querySelector(".settings-content");
+    return (
+      content.querySelector(".look-title").getBoundingClientRect().bottom <
+      content.getBoundingClientRect().top
+    );
+  });
+  await sectionTop.press("Enter");
   assert.ok(
     await page.locator(".settings-content").evaluate((container) => {
       const previous = container.querySelector('[data-setting="browsing"] h2');

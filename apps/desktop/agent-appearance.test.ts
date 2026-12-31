@@ -309,6 +309,40 @@ test("chat keeps review and model controls available after the notice is dismiss
       path: "/books",
       icon: undefined,
     };
+    const reply = {
+      current: {
+        text: "Compare these guides",
+        folder: chat.folder,
+        sent: 2,
+        attached: "p",
+        skipMemory: true,
+      },
+    };
+    function reopen(patch: Partial<ChatState>) {
+      return renderToStaticMarkup(
+        createElement(Conversation, {
+          chat: { ...chat, page, sent: 2, memoryCount: 1, ...patch },
+          reply,
+          waiting: 0,
+          prefs: defaults,
+          close() {},
+          review() {},
+        }),
+      );
+    }
+    expect(reopen({})).toContain("Compare these guides");
+    expect(reopen({})).toContain("Remove attached page");
+    expect(reopen({})).not.toContain('checked=""');
+    const changed = reopen({ page: { ...page, key: "other" } });
+    expect(changed).toContain("Compare these guides");
+    expect(changed).toContain("Dismiss page change");
+    expect(changed.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0]).toContain("disabled");
+    for (const patch of [{ sent: 3 }, { folder: "/elsewhere" }, { status: "closed" as const }]) {
+      const fresh = reopen(patch);
+      expect(fresh).not.toContain("Compare these guides");
+      expect(fresh).not.toContain("Remove attached page");
+      expect(fresh).toContain('checked=""');
+    }
     const starters = view({ ...chat, page });
     expect(starters).not.toContain("Open a webpage");
     expect(starters).toContain("title, site and path");

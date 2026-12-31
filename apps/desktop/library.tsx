@@ -5,6 +5,7 @@ import {
   ArrowUpToLine,
   Bookmark,
   Brain,
+  ChevronDown,
   CircleX,
   Clock3,
   Download,
@@ -32,7 +33,7 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Agents, ProjectChoices, ProjectPicker } from "./agents";
 import { AppearancePanel } from "./appearance-panel";
@@ -1643,6 +1644,7 @@ function SettingsIndex({ state: s }: { state: State }) {
     if (id === "updates" && match === "github token") return jump(id, "GitHub token");
     jump(id, undefined, match);
   }
+  const returnLabel = `Go to top of ${groups.find(([id]) => id === current)?.[1] ?? "section"}`;
   return (
     <nav ref={nav} aria-label="Settings sections" className="settings-index">
       <h1>Settings</h1>
@@ -1707,13 +1709,16 @@ function SettingsIndex({ state: s }: { state: State }) {
         )}
       </div>
       {!term && (
-        <div className="settings-return">
-          <Icon
-            icon={ArrowUpToLine}
-            label={`Go to top of ${groups.find(([id]) => id === current)?.[1] ?? "section"}`}
-            click={() => jump(current)}
-          />
-        </div>
+        <button
+          type="button"
+          className="settings-return"
+          title={returnLabel}
+          aria-label={returnLabel}
+          onClick={() => jump(current)}
+        >
+          <ArrowUpToLine size={15} aria-hidden="true" />
+          <span>Section top</span>
+        </button>
       )}
     </nav>
   );
@@ -1844,10 +1849,12 @@ function Settings({ state: s }: { state: State }) {
               Clear browsing data…
             </button>
           </div>
-          <div data-setting="permissions" tabIndex={-1}>
+          <section data-setting="permissions" tabIndex={-1} aria-label="Site permissions">
             <h2>Site permissions</h2>
             {!s.grants.length && (
-              <p className="subtle">Sites must ask for permission before they get access.</p>
+              <p className="subtle" role="status">
+                No saved permissions. Sites must ask before they get access.
+              </p>
             )}
             {s.grants.map((g) => (
               <div key={g.origin + g.right} className="row">
@@ -1864,7 +1871,11 @@ function Settings({ state: s }: { state: State }) {
                     const next =
                       row?.nextElementSibling?.querySelector("button") ??
                       row?.previousElementSibling?.querySelector("button");
-                    (next ?? row?.parentElement)?.focus({ preventScroll: true });
+                    if (next) next.focus({ preventScroll: true });
+                    else {
+                      row?.parentElement?.focus({ preventScroll: true });
+                      row?.parentElement?.querySelector("h2")?.scrollIntoView({ block: "nearest" });
+                    }
                     send("revoke", g.origin, g.right);
                   }}
                 >
@@ -1872,7 +1883,7 @@ function Settings({ state: s }: { state: State }) {
                 </button>
               </div>
             ))}
-          </div>
+          </section>
           {!s.private && (
             <div data-setting="connections" tabIndex={-1}>
               <Connections rows={s.connections} />
@@ -2139,6 +2150,155 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     </section>
   );
 }
+function folderName(folder: string) {
+  if (!folder) return "Bookmarks bar";
+  if (folder === "Bookmarks bar") return "Bookmarks bar (folder)";
+  // Preserve the distinction between literal folder names and the built-in bar.
+  if (folder === "Bookmarks bar (folder)" || folder.startsWith("“") || folder !== folder.trim())
+    return `“${folder}”`;
+  return folder;
+}
+
+function BookmarkFolder({
+  entry,
+  folders,
+  move,
+}: {
+  entry: State["bookmarks"][number];
+  folders: string[];
+  move: (folder: string, existing?: boolean) => void;
+}) {
+  const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // A single-line input strips line breaks even if its value came from an import.
+  const displayed = entry.folder.replace(/[\r\n]/g, "");
+  const [query, filter] = useState<string>();
+  const [active, setActive] = useState(-1);
+  // Only the open field materializes options, including folders hidden by library search.
+  const options =
+    query === undefined ? [] : folders.filter((f) => folderName(f).toLowerCase().includes(query));
+  const open = options.length > 0;
+  const selected = options[active];
+  useLayoutEffect(() => {
+    if (!open) return;
+    // Keep the list in the scrolling pane. An adjacent native page covers top-layer popovers.
+    const menu = list.current;
+    const pane = menu?.closest(".pane");
+    if (!menu) return;
+    if (pane)
+      menu.style.maxHeight = `min(36vh, 240px, ${pane.clientHeight / menu.currentCSSZoom - 48}px)`;
+    menu.scrollIntoView({ block: "nearest" });
+  }, [open]);
+  useLayoutEffect(() => {
+    if (active >= 0) list.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+  function choose(folder: string) {
+    if (!input.current) return;
+    input.current.value = displayed;
+    input.current.blur();
+    if (folder !== entry.folder) move(folder, !!folder);
+  }
+  return (
+    <div className="bookmark-folder flex items-center gap-2">
+      <label htmlFor={id} className="subtle shrink-0 text-[13px]">
+        Move to
+      </label>
+      <div className="relative min-w-0 flex-1">
+        <input
+          ref={input}
+          id={id}
+          role="combobox"
+          aria-label={`Folder for ${entry.title}`}
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open ? `${id}-options` : undefined}
+          aria-activedescendant={selected !== undefined ? `${id}-${active}` : undefined}
+          className="field w-full min-w-0"
+          placeholder="Bookmarks bar"
+          aria-description="Choose or type a folder. Down arrow shows folders. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
+          defaultValue={displayed}
+          autoComplete="off"
+          maxLength={80}
+          onChange={(e) => {
+            filter(e.currentTarget.value.trim().toLowerCase());
+            setActive(-1);
+          }}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Escape") {
+              e.stopPropagation();
+              choose(entry.folder);
+            } else if (e.key === "Enter") {
+              if (selected !== undefined) choose(selected);
+              else e.currentTarget.blur();
+            } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const down = e.key === "ArrowDown";
+              if (!open) filter("");
+              const count = open ? options.length : folders.length;
+              setActive(down ? (active + 1) % count : active <= 0 ? count - 1 : active - 1);
+            } else if (open && active >= 0 && (e.key === "Home" || e.key === "End")) {
+              e.preventDefault();
+              setActive(e.key === "Home" ? 0 : options.length - 1);
+            }
+          }}
+          onBlur={(e) => {
+            filter(undefined);
+            setActive(-1);
+            if (e.currentTarget.value === displayed) return;
+            const folder = e.currentTarget.value.trim();
+            e.currentTarget.value = folder;
+            if (folder !== entry.folder) move(folder);
+          }}
+        />
+        <button
+          type="button"
+          className="link absolute inset-y-0 right-0 grid w-8 place-items-center"
+          aria-label={`Choose destination for ${entry.title}`}
+          title="Choose a folder"
+          aria-expanded={open}
+          tabIndex={-1}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            input.current?.focus();
+            filter(open && !query ? undefined : "");
+            setActive(-1);
+          }}
+        >
+          <ChevronDown size={15} />
+        </button>
+        {open && (
+          <div
+            ref={list}
+            id={`${id}-options`}
+            role="listbox"
+            aria-label="Bookmark folders"
+            className="folder-options"
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            {options.map((folder, index) => (
+              <button
+                type="button"
+                role="option"
+                className="link"
+                key={folder}
+                id={`${id}-${index}`}
+                aria-selected={active === index}
+                tabIndex={-1}
+                onClick={() => choose(folder)}
+              >
+                {folder ? <Folder size={14} /> : <Bookmark size={14} />}
+                <bdi className="whitespace-break-spaces">{folderName(folder)}</bdi>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const [projects, showProjects] = useState(false);
@@ -2317,9 +2477,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const history = t.url === "browzer://history/";
   const term = q.trim().toLowerCase();
   const matches = (text: string) => text.toLowerCase().includes(term);
-  const folders = [...new Set(s.bookmarks.map((b) => b.folder))].sort();
-  const folderName = (folder: string) =>
-    folder === "Bookmarks bar" ? "Bookmarks bar (folder)" : folder || "Bookmarks bar";
+  const folders = [...new Set(["", ...s.bookmarks.map((b) => b.folder)])].sort();
   const saved = bookmarks
     ? s.bookmarks.filter((b) => matches(b.title) || matches(b.url) || matches(folderName(b.folder)))
     : [];
@@ -2385,21 +2543,14 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <p role="status" className="subtle text-[13px] wrap-anywhere empty:hidden">
             {moved ? (
               <>
-                Moved <bdi>{moved.title || moved.url}</bdi> to <bdi>{folderName(moved.folder)}</bdi>
-                .
+                Moved <bdi>{moved.title || moved.url}</bdi> to{" "}
+                <bdi className="whitespace-break-spaces">{folderName(moved.folder)}</bdi>.
               </>
             ) : (
               saved.length > 0 &&
               "Choose or type a folder. Leave it empty for the bookmarks bar. Enter or clicking away saves. Esc cancels."
             )}
           </p>
-          <datalist id="folders">
-            {folders.map((f) => (
-              <option key={f} value={f}>
-                {f}
-              </option>
-            ))}
-          </datalist>
           {folders.map((folder) => {
             const items = saved.filter((b) => b.folder === folder);
             return (
@@ -2407,40 +2558,23 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                 <section key={folder}>
                   <h2 className="flex items-center gap-2">
                     {folder ? <Folder size={16} /> : <Bookmark size={16} />}
-                    <span className="wrap-anywhere">{highlight(folderName(folder), q)}</span>
+                    <span className="wrap-anywhere whitespace-break-spaces">
+                      {highlight(folderName(folder), q)}
+                    </span>
                     <small className="subtle">{items.length}</small>
                   </h2>
                   {items.map((b) => (
                     <div key={b.url} className="row">
                       <Link entry={b} query={q} />
-                      <label
-                        className="bookmark-folder flex items-center gap-2"
-                        title="Choose or type a folder. Clear the field to move to the bookmarks bar."
-                      >
-                        <span className="subtle shrink-0 text-[13px]">Move to</span>
-                        <input
-                          aria-label={`Folder for ${b.title}`}
-                          className="field w-full min-w-0"
-                          placeholder="Bookmarks bar"
-                          aria-description="Choose or type a folder. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
-                          defaultValue={b.folder}
-                          list="folders"
-                          maxLength={80}
-                          onKeyDown={(e) => {
-                            if (e.nativeEvent.isComposing) return;
-                            if (e.key === "Escape") e.currentTarget.value = b.folder;
-                            if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-                          }}
-                          onBlur={(e) => {
-                            const folder = e.currentTarget.value.trim();
-                            e.currentTarget.value = folder;
-                            if (folder !== b.folder) {
-                              setMove({ url: b.url, folder });
-                              send("folder", b.url, folder);
-                            }
-                          }}
-                        />
-                      </label>
+                      <BookmarkFolder
+                        entry={b}
+                        folders={folders}
+                        move={(folder, existing) => {
+                          setMove({ url: b.url, folder });
+                          if (existing) send("folder", b.url, folder, "existing");
+                          else send("folder", b.url, folder);
+                        }}
+                      />
                       <Icon
                         label={`Remove ${b.title}`}
                         icon={Trash2}

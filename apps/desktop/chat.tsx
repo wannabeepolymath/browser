@@ -31,11 +31,29 @@ import { chatWidth, type Preferences } from "./model";
 import { type Draft, type SavedRow, draft as taskDraft } from "./saved-tasks";
 import { Icon, send, useArming } from "./ui";
 
-type Context = { close: () => void; review: () => void; waiting: number; prefs: Preferences };
-type Props = Context & { left?: boolean; width: number; resize: (width: number) => void };
+export type ChatReply = {
+  folder: string;
+  sent: number;
+  text: string;
+  attached: string | undefined;
+  skipMemory: boolean;
+};
+type Context = {
+  reply?: React.RefObject<ChatReply | undefined>;
+  close: () => void;
+  review: () => void;
+  waiting: number;
+  prefs: Preferences;
+};
+type Props = Context & {
+  left?: boolean;
+  width: number;
+  available: number;
+  resize: (width: number) => void;
+};
 export const defaultChatWidth = 384;
 
-export function ChatDock({ left, width, resize, close, ...context }: Props) {
+export function ChatDock({ left, width, available, resize, close, ...context }: Props) {
   const [chat, setChat] = useState<ChatState>();
   useEffect(() => window.browzer.chat(setChat), []);
   const drag = useRef(0);
@@ -50,20 +68,20 @@ export function ChatDock({ left, width, resize, close, ...context }: Props) {
         aria-label="Resize chat"
         aria-orientation="vertical"
         tabIndex={0}
-        aria-valuenow={chatWidth(width, innerWidth)}
-        aria-valuetext={`${chatWidth(width, innerWidth)} pixels`}
+        aria-valuenow={width}
+        aria-valuetext={`${width} pixels`}
         title="Drag or use ← and → to resize chat. Double-click or press Enter to reset."
         aria-keyshortcuts="ArrowLeft ArrowRight Enter"
         aria-valuemin={320}
-        aria-valuemax={Math.floor(innerWidth / 2)}
+        aria-valuemax={Math.max(320, Math.floor(available / 2))}
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
-          drag.current = (left ? -1 : 1) * e.clientX + chatWidth(width, innerWidth);
+          drag.current = (left ? -1 : 1) * e.clientX + width;
         }}
         onPointerMove={(e) => {
           if (e.currentTarget.hasPointerCapture(e.pointerId))
-            resize(chatWidth(drag.current - (left ? -1 : 1) * e.clientX, innerWidth));
+            resize(chatWidth(drag.current - (left ? -1 : 1) * e.clientX, available));
         }}
         onDoubleClick={() => resize(defaultChatWidth)}
         onKeyDown={(e) => {
@@ -73,10 +91,7 @@ export function ChatDock({ left, width, resize, close, ...context }: Props) {
           } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
             e.preventDefault();
             resize(
-              chatWidth(
-                chatWidth(width, innerWidth) + (left ? -1 : 1) * (e.key === "ArrowLeft" ? 16 : -16),
-                innerWidth,
-              ),
+              chatWidth(width + (left ? -1 : 1) * (e.key === "ArrowLeft" ? 16 : -16), available),
             );
           }
         }}
@@ -99,6 +114,7 @@ export function ChatDock({ left, width, resize, close, ...context }: Props) {
 
 export function Conversation({
   chat,
+  reply,
   close,
   waiting,
   review,
@@ -139,21 +155,34 @@ export function Conversation({
   const canSave = !working && !chat.reading && !chat.permissions.length;
   const ready = status === "ready" && !chat.reading;
   const busy = (working || chat.reading) && !chat.permissions.length;
-  const [attached, attach] = useState<string>();
+  const live = ready || working || chat.reading;
+  // The host keeps running while the dock is closed. A send can finish in that interval.
+  const previous = reply?.current;
+  const initial =
+    live && previous?.folder === folder && previous.sent === chat.sent ? previous : undefined;
+  const [attached, attach] = useState(initial?.attached);
   const page = attached && chat.page?.key === attached ? chat.page : undefined;
   const canAttach = ready && !!chat.page && !page;
   const changed = attached && !page;
-  const [draft, write] = useState("");
-  const [skipMemory, skip] = useState(false);
+  const [draft, write] = useState(initial?.text ?? "");
+  const [skipMemory, skip] = useState(initial?.skipMemory ?? false);
   const [saving, setSaving] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const lastSent = useRef(chat.sent);
   useLayoutEffect(() => {
-    if (chat.sent) {
+    if (lastSent.current !== chat.sent) {
+      lastSent.current = chat.sent;
       write("");
       attach(undefined);
       skip(false);
+      if (reply) reply.current = undefined;
+    } else if (reply) {
+      reply.current =
+        live && (draft || attached || skipMemory)
+          ? { text: draft, attached, skipMemory, sent: chat.sent, folder }
+          : undefined;
     }
-  }, [chat.sent]);
+  }, [chat.sent, live, draft, attached, skipMemory, folder, reply]);
   const field = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLElement>(null);
   const heading = useRef<HTMLDivElement>(null);
@@ -335,61 +364,63 @@ export function Conversation({
         />
         <Icon label="Close chat" icon={X} click={close} />
       </div>
-      {chat.historyError && (
-        <p className="warning mx-4" role="status">
-          {chat.historyError}
-        </p>
-      )}
-      {(chat.savingHistory !== undefined || tools) && (
-        <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-          {chat.savingHistory !== undefined && (
-            <span>
-              {chat.savingHistory ? "Chat history on this Mac" : "This chat won’t be saved."}
+      <div className="chat-meta">
+        {chat.historyError && (
+          <p className="warning mx-4" role="status">
+            {chat.historyError}
+          </p>
+        )}
+        {(chat.savingHistory !== undefined || tools) && (
+          <div className="subtle mx-4 mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {chat.savingHistory !== undefined && (
+              <span>
+                {chat.savingHistory ? "Chat history on this Mac" : "This chat won’t be saved."}
+              </span>
+            )}
+            {tools?.status === "connected" && (
+              <span className="flex items-center gap-1">
+                <Wrench size={12} aria-hidden="true" />
+                {tools.count} browser {tools.count === 1 ? "tool" : "tools"} connected
+              </span>
+            )}
+            {tools && tools.status !== "connected" && (
+              <span role="status" className="warning">
+                Browser tools unavailable · Chat still works
+              </span>
+            )}
+          </div>
+        )}
+        {folder && (
+          <button
+            className="flex items-center gap-2 mx-2 px-2 py-2 text-left"
+            type="button"
+            title={differentFolder ? `${folder}\nNext chat · ${nextFolder}` : folder}
+            aria-label="Change folder for next conversation"
+            aria-description={`Current folder: ${folder}. Next conversation: ${nextFolder || "Choose a folder"}.`}
+            onClick={() => window.browzer.chooseChatFolder()}
+          >
+            <FolderOpen size={14} />
+            <span className="truncate font-medium">{name(folder)}</span>
+            <span className="subtle ml-auto max-w-1/2 truncate text-xs">
+              {differentFolder ? `Next chat · ${name(nextFolder)}` : "Change for next chat"}
             </span>
-          )}
-          {tools?.status === "connected" && (
+          </button>
+        )}
+        {waiting > 0 && (
+          <button
+            type="button"
+            className="chat-review mx-4 my-1 flex flex-wrap items-center justify-between gap-2 text-xs"
+            onClick={review}
+          >
+            <span className="font-semibold">
+              {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
+            </span>
             <span className="flex items-center gap-1">
-              <Wrench size={12} aria-hidden="true" />
-              {tools.count} browser {tools.count === 1 ? "tool" : "tools"} connected
+              Review in Agents <ChevronRight size={14} aria-hidden="true" />
             </span>
-          )}
-          {tools && tools.status !== "connected" && (
-            <span role="status" className="warning">
-              Browser tools unavailable · Chat still works
-            </span>
-          )}
-        </div>
-      )}
-      {folder && (
-        <button
-          className="flex items-center gap-2 mx-2 px-2 py-2 text-left"
-          type="button"
-          title={differentFolder ? `${folder}\nNext chat · ${nextFolder}` : folder}
-          aria-label="Change folder for next conversation"
-          aria-description={`Current folder: ${folder}. Next conversation: ${nextFolder || "Choose a folder"}.`}
-          onClick={() => window.browzer.chooseChatFolder()}
-        >
-          <FolderOpen size={14} />
-          <span className="truncate font-medium">{name(folder)}</span>
-          <span className="subtle ml-auto max-w-1/2 truncate text-xs">
-            {differentFolder ? `Next chat · ${name(nextFolder)}` : "Change for next chat"}
-          </span>
-        </button>
-      )}
-      {waiting > 0 && (
-        <button
-          type="button"
-          className="chat-review mx-4 my-1 flex flex-wrap items-center justify-between gap-2 text-xs"
-          onClick={review}
-        >
-          <span className="font-semibold">
-            {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
-          </span>
-          <span className="flex items-center gap-1">
-            Review in Agents <ChevronRight size={14} aria-hidden="true" />
-          </span>
-        </button>
-      )}
+          </button>
+        )}
+      </div>
       <section
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
         aria-label="Conversation"
@@ -501,27 +532,82 @@ export function Conversation({
           <ArrowDown size={14} aria-hidden="true" /> Jump to latest
         </button>
       )}
-      {saved && (
-        <div className="mx-4 flex flex-wrap items-center gap-2 text-xs">
-          <p role="status" className="subtle mr-auto">
-            Task saved in Agents.
+      <div className="chat-options" key={attached || ""}>
+        {saved && (
+          <div className="mx-4 flex flex-wrap items-center gap-2 text-xs">
+            <p role="status" className="subtle mr-auto">
+              Task saved in Agents.
+            </p>
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setSaved(false);
+                review();
+              }}
+            >
+              View in Agents
+            </button>
+            <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
+          </div>
+        )}
+        {page && (
+          <p className="mx-4 mt-1 text-xs subtle" role="status">
+            Sends selected text, or page text if nothing is selected. Includes the title, site and
+            path.
           </p>
+        )}
+        {!onboarding && notice}
+        {chat.memoryDeleted && (
+          <div className="mx-4 mt-3 flex items-center gap-2 text-xs subtle" role="status">
+            This chat may have seen deleted entries.
+            <button
+              className="secondary ml-auto shrink-0"
+              type="button"
+              disabled={!ready}
+              onClick={start}
+            >
+              New conversation
+            </button>
+          </div>
+        )}
+        {!setup && status === "closed" && folder && (
           <button
             type="button"
-            className="link"
-            onClick={() => {
-              setSaved(false);
-              review();
-            }}
+            className="secondary mx-4 mt-2 flex items-center justify-center gap-2"
+            onClick={start}
           >
-            View in Agents
+            <SquarePen size={15} aria-hidden="true" /> Start a new conversation
           </button>
-          <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
-        </div>
-      )}
-      {!onboarding && notice}
+        )}
+        {chat.models.length > 0 ? (
+          <ModelControls models={chat.models} prefs={prefs} ready={ready} />
+        ) : (
+          (status === "ready" || working) &&
+          (prefs.chatModel || prefs.chatEffort) && (
+            <p role="status" className="mx-4 mt-2 flex items-center gap-2 text-xs subtle">
+              <Info size={14} aria-hidden="true" />
+              Using Codex defaults · Model list unavailable
+            </p>
+          )
+        )}
+        {chat.memoryCount > 0 && (
+          <label
+            className="mx-4 mt-2 flex min-h-6 items-center gap-2 text-xs subtle"
+            title="Include memory with this message"
+          >
+            <input
+              type="checkbox"
+              checked={!skipMemory}
+              disabled={!ready}
+              onChange={(e) => skip(!e.target.checked)}
+            />
+            Memory · {chat.memoryCount}
+          </label>
+        )}
+      </div>
       {(page || changed) && (
-        <div className="mx-4 mt-2 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
+        <div className="chat-attachment mx-4 mt-2 flex shrink-0 items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
           {page ? (
             <>
               {page.icon && (
@@ -550,61 +636,8 @@ export function Conversation({
           />
         </div>
       )}
-      {page && (
-        <p className="mx-4 mt-1 text-xs subtle" role="status">
-          Sends selected text, or page text if nothing is selected. Includes the title, site and
-          path.
-        </p>
-      )}
-      {chat.memoryDeleted && (
-        <div className="mx-4 mt-3 flex items-center gap-2 text-xs subtle" role="status">
-          This chat may have seen deleted entries.
-          <button
-            className="secondary ml-auto shrink-0"
-            type="button"
-            disabled={!ready}
-            onClick={start}
-          >
-            New conversation
-          </button>
-        </div>
-      )}
-      {!setup && status === "closed" && folder && (
-        <button
-          type="button"
-          className="secondary mx-4 mt-2 flex items-center justify-center gap-2"
-          onClick={start}
-        >
-          <SquarePen size={15} aria-hidden="true" /> Start a new conversation
-        </button>
-      )}
-      {chat.models.length > 0 ? (
-        <ModelControls models={chat.models} prefs={prefs} ready={ready} />
-      ) : (
-        (status === "ready" || working) &&
-        (prefs.chatModel || prefs.chatEffort) && (
-          <p role="status" className="mx-4 mt-2 flex items-center gap-2 text-xs subtle">
-            <Info size={14} aria-hidden="true" />
-            Using Codex defaults · Model list unavailable
-          </p>
-        )
-      )}
-      {chat.memoryCount > 0 && (
-        <label
-          className="mx-4 mt-2 flex min-h-6 items-center gap-2 text-xs subtle"
-          title="Include memory with this message"
-        >
-          <input
-            type="checkbox"
-            checked={!skipMemory}
-            disabled={!ready}
-            onChange={(e) => skip(!e.target.checked)}
-          />
-          Memory · {chat.memoryCount}
-        </label>
-      )}
       <div
-        hidden={!!setup && !folder}
+        hidden={!!setup && (onboarding || !folder)}
         className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5"
       >
         <button
@@ -909,7 +942,7 @@ function ModelControls({
   return (
     <fieldset
       disabled={!ready}
-      className="chat-models relative mx-4 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
+      className="chat-models mx-4 mt-3 grid min-w-0 grid-cols-2 gap-2 text-xs disabled:opacity-65"
     >
       <label className="min-w-0">
         <span className="subtle font-medium">Model</span>
