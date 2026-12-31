@@ -479,6 +479,15 @@ small,
 time {
   font-size: var(--detail-size);
 }
+.searchbox kbd {
+  margin-inline-start: 6px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
 footer {
   margin-top: auto;
 }
@@ -1009,6 +1018,25 @@ header > .bar {
 .tab-context .tab-picker {
   height: 26px;
   background: var(--field);
+}
+/* Scrolling should stop between bookmarks, never halfway through a name. */
+.compact-bookmarks {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  container-type: inline-size;
+  gap: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+.compact-bookmarks button {
+  --slots: max(1, round(down, (100cqi + 3px) / 100px, 1));
+  width: calc((100% + 3px) / var(--slots) - 3px);
+  padding-inline: 4px;
+  max-width: none;
+  scroll-snap-align: start;
+  text-align: left;
 }
 .compact-title {
   display: flex;
@@ -2658,7 +2686,7 @@ main:has(.agent-panel) {
   display: none;
 }
 .settings-count {
-  display: none;
+  white-space: nowrap;
 }
 .settings-index h1 {
   margin: 0 0 20px 8px;
@@ -2682,8 +2710,14 @@ main:has(.agent-panel) {
   color: var(--muted);
 }
 :where(.settings-index:has(input:focus)) .settings-links button:has(kbd) {
-  background: var(--hover);
+  background: var(--tint);
   color: var(--accent);
+}
+.settings-index[data-searching] .settings-links :where(button) {
+  font-weight: 550;
+}
+.settings-links :where(svg) {
+  flex: none;
 }
 .settings-links button[aria-current] {
   background: var(--tint);
@@ -2912,8 +2946,22 @@ main:has(.agent-panel) {
   .settings-index {
     display: grid;
     grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-columns: 1fr auto;
+    & h1,
+    & .page-search {
+      grid-column: 1 / -1;
+    }
+    & .settings-count {
+      grid-area: 1 / 2;
+      align-self: start;
+      margin-top: 8px;
+    }
+    &:has(.settings-count) h1 {
+      grid-column: 1;
+    }
   }
   .settings-links {
+    grid-column: 1 / -1;
     overflow-y: auto;
     scrollbar-width: thin;
     padding: 3px;
@@ -2962,46 +3010,36 @@ main:has(.agent-panel) {
     min-height: 0;
     padding-top: 14px;
   }
-  .settings-links {
-    display: flex;
-    flex-wrap: wrap;
-    margin: 0;
-    width: 100%;
-  }
-  .settings-links :where(button) {
-    padding: 5px 8px;
-    justify-content: center;
-    text-align: center;
-    font-size: 13px;
-  }
-  .settings-links:has(small) {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
-  }
-  .settings-links:has(small) button {
-    justify-content: start;
-    text-align: left;
-  }
-  .settings-links button > svg {
-    display: none;
-  }
-  .settings-page .settings-index:has(.settings-count) {
+  /* Keep results separate from the previous section, including its scroll
+     position and unsaved edits. */
+  .settings-page .settings-index[data-searching] {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     grid-template-rows: auto minmax(0, 1fr);
-    max-height: 65%;
+    max-height: 100%;
+    border-bottom: none;
     & .page-search {
       grid-column: 2;
       width: 100%;
-    }
-    & .settings-count {
-      display: block;
     }
     & .settings-links {
       grid-column: 1 / -1;
       align-self: stretch;
       overflow-y: auto;
       scrollbar-width: thin;
+      margin: 0;
+      padding: 3px;
+    }
+    & .settings-links button {
+      padding: 7px 8px;
+      font-size: 13px;
+    }
+    /* Keep an active editor visible when resizing from the wider layout. */
+    &:has(+ .settings-content:focus-within) {
+      max-height: 42%;
+    }
+    & + .settings-content:not(:focus-within) {
+      display: none;
     }
   }
 }
@@ -3119,15 +3157,6 @@ main:has(.agent-panel) {
   padding: 8px 18px;
   font-size: 14px;
   border-radius: var(--panel-radius);
-}
-.start-page .searchbox kbd {
-  margin-inline-start: 6px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  color: inherit;
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
 }
 .start-links {
   display: grid;

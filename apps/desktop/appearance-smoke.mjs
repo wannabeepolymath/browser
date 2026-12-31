@@ -604,6 +604,11 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await css.fill(draft);
   const sections = page.getByRole("navigation", { name: "Settings sections" });
   await query.fill("sidebar");
+  await sections.getByRole("button", { name: /Accessibility and text/ }).press("Escape");
+  assert.equal(await query.inputValue(), "");
+  assert.ok(await query.evaluate((el) => el === document.activeElement));
+  assert.equal(await css.inputValue(), draft);
+  await query.fill("sidebar");
   await sections.getByRole("button", { name: /Accessibility and text/ }).press("Enter");
   assert.ok(
     await look

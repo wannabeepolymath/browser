@@ -54,6 +54,7 @@ import {
   internal,
   loadFailure,
   maxFilterRuleBytes,
+  newId,
   pages,
   sleepMinutes,
   type Tab,
@@ -1349,14 +1350,28 @@ function Connections({ rows }: { rows: State["connections"] }) {
     </section>
   );
 }
-function FilterRules({ text, result, skipped, line }: NonNullable<State["filterRules"]>) {
+function FilterRules({ text, result, request, skipped, line }: NonNullable<State["filterRules"]>) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const id = useId();
   const [draft, edit] = useState<string>();
-  const [submitted, submit] = useState(false);
+  // The previous result stays in window state until the next save finishes.
+  const [pending, submit] = useState<string>();
+  const submitted = !!pending && pending === request;
   const changed = draft !== undefined && draft !== text;
   const failed = submitted && changed && !!result;
   const partial = submitted && !changed && !!skipped;
+  useLayoutEffect(() => {
+    const row = actions.current;
+    if (!submitted || !result || !row) return;
+    // A successful save disables the focused button. Leave other controls alone.
+    if (document.activeElement !== document.body && !row.contains(document.activeElement)) return;
+    const viewport = row.closest(".settings-content")?.getBoundingClientRect();
+    const bounds = row.getBoundingClientRect();
+    if (viewport && bounds.top < viewport.bottom && bounds.bottom > viewport.top) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }, [submitted, result]);
   function selectRule() {
     const editor = field.current;
     if (!editor || !line) return;
@@ -1387,10 +1402,10 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
         value={draft ?? text}
         onChange={(e) => {
           edit(e.target.value);
-          submit(false);
+          submit(undefined);
         }}
       />
-      <div className="row flex-wrap">
+      <div className="row flex-wrap" ref={actions}>
         <div className="flex-1 min-w-[min(210px,100%)]">
           {partial && line && (
             <button
@@ -1401,7 +1416,7 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
               Go to line {line}
             </button>
           )}
-          <small id={`${id}-hint`} className="block">
+          <small id={`${id}-hint`} className={submitted && result ? "hidden" : "block"}>
             Rules starting with @@ can allow requests that the built-in lists block.
           </small>
           <small
@@ -1428,7 +1443,7 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
             className="secondary"
             onClick={() => {
               edit(undefined);
-              submit(false);
+              submit(undefined);
               field.current?.focus();
             }}
           >
@@ -1440,8 +1455,9 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
           className={changed && !failed ? "primary" : "secondary"}
           type="button"
           onClick={() => {
-            submit(true);
-            send("filterRules", draft ?? text);
+            const key = newId();
+            submit(key);
+            send("filterRules", draft ?? text, key);
           }}
         >
           Save
@@ -1820,11 +1836,18 @@ function SettingsIndex({ state: s }: { state: State }) {
       scroller.removeEventListener("scroll", measure);
     };
   }, [current]);
-  // A menu command can target an already mounted Settings tab.
+  // A narrow search temporarily replaces the editor. Restore it before
+  // focusing a section requested by a menu command.
+  const pendingTarget = useRef<ReturnType<typeof takeSettingsTarget>>(undefined);
   useLayoutEffect(() => {
-    const target = takeSettingsTarget();
+    const target = takeSettingsTarget() ?? pendingTarget.current;
     if (!target) return;
-    search("");
+    if (query) {
+      pendingTarget.current = target;
+      search("");
+      return;
+    }
+    pendingTarget.current = undefined;
     jump(target);
   });
   const input = query.trim().toLowerCase();
@@ -1896,7 +1919,19 @@ function SettingsIndex({ state: s }: { state: State }) {
   }
   const returnLabel = `Go to top of ${groups.find(([id]) => id === current)?.[1] ?? "section"}`;
   return (
-    <nav ref={nav} aria-label="Settings sections" className="settings-index">
+    <nav
+      ref={nav}
+      aria-label="Settings sections"
+      className="settings-index"
+      data-searching={term ? true : undefined}
+      onKeyDown={(event) => {
+        if (!query || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+        event.stopPropagation();
+        event.preventDefault();
+        search("");
+        nav.current?.querySelector("input")?.focus();
+      }}
+    >
       <h1>Settings</h1>
       <label className="page-search">
         <Search size={16} />
@@ -1907,6 +1942,10 @@ function SettingsIndex({ state: s }: { state: State }) {
           aria-description={term && matches[0] ? `Enter opens ${matches[0][1]}` : undefined}
           value={query}
           onChange={(e) => search(e.target.value)}
+          onFocus={() => {
+            // Enter always activates the first match, including after tabbing back.
+            if (term) nav.current?.querySelector(".settings-links")?.scrollTo(0, 0);
+          }}
           onKeyDown={(e) => {
             if (e.key !== "Enter" || e.nativeEvent.isComposing || !matches[0]) return;
             // Moving focus during keydown must not insert a newline in the destination.

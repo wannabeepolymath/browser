@@ -2244,6 +2244,7 @@ class Shell {
       case "filterRules": {
         if (!canImport(this)) return;
         const feedback: typeof this.filterResult = { result: "" };
+        if (a[2]) feedback.request = a[2];
         feedback.result = applyFilterRules(bundled, a[1], (engine, skipped, line) => {
           store.set("filterRules", a[1]);
           filterRules = a[1];

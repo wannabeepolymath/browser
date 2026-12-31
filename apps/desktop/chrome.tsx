@@ -1444,6 +1444,10 @@ function Browser() {
       if (!input) return setMessage({ id: front.id, text: "Find isn’t available on this page." });
       input.focus();
       input.select();
+      input
+        .closest(".settings-index[data-searching]")
+        ?.querySelector(".settings-links")
+        ?.scrollTo(0, 0);
       return;
     }
     if (!selectFind.current) return;
@@ -1928,11 +1932,7 @@ function Browser() {
         </span>
       )}
       {sidebarBar && <strong className="bar-label">Bookmarks</strong>}
-      {showTitle && railTitle ? (
-        <div className="flex min-w-0 gap-[3px] overflow-x-auto [scrollbar-width:none]">{links}</div>
-      ) : (
-        links
-      )}
+      {showTitle && railTitle ? <div className="compact-bookmarks">{links}</div> : links}
     </nav>
   );
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;

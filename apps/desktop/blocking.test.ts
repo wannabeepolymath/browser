@@ -4,6 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FiltersEngine } from "@ghostery/adblocker";
 import { applyFilterRules, type Blocker, buildBlocker, loadBlocker, shouldBlock } from "./blocking";
+import { action } from "./contract";
+
+test("filter saves can identify a reply without changing the rule text", () => {
+  const text = "||metrics.example.net^\n@@||metrics.example.net/video";
+  const request = crypto.randomUUID();
+  expect(action.parse(["filterRules", text])).toEqual(["filterRules", text]);
+  expect(action.parse(["filterRules", text, request])).toEqual(["filterRules", text, request]);
+  expect(action.safeParse(["filterRules", text, "stale"]).success).toBeFalse();
+});
 
 const ads = `||ads.example.com^
 /sponsored/banner/
