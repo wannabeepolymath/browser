@@ -267,6 +267,8 @@ test("chat keeps review and model controls available after the notice is dismiss
     }
     const single = { ...chat, items: selected.items };
     expect(title(single)).toBeUndefined();
+    expect(view(single)).toContain("Codex chat");
+    expect(view(single)).not.toContain(">Attach page<");
     expect(view(single)).toContain(`>${message.text}</p>`);
     expect(title({ ...chat, items: [message, { ...message, text: "Again" }] })).toBe(message.text);
     expect(title({ ...chat, items: [{ ...message, type: "assistant" }] })).toBe("Conversation");
@@ -362,6 +364,9 @@ test("chat keeps review and model controls available after the notice is dismiss
       );
     }
     expect(reopen({})).toContain("Compare these guides");
+    expect(view({ ...single, page })).toContain(">Attach page<");
+    expect(view({ ...single, page, memoryCount: 2 })).toContain("Include memory");
+    expect(reopen({})).not.toContain(">Attach page<");
     expect(reopen({})).toContain("Remove attached page");
     expect(reopen({})).not.toContain('checked=""');
     const compact = reopen({}, true);

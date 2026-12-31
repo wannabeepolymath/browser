@@ -237,6 +237,9 @@ svg[data-agent-colour] {
 .chat-dock .chat-options:not(:empty) {
   min-height: 40px;
 }
+.chat-dock .chat-options:has(> p:only-child) {
+  min-height: 28px;
+}
 /* Keep the opening exchange near its heading as a reply grows. Once full,
    the log scrolls independently of the composer and follows the latest turn. */
 .chat-log[data-align-end="true"] {
@@ -310,6 +313,19 @@ svg[data-agent-colour] {
 .chat-dock .chat-compose.field {
   padding: 7px;
   background: var(--paper);
+}
+.chat-attach span {
+  display: none;
+}
+@container chat (width >= 368px) and (height > 480px) {
+  .chat-attach:has(span) {
+    width: auto;
+    padding-inline: 6px;
+    background: var(--hover);
+  }
+  .chat-attach span {
+    display: inline;
+  }
 }
 /* Use less padding between turns in narrow side panels. Keep all action
    targets and the user's explicit roomy spacing intact. */

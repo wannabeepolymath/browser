@@ -298,6 +298,28 @@ export function siteTile(host: string) {
   return { color: tileColours[hue], letter: host.charAt(0).toUpperCase() };
 }
 
+// Compact task rows hide the group name. Keep unique site icons, and use
+// positions across the whole task list where the icons would look alike.
+export function compactAgentNumbers(groups: { tabs: { id: string; label: string }[] }[]) {
+  const counts = new Map<string, number>();
+  const entries = groups.flatMap(({ tabs }) =>
+    tabs.map(({ id, label }) => {
+      const host =
+        tabs.length === 1 && URL.parse(`https://${label}`)?.hostname.replace(/^www\./, "");
+      if (!host) return { id, key: "" };
+      const tile = siteTile(host);
+      const key = tile.letter + tile.color;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return { id, key };
+    }),
+  );
+  const numbers = new Map<string, number>();
+  entries.forEach(({ id, key }, index) => {
+    if (!key || counts.get(key) !== 1) numbers.set(id, index + 1);
+  });
+  return numbers;
+}
+
 export function compactTabNames(
   tabs: Pick<Tab, "id" | "title" | "url" | "error" | "icon" | "loading" | "crashed">[],
 ) {

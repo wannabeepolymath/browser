@@ -2059,6 +2059,15 @@ header .agent-badge:has(strong) {
 .agent-icon [data-mark] :where(svg) {
   stroke-width: 2.6;
 }
+[data-compact="true"] .agent-groups .agent-icon {
+  grid-template-columns: 20px 12px;
+  place-items: center;
+  column-gap: 2px;
+  & [data-mark] {
+    position: static;
+    box-shadow: none;
+  }
+}
 .watch-view,
 .review {
   scroll-margin-top: calc(var(--agent-clearance, var(--agent-header)) + 10px);

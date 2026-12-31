@@ -88,6 +88,7 @@ import {
   canPair,
   chatWidth,
   colours,
+  compactAgentNumbers,
   compactTabNames,
   engines,
   findCount,
@@ -1021,14 +1022,17 @@ const titles: Partial<Record<Command, string>> = {
 };
 function AgentGroups({
   groups,
+  compact,
   selected,
   watch,
 }: {
   groups: SidebarTask[];
+  compact: boolean;
   selected: string;
   watch: (tabId: string) => void;
 }) {
   const nav = useRef<HTMLElement>(null);
+  const positions = compact ? compactAgentNumbers(groups) : undefined;
   const order = groups.flatMap((g) => g.tabs.map((tab) => tab.id)).join(",");
   useLayoutEffect(() => {
     const list = nav.current;
@@ -1078,7 +1082,13 @@ function AgentGroups({
                   <AgentIcon
                     status={state}
                     site={tab.label}
-                    number={tab.label === `Tab ${index + 1}` ? index + 1 : undefined}
+                    number={
+                      positions
+                        ? positions.get(tab.id)
+                        : tab.label === `Tab ${index + 1}`
+                          ? index + 1
+                          : undefined
+                    }
                   />
                   <bdi className="truncate">{tab.label}</bdi>
                   {state && (tab.driving || tab === firstAgentTab) && (
@@ -1301,6 +1311,11 @@ function Browser() {
   const target = mode === "find" && !localFind && !front?.loading ? front?.id : undefined;
   const noMatches = !!needle && s?.findResult?.query === needle && !s.findResult.total;
   const canAdvance = !!needle && !noMatches;
+  // Leaving Find via another command or an internal tab also ends native highlighting.
+  const findingPage = mode === "find" && !localFind;
+  useEffect(() => {
+    if (findingPage) return () => send("find", "", "stop");
+  }, [findingPage]);
   useEffect(() => {
     if (target) send("find", needle, "start");
   }, [target, needle]);
@@ -1508,7 +1523,6 @@ function Browser() {
     s?.prefs.appearance?.scale,
   ]);
   function dismiss() {
-    if (mode === "find") send("find", "", "stop");
     if (workspaceOpen) {
       document.querySelector<HTMLDialogElement>(".workspace-dialog")?.close();
       document.querySelector<HTMLSelectElement>(".workspaces select")?.focus();
@@ -2202,6 +2216,7 @@ function Browser() {
         {tasksOpen && !!groups.length && (
           <AgentGroups
             groups={groups}
+            compact={compact}
             selected={selected}
             watch={(id) => {
               select(id, true);

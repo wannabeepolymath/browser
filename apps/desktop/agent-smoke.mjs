@@ -953,7 +953,17 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     // Allow the fixture to set its session cookie on the redirect.
     await delay(750);
     await button("Save sign-in").click();
-    await button("Add sign-in").waitFor();
+    try {
+      await button("Add sign-in").waitFor();
+    } catch (error) {
+      console.error("Sign-in state after Save", {
+        save: await button("Save sign-in").isVisible(),
+        close: await button("Close sign-in").isVisible(),
+        alert: await identities.getByRole("alert").count(),
+        status: await identities.getByRole("status").count(),
+      });
+      throw error;
+    }
     await button("New permission").click();
     assert.ok(await button("Create permission").isDisabled());
     await page.locator('select[name="agent"]').selectOption(agent.agentId);

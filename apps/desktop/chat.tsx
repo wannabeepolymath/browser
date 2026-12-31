@@ -413,14 +413,13 @@ export function Conversation({
           )}
           <div
             hidden={condensed}
-            className={`flex items-baseline gap-x-1.5 ${onboarding ? "flex-wrap" : ""} ${title ? "subtle text-xs font-normal" : ""}`}
+            className={`flex items-baseline gap-x-1.5 ${onboarding ? "flex-wrap" : ""} ${title && !first ? "subtle text-xs font-normal" : ""}`}
           >
-            <span className="shrink-0">Codex</span>
             <span
-              className="subtle truncate text-xs font-normal"
-              title={codex?.version ?? undefined}
+              className="truncate"
+              title={codex?.version ? `Codex ${codex.version}` : undefined}
             >
-              {codex?.version}
+              {first && title ? "Codex chat" : "Codex"}
             </span>
             <span className="subtle ml-auto text-xs font-normal" role="status">
               {setup?.status ?? label}
@@ -741,7 +740,7 @@ export function Conversation({
               disabled={!ready}
               onChange={(e) => skip(!e.target.checked)}
             />
-            Memory{!condensed && ` · ${chat.memoryCount}`}
+            {condensed ? "Memory" : `Include memory · ${chat.memoryCount}`}
           </label>
         )}
       </div>
@@ -786,7 +785,7 @@ export function Conversation({
       >
         <button
           type="button"
-          className="grid size-[30px] shrink-0 place-items-center subtle"
+          className="chat-attach flex size-[30px] shrink-0 items-center justify-center gap-1 subtle text-xs"
           title="Attach this page"
           aria-label="Attach this page"
           disabled={!canAttach}
@@ -796,6 +795,7 @@ export function Conversation({
           }}
         >
           <Paperclip size={16} />
+          {canAttach && !condensed && <span>Attach page</span>}
         </button>
         <textarea
           className="flex-1 min-w-0 max-h-[min(15vh,8rem)] resize-none outline-none [field-sizing:content] min-h-[30px] py-[5px] leading-normal"

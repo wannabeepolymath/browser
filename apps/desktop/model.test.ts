@@ -13,6 +13,7 @@ import {
   blockingStatus,
   canExempt,
   chatWidth,
+  compactAgentNumbers,
   compactTabNames,
   destination,
   engines,
@@ -973,4 +974,25 @@ test("agent verification keeps shared tabs local and leaves separate logins", ()
   expect(tabs.verificationSpace).toBe(reading);
   tabs.deleteSpace(reading.id);
   expect(tabs.verificationSpace).toBeUndefined();
+});
+test("compact task tiles distinguish repeated sites and tabs without a site", () => {
+  const single = { tabs: [{ id: "a", label: "www.stays.example" }] };
+  const pair = {
+    tabs: [
+      { id: "b", label: "Tab 1" },
+      { id: "c", label: "Tab 2" },
+    ],
+  };
+  const another = { tabs: [{ id: "d", label: "stays.example" }] };
+  expect([...compactAgentNumbers([single])]).toEqual([]);
+  expect([...compactAgentNumbers([pair])]).toEqual([
+    ["b", 1],
+    ["c", 2],
+  ]);
+  expect([...compactAgentNumbers([single, pair, another])]).toEqual([
+    ["a", 1],
+    ["b", 2],
+    ["c", 3],
+    ["d", 4],
+  ]);
 });

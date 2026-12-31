@@ -2481,7 +2481,10 @@ try {
     await cmd("find");
     await page.getByLabel("Find in page").fill("sandbar");
     await page.getByText("1 of 1").waitFor();
+    await shot("find-match");
     await page.getByLabel("Close find").click();
+    await page.getByLabel("Find in page").waitFor({ state: "hidden" });
+    await shot("find-dismissed");
     await cmd("new");
     await page.locator("main h1").waitFor();
     await page.getByLabel("Address or search").fill(reading);
