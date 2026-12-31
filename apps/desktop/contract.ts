@@ -345,6 +345,7 @@ export type Action = z.infer<typeof action>;
 const searchTerm = z.string().max(8192);
 const historyQuery = z.object({
   q: searchTerm,
+  day: z.iso.date().optional(),
   after: storedVisit.pick({ time: true, rowid: true }).optional(),
 });
 export const query = z.union([searchTerm, historyQuery]);

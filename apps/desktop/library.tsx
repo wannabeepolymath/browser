@@ -104,7 +104,7 @@ function Link({ entry, query = "" }: { entry: Entry; query?: string }) {
     </button>
   );
 }
-function History({ q, revision }: { q: string; revision: number }) {
+function History({ q, day, revision }: { q: string; day: string | undefined; revision: number }) {
   const dateFormat = new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     month: "long",
@@ -144,7 +144,7 @@ function History({ q, revision }: { q: string; revision: number }) {
     setLoading(true);
     let cancelled = false;
     async function refresh() {
-      let result = await window.browzer.historyPage({ q });
+      let result = await window.browzer.historyPage({ q, day });
       while (!cancelled && result.more) {
         const last = result.rows.at(-1);
         if (!last) break;
@@ -158,6 +158,7 @@ function History({ q, revision }: { q: string; revision: number }) {
           break;
         const next = await window.browzer.historyPage({
           q,
+          day,
           after: { time: last.time, rowid: last.rowid },
         });
         result = { rows: result.rows.concat(next.rows), more: next.more };
@@ -180,7 +181,7 @@ function History({ q, revision }: { q: string; revision: number }) {
     return () => {
       cancelled = true;
     };
-  }, [q, revision]);
+  }, [q, day, revision]);
   if (!page)
     return (
       <p className="subtle" role="status">
@@ -196,6 +197,7 @@ function History({ q, revision }: { q: string; revision: number }) {
     setLoading(true);
     const next = await window.browzer.historyPage({
       q,
+      day,
       after: { time: last.time, rowid: last.rowid },
     });
     if (latest.current !== revision) return;
@@ -213,7 +215,15 @@ function History({ q, revision }: { q: string; revision: number }) {
   return (
     <div className="history-visits">
       {!page.rows.length && (
-        <p className="subtle">{q ? "No matching pages." : "Visited pages will appear here."}</p>
+        <p className="subtle" role="status">
+          {day
+            ? q
+              ? "No matching pages on this date."
+              : "No visits on this date."
+            : q
+              ? "No matching pages."
+              : "Visited pages will appear here."}
+        </p>
       )}
       {page.more && (
         <button
@@ -2421,6 +2431,8 @@ function BookmarkFolder({
 
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
+  const [day, setDay] = useState("");
+  const dateField = useRef<HTMLInputElement>(null);
   const bookmarks = t.url === "browzer://bookmarks/";
   const groups = Map.groupBy(bookmarks ? s.bookmarks : [], (b) => b.folder);
   const [scope, setScope] = useState<string>();
@@ -2664,6 +2676,29 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             pages[t.url]
           )}
         </h1>
+        {history && !s.private && (
+          <div className="history-filter">
+            <input
+              className="field"
+              ref={dateField}
+              type="date"
+              aria-label="Filter history by date"
+              max="9999-12-31"
+              value={day}
+              onChange={(e) => setDay(e.currentTarget.validity.valid ? e.currentTarget.value : "")}
+            />
+            {day && (
+              <Icon
+                label="Clear date filter"
+                icon={CircleX}
+                click={() => {
+                  setDay("");
+                  dateField.current?.focus();
+                }}
+              />
+            )}
+          </div>
+        )}
         {!projects && !(history && s.private) && (
           <label className="page-search">
             <Search size={15} />
@@ -2707,7 +2742,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
         (s.private ? (
           <p className="subtle">Pages you visit in a private window aren’t added to history.</p>
         ) : (
-          <History key={q} q={q} revision={s.historyRevision} />
+          <History key={`${day}:${q}`} q={q} day={day || undefined} revision={s.historyRevision} />
         ))}
       {projects && s.projects && <Projects state={s} />}
       {t.url === "browzer://bookmarks/" && !projects && (

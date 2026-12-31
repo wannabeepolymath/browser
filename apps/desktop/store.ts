@@ -160,13 +160,22 @@ export class Store {
   search(input: string) {
     return this.historyPage({ q: input }).rows;
   }
-  historyPage({ q, after }: HistoryQuery): HistoryPage {
+  historyPage({ q, day, after }: HistoryQuery): HistoryPage {
     const terms = q
       .match(/[\p{L}\p{N}]+/gu)
       ?.slice(0, 32)
       .map((t) => `"${t}"*`)
       .join(" ");
     const where = [terms && "history MATCH ?", after && "(time, rowid) < (?, ?)"].filter(Boolean);
+    const args = [...(terms ? [terms] : []), ...(after ? [after.time, after.rowid] : [])];
+    if (day) {
+      // Local midnights can be more or less than 24 hours apart.
+      const start = new Date(`${day}T00:00:00`);
+      const end = new Date(start);
+      end.setHours(24, 0, 0, 0);
+      where.push("time >= ? AND time < ?");
+      args.push(start.getTime(), end.getTime());
+    }
     // Scan recent inserts first to reduce replacements in SQLite's top 501.
     // Imported visits can arrive out of order, so time still determines the page.
     const rows = this.db
@@ -175,7 +184,7 @@ export class Store {
          ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY rowid DESC LIMIT -1)
          ORDER BY time DESC, rowid DESC LIMIT 501`,
       )
-      .all(...(terms ? [terms] : []), ...(after ? [after.time, after.rowid] : [])) as StoredVisit[];
+      .all(...args) as StoredVisit[];
     return { rows: rows.slice(0, 500), more: rows.length > 500 };
   }
   get bookmarks() {

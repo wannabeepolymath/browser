@@ -152,6 +152,42 @@ test("profile hints survive restart and retire independently on import, connecti
   }
 });
 
+test("History filters whole local calendar days before paging, including clock changes", () => {
+  execFileSync(
+    "node",
+    [
+      "--input-type=module",
+      "-e",
+      `
+      import {Store} from "./store.ts"
+      import assert from "node:assert/strict"
+      const s=new Store(":memory:")
+      const insert=s.db.prepare("INSERT INTO history VALUES(?,?,?)")
+      const add=(time,title="Trail guide")=>insert.run("https://walks.example/map",title,time)
+      for(const [day,next] of [["2026-03-08","2026-03-09"],["2026-11-01","2026-11-02"]]){
+        const start=Date.parse(day+"T00:00:00"), end=Date.parse(next+"T00:00:00")
+        add(start-1)
+        add(start)
+        add(end-1,"Map")
+        add(end)
+        for(let n=1;n<=500;n++)add(start+n)
+        const first=s.historyPage({day,q:"trail"})
+        assert.equal(first.rows.length,500)
+        assert.equal(first.more,true)
+        assert.equal(first.rows[0].time,start+500)
+        const rest=s.historyPage({day,q:"trail",after:first.rows.at(-1)})
+        assert.deepEqual(rest.rows.map(v=>v.time),[start])
+        assert.equal(rest.more,false)
+        assert.equal(s.historyPage({day,q:""}).rows[0].time,end-1)
+        assert.equal(s.historyPage({day,q:"ocean"}).rows.length,0)
+      }
+      s.db.close()
+      `,
+    ],
+    { cwd: import.meta.dir, env: { ...process.env, TZ: "America/New_York" } },
+  );
+});
+
 test("History pages tied visits and search matches by time and rowid across edits", () => {
   execFileSync(
     "node",

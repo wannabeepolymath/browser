@@ -5,7 +5,10 @@ import { query } from "./contract";
 test("history requests accept search terms and complete visit positions", () => {
   const q = "archive";
   const after = { time: 1730000000000, rowid: 41 };
-  for (const value of [q, { q }, { q, after }]) expect(query.parse(value)).toEqual(value);
+  for (const value of [q, { q }, { q, after }, { q, after, day: "2024-02-29" }])
+    expect(query.parse(value)).toEqual(value);
+  for (const day of ["2025-02-29", "today", "2026-03-08T00:00:00Z"])
+    expect(query.safeParse({ q, day }).success).toBeFalse();
   for (const value of [
     { time: after.time },
     { rowid: 1 },

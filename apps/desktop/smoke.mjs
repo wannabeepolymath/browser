@@ -1534,6 +1534,24 @@ try {
     const search = page.getByLabel("Search history");
     const top = () => page.locator("main").evaluate((el) => el.scrollTop);
     const win = await app.browserWindow(page);
+    const date = page.getByLabel("Filter history by date");
+    await date.fill("2025-01-15");
+    await page.getByText("No visits on this date.").waitFor();
+    await search.fill("Library guide");
+    await page.getByText("No matching pages on this date.").waitFor();
+    const when = new Date(1767225600000 + 60000);
+    const localDay = [when.getFullYear(), when.getMonth() + 1, when.getDate()]
+      .map((part) => String(part).padStart(2, "0"))
+      .join("-");
+    await date.fill(localDay);
+    await rows.first().waitFor();
+    assert.equal(await search.inputValue(), "Library guide");
+    await page.getByRole("button", { name: "Clear date filter" }).click();
+    assert.equal(await date.inputValue(), "");
+    assert.equal(await search.inputValue(), "Library guide");
+    assert.ok(await date.evaluate((el) => document.activeElement === el));
+    await search.fill("");
+    await older.waitFor();
     for (const colorScheme of ["light", "dark"]) {
       if (colorScheme === "dark") await win.evaluate((w) => w.setContentSize(760, 850));
       await page.emulateMedia({ colorScheme });
