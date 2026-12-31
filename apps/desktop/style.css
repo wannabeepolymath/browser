@@ -648,6 +648,9 @@ header[data-stacked="true"] {
   height: 100%;
   min-width: 0;
 }
+header .address {
+  container-type: inline-size;
+}
 header[data-stacked="true"] .address {
   order: 1;
   flex: 1 0 100%;
@@ -657,13 +660,6 @@ header[data-stacked="true"] .address {
   display: flex;
   align-items: center;
   gap: 2px;
-}
-header .address {
-  container-type: inline-size;
-}
-header .address[data-editing="true"] .address-actions:not(:empty) {
-  border-inline-start: 1px solid var(--edge);
-  padding-inline-start: 5px;
 }
 .address-actions .current-page {
   display: none;
@@ -688,16 +684,16 @@ header .address[data-editing="true"] .address-actions:not(:empty) {
     font-size: var(--detail-size);
     white-space: nowrap;
   }
+  .project-action span,
+  .blocking-caption {
+    display: inline;
+  }
   .address-actions .blocking-action > span {
     position: static;
     background: transparent;
     color: inherit;
     font-size: inherit;
     padding: 0;
-  }
-  .project-action span,
-  .blocking-caption {
-    display: inline;
   }
 }
 .address-actions:empty {
@@ -717,6 +713,10 @@ header .address[data-editing="true"] .address-actions:not(:empty) {
   flex-wrap: wrap;
   border-top: 1px solid var(--edge);
   padding-block: 2px;
+}
+header .address[data-editing="true"] .address-actions:not(:empty) {
+  border-inline-start: 1px solid var(--edge);
+  padding-inline-start: 5px;
 }
 .address-display,
 .address-text input {
@@ -1021,6 +1021,16 @@ aside .bar .bar-label {
   margin: 0 9px 5px;
   color: var(--muted);
   font-size: var(--detail-size);
+}
+/* Leave more room for tabs when interface scaling shortens the sidebar. */
+@container tab-column (height < 460px) {
+  aside .bar {
+    margin-block: 3px;
+    padding-top: 4px;
+  }
+  aside .bar .bar-label {
+    margin-bottom: 2px;
+  }
 }
 aside .bar button {
   max-width: 100%;
@@ -1520,6 +1530,15 @@ strong {
 .agent-link > small {
   margin: 3px 0 0 24px;
   font-size: 13px;
+}
+@container tab-column (width < 215px) {
+  .agent-link > small {
+    margin: 5px 0 0;
+  }
+  /* Let counts use the space below the disclosure button. */
+  .agent-link:has(+ .icon) > small {
+    margin-right: -20px;
+  }
 }
 .agent-link[data-waiting="true"] > small > span:first-child,
 .agent-link[data-waiting="true"] .lucide-activity {
@@ -2374,6 +2393,7 @@ main:has(.agent-panel) {
 }
 .palette .results {
   max-height: min(50dvh, 420px);
+  scroll-padding-block: 6px;
   margin: 0;
   border: none;
   padding: 6px;
@@ -2383,12 +2403,19 @@ main:has(.agent-panel) {
 .palette h2 {
   margin: 0;
   padding: 10px 12px 5px;
-  font-size: 11px;
+  font-size: var(--detail-size);
   font-weight: 600;
   color: var(--muted);
 }
 .palette .results > button[type="button"] {
   height: 36px;
+}
+.palette .results button[data-active="true"] {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.palette .action-hint + kbd {
+  margin-left: 0;
+  color: var(--accent);
 }
 .palette-footer {
   display: flex;
@@ -2659,7 +2686,7 @@ main:has(.agent-panel) {
 .settings-content > [data-setting] {
   scroll-margin-top: 16px;
 }
-.settings-content .row:is(:hover, :focus-within),
+.settings-content .row:where(:not(.login-entry)):is(:hover, :focus-within),
 .library-page .row:is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--accent) 5%, transparent);
   border-radius: var(--control-radius);
@@ -2667,10 +2694,12 @@ main:has(.agent-panel) {
 .settings-content :is(details, label, legend, h3) {
   scroll-margin-top: 24px;
 }
-.settings-content [data-setting]:focus-visible {
+.settings-content :is([data-setting], [aria-label="Secure notes"]):focus-visible {
   outline: none;
 }
-.settings-content [data-setting]:focus-visible > :where(h2:first-child),
+.settings-content
+  :is([data-setting], [aria-label="Secure notes"]):focus-visible
+  > :where(h2:first-child),
 .settings-content [data-setting]:focus-visible > section:first-child > :where(h2:first-child) {
   border-inline-start: 3px solid currentColor;
   padding-inline-start: 8px;
@@ -2710,8 +2739,17 @@ main:has(.agent-panel) {
   background: color-mix(in srgb, var(--accent) 9%, var(--paper));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 19%, transparent);
 }
-.settings-content .login-entry .login-reveal:is(:hover, [aria-expanded="true"]) {
+.settings-content .login-entry .login-reveal:hover {
   background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+}
+.settings-content .login-entry .login-reveal[aria-expanded="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.login-result {
+  padding: 10px 12px;
+  background: var(--field);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--control-radius);
 }
 .login-value {
   padding: 8px 12px;
@@ -2905,15 +2943,40 @@ main:has(.agent-panel) {
     min-height: 36px;
   }
 }
-@media (max-height: 570px) {
-  @container (490px <= width < 635px) {
-    .settings-page .settings-index .page-search {
-      flex: 1;
-      min-width: 0;
-    }
-    .settings-index select.settings-jump {
-      width: 160px;
-    }
+/* Keep search and section navigation on one line even with large interface text. */
+@container (345px <= width < 635px) {
+  .settings-page .settings-index {
+    gap: 6px;
+  }
+  .settings-page .settings-index .page-search {
+    flex: 1;
+    min-width: 0;
+  }
+  .settings-index select.settings-jump {
+    width: 155px;
+    flex-grow: 0;
+    font-size: 13px;
+  }
+}
+@container (345px <= width < 525px) {
+  .settings-index h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container (345px <= width < 425px) {
+  .settings-page .settings-index:has(.settings-return) .page-search {
+    padding-inline: 5px;
+  }
+  .settings-return {
+    width: 68px;
+  }
+  .settings-return svg,
+  .settings-index:has(.settings-return) .page-search svg {
+    display: none;
   }
 }
 @container (width < 310px) {
@@ -3362,6 +3425,7 @@ main:has(.agent-panel) {
 .library-page .row .lucide-trash-2 {
   color: var(--muted);
 }
+.library-page .row .project-remove .lucide-trash-2,
 .library-page .row .icon:is(:focus-visible, :hover) .lucide-trash-2 {
   color: light-dark(#9a3929, #ffa795);
 }
@@ -3442,12 +3506,6 @@ main:has(.agent-panel) {
   max-width: 42%;
   margin-left: 0;
 }
-/* Keep the remove icon stationary while the row exposes its full action. */
-@media (hover: hover) and (pointer: fine) {
-  .library-page .row:not(:hover, :focus-within) .project-unlink span {
-    visibility: hidden;
-  }
-}
 .library-page .row button.project-open {
   color: var(--accent);
   font-weight: 550;
@@ -3455,7 +3513,6 @@ main:has(.agent-panel) {
 .library-page .row .project-open:not(:hover) {
   background: var(--tint);
 }
-.library-page .row .project-remove .lucide-trash-2,
 .library-page .project-remove:is(:hover, :focus-visible) {
   color: light-dark(#9a3929, #ffa795);
 }

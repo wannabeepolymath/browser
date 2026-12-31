@@ -171,7 +171,18 @@ news.example.org##.banner
 ||ads.example.com^$replace=/a/b/g
 @@||ads.example.com^$generichide
 @@||ads.example.com^$specifichide`;
-  expect(applyFilterRules(blocker, text, () => {})).toBe("1 rule saved, 8 lines not understood");
+  expect(applyFilterRules(blocker, text, () => {})).toBe(
+    "1 rule saved, 8 lines not understood. Check line 4.",
+  );
+});
+
+test("filter feedback uses physical line numbers only where the engine supplies them", () => {
+  const save = (text: string) => applyFilterRules(blocker, text, () => {});
+  expect(save("! Allow analytics\r\n\r\n||ads.example^$unknown\r\n||other.example^")).toBe(
+    "1 rule saved, 1 line not understood. Check line 3.",
+  );
+  expect(save("example.org##.banner")).toBe("0 rules saved, 1 line not understood");
+  expect(save("! My rules\n||ads.example^$script")).toBe("1 rule saved");
 });
 
 test("the UTF-8 limit and failed builds leave the last save intact", () => {
@@ -184,9 +195,10 @@ test("the UTF-8 limit and failed builds leave the last save intact", () => {
     });
   const rules = "||other.example.org^\n||bad.example^$unknown\n! café";
   const exact = rules + " ".repeat(256 * 1024 - Buffer.byteLength(rules));
-  expect(save(exact)).toBe("1 rule saved, 1 line not understood");
+  expect(save(exact)).toBe("1 rule saved, 1 line not understood. Check line 2.");
   const previous = current;
-  expect(save(`${exact}x`)).toContain("256 KB");
+  expect(save(`${exact}x`)).toBe("Use 256 KB or less. Remove 1 byte. Your rules haven’t changed.");
+  expect(save(`${exact}é`)).toBe("Use 256 KB or less. Remove 2 bytes. Your rules haven’t changed.");
   expect(save("", "unavailable")).toContain("Couldn’t load");
   const update = spyOn(FiltersEngine.prototype, "update").mockImplementation(() => {
     throw Error("indexing failed");

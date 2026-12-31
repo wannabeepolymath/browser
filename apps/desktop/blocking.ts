@@ -81,8 +81,9 @@ export function applyFilterRules(
   text: string,
   commit: (engine: FiltersEngine) => void,
 ): string {
-  if (Buffer.byteLength(text) > 256 * 1024)
-    return "Use 256 KB or less. Your rules haven’t changed.";
+  const excess = Buffer.byteLength(text) - 256 * 1024;
+  if (excess > 0)
+    return `Use 256 KB or less. Remove ${excess.toLocaleString()} byte${excess === 1 ? "" : "s"}. Your rules haven’t changed.`;
   if (bundled === "unavailable") return "Couldn’t load the blocking lists. Try again later.";
   try {
     // Ask Ghostery to identify cosmetics too, so unsupported lines count in the result.
@@ -102,7 +103,11 @@ export function applyFilterRules(
     if (rules.length) engine.update({ newNetworkFilters: rules });
     commit(engine);
     const saved = `${rules.length} rule${rules.length === 1 ? "" : "s"} saved`;
-    return skipped ? `${saved}, ${skipped} line${skipped === 1 ? "" : "s"} not understood` : saved;
+    if (!skipped) return saved;
+    // Only unsupported entries carry a source location. Don't guess for cosmetic rules.
+    const first = notSupportedFilters[0];
+    const hint = first ? `. Check line ${first.lineNumber + 1}.` : "";
+    return `${saved}, ${skipped} line${skipped === 1 ? "" : "s"} not understood${hint}`;
   } catch {
     return "Couldn’t apply your rules. Your previous rules are still in use.";
   }

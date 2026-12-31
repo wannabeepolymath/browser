@@ -209,6 +209,17 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await category.selectOption("browsing");
   await category.selectOption("appearance");
   assert.equal(await category.inputValue(), "appearance");
+  assert.ok(await look.evaluate((el) => document.activeElement === el));
+  await page.keyboard.press("Tab");
+  assert.ok(await button("Undo").evaluate((el) => document.activeElement === el));
+  const searchBox = page.getByRole("searchbox", { name: "Search settings" });
+  const sameLine = async () => {
+    const search = await searchBox.boundingBox();
+    const select = await category.boundingBox();
+    assert.ok(search.width > 95 && search.x + search.width < select.x);
+    assert.ok(Math.abs(search.y + search.height / 2 - select.y - select.height / 2) < 2);
+  };
+  await sameLine();
   const sectionTop = page.getByRole("button", { name: "Go to top of Appearance", exact: true });
   assert.equal(await sectionTop.isVisible(), false);
   // Scroll past the section divider while the full heading is still visible.
@@ -233,6 +244,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     );
   });
   await sectionTop.waitFor();
+  await sameLine();
   assert.equal((await sectionTop.innerText()).trim(), "Go to top");
   await sectionTop.press("Enter");
   await sectionTop.waitFor({ state: "hidden" });

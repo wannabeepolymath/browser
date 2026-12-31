@@ -1297,7 +1297,10 @@ function Browser() {
   const space = s?.spaces.find((w) => w.id === s.current);
   const tab = space?.tabs.find((t) => t.id === space.active);
   const front = s?.peek ?? tab;
-  const target = mode === "find" && !front?.loading ? front?.id : undefined;
+  const localFind = mode === "find" && front && internal(front.url);
+  const target = mode === "find" && !localFind && !front?.loading ? front?.id : undefined;
+  const noMatches = !!needle && s?.findResult?.query === needle && !s.findResult.total;
+  const canAdvance = !!needle && !noMatches;
   useEffect(() => {
     if (target) send("find", needle, "start");
   }, [target, needle]);
@@ -1411,6 +1414,20 @@ function Browser() {
   // Select on the opening commit, including repeated Find commands. Waiting
   // for the next frame can overwrite a selection the user has already made.
   useLayoutEffect(() => {
+    if (localFind && front) {
+      // Internal navigation entries are title-only documents. Use the visible
+      // page's own filter, without applying a previous tab's query to it.
+      modeSet(undefined);
+      if (!selectFind.current) return;
+      selectFind.current = false;
+      const main = content.current;
+      const pane = main?.querySelector('.pane[data-active="true"]') ?? main;
+      const input = pane?.querySelector<HTMLInputElement>('.page-search input[type="search"]');
+      if (!input) return setMessage({ id: front.id, text: "Find isn’t available on this page." });
+      input.focus();
+      input.select();
+      return;
+    }
     if (!selectFind.current) return;
     selectFind.current = false;
     field.current?.focus();
@@ -1693,7 +1710,9 @@ function Browser() {
     }
   }
   const limit = mode === "palette" ? suggestions.length : Math.min(7, suggestions.length);
-  const raw = !palette && limit > 0;
+  const fallback = palette && !limit && !!q;
+  const hasResults = limit > 0 || fallback;
+  const raw = palette ? fallback : limit > 0;
   const search =
     raw &&
     !web(value.trim()) &&
@@ -1720,8 +1739,8 @@ function Browser() {
       type="text"
       role="combobox"
       aria-autocomplete="list"
-      aria-expanded={limit > 0}
-      aria-controls={limit ? "address-results" : undefined}
+      aria-expanded={hasResults}
+      aria-controls={hasResults ? "address-results" : undefined}
       aria-activedescendant={
         index >= 0 && index < limit ? `suggestion-${index}` : raw ? "suggestion-input" : undefined
       }
@@ -1772,9 +1791,17 @@ function Browser() {
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter" && !e.repeat) choose(index);
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const paging = palette && (e.key === "PageDown" || e.key === "PageUp");
+        if (paging || e.key === "ArrowDown" || e.key === "ArrowUp") {
           e.preventDefault();
-          const i = Math.max(-1, Math.min(limit - 1, index + (e.key === "ArrowDown" ? 1 : -1)));
+          const list = document.getElementById("address-results");
+          const row = list?.querySelector("button");
+          const step =
+            paging && list && row?.offsetHeight
+              ? Math.max(1, Math.floor(list.clientHeight / row.offsetHeight) - 1)
+              : 1;
+          const delta = e.key === "ArrowDown" || e.key === "PageDown" ? step : -step;
+          const i = Math.max(paging && limit ? 0 : -1, Math.min(limit - 1, index + delta));
           highlight(i);
           document
             .getElementById(i < 0 ? "suggestion-input" : `suggestion-${i}`)
@@ -1783,7 +1810,7 @@ function Browser() {
       }}
     />
   );
-  const results = !limit ? (
+  const results = !hasResults ? (
     <div className="results">
       <p role="status" className="subtle p-3">
         Press Enter to search or open an address.
@@ -1803,8 +1830,8 @@ function Browser() {
           role="option"
           id="suggestion-input"
           tabIndex={-1}
-          aria-selected={index < 0}
-          data-active={index < 0}
+          aria-selected={fallback || index < 0}
+          data-active={fallback || index < 0}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => choose(-1)}
         >
@@ -1813,7 +1840,7 @@ function Browser() {
           <small className="subtle truncate result-url">
             {search ? `Search with ${s.prefs.engine}` : "Open address"}
           </small>
-          {index < 0 && <kbd>↵</kbd>}
+          {(fallback || index < 0) && <kbd>↵</kbd>}
         </button>
       )}
       {suggestions.slice(0, limit).map((item, i) => (
@@ -1835,6 +1862,7 @@ function Browser() {
             {palette && i === index && (
               <small className="action-hint">{paletteHint(item.group)}</small>
             )}
+            {palette && limit === 1 && i === index && <kbd>↵</kbd>}
           </button>
         </Fragment>
       ))}
@@ -2265,15 +2293,17 @@ function Browser() {
               </button>
             )}
             {!compact &&
-              rail.sections.map((key) => (
-                <Icon
-                  key={key}
-                  label={key}
-                  icon={sectionIcons[key]}
-                  active={tab.url === "browzer://" + sectionCommands[key] + "/"}
-                  click={() => run(sectionCommands[key])}
-                />
-              ))}
+              rail.sections
+                .filter((key) => !s.private || key !== "History")
+                .map((key) => (
+                  <Icon
+                    key={key}
+                    label={key}
+                    icon={sectionIcons[key]}
+                    active={tab.url === "browzer://" + sectionCommands[key] + "/"}
+                    click={() => run(sectionCommands[key])}
+                  />
+                ))}
           </nav>
           <Workspaces s={s} space={space} manage={manage} compact={compact} />
           {compact && !titlePicker && picker}
@@ -2315,7 +2345,7 @@ function Browser() {
       )}
       <div
         className="body"
-        data-inline-find={mode === "find" && toolbarWidth >= 1100}
+        data-inline-find={mode === "find" && !localFind && toolbarWidth >= 1100}
         onPointerMove={
           // The pointer can leave the reveal button before its replacement receives pointerenter.
           hoverRail
@@ -2432,11 +2462,13 @@ function Browser() {
                 <kbd>Esc</kbd>
               </div>
               {results}
-              {limit > 0 && (
+              {(limit > 1 || (limit === 1 && index < 0)) && (
                 <div className="palette-footer">
-                  <span>
-                    <kbd>↑</kbd> <kbd>↓</kbd> Navigate
-                  </span>
+                  {limit > 1 && (
+                    <span title="Page Up and Page Down move by one page">
+                      <kbd>↑</kbd> <kbd>↓</kbd> Navigate
+                    </span>
+                  )}
                   <span>
                     <kbd>↵</kbd> {index < 0 ? "Search or open" : "Select"}
                   </span>
@@ -2509,7 +2541,7 @@ function Browser() {
             </button>
           </div>
         )}
-        {mode === "find" && (
+        {mode === "find" && !localFind && (
           <search className="find-bar" aria-label="Page matches">
             <Search size={15} className="subtle" aria-hidden="true" />
             <input
@@ -2526,7 +2558,7 @@ function Browser() {
               maxLength={1024}
               onChange={(e) => find(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing)
+                if (canAdvance && e.key === "Enter" && !e.nativeEvent.isComposing)
                   send("find", needle, e.shiftKey ? "previous" : "next");
               }}
             />
@@ -2534,13 +2566,23 @@ function Browser() {
               id="find-count"
               role="status"
               className="shrink-0 tabular-nums"
-              data-empty={!!needle && s.findResult?.query === needle && !s.findResult.total}
+              data-empty={noMatches}
               aria-atomic="true"
             >
               {findCount(needle, s.findResult)}
             </small>
-            <Icon label="Previous match" icon={ChevronUp} click={() => run("findPrevious")} />
-            <Icon label="Next match" icon={ChevronDown} click={() => run("findNext")} />
+            <Icon
+              label="Previous match"
+              icon={ChevronUp}
+              disabled={!canAdvance}
+              click={() => run("findPrevious")}
+            />
+            <Icon
+              label="Next match"
+              icon={ChevronDown}
+              disabled={!canAdvance}
+              click={() => run("findNext")}
+            />
             <Icon label="Close find" icon={X} click={dismiss} />
           </search>
         )}

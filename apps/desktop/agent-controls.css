@@ -178,6 +178,22 @@ svg[data-agent-colour] {
   content: "";
   height: var(--task-height);
 }
+/* Keep the latest action labeled. Earlier prompts reserve a fixed column,
+   including while a reply temporarily disables saving. */
+.chat-viewport .chat-user[data-earlier="true"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max(28px, var(--task-height));
+  gap: 4px;
+  align-items: center;
+  & > p {
+    justify-self: end;
+    max-width: 100%;
+  }
+  & > button {
+    padding: 0;
+    justify-content: center;
+  }
+}
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;
 }
@@ -237,11 +253,13 @@ svg[data-agent-colour] {
   /* Keep suggestions near the composer. Overflow starts at the sharing explanation. */
   align-content: safe end;
 }
-/* Share extra height around the prompts and input as a group. Keep the
-   input anchored while a prompt becomes a draft, until the first send. */
+/* Let the prompts use extra height without moving the input when the
+   panel is resized, a suggestion is chosen or the first message is sent. */
 @container chat (height > 600px) {
-  .chat-dock .chat-compose[data-first-draft="true"] {
-    margin-bottom: calc(1rem + (100cqh - 600px) / 2);
+  .chat-log[data-starter="true"]::after {
+    content: "";
+    display: block;
+    height: min(32px, (100cqh - 600px) / 6);
   }
 }
 .chat-sharing summary {
@@ -336,6 +354,7 @@ svg[data-agent-colour] {
   }
   .chat-viewport,
   .chat-dock > .chat-log {
+    line-height: 1.5;
     min-height: 3lh;
   }
   .chat-dock .chat-notice {
@@ -418,6 +437,16 @@ svg[data-agent-colour] {
   }
 }
 @container chat (height <= 340px) {
+  .chat-dock .panel-heading[data-condensed="true"] ~ .chat-compose.field {
+    margin-block: 3px 4px;
+    padding-block: 2px;
+  }
+  .panel-heading[data-condensed="true"] ~ .chat-attachment {
+    margin-top: 2px;
+    & > span {
+      padding-block: 2px;
+    }
+  }
   .panel-heading[data-condensed="true"] ~ .chat-compose textarea {
     min-height: 1lh;
     max-height: 1lh;

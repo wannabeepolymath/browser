@@ -124,13 +124,20 @@ async function exercisePasswords(page, captures) {
     for (const mode of ["light", "dark"]) {
       await theme(mode);
       await capture(`${mode}-empty`);
+      assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Passwords");
     }
     for (const title of ["Home network", "Travel details"]) {
       await click("New note");
+      await notes.getByRole("heading", { name: "New secure note" }).waitFor();
       await notes.getByLabel("Note title").fill(title);
-      await body.fill("Reservation for two\nCheck in after 3 pm.");
+      await body.fill(
+        title === "Home network" ? "Guest Wi-Fi" : "Reservation for two\nCheck in after 3 pm.",
+      );
       await click("Save");
       await notes.getByText(title).waitFor();
+      assert.ok(
+        await notes.locator("[data-new-note]").evaluate((el) => el === document.activeElement),
+      );
     }
     await click("Open");
     await notes.getByText(/Touch ID is required/).waitFor();
@@ -146,9 +153,20 @@ async function exercisePasswords(page, captures) {
       await capture(`${mode}-list`);
       await click("Open");
       assert.equal(await body.inputValue(), "Reservation for two\nCheck in after 3 pm.");
+      await notes.getByRole("heading", { name: "Edit secure note" }).waitFor();
+      assert.equal(
+        await notes.getByRole("button", { name: /^(New note|Open|Delete)$/ }).count(),
+        0,
+      );
       await capture(`${mode}-editor`);
     }
     await click("Cancel");
+    assert.ok(
+      await notes
+        .locator("[data-open-note]")
+        .first()
+        .evaluate((el) => el === document.activeElement),
+    );
     await click("Delete");
     await click("Confirm delete");
     await notes.getByText("Travel details").waitFor({ state: "detached" });
@@ -173,7 +191,11 @@ async function exercisePasswords(page, captures) {
     assert.equal(await search.getAttribute("placeholder"), "Search passwords");
     await search.fill("ADA");
     assert.equal(await section.getByText("lee@example.test").count(), 0);
+    const guidance = section.getByText(/Check that each row has an HTTPS address/);
+    assert.ok(await guidance.isVisible());
     await search.clear();
+    assert.ok(await guidance.isVisible());
+    await button("Dismiss password notice").click();
     await capture(`${theme}-list`);
     assert.ok(await search.evaluate((el) => document.activeElement === el));
     assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Passwords");
@@ -2841,26 +2863,32 @@ try {
           }
           const actions = dock.locator("[data-save-task]");
           assert.equal(await actions.count(), 3);
-          for (const button of await actions.all()) {
+          for (const [index, button] of (await actions.all()).entries()) {
             const bounds = await button.evaluate((el) => {
               const message = el.previousElementSibling.getBoundingClientRect();
               const action = el.getBoundingClientRect();
               return {
                 gap: action.top - message.bottom,
                 offset: action.right - message.right,
+                beside: action.left - message.right,
+                center: action.y + action.height / 2 - (message.y + message.height / 2),
+                icon: !!el.querySelector("svg")?.getClientRects().length,
+                label: el.getAttribute("aria-label"),
                 width: action.width,
                 height: action.height,
                 text: el.innerText.trim(),
               };
             });
-            assert.equal(bounds.text, "Save as task");
+            const latest = index === 2;
+            const detail = JSON.stringify({ width, index, bounds });
+            assert.equal(bounds.label, "Save as task");
+            assert.equal(bounds.text, latest ? "Save as task" : "");
+            assert.ok(bounds.icon && bounds.width >= 24 && bounds.height >= 24, detail);
             assert.ok(
-              Math.abs(bounds.offset) < 1 &&
-                bounds.gap >= 0 &&
-                bounds.gap <= 4 &&
-                bounds.width >= 24 &&
-                bounds.height >= 24,
-              JSON.stringify({ width, bounds }),
+              latest
+                ? Math.abs(bounds.offset) < 1 && bounds.gap >= 0 && bounds.gap <= 4
+                : Math.abs(bounds.center) < 1 && Math.abs(bounds.beside - 4) < 1,
+              detail,
             );
           }
         }
@@ -2954,6 +2982,11 @@ try {
     assert.equal(await dock.getByText("Response stopped", { exact: true }).count(), 1);
     const saveMessage = button("Save as task");
     assert.equal(await saveMessage.count(), 3);
+    const earlierSave = saveMessage.nth(1);
+    await earlierSave.press("Enter");
+    assert.equal(await dock.locator('[name="instructions"]').inputValue(), "Check again.");
+    await button("Cancel").click();
+    assert.ok(await earlierSave.evaluate((el) => el === document.activeElement));
     const lastSave = saveMessage.last();
     await lastSave.click();
     assert.equal(
@@ -3256,10 +3289,23 @@ try {
         assert.equal(await field.inputValue(), "");
         await region.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await capture(theme, "empty");
+        await page
+          .locator(".settings-links [aria-current]")
+          .filter({ hasText: "Privacy & security" })
+          .waitFor();
+        const saveButton = region.getByRole("button", { name: "Save" });
+        assert.ok(await saveButton.isDisabled());
         await save(rules, "2 rules saved, 1 line not understood");
+        await region.getByText(/Check line 3\./).waitFor();
+        assert.ok(await saveButton.isDisabled());
         await capture(theme, "saved");
         await save("||ads.example.org^\n".repeat(15000), "Use 256 KB or less");
+        assert.match(await region.getByRole("status").innerText(), /Remove [\d,.\s]+ bytes/);
         await capture(theme, "limit");
+        await region.getByRole("button", { name: "Revert" }).click();
+        assert.equal(await field.inputValue(), rules);
+        assert.ok(await field.evaluate((el) => el === document.activeElement));
+        assert.ok(await saveButton.isDisabled());
         await cmd("close");
         await region.waitFor({ state: "detached" });
         await cmd("reload");
@@ -4486,6 +4532,10 @@ try {
     .evaluate((el) => getComputedStyle(el).color);
   await page.getByLabel("Find in page").fill("no-match-6825");
   await page.getByText("No matches", { exact: true }).waitFor();
+  const previousMatch = page.getByRole("button", { name: "Previous match", exact: true });
+  const nextMatch = page.getByRole("button", { name: "Next match", exact: true });
+  assert.ok(await previousMatch.isDisabled());
+  assert.ok(await nextMatch.isDisabled());
   assert.notEqual(
     await page.locator("#find-count").evaluate((el) => getComputedStyle(el).color),
     matchColour,
@@ -4493,6 +4543,17 @@ try {
   await page.getByLabel("Find in page").clear();
   const findStatus = page.getByRole("search", { name: "Page matches" }).getByRole("status");
   assert.equal(await findStatus.textContent(), "");
+  assert.ok(await previousMatch.isDisabled());
+  assert.ok(await nextMatch.isDisabled());
+  await local.evaluate(() => document.body.append(" Bayside Bayside"));
+  await findInput.fill("Bayside");
+  await page.getByText("1 of 2", { exact: true }).waitFor();
+  assert.ok(await previousMatch.isEnabled());
+  assert.ok(await nextMatch.isEnabled());
+  await findInput.press("Enter");
+  await page.getByText("2 of 2", { exact: true }).waitFor();
+  await findInput.press("Shift+Enter");
+  await page.getByText("1 of 2", { exact: true }).waitFor();
   await page.getByLabel("Close find").click();
   await cmd("source");
   await page.waitForFunction(() =>
@@ -4732,6 +4793,19 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  await settingsSearch.fill("privacy");
+  await settingsSearch.blur();
+  await cmd("find");
+  await page.waitForFunction(() => {
+    const el = document.activeElement;
+    return (
+      el?.getAttribute("aria-label") === "Search settings" &&
+      el.value === "privacy" &&
+      el.selectionStart === 0 &&
+      el.selectionEnd === el.value.length
+    );
+  });
+  assert.equal(await page.locator(".find-bar").count(), 0);
   for (const [term, category] of [
     ["agent", "Agents"],
     ["agent icon", "Appearance"],
@@ -4871,7 +4945,29 @@ try {
   await palette.getByText("⌘T", { exact: true }).waitFor();
   await palette.getByText("Switch to tab", { exact: true }).waitFor();
   assert.equal(await palette.locator(".action-hint").count(), 1);
+  await address.fill("cobalt sunflower 9871");
+  const fallback = palette.getByRole("option", { selected: true });
+  await fallback.getByText(/Search with/).waitFor();
+  assert.equal(
+    await address.getAttribute("aria-activedescendant"),
+    await fallback.getAttribute("id"),
+  );
+  await address.fill("https://unlisted.example/path");
+  await fallback.getByText("Open address").waitFor();
+  await address.clear();
+  await palette.getByText("Commands", { exact: true }).waitFor();
+  await address.press("PageDown");
+  await address.press("PageDown");
+  const results = palette.locator("#address-results");
+  assert.ok(
+    await results.evaluate((list) => {
+      const row = list.querySelector('[aria-selected="true"]').getBoundingClientRect();
+      const box = list.getBoundingClientRect();
+      return list.scrollTop > 0 && row.top >= box.top && row.bottom <= box.bottom + 1;
+    }),
+  );
   await address.fill("new workspace");
+  assert.equal(await results.evaluate((list) => list.scrollTop), 0);
   await palette.getByText("Run", { exact: true }).waitFor();
   await palette.getByText("New workspace", { exact: true }).waitFor();
   await address.press("Enter");
@@ -4938,8 +5034,18 @@ try {
     ),
   );
   assert.equal(await visible(), false);
+  const privateTabs = privateChrome.locator(".tab");
+  assert.equal(await privateTabs.count(), 1);
+  assert.equal(
+    await privateChrome
+      .locator(".rail .sections")
+      .getByRole("button", { name: "History", exact: true })
+      .count(),
+    0,
+  );
   await privateChrome.locator(".start-links").getByRole("button", { name: "Settings" }).click();
   await privateChrome.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  assert.equal(await privateTabs.count(), 1);
   for (const id of ["passwords", "memory", "import", "connections"]) {
     assert.equal(await privateChrome.locator(`[data-setting="${id}"]`).count(), 0, id);
   }

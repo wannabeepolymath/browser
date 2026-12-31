@@ -2099,6 +2099,7 @@ class Shell {
         return this.paint(command);
       case "findNext":
       case "findPrevious":
+        if (internal(this.front.url)) return this.paint("find");
         return this.search(command === "findNext" ? "next" : "previous");
       case "zoomIn":
       case "zoomOut":

@@ -265,10 +265,20 @@ test("chat keeps review and model controls available after the notice is dismiss
       expect(html).toContain('<article aria-label="You"');
       expect(html).toContain('<article aria-label="Codex"');
     }
+    const single = { ...chat, items: selected.items };
+    expect(title(single)).toBeUndefined();
+    expect(view(single)).toContain(`>${message.text}</p>`);
     expect(title({ ...chat, items: [message, { ...message, text: "Again" }] })).toBe(message.text);
     expect(title({ ...chat, items: [{ ...message, type: "assistant" }] })).toBe("Conversation");
-    expect(title({ ...chat, items: [{ ...message, text: "a".repeat(200) }] })).toHaveLength(100);
+    expect(
+      title({ ...chat, items: [{ ...message, text: "a".repeat(200) }, message] }),
+    ).toHaveLength(100);
     expect(title({ ...chat, folder: "", items: [] })).toBeUndefined();
+    const choosingFolder = view({ ...chat, folder: "", nextFolder: "", status: "closed" });
+    expect(choosingFolder).toContain("Choose folder");
+    expect(choosingFolder).not.toContain('aria-label="New conversation"');
+    expect(choosingFolder).toContain('aria-label="Chat history"');
+    expect(view(chat)).toContain('aria-label="New conversation"');
     expect(view({ ...chat, savingHistory: true })).toContain("Chat history on this Mac");
     expect(view({ ...chat, savingHistory: false })).toContain("This chat won’t be saved.");
     const offline = view({
@@ -356,7 +366,7 @@ test("chat keeps review and model controls available after the notice is dismiss
     expect(reopen({})).not.toContain('checked=""');
     const compact = reopen({}, true);
     expect(compact).toContain('aria-label="Chat details');
-    expect(compact).toContain("Sends selection or page text");
+    expect(compact).toContain("Sends selected text, or page text if none is selected.");
     expect(compact).toContain("example.test/books");
     expect(compact).toContain("Compare these guides");
     expect(compact).not.toContain('checked=""');

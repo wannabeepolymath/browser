@@ -696,9 +696,10 @@
   .settings-page .settings-content {
     padding-top: 10px;
   }
-  .settings-page .settings-content [data-setting] + .look {
-    padding-top: 8px;
-    scroll-margin-top: 8px;
+  /* A jump puts the section divider just behind the navigation border. */
+  .settings-page .settings-content [data-setting] + [data-setting] {
+    padding-top: 12px;
+    scroll-margin-top: -1px;
   }
 }
 @container (width < 420px) {

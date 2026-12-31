@@ -36,6 +36,7 @@ import {
   SlidersHorizontal,
   Trash2,
   TriangleAlert,
+  Unlink,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -621,6 +622,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
   const [deleting, confirmDelete] = useState("");
   const [noteError, notify] = useState("");
   const titleField = useRef<HTMLInputElement>(null);
+  const noteSection = useRef<HTMLElement>(null);
   const [sites, setSites] = useState<string[]>([]);
   const [q, search] = useState("");
   const [message, report] = useState<React.ReactNode>("");
@@ -644,6 +646,12 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
     if ("notes" in result) setNotes(result.notes);
     if ("error" in result) notify(passwordErrors[result.error]);
   }, []);
+  function finishNote() {
+    flushSync(() => hide.current?.());
+    if (document.activeElement !== document.body) return;
+    const target = note?.id ? `[data-open-note="${CSS.escape(note.id)}"]` : "[data-new-note]";
+    noteSection.current?.querySelector<HTMLButtonElement>(target)?.focus();
+  }
   async function changeNote(op: "open-note" | "delete-note", id: string) {
     wait(true);
     notify("");
@@ -671,7 +679,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
     fields.disabled = false;
     if ("error" in result) error.textContent = passwordErrors[result.error];
     else {
-      if (form.isConnected) hide.current?.();
+      if (form.isConnected) finishNote();
       await loadNotes();
     }
   }
@@ -814,7 +822,6 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             onChange={(e) => {
               search(e.target.value);
               select(undefined);
-              report("");
             }}
           />
           <button
@@ -838,7 +845,21 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
           Exported CSV files are unencrypted. Anyone with the file can read your passwords. CSV
           import and export exclude one-time code setup keys.
         </p>
-        <div aria-live="polite">{message && <p className="mt-3">{message}</p>}</div>
+        <div aria-live="polite">
+          {message && (
+            <div className="login-result mt-3 flex items-start gap-2">
+              <p className="min-w-0 flex-1">{message}</p>
+              <Icon
+                label="Dismiss password notice"
+                icon={X}
+                click={() => {
+                  report("");
+                  passwordSearch.current?.focus();
+                }}
+              />
+            </div>
+          )}
+        </div>
         {matches?.length === 0 && (
           <p className="subtle mt-3">{term ? "No matching logins." : "No saved passwords."}</p>
         )}
@@ -935,22 +956,25 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             )}
           </fieldset>
         ))}
-        <section aria-label="Secure notes" tabIndex={-1}>
+        <section ref={noteSection} aria-label="Secure notes" tabIndex={-1}>
           <h2 className="flex items-center justify-between">
-            Secure notes
-            <button
-              type="button"
-              className="secondary"
-              disabled={!notes || (!!note && !note.id)}
-              onClick={() => {
-                hide.current?.();
-                notify("");
-                confirmDelete("");
-                editNote({ title: "", body: "" });
-              }}
-            >
-              New note
-            </button>
+            {note ? (note.id ? "Edit secure note" : "New secure note") : "Secure notes"}
+            {!note && (
+              <button
+                data-new-note=""
+                type="button"
+                className="secondary"
+                disabled={!notes}
+                onClick={() => {
+                  hide.current?.();
+                  notify("");
+                  confirmDelete("");
+                  editNote({ title: "", body: "" });
+                }}
+              >
+                New note
+              </button>
+            )}
           </h2>
           {noteError && <p role="alert">{noteError}</p>}
           {note && (
@@ -978,7 +1002,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
                   <button className="primary" type="submit">
                     Save
                   </button>
-                  <button className="secondary" type="button" onClick={() => hide.current?.()}>
+                  <button className="secondary" type="button" onClick={finishNote}>
                     Cancel
                   </button>
                 </div>
@@ -988,38 +1012,43 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
           {!note && notes?.length === 0 && (
             <p className="subtle">Notes you add are encrypted with your saved passwords.</p>
           )}
-          {notes?.map(({ id, title, modifiedAt }) => (
-            <div key={id} className="row flex-wrap">
-              <div className="min-w-0 flex-1">
-                <strong className="block truncate">{title}</strong>
-                <time className="subtle">{new Date(modifiedAt).toLocaleDateString()}</time>
+          {!note &&
+            notes?.map(({ id, title, modifiedAt }) => (
+              <div key={id} className="row flex-wrap">
+                <div className="min-w-0 flex-1">
+                  <strong className="block truncate">{title}</strong>
+                  <time className="subtle">{new Date(modifiedAt).toLocaleDateString()}</time>
+                </div>
+                {deleting === id ? (
+                  <>
+                    Delete this note?
+                    <button
+                      type="button"
+                      className="warning"
+                      onClick={() => changeNote("delete-note", id)}
+                    >
+                      Confirm delete
+                    </button>
+                    <button type="button" onClick={() => confirmDelete("")}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      data-open-note={id}
+                      type="button"
+                      onClick={() => changeNote("open-note", id)}
+                    >
+                      Open
+                    </button>
+                    <button className="warning" type="button" onClick={() => confirmDelete(id)}>
+                      Delete
+                    </button>
+                  </>
+                )}
               </div>
-              {deleting === id ? (
-                <>
-                  Delete this note?
-                  <button
-                    type="button"
-                    className="warning"
-                    onClick={() => changeNote("delete-note", id)}
-                  >
-                    Confirm delete
-                  </button>
-                  <button type="button" onClick={() => confirmDelete("")}>
-                    Cancel
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button type="button" onClick={() => changeNote("open-note", id)}>
-                    Open
-                  </button>
-                  <button type="button" onClick={() => confirmDelete(id)}>
-                    Delete
-                  </button>
-                </>
-              )}
-            </div>
-          ))}
+            ))}
         </section>
         {sites.length > 0 && (
           <>
@@ -1104,9 +1133,7 @@ function RevealPassword({
       </button>
       {visible && (
         <div className="login-value order-last flex w-full flex-wrap items-center gap-3">
-          <code className="min-w-0 flex-auto text-base whitespace-pre-wrap break-all">
-            {password}
-          </code>
+          <code className="min-w-0 text-base whitespace-pre-wrap break-all">{password}</code>
           <span className="subtle tabular-nums">
             {otp ? `${seconds}s left` : `Hides in ${seconds}s`}
           </span>
@@ -1318,17 +1345,22 @@ function Connections({ rows }: { rows: State["connections"] }) {
   );
 }
 function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const id = useId();
   const [draft, edit] = useState<string>();
   const [submitted, submit] = useState(false);
+  const changed = draft !== undefined && draft !== text;
+  const failed = submitted && changed && !!result;
   useEffect(() => {
     if (draft === text) edit(undefined);
   }, [draft, text]);
   return (
     <section className="py-2" aria-label="My filter rules">
-      <label htmlFor="filter-rules">My filter rules</label>
+      <label htmlFor={id}>My filter rules</label>
       <textarea
-        id="filter-rules"
-        aria-describedby="filter-hint"
+        ref={field}
+        id={id}
+        aria-describedby={`${id}-hint ${id}-result`}
         className="field mt-1 block w-full resize-y font-mono text-sm"
         rows={4}
         placeholder="Paste one rule per line"
@@ -1339,17 +1371,35 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
           submit(false);
         }}
       />
-      <div className="row">
-        <div className="flex-1">
-          <small id="filter-hint" className="block">
+      <div className="row flex-wrap">
+        <div className="flex-1 min-w-[min(210px,100%)]">
+          <small id={`${id}-hint`} className="block">
             Rules starting with @@ can allow requests that the built-in lists block.
           </small>
-          <small className="block" role="status">
+          <small
+            id={`${id}-result`}
+            className={failed ? "block warning font-medium" : "block font-medium"}
+            role="status"
+          >
             {submitted && result}
           </small>
         </div>
+        {changed && (
+          <button
+            type="button"
+            className="secondary"
+            onClick={() => {
+              edit(undefined);
+              submit(false);
+              field.current?.focus();
+            }}
+          >
+            Revert
+          </button>
+        )}
         <button
-          className={draft !== undefined ? "primary" : "secondary"}
+          disabled={!changed}
+          className={changed && !failed ? "primary" : "secondary"}
           type="button"
           onClick={() => {
             submit(true);
@@ -1675,7 +1725,7 @@ function SettingsIndex({ state: s }: { state: State }) {
       // Once the control leaves the pane, resume tracking the section at the top.
       const focused = document.activeElement;
       if (
-        focused?.matches("input, select, textarea, button, summary") &&
+        focused?.matches('input, select, textarea, button, summary, [aria-label="Secure notes"]') &&
         scroller.contains(focused)
       ) {
         const id = focused.closest<HTMLElement>("[data-setting]")?.dataset.setting;
@@ -1685,7 +1735,8 @@ function SettingsIndex({ state: s }: { state: State }) {
           return;
         }
       }
-      const edge = bounds.top + 48;
+      // Track the reading area, even while the previous section's last rows are visible.
+      const edge = bounds.top + Math.min(160, bounds.height / 5);
       let active = "browsing";
       for (const section of scroller.querySelectorAll<HTMLElement>("[data-setting]")) {
         if (section.getBoundingClientRect().top > edge) break;
@@ -2196,18 +2247,18 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     return (
       <button
         type="button"
-        className="link project-unlink inline-flex items-center justify-end gap-1.5 text-[13px]"
+        className="link inline-flex items-center justify-end gap-1.5 text-[13px]"
         aria-label={`Remove ${title} from project`}
         aria-description={url}
-        title={`Remove ${title} from project${url ? "\n" + url : ""}`}
+        title={`Remove ${title} from project${url ? `\n${url}` : ""}`}
         onKeyDown={preventRepeatedEnter}
         onClick={(e) => {
           remember(e.currentTarget, id);
           send("project", ["remove", id, key]);
         }}
       >
-        <span>Remove from project</span>{" "}
-        <CircleX className="shrink-0" size={16} aria-hidden="true" />
+        <Unlink className="shrink-0" size={15} aria-hidden="true" />
+        <span>Remove from project</span>
       </button>
     );
   }
@@ -2711,7 +2762,14 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           )
             .filter(([command]) => !s.private || command !== "history")
             .map(([command, Graphic, label]) => (
-              <button type="button" key={command} onClick={() => run(command)}>
+              <button
+                type="button"
+                key={command}
+                onClick={(event) => {
+                  if (t.pinned || event.metaKey || event.ctrlKey || event.shiftKey) run(command);
+                  else send("navigate", `browzer://${command}/`);
+                }}
+              >
                 <Graphic size={20} aria-hidden="true" />
                 {label}
               </button>

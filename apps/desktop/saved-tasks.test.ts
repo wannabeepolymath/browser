@@ -268,6 +268,8 @@ test("Save as task is available between turns and never competes with Stop or a 
       ],
     });
     expect(turns.match(/aria-label="Save as task"/g)).toHaveLength(2);
+    expect(turns.match(/data-earlier="true"/g)).toHaveLength(1);
+    expect(turns.match(/>Save as task<\/button>/g)).toHaveLength(1);
     expect(turns).toContain('aria-description="Compare the routes"');
     expect(turns).toContain('aria-description="Check again."');
     for (const status of ["running", "stopping"] as const) {

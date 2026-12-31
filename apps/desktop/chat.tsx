@@ -63,7 +63,7 @@ export function ChatDock({ left, width, available, resize, close, ...context }: 
   useLayoutEffect(() => {
     const node = dock.current;
     if (!node) return;
-    const observer = new ResizeObserver(() => setShort(node.clientHeight <= 420));
+    const observer = new ResizeObserver(() => setShort(node.clientHeight <= 460));
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
@@ -166,6 +166,7 @@ export function Conversation({
     (!!setup || !folder) && !items.length && !chat.permissions.length && status !== "starting";
   const differentFolder = nextFolder && nextFolder !== folder;
   const working = status === "running" || status === "stopping";
+  const lastPrompt = items.findLastIndex((item) => item.type === "user");
   const canSave = !working && !chat.reading && !chat.permissions.length;
   const ready = status === "ready" && !chat.reading;
   const busy = (working || chat.reading) && !chat.permissions.length;
@@ -450,12 +451,14 @@ export function Conversation({
             send("chat", "history");
           }}
         />
-        <Icon
-          label="New conversation"
-          icon={SquarePen}
-          disabled={!!setup || working || chat.reading || status === "starting"}
-          click={start}
-        />
+        {folder && (
+          <Icon
+            label="New conversation"
+            icon={SquarePen}
+            disabled={!!setup || working || chat.reading || status === "starting"}
+            click={start}
+          />
+        )}
         <Icon label="Close chat" icon={X} click={close} />
         {title && first && above && (
           <button
@@ -476,7 +479,7 @@ export function Conversation({
             <ArrowUp className="subtle ml-auto shrink-0" size={14} aria-hidden="true" />
           </button>
         )}
-        {title && first && !above && (
+        {title && first && !above && first !== items[lastPrompt] && (
           <bdi
             data-conversation-title=""
             className={`w-full min-h-6 wrap-anywhere ${titleLines}`}
@@ -580,10 +583,8 @@ export function Conversation({
           )}
           {!setup && !folder && status !== "starting" && (
             <div className="chat-setup">
-              <strong className="text-[15px]">Choose a working folder</strong>
-              <p className="subtle">
-                Codex will start a new conversation in the folder you select.
-              </p>
+              <strong className="text-[15px]">Where should Codex work?</strong>
+              <p className="subtle">Choose the project folder for this conversation.</p>
               <button type="button" className="primary flex items-center gap-2" onClick={start}>
                 <FolderOpen size={15} />
                 Choose folder
@@ -628,7 +629,11 @@ export function Conversation({
             <Fragment
               key={item.type === "activity" ? `${item.turnId}-${item.id}` : `${item.at}-${index}`}
             >
-              <Entry item={item} save={canSave ? saveTask : undefined} />
+              <Entry
+                item={item}
+                earlier={index < lastPrompt}
+                save={canSave ? saveTask : undefined}
+              />
               {item.interrupted && (
                 <p className="flex items-center gap-2 text-xs font-medium text-(--attention)">
                   <CircleStop size={14} aria-hidden="true" />
@@ -750,7 +755,7 @@ export function Conversation({
               <span className="min-w-0 flex-1 py-1">
                 {condensed && (
                   <span className="block font-medium" role="status">
-                    Sends selection or page text
+                    Sends selected text, or page text if none is selected.
                   </span>
                 )}
                 <bdi className="block truncate font-medium" title={page.title}>
@@ -777,7 +782,6 @@ export function Conversation({
       )}
       <div
         hidden={!!setup && (onboarding || !folder)}
-        data-first-draft={ready && !items.length}
         className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5"
       >
         <button
@@ -1147,9 +1151,11 @@ function ModelControls({
 
 function Entry({
   item,
+  earlier,
   save,
 }: {
   item: ChatState["items"][number];
+  earlier?: boolean;
   save: ((text: string, button: HTMLButtonElement) => void) | undefined;
 }) {
   if (item.type === "activity") {
@@ -1199,7 +1205,11 @@ function Entry({
   }
   if (item.type === "user")
     return (
-      <article aria-label="You" className="chat-user flex flex-col items-end">
+      <article
+        aria-label="You"
+        data-earlier={earlier}
+        className="chat-user flex flex-col items-end"
+      >
         <p className="min-w-0 max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
           {item.page && (
             <span className="block subtle truncate text-xs" title={item.page}>
@@ -1218,8 +1228,8 @@ function Entry({
             data-save-task=""
             onClick={(e) => save(item.text, e.currentTarget)}
           >
-            <BookmarkPlus size={14} aria-hidden="true" />
-            Save as task
+            <BookmarkPlus size={earlier ? 16 : 14} aria-hidden="true" />
+            {!earlier && "Save as task"}
           </button>
         )}
       </article>
