@@ -112,6 +112,7 @@ export function AddressDisplay({ url }: { url: string }) {
 
 export function Icon({
   label,
+  caption,
   icon: Graphic,
   description,
   click,
@@ -119,6 +120,7 @@ export function Icon({
   active = false,
 }: {
   label: string;
+  caption?: string | undefined;
   icon: LucideIcon;
   description?: string;
   click: () => void;
@@ -128,7 +130,7 @@ export function Icon({
   return (
     <button
       type="button"
-      className="icon"
+      className={caption ? "icon toolbar-caption" : "icon"}
       title={label}
       aria-label={label}
       aria-description={description}
@@ -137,6 +139,7 @@ export function Icon({
       onClick={click}
     >
       <Graphic size={16} />
+      {caption && <span>{caption}</span>}
     </button>
   );
 }

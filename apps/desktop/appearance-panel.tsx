@@ -866,8 +866,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
         </>
       ) : (
         <Select
-          label="Appearance"
-          caption="Color mode"
+          label="Browser color mode"
           options={modes}
           value={p.theme}
           change={(mode) => change({}, mode)}

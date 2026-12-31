@@ -117,7 +117,7 @@ async function exercisePasswords(page, captures) {
     const click = (name) => notes.getByRole("button", { name, exact: true }).first().click();
     const body = notes.getByLabel("Note body");
     const theme = async (mode) => {
-      await page.getByLabel("Appearance").selectOption(mode);
+      await page.getByLabel("Browser color mode").selectOption(mode);
       await page.locator(`[data-theme="${mode}"]`).waitFor();
     };
     await notes.getByText("Notes you add are encrypted with your saved passwords.").waitFor();
@@ -154,6 +154,10 @@ async function exercisePasswords(page, captures) {
       await click("Open");
       assert.equal(await body.inputValue(), "Reservation for two\nCheck in after 3 pm.");
       await notes.getByRole("heading", { name: "Edit secure note" }).waitFor();
+      for (const label of ["Note title", "Note body"]) {
+        assert.ok(await notes.getByText(label, { exact: true }).isVisible());
+        assert.ok(await notes.getByRole("textbox", { name: label, exact: true }).isVisible());
+      }
       assert.equal(
         await notes.getByRole("button", { name: /^(New note|Open|Delete)$/ }).count(),
         0,
@@ -173,7 +177,7 @@ async function exercisePasswords(page, captures) {
     return;
   }
   for (const theme of ["light", "dark"]) {
-    await page.getByLabel("Appearance").selectOption(theme);
+    await page.getByLabel("Browser color mode").selectOption(theme);
     await page.locator(`[data-theme="${theme}"]`).waitFor();
     await button("Import from CSV…").click();
     await section
@@ -580,7 +584,7 @@ async function exerciseLogins(page, cmd) {
       await submit("first", "silent");
       await fillSaved();
       await cmd("settings");
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       const section = page.getByRole("region", { name: "Passwords" });
       const heading = section.getByRole("heading", {
@@ -653,10 +657,10 @@ async function exerciseLogins(page, cmd) {
   for (const theme of ["light", "dark"]) {
     username = theme === "light" ? "ada@example.test" : "lee@example.test";
     await cmd("settings");
-    await page.getByLabel("Appearance").selectOption(theme);
+    await page.getByLabel("Browser color mode").selectOption(theme);
     await page.locator(`[data-theme="${theme}"]`).waitFor();
     await cmd("close");
-    await page.getByLabel("Appearance").waitFor({ state: "detached" });
+    await page.getByLabel("Browser color mode").waitFor({ state: "detached" });
     async function capture(name) {
       await delay(150);
       assert.equal(await visible(), false);
@@ -688,7 +692,7 @@ async function exerciseLogins(page, cmd) {
       await touchID.click();
       await page.locator('input[aria-labelledby="fill-touch-id"]:checked:enabled').waitFor();
       for (const mode of ["light", "dark"]) {
-        await page.getByLabel("Appearance").selectOption(mode);
+        await page.getByLabel("Browser color mode").selectOption(mode);
         await page.locator(`[data-theme="${mode}"]`).waitFor();
         await touchID.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await capture(`${mode}-touch-id`);
@@ -723,7 +727,7 @@ async function exerciseLogins(page, cmd) {
       const win = await app.browserWindow(page);
       const resize = (width) => win.evaluate((w, width) => w.setContentSize(width, 850), width);
       for (const mode of ["light", "dark"]) {
-        await page.getByLabel("Appearance").selectOption(mode);
+        await page.getByLabel("Browser color mode").selectOption(mode);
         await click("Add one-time code");
         const field = section.getByLabel("Setup key");
         for (const width of [1250, 760]) {
@@ -806,7 +810,7 @@ async function exerciseLogins(page, cmd) {
   }
   for (const theme of ["light", "dark"]) {
     await cmd("settings");
-    await page.getByLabel("Appearance").selectOption(theme);
+    await page.getByLabel("Browser color mode").selectOption(theme);
     await page.locator(`[data-theme="${theme}"]`).waitFor();
     await cmd("close");
     await key(page).waitFor();
@@ -1790,7 +1794,7 @@ try {
     const log = card.getByRole("list", { name: "Task activity" });
     for (const theme of ["light", "dark"]) {
       await cmd("settings");
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await cmd("agents");
       await card.getByText("Full activity log").click();
@@ -1882,7 +1886,7 @@ try {
     const win = await app.browserWindow(page);
     for (const theme of ["light", "dark"]) {
       await cmd("settings");
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await cmd("agents");
       for (const width of [1250, 760]) {
@@ -3188,7 +3192,7 @@ try {
     await row.getByText("Unavailable in a development run", { exact: true }).waitFor();
     assert.ok(await row.getByRole("button", { name: "Make default" }).isDisabled());
     for (const theme of ["light", "dark"]) {
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       assert.equal(await visible(), false);
       await page.screenshot({ path: join(defaultShots, `settings-${theme}.png`) });
@@ -3287,7 +3291,7 @@ try {
       await check(page, 1, false);
       for (const theme of ["light", "dark"]) {
         await cmd("settings");
-        await page.getByLabel("Appearance").selectOption(theme);
+        await page.getByLabel("Browser color mode").selectOption(theme);
         await page.locator(`[data-theme="${theme}"]`).waitFor();
         assert.equal(await field.inputValue(), "");
         await region.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -3303,9 +3307,21 @@ try {
         assert.ok(await saveButton.isDisabled());
         await capture(theme, "saved");
         await save("||ads.example.org^\n".repeat(15000), "Use 256 KB or less");
+        assert.equal(await field.getAttribute("aria-invalid"), "true");
+        assert.ok(
+          await region.getByRole("status").evaluate((el) => {
+            const style = getComputedStyle(el);
+            return (
+              style.color !== getComputedStyle(el.previousElementSibling).color &&
+              style.backgroundColor !== "rgba(0, 0, 0, 0)" &&
+              !!el.querySelector("svg")
+            );
+          }),
+        );
         assert.match(await region.getByRole("status").innerText(), /Remove [\d,.\s]+ bytes/);
         await capture(theme, "limit");
         await region.getByRole("button", { name: "Revert" }).click();
+        assert.equal(await field.getAttribute("aria-invalid"), null);
         assert.equal(await field.inputValue(), rules);
         assert.ok(await field.evaluate((el) => el === document.activeElement));
         assert.ok(await saveButton.isDisabled());
@@ -3382,7 +3398,7 @@ try {
     });
     for (const theme of ["light", "dark"]) {
       await cmd("settings");
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       assert.equal(await page.locator("[popovertarget=blocking]").count(), 0);
       assert.ok(await setting(page).isChecked());
@@ -3484,7 +3500,7 @@ try {
     await button("Repair Codex").waitFor();
     await button("Remove Claude Code").waitFor();
     for (const theme of ["light", "dark"]) {
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await region.scrollIntoViewIfNeeded();
       assert.equal(await visible(), false);
@@ -3536,7 +3552,7 @@ try {
       const setting = page.getByLabel("Always use secure connections");
       await setting.waitFor();
       assert.ok(await setting.isChecked());
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await setting.scrollIntoViewIfNeeded();
       await page.screenshot({ path: join(httpsShots, `settings-${theme}.png`) });
@@ -3624,7 +3640,7 @@ try {
     async function capture(p, state) {
       for (const theme of ["light", "dark"]) {
         await p.locator(".tab").getByText("Settings", { exact: true }).click();
-        await p.getByLabel("Appearance").selectOption(theme);
+        await p.getByLabel("Browser color mode").selectOption(theme);
         await p.locator(`[data-theme="${theme}"]`).waitFor();
         if (state === "unused") {
           await cmd("agents");
@@ -3830,7 +3846,7 @@ try {
        <DT><A HREF="https://example.org/two">Two</A></DL></DL>`,
     );
     for (const theme of ["light", "dark"]) {
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       await capture(`${theme}-file`);
       await button("Bookmarks (HTML)…").click();
@@ -4019,7 +4035,7 @@ try {
   await sleeping.waitFor();
   if (sleepShots) {
     for (const theme of ["light", "dark"]) {
-      await page.getByLabel("Appearance").selectOption(theme);
+      await page.getByLabel("Browser color mode").selectOption(theme);
       await page.locator(`[data-theme="${theme}"]`).waitFor();
       for (const layout of ["vertical", "compact", "horizontal"]) {
         if (layout === "compact") await cmd("sidebar");
@@ -4824,7 +4840,7 @@ try {
   for (const term of ["Color mode", "Browser color mode"]) {
     await settingsSearch.fill(term);
     await settingsSearch.press("Enter");
-    const color = page.getByRole("combobox", { name: "Appearance", exact: true });
+    const color = page.getByRole("combobox", { name: "Browser color mode", exact: true });
     assert.ok(await color.evaluate((el) => el === document.activeElement), term);
   }
   for (const term of ["adblock", "Ad blocker", "ad blocking"]) {
@@ -4939,7 +4955,9 @@ try {
     const active = strip.querySelector('[data-active="true"]').getBoundingClientRect();
     return active.left >= bounds.left && active.right <= bounds.right;
   });
-  await page.getByRole("combobox", { name: "Appearance", exact: true }).selectOption("dark");
+  await page
+    .getByRole("combobox", { name: "Browser color mode", exact: true })
+    .selectOption("dark");
   await page.locator('[data-theme="dark"]').waitFor();
   await menu("K", "Command Palette…");
   const palette = page.locator(".palette");

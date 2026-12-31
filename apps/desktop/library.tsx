@@ -980,23 +980,26 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
           {note && (
             <form key={note.id} onSubmit={saveNote} autoComplete="off" spellCheck={false}>
               <fieldset className="grid gap-2 mb-3">
-                <input
-                  ref={titleField}
-                  className="field w-full"
-                  required
-                  name="title"
-                  aria-label="Note title"
-                  placeholder="Title"
-                  defaultValue={note.title}
-                />
-                <textarea
-                  className="field w-full resize-y"
-                  rows={8}
-                  name="body"
-                  aria-label="Note body"
-                  placeholder="Write a note"
-                  defaultValue={note.body}
-                />
+                <label className="grid gap-1">
+                  Note title
+                  <input
+                    ref={titleField}
+                    className="field w-full"
+                    required
+                    name="title"
+                    defaultValue={note.title}
+                  />
+                </label>
+                <label className="grid gap-1">
+                  Note body
+                  <textarea
+                    className="field w-full resize-y"
+                    rows={8}
+                    name="body"
+                    placeholder="Write a note"
+                    defaultValue={note.body}
+                  />
+                </label>
                 <p role="alert" className="empty:hidden" />
                 <div className="flex gap-2">
                   <button className="primary" type="submit">
@@ -1361,6 +1364,7 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
         ref={field}
         id={id}
         aria-describedby={`${id}-hint ${id}-result`}
+        aria-invalid={failed || undefined}
         className="field mt-1 block w-full resize-y font-mono text-sm"
         rows={4}
         placeholder="Paste one rule per line"
@@ -1378,9 +1382,10 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
           </small>
           <small
             id={`${id}-result`}
-            className={failed ? "block warning font-medium" : "block font-medium"}
+            className={failed ? "flex items-start gap-2 warning font-medium" : "block font-medium"}
             role="status"
           >
+            {failed && <TriangleAlert size={16} aria-hidden="true" />}
             {submitted && result}
           </small>
         </div>
@@ -1565,7 +1570,7 @@ function revealSetting(group: HTMLElement, summary: string, term: string) {
   if (summary === "Browser defaults") {
     const defaults = group.querySelector<HTMLButtonElement>(".look-scope button:first-child");
     if (defaults?.getAttribute("aria-pressed") === "false") flushSync(() => defaults.click());
-    if (term === "color mode") return matchingPreference(group, term);
+    if (term === "color mode") return matchingPreference(group, "browser color mode");
     return defaults ?? group;
   }
   if (summary === "Workspace") {
@@ -1772,6 +1777,7 @@ function SettingsIndex({ state: s }: { state: State }) {
     const scroller = nav.current?.nextElementSibling;
     const heading = scroller?.querySelector(`[data-setting="${current}"] h2`);
     if (!scroller || !heading) return;
+    heading.setAttribute("data-current-section", "");
     const measure = () =>
       setCanReturn(heading.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top);
     measure();
@@ -1779,6 +1785,7 @@ function SettingsIndex({ state: s }: { state: State }) {
     observer.observe(scroller);
     scroller.addEventListener("scroll", measure);
     return () => {
+      heading.removeAttribute("data-current-section");
       observer.disconnect();
       scroller.removeEventListener("scroll", measure);
     };
@@ -2926,7 +2933,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                 <bdi className="whitespace-break-spaces">{folderName(moved.folder)}</bdi>.
               </>
             ) : (
-              visible.length > 0 && "Move a bookmark by choosing a folder or typing a new one."
+              visible.length > 0 &&
+              "Click a title to open it. Choose or type a folder to move a bookmark."
             )}
           </p>
           {visible.map(({ folder, items }) => (

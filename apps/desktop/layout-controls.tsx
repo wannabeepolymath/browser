@@ -4,25 +4,19 @@ import { type Layout, sections, sidebarGroups, toolbar } from "./appearance";
 
 export function Select<T extends string>({
   label,
-  caption,
   value,
   options,
   change,
 }: {
   label: string;
-  caption?: string;
   value: T;
   options: readonly T[];
   change: (v: T) => void;
 }) {
   return (
     <label className="row">
-      {caption ?? label}
-      <select
-        aria-label={caption ? label : undefined}
-        value={value}
-        onChange={(e) => change(e.target.value as T)}
-      >
+      {label}
+      <select value={value} onChange={(e) => change(e.target.value as T)}>
         {options.map((v) => (
           <option key={v} value={v}>
             {v.charAt(0).toUpperCase() + v.slice(1)}
@@ -111,6 +105,7 @@ function Order<T extends string>({
       <small>Drag to reorder or use the arrows. Uncheck an item to hide it.</small>
       {[...order, ...all.filter((x) => !order.includes(x))].map((v) => {
         const i = order.indexOf(v);
+        const name = v === "Search" ? "Command palette" : v;
         return (
           <fieldset
             key={v}
@@ -140,11 +135,11 @@ function Order<T extends string>({
                   change(e.target.checked ? [...order, v] : order.filter((x) => x !== v))
                 }
               />
-              {v}
+              {name}
             </label>
             <button
               type="button"
-              aria-label={"Move " + v + " earlier"}
+              aria-label={`Move ${name} earlier`}
               disabled={i <= 0}
               onClick={() => move(v, i - 1)}
             >
@@ -152,7 +147,7 @@ function Order<T extends string>({
             </button>
             <button
               type="button"
-              aria-label={"Move " + v + " later"}
+              aria-label={`Move ${name} later`}
               disabled={i < 0 || i === order.length - 1}
               onClick={() => move(v, i + 1)}
             >

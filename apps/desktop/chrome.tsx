@@ -1020,19 +1020,21 @@ const titles: Partial<Record<Command, string>> = {
   close: "Close tab",
   duplicate: "Duplicate tab",
 };
+function sidebarWatchLabel(task: string, tab: string, position?: number) {
+  return position ? `Watch #${position} · ${task} · ${tab}` : `Watch ${tab} · ${task}`;
+}
 function AgentGroups({
   groups,
-  compact,
+  positions,
   selected,
   watch,
 }: {
   groups: SidebarTask[];
-  compact: boolean;
+  positions: Map<string, number> | undefined;
   selected: string;
   watch: (tabId: string) => void;
 }) {
   const nav = useRef<HTMLElement>(null);
-  const positions = compact ? compactAgentNumbers(groups) : undefined;
   const order = groups.flatMap((g) => g.tabs.map((tab) => tab.id)).join(",");
   useLayoutEffect(() => {
     const list = nav.current;
@@ -1063,6 +1065,7 @@ function AgentGroups({
             </div>
             {sharedLabel && <bdi className="block px-2 text-xs">{sharedLabel}</bdi>}
             {tabs.map((tab, index) => {
+              const label = sidebarWatchLabel(name, tab.label, positions?.get(tab.id));
               const state = tab.driving
                 ? "You’re driving"
                 : status === "You’re driving"
@@ -1073,10 +1076,10 @@ function AgentGroups({
                   key={tab.id}
                   type="button"
                   data-watch={tab.id}
-                  aria-label={`Watch ${tab.label} · ${name}`}
+                  aria-label={label}
                   aria-description={state}
                   aria-current={selected === tab.id ? "page" : undefined}
-                  title={`${name} · ${tab.label}${state ? ` · ${state}` : ""}`}
+                  title={`${label}${state ? ` · ${state}` : ""}`}
                   onClick={() => watch(tab.id)}
                 >
                   <AgentIcon
@@ -1896,12 +1899,16 @@ function Browser() {
         : null;
     setRailTarget(row?.dataset.tab || row?.dataset.watch || "");
   }
-  const agentTarget =
-    railTarget && groups.find((group) => group.tabs.some((item) => item.id === railTarget));
+  const agentTarget = railTarget
+    ? groups.find((group) => group.tabs.some((item) => item.id === railTarget))
+    : undefined;
+  const agentPositions = compact ? compactAgentNumbers(groups) : undefined;
+  const agentTab = agentTarget?.tabs.find((item) => item.id === railTarget);
   const browserTarget = compactNames.get(railTarget);
-  const railTitle = agentTarget
-    ? `${agentTarget.name} · ${agentTarget.tabs.find((item) => item.id === railTarget)?.label}`
-    : (browserTarget ?? compactNames.get(space.active))?.label;
+  const railTitle =
+    agentTarget && agentTab
+      ? sidebarWatchLabel(agentTarget.name, agentTab.label, agentPositions?.get(railTarget))
+      : (browserTarget ?? compactNames.get(space.active))?.label;
   const bookmarkBar = bar.length > 0 && (
     <nav aria-label="Bookmarks bar" className="bar">
       {showTitle && railTitle && (
@@ -2084,6 +2091,8 @@ function Browser() {
       </div>
     </div>
   );
+  const inlineFind = mode === "find" && !localFind && toolbarWidth >= 1100;
+  const showCaptions = toolbarWidth >= 960 && !inlineFind;
   const buttons = {
     Back: (
       <Icon key="back" label="Back" icon={ArrowLeft} disabled={!s.back} click={() => run("back")} />
@@ -2109,13 +2118,20 @@ function Browser() {
       <Icon
         key="chat"
         label="Chat with agents"
+        caption={showCaptions ? "Chat" : undefined}
         icon={MessageSquare}
         active={chat}
         click={() => run("chat")}
       />
     ),
     Search: (
-      <Icon key="search" label="Command palette" icon={Search} click={() => run("palette")} />
+      <Icon
+        key="search"
+        label="Command palette"
+        caption={showCaptions ? "Command palette" : undefined}
+        icon={Cmd}
+        click={() => run("palette")}
+      />
     ),
   };
   const toolButtons = rail.toolbar.map((key) => buttons[key]);
@@ -2216,7 +2232,7 @@ function Browser() {
         {tasksOpen && !!groups.length && (
           <AgentGroups
             groups={groups}
-            compact={compact}
+            positions={agentPositions}
             selected={selected}
             watch={(id) => {
               select(id, true);
@@ -2360,7 +2376,7 @@ function Browser() {
       )}
       <div
         className="body"
-        data-inline-find={mode === "find" && !localFind && toolbarWidth >= 1100}
+        data-inline-find={inlineFind}
         onPointerMove={
           // The pointer can leave the reveal button before its replacement receives pointerenter.
           hoverRail

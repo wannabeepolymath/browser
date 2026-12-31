@@ -393,7 +393,20 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     await back.waitFor();
     await img.click({ position: { x: box.width * 0.13, y: box.height * 0.38 } });
     const plant = button("Plant survey", preview);
-    await plant.waitFor();
+    try {
+      await plant.waitFor();
+    } catch (error) {
+      console.error("Workshop selection", {
+        original: box,
+        current: await img.boundingBox(),
+        click: [box.width * 0.13, box.height * 0.38],
+        focus: await page.evaluate(() => document.activeElement?.tagName),
+        generation: (await agent.control_status(other)).generation,
+        options: await preview.getByRole("button", { name: "Plant survey" }).count(),
+        driving: await back.isVisible(),
+      });
+      throw error;
+    }
     // Supersede exactly the displayed menu without changing ownership.
     const current = await agent.control_status(other);
     const options = await remote("human_input", {
