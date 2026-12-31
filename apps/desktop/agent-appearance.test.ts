@@ -369,9 +369,15 @@ test("chat keeps review and model controls available after the notice is dismiss
       );
     }
     expect(reopen({})).toContain("Compare these guides");
-    expect(view({ ...single, page })).toContain(">Attach page<");
+    const available = view({ ...single, page });
+    expect(available).toContain(">Attach page<");
+    expect(available).toContain('aria-label="Attach this page" aria-description="example.test"');
+    expect(available).toContain(">example.test</bdi>");
+    expect(available).not.toContain("example.test/books");
+    expect(view(single)).not.toContain('aria-description="example.test"');
     expect(view({ ...single, page, memoryCount: 2 })).toContain("Include memory");
     expect(reopen({})).not.toContain(">Attach page<");
+    expect(reopen({})).not.toContain('aria-description="example.test"');
     expect(reopen({})).toContain("Remove attached page");
     expect(reopen({})).not.toContain('checked=""');
     const compact = reopen({}, true);
@@ -396,6 +402,8 @@ test("chat keeps review and model controls available after the notice is dismiss
     const unavailable = reopen({}, false, false);
     expect(unavailable).toContain("Dismiss page change");
     expect(unavailable).toContain("can’t be attached");
+    expect(unavailable).toContain(">Dismiss page change<");
+    expect(reopen({})).not.toContain("Dismiss page change");
     expect(unavailable).not.toContain('aria-label="Attach this page"');
     expect(unavailable).toContain("Compare these guides");
     expect(unavailable.match(/<button[^>]*aria-label="Send"[^>]*>/)?.[0]).toContain("disabled");

@@ -545,7 +545,7 @@ export function Conversation({
           >
             <FolderOpen size={14} />
             <span className="truncate font-medium">{name(folder)}</span>
-            <span className="subtle ml-auto max-w-1/2 truncate text-xs">
+            <span className="subtle ml-auto max-w-3/5 shrink-0 truncate text-xs">
               {differentFolder ? `Next chat · ${name(nextFolder)}` : "Change for next chat"}
             </span>
           </button>
@@ -560,7 +560,8 @@ export function Conversation({
               {waiting} {waiting === 1 ? "task needs you" : "tasks need you"}
             </span>
             <span className="flex items-center gap-1">
-              Review in Agents <ChevronRight size={14} aria-hidden="true" />
+              <span>Review in Agents</span>
+              <ChevronRight size={14} aria-hidden="true" />
             </span>
           </button>
         )}
@@ -733,7 +734,13 @@ export function Conversation({
           </button>
         )}
         {chat.models.length > 0 ? (
-          <ModelControls models={chat.models} prefs={prefs} ready={ready} condensed={condensed} />
+          <ModelControls
+            models={chat.models}
+            prefs={prefs}
+            ready={ready}
+            condensed={condensed}
+            recovering={!!changed}
+          />
         ) : (
           (status === "ready" || working) &&
           (prefs.chatModel || prefs.chatEffort) && (
@@ -758,59 +765,71 @@ export function Conversation({
           </label>
         )}
       </div>
-      {(page || changed) && (
+      {page ? (
         <div className="chat-attachment mx-4 mt-2 flex shrink-0 items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
-          {page ? (
-            <>
-              {page.icon && (
-                <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />
-              )}
-              <span className="min-w-0 flex-1 py-1">
-                <bdi className="block truncate font-medium" title={page.title}>
-                  {page.title}
-                </bdi>
-                <bdi dir="ltr" className="block subtle truncate" title={page.host + page.path}>
-                  {page.host}
-                  {page.path}
-                </bdi>
-                <span className={condensed ? "block" : "block mt-1"} role="status">
-                  Sends selected text, or page text if none is selected.
-                  {!condensed && " Includes the title, site and path."}
-                </span>
-              </span>
-            </>
-          ) : (
-            <>
-              <span className="min-w-0 flex-1 py-1" role="status">
-                <span className="warning font-medium">Page changed.</span>
-                {chat.page ? (
-                  <bdi dir="ltr" className="block truncate" title={chat.page.host + chat.page.path}>
-                    {chat.page.host}
-                    {chat.page.path}
-                  </bdi>
-                ) : (
-                  " This page can’t be attached."
-                )}
-              </span>
-              {canAttach && (
-                <button
-                  type="button"
-                  aria-label="Attach this page"
-                  className="link shrink-0"
-                  onClick={() => setAttachment(chat.page?.key)}
-                >
-                  Attach page
-                </button>
-              )}
-            </>
-          )}
+          {page.icon && <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />}
+          <span className="min-w-0 flex-1 py-1">
+            <bdi className="block truncate font-medium" title={page.title}>
+              {page.title}
+            </bdi>
+            <bdi dir="ltr" className="block subtle truncate" title={page.host + page.path}>
+              {page.host}
+              {page.path}
+            </bdi>
+            <span className={condensed ? "block" : "block mt-1"} role="status">
+              Sends selected text, or page text if none is selected.
+              {!condensed && " Includes the title, site and path."}
+            </span>
+          </span>
           <Icon
-            label={page ? "Remove attached page" : "Dismiss page change"}
+            label="Remove attached page"
             icon={X}
             disabled={chat.reading}
             click={() => setAttachment(undefined)}
           />
         </div>
+      ) : (
+        changed && (
+          <div
+            className="chat-attachment chat-change mx-4 mt-2 flex shrink-0 flex-wrap items-center gap-x-1 rounded-(--control-radius) bg-(--tint) pl-2 text-xs"
+            aria-live="polite"
+          >
+            <span className="warning mr-auto font-medium">
+              Page changed.{!chat.page && " This page can’t be attached."}
+            </span>
+            {chat.page && canAttach && (
+              <button
+                type="button"
+                aria-label="Attach this page"
+                className="link shrink-0"
+                onClick={() => setAttachment(chat.page?.key)}
+              >
+                Attach page
+              </button>
+            )}
+            <button
+              type="button"
+              className={chat.page ? "icon" : "link"}
+              title="Dismiss page change"
+              aria-label="Dismiss page change"
+              aria-description="Continue without attaching a page"
+              disabled={chat.reading}
+              onClick={() => setAttachment(undefined)}
+            >
+              {chat.page ? <X size={16} /> : "Dismiss page change"}
+            </button>
+            {chat.page && (
+              <bdi
+                dir="ltr"
+                className="w-full truncate pr-2 pb-1"
+                title={chat.page.host + chat.page.path}
+              >
+                {chat.page.host}
+                {chat.page.path}
+              </bdi>
+            )}
+          </div>
+        )
       )}
       <div
         hidden={!!setup && (onboarding || !folder)}
@@ -822,11 +841,19 @@ export function Conversation({
             className="chat-attach flex size-[30px] shrink-0 items-center justify-center gap-1 subtle text-xs"
             title="Attach this page"
             aria-label="Attach this page"
+            aria-description={canAttach ? chat.page?.host : undefined}
             disabled={!canAttach}
             onClick={() => setAttachment(chat.page?.key)}
           >
-            <Paperclip size={16} />
-            {canAttach && !condensed && <span>Attach page</span>}
+            <Paperclip className="shrink-0" size={16} />
+            {canAttach && !condensed && chat.page && (
+              <>
+                <span className="shrink-0">Attach page</span>
+                <bdi className="truncate" dir="ltr" title={chat.page.host}>
+                  {chat.page.host}
+                </bdi>
+              </>
+            )}
           </button>
         )}
         <textarea
@@ -1123,13 +1150,16 @@ function ModelControls({
   prefs,
   ready,
   condensed,
+  recovering,
 }: {
   models: ChatState["models"];
   prefs: Preferences;
   ready: boolean;
   condensed: boolean;
+  recovering: boolean;
 }) {
   const { model, effort, efforts } = chatSelection(models, prefs);
+  const fallback = recovering ? "Default" : "Codex default";
   const hint = "Applies to the next message. Codex default keeps this conversation’s setting.";
   return (
     <fieldset
@@ -1149,7 +1179,7 @@ function ModelControls({
             send("prefs", "chat", { chatModel, chatEffort: next.effort });
           }}
         >
-          <option value="">{condensed ? "Model" : "Codex default"}</option>
+          <option value="">{condensed ? "Model" : fallback}</option>
           {models.map((m) => (
             <option key={m.model} value={m.model}>
               {m.displayName}
@@ -1166,7 +1196,7 @@ function ModelControls({
           value={effort ?? ""}
           onChange={(e) => send("prefs", "chat", { chatModel: model, chatEffort: e.target.value })}
         >
-          <option value="">{condensed ? "Effort" : "Codex default"}</option>
+          <option value="">{condensed ? "Effort" : fallback}</option>
           {efforts.map((value) => (
             <option key={value} value={value}>
               {value}

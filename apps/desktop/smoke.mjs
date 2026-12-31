@@ -3087,6 +3087,12 @@ try {
     ]) {
       for (let i = 0; i < steps; i++) await separator.press("ArrowRight");
       assert.equal((await dock.boundingBox()).width, width);
+      const draft = await input.boundingBox();
+      assert.ok(draft.width >= width - 60, `Draft should span the ${width}px dock`);
+      assert.ok(await attach.getByText("Attach page").isVisible());
+      assert.equal(await attach.getAttribute("aria-description"), new URL(url).host);
+      assert.equal(await attach.locator("bdi").innerText(), new URL(url).host);
+      assert.ok((await attach.boundingBox()).y >= draft.y + draft.height);
       const lines = await dock.locator(".chat-models label > span").evaluateAll((labels) =>
         labels.map((label) => {
           const range = document.createRange();

@@ -1392,6 +1392,15 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
       />
       <div className="row flex-wrap">
         <div className="flex-1 min-w-[min(210px,100%)]">
+          {partial && line && (
+            <button
+              type="button"
+              className="link text-sm underline underline-offset-2"
+              onClick={selectRule}
+            >
+              Go to line {line}
+            </button>
+          )}
           <small id={`${id}-hint`} className="block">
             Rules starting with @@ can allow requests that the built-in lists block.
           </small>
@@ -1412,11 +1421,6 @@ function FilterRules({ text, result, skipped, line }: NonNullable<State["filterR
               </span>
             )}
           </small>
-          {partial && line && (
-            <button type="button" className="link" onClick={selectRule}>
-              Go to line {line}
-            </button>
-          )}
         </div>
         {changed && (
           <button
@@ -2799,13 +2803,13 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
         )}
         <button
           type="button"
-          className="searchbox"
+          className="searchbox primary"
           aria-description="Focus the address bar"
           aria-keyshortcuts="Meta+L"
           onClick={() => run("address")}
         >
           <Search size={17} aria-hidden="true" />
-          Search or enter address<kbd className="ml-auto">⌘ L</kbd>
+          Search or enter address<kbd>⌘ L</kbd>
         </button>
         <nav className="start-links" aria-label="Browser shortcuts">
           {(

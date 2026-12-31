@@ -314,17 +314,45 @@ svg[data-agent-colour] {
   padding: 7px;
   background: var(--paper);
 }
-.chat-attach span {
+.chat-attach :is(span, bdi) {
   display: none;
 }
-@container chat (width >= 368px) and (height > 480px) {
+@container chat (height > 480px) {
+  .chat-dock .chat-compose.field:has(.chat-attach) {
+    flex-wrap: wrap;
+    reading-flow: flex-visual;
+    row-gap: 4px;
+    & textarea {
+      order: -1;
+      flex: 1 0 100%;
+      padding-inline: 4px;
+    }
+    & .icon {
+      margin-left: auto;
+    }
+  }
   .chat-attach:has(span) {
     width: auto;
+    max-width: calc(100% - 40px);
     padding-inline: 6px;
     background: var(--hover);
   }
-  .chat-attach span {
+  .chat-attach :is(span, bdi) {
     display: inline;
+  }
+  .chat-attach span {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .chat-attach bdi {
+    border-inline-start: 1px solid var(--edge);
+    padding-inline-start: 6px;
+    margin-inline-start: 2px;
+  }
+}
+@container chat (width < 280px) {
+  .chat-dock .panel-heading > svg {
+    display: none;
   }
 }
 /* Use less padding between turns in narrow side panels. Keep all action
@@ -390,6 +418,50 @@ svg[data-agent-colour] {
   }
   .chat-dock .chat-models {
     margin-top: 4px;
+  }
+}
+/* Only the dock's children zoom. Allow for 135% scale while Send is blocked. */
+@container chat (height <= 650px) {
+  .chat-dock .chat-meta:has(~ .chat-change) .chat-review {
+    min-height: 28px;
+    padding-block: 4px;
+    margin: 2px 8px 4px;
+    & > span:last-child span {
+      position: absolute;
+      clip-path: inset(50%);
+    }
+  }
+  .chat-options:has(~ .chat-change) .chat-models {
+    margin: 4px 8px 0;
+    gap: 6px;
+    & label {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    & select {
+      min-width: 0;
+      margin-top: 0;
+      padding-inline: 2px;
+    }
+  }
+  .chat-dock .chat-change {
+    margin: 4px 8px 0;
+  }
+  .chat-dock .chat-change + .chat-compose.field {
+    margin: 5px 8px 8px;
+    padding: 4px;
+  }
+  .chat-dock .chat-options:has(~ .chat-change):has(.chat-notice) {
+    min-height: 5.5em;
+  }
+  .chat-dock .chat-options:has(~ .chat-change) .chat-notice {
+    margin: 0 8px;
+    padding-top: 4px;
+    line-height: 1.3;
+  }
+  .chat-dock .chat-viewport:has(~ .chat-change) {
+    min-height: 2lh;
   }
 }
 
