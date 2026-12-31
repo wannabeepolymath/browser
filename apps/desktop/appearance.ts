@@ -155,7 +155,7 @@ export const defaultLayout: Layout = {
   toolbar: [...toolbar],
   sections: [...sections],
 };
-const workspace = z.strictObject({
+export const workspace = z.strictObject({
   theme: theme.optional(),
   icon: z.enum(icons).optional(),
   mode: mode.optional(),

@@ -9,7 +9,7 @@ import {
 import { z } from "zod";
 import type { Connections } from "../cli/connections";
 import type { AgentState } from "./agent-model";
-import { layout, type Pack, type Theme } from "./appearance";
+import { layout, type Pack, type Theme, workspace } from "./appearance";
 import type { ChatState } from "./chat/host";
 import type { ImportReply, ImportRequest } from "./import";
 import type { LoginChoice, LoginOffer, LoginReply } from "./login";
@@ -301,6 +301,7 @@ export const action = z.union([
   z.tuple([z.literal("reading"), preferences.shape.reader.removeDefault()]),
   z.tuple([z.literal("prefs"), preferences]),
   z.tuple([z.literal("adjustLayout"), id.nullable(), layout.partial()]),
+  z.tuple([z.literal("adjustWorkspace"), id, workspace]),
   z.tuple([
     z.literal("display"),
     preferences

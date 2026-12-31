@@ -664,7 +664,12 @@ export function AppearancePanel({ state: s }: { state: State }) {
   const a = p.appearance ?? {};
   const [local, scope] = useState(false);
   const [history, remember] = useState<
-    { appearance: Look; theme?: Pack["mode"]; layout?: "vertical" | "horizontal" }[]
+    {
+      appearance: Look;
+      theme?: Pack["mode"];
+      layout?: "vertical" | "horizontal";
+      workspace?: { id: string; patch: WorkspaceLook };
+    }[]
   >([]);
   const [generator, openGenerator] = useState(false);
   const sliderDrag = useRef<{ recorded: boolean } | null>(null);
@@ -680,12 +685,15 @@ export function AppearancePanel({ state: s }: { state: State }) {
   const dark =
     scheme === "dark" ||
     (scheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
-  function record(part: Look, mode?: Pack["mode"]) {
+  function record(part: Look, mode?: Pack["mode"], delta?: WorkspaceLook) {
     // The live preview receives every value, but one slider drag is one Undo.
     if (sliderDrag.current?.recorded) return;
     if (sliderDrag.current) sliderDrag.current.recorded = true;
     // Undo only fields changed here, even if another window edited settings meanwhile.
     const before = Object.fromEntries(Object.keys(part).map((k) => [k, a[k as keyof Look]]));
+    const patch =
+      delta &&
+      Object.fromEntries(Object.keys(delta).map((key) => [key, w[key as keyof WorkspaceLook]]));
     const tabs = "layout" in part;
     // Keep one complete wallpaper replacement undoable, including its animation.
     remember((h) => [
@@ -694,6 +702,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
         .slice(-15),
       {
         appearance: before,
+        ...(patch && { workspace: { id, patch } }),
         ...(mode && { theme: p.theme }),
         ...(tabs && { layout: p.layout }),
       },
@@ -708,8 +717,10 @@ export function AppearancePanel({ state: s }: { state: State }) {
       ...(tabs && { layout: part.layout?.tabs === "Top" ? "horizontal" : "vertical" }),
     });
   }
-  const update = (delta: WorkspaceLook) =>
-    change({ workspaces: { ...a.workspaces, [id]: { ...w, ...delta } } });
+  const update = (delta: WorkspaceLook) => {
+    record({}, undefined, delta);
+    send("adjustWorkspace", id, delta);
+  };
   const apply = (theme: Theme) => {
     const midnight = theme.preset === "Midnight" && t.preset !== "Midnight";
     if (local) update({ theme, ...(midnight && { mode: "dark" }) });
@@ -762,7 +773,8 @@ export function AppearancePanel({ state: s }: { state: State }) {
           onClick={() => {
             const last = history.at(-1);
             if (last) {
-              send("display", last);
+              if (last.workspace) send("adjustWorkspace", last.workspace.id, last.workspace.patch);
+              else send("display", last);
               remember(history.slice(0, -1));
             }
           }}
@@ -877,7 +889,8 @@ export function AppearancePanel({ state: s }: { state: State }) {
       <LayoutControls
         layout={arrangement}
         change={(patch) => {
-          record(local ? { workspaces: a.workspaces } : { layout: a.layout });
+          if (local) record({}, undefined, { layout: w.layout });
+          else record({ layout: a.layout });
           send("adjustLayout", local ? id : null, patch);
         }}
       />

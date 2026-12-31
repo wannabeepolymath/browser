@@ -2427,6 +2427,21 @@ class Shell {
         regular.prefs.reader = a[1];
         regular.store.set("prefs", regular.prefs);
         return refresh();
+      case "adjustWorkspace": {
+        // Consecutive changes can arrive before the renderer receives the first update.
+        const [, id, patch] = a;
+        if (id !== this.tabs.current.id) return;
+        const p = this.profile.prefs;
+        const look = p.appearance ?? {};
+        const workspaces = { ...look.workspaces };
+        const next = { ...workspaces[id], ...patch };
+        if (Object.values(next).every((value) => value === undefined)) delete workspaces[id];
+        else workspaces[id] = next;
+        if (Object.keys(workspaces).length > 256) return;
+        p.appearance = { ...look, workspaces };
+        store.set("prefs", p);
+        return refresh();
+      }
       case "adjustLayout": {
         const p = this.profile.prefs;
         const id = a[1];

@@ -161,7 +161,7 @@ test("display edits are scoped, validated and support clearing individual overri
   ).toBe(false);
   expect(action.safeParse(["adjustLayout", null, { width: 10 }]).success).toBe(false);
   const space = crypto.randomUUID();
-  for (const edit of [{ icon: "Globe" }, { mode: "light" }, { theme: preset("Glass") }]) {
+  for (const edit of [{ icon: "Globe" }, { mode: "light" }, { theme: preset("Glass") }] as const) {
     expect(action.parse(["adjustWorkspace", space, edit])[2]).toEqual(edit);
   }
   const clear = action.parse(["adjustWorkspace", space, { mode: undefined }]);

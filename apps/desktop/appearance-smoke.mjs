@@ -172,6 +172,9 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     ),
     "Globe",
   );
+  await button("Undo").click();
+  await page.waitForFunction((el) => el.value === "inherit", await mode.elementHandle());
+  assert.equal(await icon.inputValue(), "Globe");
   await choose("Workspace icon", "Leaf");
   await choose("Workspace mode", "dark");
   await button("Glass").click();
