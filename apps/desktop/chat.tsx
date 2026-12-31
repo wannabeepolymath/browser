@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ArrowDownLeft,
   ArrowLeft,
   ArrowUp,
   BookmarkPlus,
@@ -178,6 +179,7 @@ export function Conversation({
   const canAttach = ready && !!chat.page && !page;
   const changed = attached && !page;
   const [draft, write] = useState(initial?.text ?? "");
+  const starter = ready && !items.length && !draft && !attached;
   const [skipMemory, skip] = useState(initial?.skipMemory ?? false);
   const [saving, setSaving] = useState<string>();
   const [saved, setSaved] = useState(false);
@@ -194,6 +196,12 @@ export function Conversation({
     !changed &&
     (!tools || tools.status === "connected");
   const condensed = !!collapsible && !details;
+  const sharing = canAttach && (
+    <p className="subtle">
+      Choose a page prompt to draft a message. Send includes the title, site and path, plus selected
+      text or page text if nothing is selected.
+    </p>
+  );
   const lastSent = useRef(chat.sent);
   useLayoutEffect(() => {
     if (lastSent.current !== chat.sent) {
@@ -219,8 +227,15 @@ export function Conversation({
   const [earlier, readingEarlier] = useState(false);
   const [above, setAbove] = useState(false);
   const focus = useRef(true);
-  // A setup step can replace a scrolled conversation, including after sign-out.
-  const step = onboarding ? (setup?.status ?? "folder") : undefined;
+  // Setup and new chats can replace a scrolled conversation. Start at the
+  // explanation, preserving manual scrolling until the content changes.
+  const step = onboarding
+    ? (setup?.status ?? "folder")
+    : starter
+      ? canAttach
+        ? "page-prompts"
+        : "project-prompts"
+      : undefined;
   useLayoutEffect(() => {
     if (step && log.current) {
       log.current.scrollTop = 0;
@@ -242,7 +257,7 @@ export function Conversation({
       focus.current = false;
     }
     wasInPanel.current = panel;
-    if (node && follow.current && !onboarding) node.scrollTop = node.scrollHeight;
+    if (node && follow.current && !onboarding && !starter) node.scrollTop = node.scrollHeight;
   });
   // Only reveal a focused draft when its geometry changes. Streaming replies
   // must leave a reader's scroll position alone.
@@ -311,7 +326,7 @@ export function Conversation({
       >
         <Graphic size={14} className="text-(--accent)" />
         {text}
-        <ChevronRight size={14} className="subtle ml-auto shrink-0" aria-hidden="true" />
+        <ArrowDownLeft size={14} className="subtle ml-auto shrink-0" aria-hidden="true" />
       </button>
     );
   }
@@ -523,15 +538,15 @@ export function Conversation({
         <section
           className="chat-log select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
           aria-label="Conversation"
-          tabIndex={items.length || onboarding ? 0 : -1}
+          tabIndex={items.length || onboarding || starter ? 0 : -1}
           data-align-end={
             !!items.length && !setup && (status === "ready" || working) && !chat.permissions.length
           }
-          data-starter={ready && !items.length && !draft && !attached}
+          data-starter={starter}
           ref={log}
           onScroll={({ currentTarget: n }) => {
             setAbove(n.scrollTop > 1);
-            if (onboarding) return;
+            if (onboarding || starter) return;
             follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
             readingEarlier(!follow.current);
           }}
@@ -573,22 +588,26 @@ export function Conversation({
               <p className="subtle">Detected — chat support is not available yet</p>
             </div>
           )}
-          {ready && !items.length && !draft && !attached && (
+          {starter && (
             <>
-              <div className="space-y-1">
-                <strong className="text-[15px]">Start a conversation</strong>
-                {!chat.page && (
-                  <p className="subtle">
-                    Ask about your project here. Open a webpage to attach it or share selected text.
-                  </p>
-                )}
-                {canAttach && (
-                  <p className="subtle">
-                    Page prompts create a draft. Send includes the title, site and path, plus
-                    selected text or page text if nothing is selected.
-                  </p>
-                )}
-              </div>
+              {condensed && sharing ? (
+                <details className="chat-sharing">
+                  <summary>
+                    <strong>Draft a message</strong> · What’s shared?
+                  </summary>
+                  {sharing}
+                </details>
+              ) : (
+                <div className="space-y-1">
+                  <strong className="text-[15px]">Start a conversation</strong>
+                  {sharing || (
+                    <p className="subtle">
+                      Choose a prompt to draft a message. Open a webpage to attach it or share
+                      selected text.
+                    </p>
+                  )}
+                </div>
+              )}
               <div className="space-y-2">
                 {suggestion("Summarise this page", FileText, true)}
                 {suggestion("Explain the selected text", TextSelect, true)}

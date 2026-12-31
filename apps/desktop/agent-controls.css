@@ -234,7 +234,27 @@ svg[data-agent-colour] {
   flex-shrink: 0;
 }
 .chat-log[data-starter="true"] {
-  align-content: safe center;
+  /* Keep suggestions near the composer. Overflow starts at the sharing explanation. */
+  align-content: safe end;
+}
+.chat-sharing summary {
+  color: var(--accent);
+  min-height: 24px;
+  line-height: 24px;
+  cursor: pointer;
+}
+@container chat (height <= 360px) {
+  .chat-dock .chat-log[data-starter="true"] {
+    padding-block: 3px;
+    & > div > button {
+      padding: 3px 6px;
+      min-height: 26px;
+    }
+    & .chat-sharing,
+    & > div > button:not(:last-child) {
+      margin-block-end: 3px;
+    }
+  }
 }
 @container chat (height > 540px) {
   .chat-log[data-starter="true"] {

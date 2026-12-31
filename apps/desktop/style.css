@@ -389,7 +389,8 @@ aside .tab[data-pinned="true"]:not(:where([data-pin-row])),
     padding-left: 9px;
   }
 }
-@media (min-height: 700px) {
+/* Use the space left after scaling and toolbar layout for multi-line titles. */
+@container tab-column (height >= 540px) {
   :where(
       [data-compact="false"]:not([data-density="Compact"]) aside .tabs:not(:has(> :nth-child(10)))
     )
@@ -842,6 +843,12 @@ header .address {
 .shell[data-side="Right"] .body > .results {
   margin-inline: auto 10px;
 }
+/* Sidebar editing leaves little room for the URL. Keep its full preview and
+   the matching destinations together, at the edge nearest the field. */
+.shell:has(> .rail > .address) .body > .results {
+  width: min(600px, 100% - 20px);
+  border-color: var(--accent);
+}
 :where(.body) > .results button {
   display: grid;
   grid-column: 1 / -1;
@@ -880,7 +887,7 @@ header .address {
   border-radius: 4px;
   background: var(--paper);
 }
-@container (max-width: 590px) {
+@container (max-width: 610px) {
   :where(.body) > .results button {
     grid-template-columns: 16px minmax(0, 1fr) minmax(0, 30%);
   }
@@ -888,6 +895,27 @@ header .address {
     grid-area: 1 / 3;
   }
   .body > .results .result-url {
+    grid-area: 2 / 2 / 3 / -1;
+  }
+}
+.body > .results #suggestion-input {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+}
+.body > .results #suggestion-input .result-url {
+  grid-area: 1 / 3;
+}
+@container (width < 440px) {
+  .body > .results button > span.truncate {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  .body > .results #suggestion-input > span {
+    grid-column: 2 / -1;
+  }
+  .body > .results #suggestion-input .result-url {
     grid-area: 2 / 2 / 3 / -1;
   }
 }
@@ -1818,6 +1846,7 @@ header .agent-badge:has(strong) {
 
 /* Personal tabs scroll independently, leaving agent controls in reach. */
 .sidebar-lists {
+  container: tab-column / size;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1833,6 +1862,10 @@ header .agent-badge:has(strong) {
   margin-inline: -2px;
   padding: 0 2px 3px;
 }
+[data-compact="false"] .sidebar-list {
+  scrollbar-width: thin;
+  scroll-padding-block: 3px;
+}
 .sidebar-lists:has(.bar) {
   --bookmarks-space: 118px;
 }
@@ -1842,7 +1875,7 @@ header .agent-badge:has(strong) {
   flex: none;
   scroll-padding-block: 3px;
 }
-.sidebar-list:has(~ .agent-groups > section:only-child) {
+.sidebar-list:has(~ .agent-groups > :where(section:only-child)) {
   max-height: max(156px, 100% - 190px - var(--bookmarks-space, 0px));
 }
 /* Compact rails have no intervening headers or bookmark rows. Share the space
@@ -2560,10 +2593,21 @@ main:has(.agent-panel) {
   text-align: left;
   color: var(--muted);
 }
-.settings-links button[aria-current] {
+.settings-links button[aria-current],
+:where(.settings-index:has(input:focus)) .settings-links button:has(kbd) {
   background: var(--tint);
   color: var(--accent);
   font-weight: 600;
+}
+.settings-links kbd {
+  margin-inline-start: auto;
+  padding: 3px 5px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  color: inherit;
+}
+.settings-index:not(:has(input:focus)) .settings-links kbd {
+  visibility: hidden;
 }
 .settings-links small {
   font-weight: 400;
@@ -2617,6 +2661,12 @@ main:has(.agent-panel) {
   margin-top: 24px;
   font-size: 16px;
 }
+.password-alert {
+  padding: 8px 10px;
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--attention) 8%, var(--paper));
+  color: var(--attention);
+}
 .settings-content :where(.row) {
   min-height: 50px;
   gap: 10px;
@@ -2625,10 +2675,6 @@ main:has(.agent-panel) {
 .settings-content [data-setting="browsing"] .row {
   min-height: 44px;
   padding-block: 5px;
-}
-.settings-content [data-setting="browsing"] + .look {
-  margin-top: 14px;
-  padding-top: 12px;
 }
 .settings-content .row + .row {
   border-top: 1px solid var(--hover);
@@ -2790,7 +2836,7 @@ main:has(.agent-panel) {
     justify-content: start;
     text-align: left;
   }
-  .settings-links svg {
+  .settings-links button > svg {
     display: none;
   }
 }
@@ -3024,6 +3070,7 @@ main:has(.agent-panel) {
 }
 .library-page .folder-filter {
   width: min(180px, 27%);
+  padding-inline-start: 10px;
   min-width: 0;
   min-height: 36px;
   text-overflow: ellipsis;

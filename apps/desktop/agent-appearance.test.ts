@@ -236,9 +236,16 @@ test("chat keeps review and model controls available after the notice is dismiss
       expect(html).toContain('aria-label="Attach this page"');
       expect(html).toContain('aria-label="Send"');
     }
-    function view(state: ChatState, prefs = defaults) {
+    function view(state: ChatState, prefs = defaults, short = false) {
       return renderToStaticMarkup(
-        createElement(Conversation, { chat: state, waiting: 0, prefs, close() {}, review() {} }),
+        createElement(Conversation, {
+          chat: state,
+          short,
+          waiting: 0,
+          prefs,
+          close() {},
+          review() {},
+        }),
       );
     }
     const message = { type: "user" as const, at: 1, text: "Check the reading list." };
@@ -371,6 +378,15 @@ test("chat keeps review and model controls available after the notice is dismiss
       expect(fresh).toContain('checked=""');
     }
     const starters = view({ ...chat, page });
+    const shortPrompts = view({ ...chat, page }, defaults, true);
+    expect(shortPrompts).toMatch(
+      /What’s shared\?.*page text if nothing is selected.*Summarise this page/s,
+    );
+    expect(view(chat, defaults, true)).not.toContain("What’s shared?");
+    expect(starters).not.toContain("What’s shared?");
+    expect(starters).toContain("draft a message");
+    expect(view(chat)).toContain("draft a message");
+    expect(view({ ...chat, status: "running" })).not.toContain("draft a message");
     expect(starters).not.toContain("Open a webpage");
     expect(starters).toContain("title, site and path");
     expect(starters).toContain("page text if nothing is selected");

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CircleX,
   Clock3,
+  CornerDownLeft,
   Download,
   FileArchive,
   FileImage,
@@ -672,14 +673,29 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
     report("");
     select(undefined);
     const result = await passwordRequest(action);
-    if ("error" in result) report(passwordErrors[result.error]);
-    if ("invalidSetup" in result) report(result.invalidSetup);
+    if ("error" in result) report(<span className="warning">{passwordErrors[result.error]}</span>);
+    if ("invalidSetup" in result) report(<span className="warning">{result.invalidSetup}</span>);
     if ("imported" in result) {
       search("");
       report(
-        "stopped" in result
-          ? `Import stopped because encryption is unavailable. ${result.imported} imported.`
-          : `${result.imported} imported · ${result.duplicates} ${result.duplicates === 1 ? "duplicate" : "duplicates"} · ${result.skipped} skipped`,
+        "stopped" in result ? (
+          <span className="warning">
+            Import stopped because encryption is unavailable. {result.imported} imported.
+          </span>
+        ) : (
+          <>
+            <strong className="block tabular-nums">
+              {result.imported} imported · {result.duplicates}{" "}
+              {result.duplicates === 1 ? "duplicate" : "duplicates"} · {result.skipped} skipped
+            </strong>
+            {result.skipped > 0 && (
+              <small className="block">
+                Check that each row has an HTTPS address and a password. Browzer also skips entries
+                it can’t read.
+              </small>
+            )}
+          </>
+        ),
       );
     }
     if (action.op === "fill-touch-id") {
@@ -1045,8 +1061,9 @@ function RevealPassword({
         {otp ? "Show code" : "Show"}
       </button>
       {error && (
-        <p className="order-last w-full" role="alert">
-          {error}
+        <p className="password-alert order-last flex w-full items-start gap-2" role="alert">
+          <TriangleAlert size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>{error}</span>
         </p>
       )}
     </>
@@ -1609,7 +1626,22 @@ function SettingsIndex({ state: s }: { state: State }) {
     const update = () => {
       if (selected.current?.top === scroller.scrollTop) return;
       selected.current = null;
-      const edge = scroller.getBoundingClientRect().top + 48;
+      const bounds = scroller.getBoundingClientRect();
+      // Keep a visible control's section selected during small scroll adjustments.
+      // Once the control leaves the pane, resume tracking the section at the top.
+      const focused = document.activeElement;
+      if (
+        focused?.matches("input, select, textarea, button, summary") &&
+        scroller.contains(focused)
+      ) {
+        const id = focused.closest<HTMLElement>("[data-setting]")?.dataset.setting;
+        const rect = focused.getBoundingClientRect();
+        if (id && rect.height && rect.top >= bounds.top && rect.bottom <= bounds.bottom) {
+          setCurrent(id);
+          return;
+        }
+      }
+      const edge = bounds.top + 48;
       let active = "browsing";
       for (const section of scroller.querySelectorAll<HTMLElement>("[data-setting]")) {
         if (section.getBoundingClientRect().top > edge) break;
@@ -1672,7 +1704,8 @@ function SettingsIndex({ state: s }: { state: State }) {
     if (label.toLowerCase() === term) return 0;
     const words = keywords.toLowerCase().split(", ");
     if (words.includes(term)) return 1;
-    return words.some((word) => word.startsWith(term)) ? 2 : 3;
+    if (label.toLowerCase().startsWith(term)) return 2;
+    return words.some((word) => word.startsWith(term)) ? 3 : 4;
   };
   const matches = groups
     .filter(([, label, , keywords]) => `${label}, ${keywords}`.toLowerCase().includes(term))
@@ -1721,6 +1754,7 @@ function SettingsIndex({ state: s }: { state: State }) {
           type="search"
           aria-label="Search settings"
           placeholder="Search settings"
+          aria-description={term && matches[0] ? `Enter opens ${matches[0][1]}` : undefined}
           value={query}
           onChange={(e) => search(e.target.value)}
           onKeyDown={(e) => {
@@ -1746,16 +1780,16 @@ function SettingsIndex({ state: s }: { state: State }) {
         </select>
       )}
       <div className="settings-links">
-        {matches.map(([id, label, Graphic, keywords]) => (
+        {matches.map(([id, label, Graphic, keywords], index) => (
           <button
             key={id}
             type="button"
             ref={current === id && !term ? showCurrentSection : undefined}
-            aria-current={current === id ? "location" : undefined}
+            aria-current={!term && current === id ? "location" : undefined}
             onClick={() => choose(id)}
           >
             <Graphic size={16} />
-            <span>
+            <span className="min-w-0 wrap-anywhere">
               {label}
               {term && !label.toLowerCase().includes(term) && (
                 <small className="block">
@@ -1767,6 +1801,11 @@ function SettingsIndex({ state: s }: { state: State }) {
                 </small>
               )}
             </span>
+            {term && index === 0 && (
+              <kbd>
+                <CornerDownLeft size={14} aria-hidden="true" />
+              </kbd>
+            )}
           </button>
         ))}
         {!matches.length && (
@@ -1872,7 +1911,7 @@ function Settings({ state: s }: { state: State }) {
               </button>
             </div>
           </div>
-          <AppearancePanel state={s} />
+          <AppearancePanel key={s.current} state={s} />
           <div data-setting="privacy" tabIndex={-1}>
             <h2>Privacy &amp; security</h2>
             <label className="row">
@@ -2640,7 +2679,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
         )}
         {bookmarks && !projects && populated.length > 1 && (
           <select
-            className="field folder-filter"
+            className="folder-filter"
             aria-label="Filter bookmarks by folder"
             value={selected === undefined ? "" : `folder:${selected}`}
             onChange={(e) => setScope(populated[e.currentTarget.selectedIndex - 1])}

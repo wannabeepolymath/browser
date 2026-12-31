@@ -162,6 +162,7 @@ async function exercisePasswords(page, captures) {
       )
       .waitFor();
     await section.getByText("lee@example.test").waitFor();
+    await section.getByText(/Check that each row has an HTTPS address/).waitFor();
     await capture(`${theme}-import`);
     const search = section.getByLabel("Search sites or usernames");
     assert.equal(await search.getAttribute("placeholder"), "Search passwords");
@@ -169,11 +170,19 @@ async function exercisePasswords(page, captures) {
     assert.equal(await section.getByText("lee@example.test").count(), 0);
     await search.clear();
     await capture(`${theme}-list`);
+    assert.ok(await search.evaluate((el) => document.activeElement === el));
+    assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Passwords");
+    assert.equal(await section.getByText(/Check that each row has an HTTPS address/).count(), 0);
     await app.evaluate(() => {
       process.env.BROWZER_PASSWORD_AUTH = "no";
     });
     await button("Show").click();
     await section.getByText(/Touch ID is required/).waitFor();
+    await section
+      .getByRole("alert")
+      .filter({ hasText: "Touch ID is required" })
+      .locator("svg")
+      .waitFor();
     assert.equal(await secret.count(), 0);
     await capture(`${theme}-denied`);
     await app.evaluate(() => {
@@ -3731,6 +3740,14 @@ try {
     await cmd("bookmarks");
     await page.getByLabel("Folder for Research").waitFor();
     await page.getByLabel("Folder for Reading").waitFor();
+    const filter = page.getByRole("combobox", { name: "Filter bookmarks by folder" });
+    assert.ok(
+      await filter.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return style.appearance !== "none" || style.backgroundImage !== "none";
+      }),
+      "The folder selector has a visible dropdown indicator",
+    );
     const folderFields = page.locator(".bookmark-folder input");
     assert.ok((await folderFields.count()) >= 2);
     assert.ok(
@@ -4591,6 +4608,18 @@ try {
   await menu(",", "Settings…");
   await page.getByText(folder, { exact: true }).waitFor();
   const settingsSearch = page.getByRole("searchbox", { name: "Search settings" });
+  for (const [term, category] of [
+    ["agent", "Agents"],
+    ["agent icon", "Appearance"],
+  ]) {
+    await settingsSearch.fill(term);
+    const first = page.locator(".settings-links button").first();
+    assert.equal(await settingsSearch.getAttribute("aria-description"), `Enter opens ${category}`);
+    assert.ok(await first.locator("kbd").isVisible());
+    assert.equal(await page.locator(".settings-links [aria-current]").count(), 0);
+    await settingsSearch.press("Enter");
+    assert.equal(await page.locator(".settings-links [aria-current]").innerText(), category);
+  }
   for (const term of ["Color mode", "Browser color mode"]) {
     await settingsSearch.fill(term);
     await settingsSearch.press("Enter");
