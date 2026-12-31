@@ -1777,6 +1777,7 @@ function Browser() {
             onClick={() => choose(i)}
           >
             <SuggestionRow item={item} palette={palette} />
+            {!palette && i === index && <kbd>↵</kbd>}
             {palette && i === index && (
               <small className="action-hint">{paletteHint(item.group)}</small>
             )}

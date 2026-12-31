@@ -320,10 +320,10 @@ export function Conversation({
     );
   return (
     <>
-      <div className="panel-heading flex items-center gap-1.5" ref={heading}>
+      <div className="panel-heading flex flex-wrap items-center gap-x-1.5" ref={heading}>
         <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />
         <div className="min-w-0 flex-1">
-          {title && (
+          {title && !first && (
             <bdi
               data-conversation-title=""
               className={`text-[13px] line-clamp-1 ${chat.permissions.length ? "" : "[@media(min-height:720px)]:line-clamp-2"}`}
@@ -363,6 +363,28 @@ export function Conversation({
           click={start}
         />
         <Icon label="Close chat" icon={X} click={close} />
+        {title && first && (
+          <button
+            type="button"
+            className="flex min-h-6 w-full items-center gap-2 text-left"
+            title={title}
+            aria-label={`Jump to start of conversation · ${title}`}
+            onClick={() => {
+              const node = log.current;
+              if (!node) return;
+              node.scrollTop = 0;
+              node.focus({ preventScroll: true });
+            }}
+          >
+            <bdi
+              data-conversation-title=""
+              className={`min-w-0 wrap-anywhere line-clamp-1 ${chat.permissions.length ? "" : "[@media(min-height:720px)]:line-clamp-2"}`}
+            >
+              {title}
+            </bdi>
+            <ArrowUp className="subtle ml-auto shrink-0" size={14} aria-hidden="true" />
+          </button>
+        )}
       </div>
       <div className="chat-meta">
         {chat.historyError && (
@@ -425,7 +447,9 @@ export function Conversation({
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
         aria-label="Conversation"
         tabIndex={items.length || onboarding ? 0 : -1}
-        data-align-end={!setup && (status === "ready" || working) && !chat.permissions.length}
+        data-align-end={
+          !!items.length && !setup && (status === "ready" || working) && !chat.permissions.length
+        }
         ref={log}
         onScroll={({ currentTarget: n }) => {
           if (onboarding) return;

@@ -1565,6 +1565,16 @@ try {
       );
     }
     await append(503);
+    // Move focus before the asynchronous page reply can run, even on a fast machine.
+    await search.fill("Library guide");
+    await older.waitFor();
+    await older.evaluate((button) => {
+      button.focus();
+      button.click();
+      document.querySelector('input[aria-label="Search history"]').focus();
+    });
+    await rows.nth(501).waitFor();
+    assert.ok(await search.evaluate((input) => document.activeElement === input));
     await search.fill("guide");
     await append(502);
     const removeLast = page.getByLabel("Remove visit to Library guide 1", { exact: true });
@@ -1586,6 +1596,9 @@ try {
     // Leave one visit under a new date heading on the next page.
     const history = new DatabaseSync(join(dir, "browser.sqlite"));
     history.exec("UPDATE history SET time = time - 172800000 WHERE title = 'Library guide 2'");
+    history.exec(`INSERT INTO bookmarks (url, title, folder) VALUES
+      ('https://journal.test/review', 'Review', 'Reading'),
+      ('https://library.test/review', 'Review', 'Reading')`);
     history.close();
     await search.fill("guide");
     await older.waitFor();
@@ -1605,10 +1618,39 @@ try {
         );
       }),
     );
+    await cmd("bookmarks");
+    const bookmarks = page.locator("[data-bookmark]");
+    const remove = page.getByRole("button", { name: "Remove Review", exact: true });
+    await remove.nth(1).waitFor();
+    const dialog = page.getByRole("dialog", { name: "Remove bookmark?" });
+    await remove.first().press("Enter");
+    await dialog.getByText("https://library.test/review", { exact: true }).waitFor();
+    assert.ok(
+      await dialog.getByText("Cancel").evaluate((button) => button === document.activeElement),
+    );
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.equal(await bookmarks.count(), 2);
+    assert.ok(await remove.first().evaluate((button) => button === document.activeElement));
+    await remove.first().click();
+    await dialog.getByText("Remove bookmark", { exact: true }).click();
+    await bookmarks.nth(1).waitFor({ state: "detached" });
+    assert.equal(await bookmarks.getAttribute("data-bookmark"), "https://journal.test/review");
+    assert.ok(
+      await bookmarks.locator("button.link").evaluate((link) => link === document.activeElement),
+    );
+    await remove.press("Enter");
+    await dialog.getByText("Remove bookmark", { exact: true }).press("Enter");
+    await bookmarks.waitFor({ state: "detached" });
+    assert.ok(
+      await page
+        .getByLabel("Search bookmarks")
+        .evaluate((field) => field === document.activeElement),
+    );
     await exit();
     server.close();
     rmSync(dir, { recursive: true, force: true });
-    console.log("PASS history paging, search, focus, scroll, deletion and short results");
+    console.log("PASS history paging, search, focus, deletion and bookmark removal by URL");
     process.exit(0);
   }
   const timelineShots = process.env.BROWZER_TIMELINE_CAPTURES;
@@ -2746,6 +2788,31 @@ try {
     assert.equal(await input.inputValue(), "");
     assert.equal(await dock.getByText("Local reading list", { exact: false }).count(), 0);
     await widths("sent");
+    // Check keyboard navigation while a draft is growing in a short window.
+    await win.evaluate((w) => w.setSize(760, 660));
+    await page.waitForFunction(() => {
+      const log = document.querySelector(".chat-log");
+      return log.scrollHeight > log.clientHeight;
+    });
+    const transcript = dock.locator(".chat-log");
+    await heading.getByRole("button", { name: /^Jump to start of conversation/ }).press("Enter");
+    const latest = button("Jump to latest");
+    await latest.waitFor();
+    assert.ok(
+      await transcript.evaluate((node) => node === document.activeElement && node.scrollTop === 0),
+    );
+    await input.fill("Compare these changes.\nKeep the answer brief.");
+    assert.equal(await transcript.evaluate((node) => node.scrollTop), 0);
+    await latest.press("Enter");
+    await latest.waitFor({ state: "detached" });
+    assert.ok(await input.evaluate((node) => node === document.activeElement));
+    assert.ok(
+      await transcript.evaluate(
+        (node) => node.scrollHeight - node.scrollTop - node.clientHeight < 2,
+      ),
+    );
+    await input.fill("");
+    await win.evaluate((w) => w.setSize(760, 850));
     assert.equal(await dock.getByText("Response stopped", { exact: true }).count(), 1);
     const saveMessage = button("Save as task");
     assert.equal(await saveMessage.count(), 3);
@@ -3840,6 +3907,7 @@ try {
   assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-input");
   await address.press("ArrowDown");
   assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-0");
+  assert.equal(await page.locator("#suggestion-0 kbd").innerText(), "↵");
   await address.press("ArrowUp");
   assert.equal(await address.getAttribute("aria-activedescendant"), "suggestion-input");
   assert.equal(await address.inputValue(), url);

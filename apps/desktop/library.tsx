@@ -198,7 +198,15 @@ function History({ q, revision }: { q: string; revision: number }) {
       after: { time: last.time, rowid: last.rowid },
     });
     if (latest.current !== revision) return;
-    setPage({ rows: page.rows.concat(next.rows), more: next.more, focusIndex: page.rows.length });
+    // Disabling Show older can leave focus on the body. Respect a new focus target
+    // if the reader moved to search or another visit while the page was loading.
+    const focus =
+      document.activeElement === more.current || document.activeElement === document.body;
+    setPage({
+      rows: page.rows.concat(next.rows),
+      more: next.more,
+      ...(focus ? { focusIndex: page.rows.length } : {}),
+    });
     setLoading(false);
   };
   return (
@@ -2302,6 +2310,25 @@ function BookmarkFolder({
 export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   const [q, setQ] = useState("");
   const [projects, showProjects] = useState(false);
+  const [removing, askToRemove] = useState<State["bookmarks"][number]>();
+  const confirmation = useRef<HTMLDialogElement>(null);
+  const list = useRef<HTMLElement>(null);
+  const removedIndex = useRef<number | undefined>(undefined);
+  const removeTitle = useId();
+  const removeDetail = useId();
+  useLayoutEffect(() => {
+    const root = list.current;
+    if (!root || !removing) return;
+    const entry = s.bookmarks.find((b) => b.url === removing.url);
+    if (entry && entry.title === removing.title && entry.folder === removing.folder) return;
+    confirmation.current?.close();
+    const index = removedIndex.current;
+    removedIndex.current = undefined;
+    askToRemove(undefined);
+    if (index === undefined || document.activeElement !== document.body) return;
+    const links = root.querySelectorAll<HTMLButtonElement>("[data-bookmark] > .link");
+    (links[Math.min(index, links.length - 1)] ?? root.querySelector("input"))?.focus();
+  }, [removing, s.bookmarks]);
   const [move, setMove] = useState<{ url: string; folder: string }>();
   const moved = move && s.bookmarks.find((b) => b.url === move.url && b.folder === move.folder);
   useEffect(() => {
@@ -2488,7 +2515,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
       ? "Search bookmarks"
       : "Search downloads";
   return (
-    <article className="library-page" data-history={history}>
+    <article ref={list} className="library-page" data-history={history} data-bookmarks={bookmarks}>
       <div className="page-heading">
         <h1>
           {projects ? (
@@ -2564,7 +2591,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                     <small className="subtle">{items.length}</small>
                   </h2>
                   {items.map((b) => (
-                    <div key={b.url} className="row">
+                    <div key={b.url} className="row" data-bookmark={b.url}>
                       <Link entry={b} query={q} />
                       <BookmarkFolder
                         entry={b}
@@ -2576,9 +2603,13 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                         }}
                       />
                       <Icon
-                        label={`Remove ${b.title}`}
+                        label={`Remove ${b.title || b.url}`}
+                        description={b.url}
                         icon={Trash2}
-                        click={() => send("remove", b.url)}
+                        click={() => {
+                          flushSync(() => askToRemove(b));
+                          confirmation.current?.showModal();
+                        }}
                       />
                     </div>
                   ))}
@@ -2586,6 +2617,59 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               )
             );
           })}
+          {removing && (
+            <dialog
+              ref={confirmation}
+              className="bookmark-dialog"
+              aria-labelledby={removeTitle}
+              aria-describedby={removeDetail}
+              onClose={() => {
+                if (removedIndex.current === undefined) askToRemove(undefined);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") e.stopPropagation();
+                preventRepeatedEnter(e);
+              }}
+            >
+              <div className="tray">
+                <div className="w-full min-w-0 wrap-anywhere">
+                  <strong id={removeTitle}>Remove bookmark?</strong>
+                  <div id={removeDetail} className="mt-2">
+                    <bdi>{removing.title}</bdi>
+                    <p className="subtle">
+                      <bdi>{removing.url}</bdi>
+                    </p>
+                    <p className="subtle mt-2">
+                      Saved in <bdi>{folderName(removing.folder)}</bdi>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="secondary ml-auto"
+                  onClick={() => {
+                    confirmation.current?.close();
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="secondary warning"
+                  onClick={() => {
+                    const rows = list.current?.querySelectorAll<HTMLElement>("[data-bookmark]");
+                    removedIndex.current = Array.from(rows ?? []).findIndex(
+                      (row) => row.dataset.bookmark === removing.url,
+                    );
+                    confirmation.current?.close();
+                    send("remove", removing.url);
+                  }}
+                >
+                  Remove bookmark
+                </button>
+              </div>
+            </dialog>
+          )}
         </>
       )}
       {t.url === "browzer://downloads/" && (

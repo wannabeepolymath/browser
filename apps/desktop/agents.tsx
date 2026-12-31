@@ -1863,7 +1863,7 @@ function Inbox({ state, reveal }: { state: AgentState; reveal: (id: string) => v
           </>
         )}
       </div>
-      <ol className="max-h-64 overflow-y-auto">
+      <ol className="relative max-h-64 overflow-y-auto">
         {inbox.map(({ id, title, taskId, body, kind, site, at, read }) => {
           const target = inboxTarget(state, taskId);
           const data = state.centre;
@@ -1998,11 +1998,31 @@ function Usage({ data }: { data: Centre }) {
                 : "No agent activity in the last 7 days."}
         </p>
       ) : (
-        <div className="isolate max-h-56 overflow-auto focus-visible:outline-2 focus-visible:outline-(--accent)">
-          <p className="subtle sticky left-0 mb-1 text-xs hidden @max-[40rem]:block">
-            Scroll sideways for more columns.
+        <section
+          className="usage-scroll isolate max-h-56 overflow-auto focus-visible:outline-2 focus-visible:outline-(--accent)"
+          aria-label="Metrics by agent"
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            const box = event.currentTarget;
+            if (event.target !== box || box.scrollWidth <= box.clientWidth) return;
+            // Chromium scrolls by pixels on arrow presses even when snapping is enabled.
+            const cells = box.querySelectorAll<HTMLElement>("thead th:not(:first-child)");
+            const first = cells[0];
+            if (!first) return;
+            const stops = Array.from(cells, (cell) => cell.offsetLeft - first.offsetLeft);
+            const target =
+              event.key === "ArrowLeft"
+                ? stops.findLast((x) => x < box.scrollLeft - 1)
+                : stops.find((x) => x > box.scrollLeft + 1);
+            event.preventDefault();
+            if (target !== undefined) box.scrollLeft = target;
+          }}
+        >
+          <p className="subtle sticky left-0 mb-1 text-xs">
+            Scroll sideways or use the arrow keys for more columns.
           </p>
-          <table className="w-full min-w-[40rem] text-right whitespace-nowrap tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-3 [&_tr>*+*]:text-right">
+          <table className="text-right tabular-nums [&_th]:py-2 [&_tr>*+*]:pl-2 [&_tr>*+*]:text-right">
             <thead className="subtle sticky top-0 z-10 bg-(--paper) [&_th]:font-medium">
               <tr>
                 <th className="sticky left-0 bg-(--paper) text-left">Agent</th>
@@ -2021,10 +2041,10 @@ function Usage({ data }: { data: Centre }) {
                   <tr key={agentId} className="border-t border-(--edge)">
                     <th
                       scope="row"
-                      className="sticky left-0 max-w-[min(40cqw,11rem)] bg-(--paper) pr-2 text-left font-medium"
+                      className="sticky left-0 bg-(--paper) pr-2 text-left font-medium"
                       title={names.get(agentId) ?? agentId}
                     >
-                      <bdi className="block truncate">{names.get(agentId) || "Agent"}</bdi>
+                      <bdi className="block">{names.get(agentId) || "Agent"}</bdi>
                       <small className="subtle">ID {agentId.slice(0, 8)}</small>
                     </th>
                     <td>{tasks}</td>
@@ -2039,7 +2059,7 @@ function Usage({ data }: { data: Centre }) {
               )}
             </tbody>
           </table>
-        </div>
+        </section>
       )}
     </section>
   );
@@ -2640,9 +2660,9 @@ function focusCancel(button: HTMLButtonElement | null) {
 
 function focusItem(target: HTMLElement | null) {
   if (!target) return;
-  const header = document.querySelector<HTMLElement>(".agent-heading");
-  // The sticky controls can wrap to several lines in a narrow pane.
-  target.style.scrollMarginTop = `${(header?.offsetHeight ?? 0) + 12}px`;
+  // The same clearance applies to section jumps and ordinary keyboard navigation.
+  const heading = target.closest(".agents")?.querySelector<HTMLElement>(".agent-heading");
+  target.style.scrollMarginTop = `calc(var(--agent-clearance, ${heading?.offsetHeight ?? 0}px) + 12px)`;
   target.focus({ preventScroll: true });
   target.scrollIntoView({ block: "start" });
 }
@@ -2685,6 +2705,29 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
   const { selected, select } = watch ?? { selected: local, select: setLocal };
   const returnTile = useRef("");
   const article = useRef<HTMLElement>(null);
+  const showSections = !privateMode && status === "connected" && !!data;
+  useLayoutEffect(() => {
+    if (layout !== "list") return;
+    const page = article.current;
+    const heading = page?.querySelector<HTMLElement>(".agent-heading");
+    if (!page || !heading) return;
+    const sections = showSections && page.querySelector<HTMLElement>(".agent-sections");
+    const measure = () => {
+      const links =
+        sections && getComputedStyle(sections).position === "sticky" ? sections.offsetHeight : 0;
+      page.style.setProperty("--agent-bar", `${heading.offsetHeight}px`);
+      page.style.setProperty("--agent-clearance", `${heading.offsetHeight + links}px`);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(heading, { box: "border-box" });
+    if (sections) observer.observe(sections, { box: "border-box" });
+    return () => {
+      observer.disconnect();
+      page.style.removeProperty("--agent-bar");
+      page.style.removeProperty("--agent-clearance");
+    };
+  }, [layout, showSections]);
   useLayoutEffect(() => {
     if (!returnTile.current) return;
     if (focused?.id) {
@@ -2849,10 +2892,14 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
           </div>
         )}
       </div>
-      {!privateMode && status === "connected" && data && (
-        <nav aria-label="Agent sections" className="mb-3 flex flex-wrap items-center gap-x-4">
+      {showSections && (
+        <nav
+          aria-label="Agent sections"
+          className="agent-sections mb-3 flex flex-wrap items-center gap-x-4"
+        >
           <span className="subtle">Jump to</span>
           {!!state.inbox?.length && jumpTo("agent-inbox", "Inbox")}
+          {!grid && !!data.agents.length && jumpTo("agent-tasks", "Tasks")}
           {!!saved?.length && jumpTo("agent-saved", "Saved tasks")}
           {jumpTo("agent-usage", "Usage")}
           {!!data.agents.length && jumpTo("agent-permissions", "Permissions")}
@@ -2943,7 +2990,9 @@ export function Agents({ state, privateMode }: { state: AgentState; privateMode?
         ) : (
           <section className="task-list">
             <div className="agent-row task-heading">
-              <h2 className="mr-auto">{grid ? "Active tabs" : "Tasks"}</h2>
+              <h2 className="mr-auto" id="agent-tasks" tabIndex={-1}>
+                {grid ? "Active tabs" : "Tasks"}
+              </h2>
               {!grid && !privateMode && (
                 <label className="page-search">
                   <Search size={15} />

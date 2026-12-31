@@ -720,6 +720,7 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     const first = await pendingShop();
     await approvals.locator(".primary:enabled").waitFor();
     const second = await pendingShop();
+    const requestedAt = Date.now();
     await approvals.nth(1).waitFor();
     assert.ok(privateLaunch);
     assert.ok(await approve.first().isDisabled());
@@ -752,6 +753,12 @@ export async function exerciseAgents(page, app, socketPath, menu) {
     assert.equal((await agent.approval_status(second.request)).status, "pending");
     await approve.click();
     await approvals.waitFor({ state: "detached" });
+    const decision = await agent.approval_status(second.request);
+    assert.equal(
+      decision.status,
+      "approved",
+      JSON.stringify({ decision, elapsed: Date.now() - requestedAt }),
+    );
     await second.click();
     assert.equal((await agent.approval_status(second.request)).status, "consumed");
     assert.equal((await agent.approval_status(first.request)).status, "denied");

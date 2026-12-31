@@ -797,14 +797,23 @@ header .address {
 .results small {
   max-width: 45%;
 }
+.results .result-source {
+  flex-shrink: 0;
+}
+.palette .result-source {
+  margin-left: auto;
+}
 .body > .results {
+  width: min(800px, 100% - 2 * clamp(12px, 8%, 120px));
   margin-inline: clamp(12px, 8%, 120px);
   container-type: inline-size;
   scrollbar-width: thin;
 }
 :where(.body) > .results button {
   display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.1fr) minmax(90px, 18%);
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.2fr) minmax(90px, 18%);
+  padding-right: 38px;
+  position: relative;
   text-align: left;
   row-gap: 2px;
 }
@@ -812,11 +821,13 @@ header .address {
   max-width: 100%;
   font-size: var(--detail-size);
 }
-.body > .results :is(.result-source, kbd) {
+.body > .results .result-source {
   grid-column: 4;
   justify-self: end;
 }
 :where(.body) > .results kbd {
+  position: absolute;
+  right: 9px;
   padding: 1px 6px;
   border-radius: 4px;
   background: var(--paper);
@@ -825,7 +836,7 @@ header .address {
   :where(.body) > .results button {
     grid-template-columns: 16px minmax(0, 1fr) minmax(0, 30%);
   }
-  .body > .results :is(.result-source, kbd) {
+  .body > .results .result-source {
     grid-area: 1 / 3;
   }
   .body > .results .result-url {
@@ -834,12 +845,6 @@ header .address {
 }
 .results button {
   font-size: 14px;
-}
-.results .result-source {
-  flex-shrink: 0;
-}
-.palette .result-source {
-  margin-left: auto;
 }
 .body > .results .result-source {
   color: var(--accent);
@@ -1277,11 +1282,11 @@ article button.warning :where(kbd) {
 strong {
   font-weight: 550;
 }
-:is(.workspace-dialog, .token-dialog)::backdrop {
+:is(.workspace-dialog, .token-dialog, .bookmark-dialog)::backdrop {
   background: light-dark(#14343330, #0007);
   backdrop-filter: blur(3px);
 }
-:is(.workspace-dialog, .token-dialog) {
+:is(.workspace-dialog, .token-dialog, .bookmark-dialog) {
   margin: auto;
   width: min(540px, 100% - 48px);
   max-height: calc(100% - 48px);
@@ -1295,7 +1300,7 @@ strong {
     var(--shadow),
     0 18px 60px -12px #061c2540;
 }
-:is(.workspace-dialog, .token-dialog) > .tray {
+:is(.workspace-dialog, .token-dialog, .bookmark-dialog) > .tray {
   padding: 20px;
   gap: 14px;
   flex-wrap: wrap;
@@ -1419,7 +1424,7 @@ header .agent-badge:has(strong) {
   max-width: 1100px;
 }
 .agents :focus-visible {
-  scroll-margin-top: calc(var(--agent-header) + 8px);
+  scroll-margin-top: calc(var(--agent-clearance, var(--agent-header)) + 8px);
 }
 .agents summary:focus-visible {
   outline: 2px solid var(--accent);
@@ -1440,6 +1445,23 @@ header .agent-badge:has(strong) {
 }
 .agents :is(.task-heading, .agent-heading) {
   justify-content: flex-start;
+}
+/* Leave room for the task itself when controls wrap or the window is short. */
+@media (min-height: 641px) {
+  @container (width >= 540px) {
+    .agents[data-grid="false"] .agent-heading:has(+ .agent-sections) {
+      margin-bottom: 0;
+      box-shadow: 0 -2px var(--paper);
+    }
+    .agents[data-grid="false"] .agent-sections {
+      position: sticky;
+      top: var(--agent-bar, var(--agent-header));
+      z-index: 2;
+      padding-bottom: 8px;
+      background: var(--paper);
+      box-shadow: 0 1px var(--edge);
+    }
+  }
 }
 @container (min-width: 541px) {
   .agent-heading .stop-all {
@@ -1544,6 +1566,51 @@ header .agent-badge:has(strong) {
 .agents thead {
   font-size: max(13px, var(--detail-size));
 }
+/* Keep the name and a whole number of metrics in view, even at larger UI scales. */
+.usage-scroll {
+  --name-width: min(38cqi, 166px);
+  --columns: 7;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline-start: var(--name-width);
+}
+.usage-scroll table {
+  table-layout: fixed;
+  width: calc(var(--name-width) + (100cqi - var(--name-width)) * 7 / var(--columns));
+}
+.usage-scroll th:first-child {
+  width: var(--name-width);
+}
+.usage-scroll thead th:not(:first-child) {
+  scroll-snap-align: none start;
+}
+@container (width >= 730px) {
+  .usage-scroll table {
+    table-layout: auto;
+  }
+  .usage-scroll p {
+    display: none;
+  }
+}
+@container (width < 730px) {
+  .usage-scroll {
+    --columns: 5;
+  }
+}
+@container (width < 570px) {
+  .usage-scroll {
+    --columns: 3;
+  }
+}
+@container (width < 390px) {
+  .usage-scroll {
+    --columns: 2;
+  }
+}
+@container (width < 258px) {
+  .usage-scroll {
+    --columns: 1;
+  }
+}
 .agents h1,
 .agent-row h2 {
   margin-block: 0;
@@ -1562,7 +1629,7 @@ header .agent-badge:has(strong) {
   background: var(--field);
 }
 .preview-bar {
-  top: var(--agent-header);
+  top: var(--agent-clearance, var(--agent-header));
   padding-block: 6px;
 }
 .preview-page {
@@ -1838,7 +1905,7 @@ header .agent-badge:has(strong) {
 }
 .watch-view,
 .review {
-  scroll-margin-top: calc(var(--agent-header) + 10px);
+  scroll-margin-top: calc(var(--agent-clearance, var(--agent-header)) + 10px);
 }
 .review:focus {
   outline: 2px solid var(--accent);
@@ -2371,7 +2438,7 @@ main:has(.agent-panel) {
   align-items: start;
 }
 .settings-index {
-  padding-block: clamp(20px, 4vw, 46px);
+  padding-block: clamp(20px, 3vw, 32px);
   max-height: 100%;
   overflow-y: auto;
   scrollbar-width: thin;
@@ -2415,7 +2482,7 @@ main:has(.agent-panel) {
   height: 100%;
   overflow: auto;
   scrollbar-width: thin;
-  padding: clamp(20px, 4vw, 46px) 5px 0;
+  padding: clamp(20px, 3vw, 32px) 5px 0;
   margin-inline: -5px;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -2441,14 +2508,17 @@ main:has(.agent-panel) {
   color: var(--accent);
 }
 .settings-content [data-setting] + [data-setting] {
-  margin-top: 30px;
-  padding-top: 26px;
+  margin-top: 20px;
+  padding-top: 18px;
   border-top: 1px solid var(--edge);
 }
 .settings-content h2 {
   font-size: 19px;
   letter-spacing: -0.025em;
   margin: 0 0 14px;
+}
+.settings-content [data-setting="browsing"] h2 {
+  margin-bottom: 6px;
 }
 .settings-content [aria-label="Secure notes"] h2,
 .settings-content [aria-label="Passwords"] h2:not(:first-child) {
@@ -2459,6 +2529,14 @@ main:has(.agent-panel) {
   min-height: 50px;
   gap: 10px;
   padding-block: 8px;
+}
+.settings-content [data-setting="browsing"] .row {
+  min-height: 44px;
+  padding-block: 5px;
+}
+.settings-content [data-setting="browsing"] + .look {
+  margin-top: 14px;
+  padding-top: 12px;
 }
 .settings-content .row + .row {
   border-top: 1px solid var(--hover);
@@ -2573,7 +2651,7 @@ main:has(.agent-panel) {
     justify-content: space-between;
     gap: 8px;
     align-items: center;
-    padding-block: 16px 10px;
+    padding-block: 10px;
     border-bottom: 1px solid var(--edge);
   }
   .settings-return {
@@ -2598,7 +2676,7 @@ main:has(.agent-panel) {
   .settings-content {
     flex: 1;
     min-height: 0;
-    padding-top: 20px;
+    padding-top: 14px;
   }
   .settings-links {
     display: flex;
@@ -2789,6 +2867,20 @@ main:has(.agent-panel) {
 }
 .library-page .row + .row {
   border-top: 1px solid var(--hover);
+}
+.library-page[data-bookmarks="true"] {
+  max-width: 760px;
+}
+.library-page[data-bookmarks="true"] section > :where(h2) {
+  padding-block: 7px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--edge);
+}
+.library-page [data-project] .row > .link[aria-label] {
+  color: var(--muted);
+}
+.library-page [data-project] .row > .link[aria-label]:is(:hover, :focus-visible) {
+  color: light-dark(#9a3929, #ffa795);
 }
 .library-page[data-history="true"] {
   max-width: 660px;
@@ -3054,7 +3146,7 @@ button:enabled:active:not(.tab-select, .primary) {
 button.primary:enabled:active {
   background: color-mix(in srgb, var(--accent), var(--ink) 30%);
 }
-.permission button > svg {
+.permission button > :where(svg) {
   pointer-events: none;
 }
 .permission :is(.primary, .secondary) {

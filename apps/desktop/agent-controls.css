@@ -208,12 +208,6 @@ svg[data-agent-colour] {
 .chat-log[data-align-end="true"] > * {
   flex-shrink: 0;
 }
-/* Balance short conversations without reserving space in a scrolling transcript. */
-.chat-log[data-align-end="true"]::before,
-.chat-log[data-align-end="true"]::after {
-  content: "";
-  flex: 1 1 0;
-}
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;
 }
