@@ -243,6 +243,21 @@ test("disabling history persists, re-enabling never backfills, and clear removes
   expect(load().view().rows).toEqual([]);
 });
 
+test("history uses the first retained prompt even when a reply precedes it", () => {
+  const { history, load } = archive();
+  const reply = { type: "assistant" as const, text: "Here are the changes.", at: 1 };
+  history.save(crypto.randomUUID(), [reply]);
+  history.save(crypto.randomUUID(), [
+    reply,
+    { type: "user", text: "  Compare the two drafts  ", at: 2 },
+  ]);
+  expect(
+    load()
+      .view()
+      .rows.map((row) => row.title),
+  ).toEqual(["Compare the two drafts", "Conversation"]);
+});
+
 test("history keeps the 20 most recent conversations and skips a malformed entry", () => {
   const { history, load, data } = archive();
   for (let at = 0; at <= 20; at++)

@@ -48,7 +48,11 @@ export class ChatHistory {
       enabled: this.enabled,
       rows: this.chats.map(({ id, items }) => ({
         id,
-        title: items[0]?.text.trim().slice(0, 100) || "Conversation",
+        title:
+          items
+            .find((item) => item.type === "user")
+            ?.text.trim()
+            .slice(0, 100) || "Conversation",
         at: items.at(-1)?.at ?? 0,
       })),
       selected: this.chats.find((c) => c.id === id),

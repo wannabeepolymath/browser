@@ -245,6 +245,19 @@ test("chat keeps review and model controls available after the notice is dismiss
     const title = (state: ChatState) =>
       view(state).match(/<bdi[^>]*data-conversation-title=""[^>]*>([^<]+)<\/bdi>/)?.[1];
     expect(title(chat)).toBe("New conversation");
+    const readingReply = { type: "assistant" as const, text: "I found three books.", at: 2 };
+    const selected = { id: "reading", items: [message, readingReply] };
+    const savedView = view({
+      ...chat,
+      history: { enabled: true, rows: [{ id: selected.id, title: message.text, at: 2 }], selected },
+    });
+    expect(savedView.split("<section")[0]).toContain(message.text);
+    expect(savedView).toContain("Read-only copy on this Mac");
+    expect(savedView).not.toContain("Save as task");
+    for (const html of [savedView, view({ ...chat, items: selected.items })]) {
+      expect(html).toContain('<article aria-label="You"');
+      expect(html).toContain('<article aria-label="Codex"');
+    }
     expect(title({ ...chat, items: [message, { ...message, text: "Again" }] })).toBe(message.text);
     expect(title({ ...chat, items: [{ ...message, type: "assistant" }] })).toBe("Conversation");
     expect(title({ ...chat, items: [{ ...message, text: "a".repeat(200) }] })).toHaveLength(100);
@@ -318,10 +331,11 @@ test("chat keeps review and model controls available after the notice is dismiss
         skipMemory: true,
       },
     };
-    function reopen(patch: Partial<ChatState>) {
+    function reopen(patch: Partial<ChatState>, short = false) {
       return renderToStaticMarkup(
         createElement(Conversation, {
           chat: { ...chat, page, sent: 2, memoryCount: 1, ...patch },
+          short,
           reply,
           waiting: 0,
           prefs: defaults,
@@ -333,6 +347,19 @@ test("chat keeps review and model controls available after the notice is dismiss
     expect(reopen({})).toContain("Compare these guides");
     expect(reopen({})).toContain("Remove attached page");
     expect(reopen({})).not.toContain('checked=""');
+    const compact = reopen({}, true);
+    expect(compact).toContain('aria-label="Chat details');
+    expect(compact).toContain("Sends selection or page text");
+    expect(compact).toContain("example.test/books");
+    expect(compact).toContain("Compare these guides");
+    expect(compact).not.toContain('checked=""');
+    for (const patch of [
+      { memoryDeleted: true },
+      { historyError: "Could not save this chat" },
+      { page: { ...page, key: "other" } },
+    ]) {
+      expect(reopen(patch, true)).not.toContain('data-condensed="true"');
+    }
     const changed = reopen({ page: { ...page, key: "other" } });
     expect(changed).toContain("Compare these guides");
     expect(changed).toContain("Dismiss page change");

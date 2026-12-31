@@ -1054,7 +1054,12 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
           </div>
         </div>
         {!staged && (
-          <button type="button" disabled={unavailable || busy} onClick={() => run("checkUpdates")}>
+          <button
+            type="button"
+            data-preference="Check for updates"
+            disabled={unavailable || busy}
+            onClick={() => run("checkUpdates")}
+          >
             {check ? "Check for updates" : "Retry"}
           </button>
         )}
@@ -1064,7 +1069,12 @@ function Updates({ state: { update, private: privateMode } }: { state: State }) 
           </button>
         )}
         {!privateMode && staged && !busy && (
-          <button type="button" className="primary" onClick={() => act("restart")}>
+          <button
+            type="button"
+            data-preference="Restart to update"
+            className="primary"
+            onClick={() => act("restart")}
+          >
             Restart to update
           </button>
         )}
@@ -1466,6 +1476,7 @@ function SettingsIndex({ state: s }: { state: State }) {
   const nav = useRef<HTMLElement>(null);
   const [query, search] = useState("");
   const [current, setCurrent] = useState("browsing");
+  const [canReturn, setCanReturn] = useState(false);
   const selected = useRef<{ id: string; top: number } | null>(null);
   const sections = Object.entries(
     s.private ? appearanceSections : { ...appearanceSections, ...regularSections },
@@ -1597,6 +1608,23 @@ function SettingsIndex({ state: s }: { state: State }) {
       scroller.removeEventListener("scroll", update);
     };
   }, []);
+  // A focused section can be below the top edge. Only offer an upward jump
+  // once its heading has actually scrolled out of view.
+  useLayoutEffect(() => {
+    const scroller = nav.current?.nextElementSibling;
+    const group = scroller?.querySelector(`[data-setting="${current}"]`);
+    if (!scroller || !group) return;
+    const measure = () =>
+      setCanReturn(group.getBoundingClientRect().top < scroller.getBoundingClientRect().top - 1);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(scroller);
+    scroller.addEventListener("scroll", measure);
+    return () => {
+      observer.disconnect();
+      scroller.removeEventListener("scroll", measure);
+    };
+  }, [current]);
   // A menu command can target an already mounted Settings tab.
   useLayoutEffect(() => {
     const target = takeSettingsTarget();
@@ -1716,7 +1744,7 @@ function SettingsIndex({ state: s }: { state: State }) {
           </p>
         )}
       </div>
-      {!term && (
+      {!term && canReturn && (
         <button
           type="button"
           className="settings-return"
@@ -1725,7 +1753,7 @@ function SettingsIndex({ state: s }: { state: State }) {
           onClick={() => jump(current)}
         >
           <ArrowUpToLine size={15} aria-hidden="true" />
-          <span>Go to top</span>
+          <span>Section top</span>
         </button>
       )}
     </nav>
@@ -2724,7 +2752,18 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                   {d.total > 0 && d.received !== d.total ? ` of ${bytes(d.total)}` : ""}
                 </span>
                 {d.state === "interrupted" && (
-                  <p className="subtle text-xs">Restart the download from the original page.</p>
+                  <>
+                    <p className="subtle text-xs">Restart the download from the original page.</p>
+                    <button
+                      type="button"
+                      className="link mt-1 inline-flex min-h-7 items-center gap-1.5 text-[13px] text-(--accent)"
+                      aria-description={d.name}
+                      onClick={() => run("palette")}
+                    >
+                      <Search size={14} aria-hidden="true" />
+                      {s.private ? "Search open tabs" : "Search tabs and history"}
+                    </button>
+                  </>
                 )}
                 {["progressing", "paused"].includes(d.state) && (
                   <progress

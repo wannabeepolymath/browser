@@ -1148,7 +1148,7 @@ h2 {
   letter-spacing: -0.015em;
   margin: 32px 0 10px;
 }
-article {
+article:where(.settings-page, .agents, .library-page) {
   --gutter: clamp(22px, 4vw, 42px);
   max-width: 784px;
   margin: auto;
@@ -2776,6 +2776,7 @@ main:has(.agent-panel) {
 @container (width < 635px) {
   .settings-index select.settings-jump {
     width: calc(100% - var(--return-width) - 9px);
+    flex-grow: 1;
     min-height: 36px;
   }
 }
@@ -2805,7 +2806,6 @@ main:has(.agent-panel) {
   }
   .settings-index .page-search {
     flex: 1;
-    max-width: 300px;
     margin-left: auto;
   }
   .settings-index select.settings-jump {

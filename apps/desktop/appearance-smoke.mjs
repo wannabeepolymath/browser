@@ -363,12 +363,19 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expand("Day and night");
   const schedule = look.getByLabel("Schedule themes", { exact: true });
-  await schedule.check();
+  // These controlled switches reflect the preferences returned over IPC.
+  assert.equal(await schedule.isChecked(), false);
+  await schedule.click();
+  await page.waitForFunction(() => !!window.currentLook?.schedule);
   await guidance.filter({ hasText: "turns off the day and night schedule" }).waitFor();
-  await look.getByLabel("Play wallpaper animation").check();
+  assert.equal(await schedule.isChecked(), true);
+  const animation = look.getByLabel("Play wallpaper animation");
+  assert.equal(await animation.isChecked(), false);
+  await animation.click();
   const moving = () =>
     getComputedStyle(document.querySelector(".shell")).backgroundImage.includes("/motion");
   await page.waitForFunction(moving);
+  assert.equal(await animation.isChecked(), true);
   assert.ok(await schedule.isChecked(), "Animation should preserve day and night scheduling");
   const pixels = await shell.evaluate(async (e) => {
     const url = getComputedStyle(e).backgroundImage.match(
@@ -399,7 +406,9 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await page.waitForFunction(moving);
   await button("Remove wallpaper").click();
   await button("Remove wallpaper").waitFor({ state: "detached" });
-  await schedule.uncheck();
+  await schedule.click();
+  await page.waitForFunction(() => !window.currentLook?.schedule);
+  assert.equal(await schedule.isChecked(), false);
   await expand("Day and night");
   console.log(
     "PASS animated GIF decodes, preserves scheduling and uses the still frame under reduced motion",

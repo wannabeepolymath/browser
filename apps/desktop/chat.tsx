@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  BookmarkPlus,
   ChevronRight,
   CircleStop,
   ExternalLink,
@@ -55,10 +56,20 @@ export const defaultChatWidth = 384;
 
 export function ChatDock({ left, width, available, resize, close, ...context }: Props) {
   const [chat, setChat] = useState<ChatState>();
+  const dock = useRef<HTMLElement>(null);
+  const [short, setShort] = useState(false);
+  useLayoutEffect(() => {
+    const node = dock.current;
+    if (!node) return;
+    const observer = new ResizeObserver(() => setShort(node.clientHeight <= 420));
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => window.browzer.chat(setChat), []);
   const drag = useRef(0);
   return (
     <aside
+      ref={dock}
       className="chat-dock [--text-xs:var(--detail-size)]"
       aria-label="Agent chat"
       {...panelAttributes(context.prefs.agentAppearance)}
@@ -102,7 +113,7 @@ export function ChatDock({ left, width, available, resize, close, ...context }: 
           <Icon label="Close chat" icon={X} click={close} />
         </div>
       ) : chat ? (
-        <Conversation chat={chat} close={close} {...context} />
+        <Conversation chat={chat} close={close} short={short} {...context} />
       ) : (
         <p className="subtle p-4" role="status">
           Checking for agents…
@@ -114,12 +125,13 @@ export function ChatDock({ left, width, available, resize, close, ...context }: 
 
 export function Conversation({
   chat,
+  short,
   reply,
   close,
   waiting,
   review,
   prefs,
-}: Context & { chat: ChatState }) {
+}: Context & { chat: ChatState; short?: boolean }) {
   const codex = chat.agents.find((a) => a.agent === "codex");
   const claude = chat.agents.find((a) => a.agent === "claude" && a.status !== "missing");
   const setup =
@@ -168,6 +180,19 @@ export function Conversation({
   const [skipMemory, skip] = useState(initial?.skipMemory ?? false);
   const [saving, setSaving] = useState<string>();
   const [saved, setSaved] = useState(false);
+  const [details, setDetails] = useState(false);
+  const collapsible =
+    short &&
+    ready &&
+    folder &&
+    !setup &&
+    !chat.permissions.length &&
+    !chat.historyError &&
+    !chat.memoryDeleted &&
+    !saved &&
+    !changed &&
+    (!tools || tools.status === "connected");
+  const condensed = !!collapsible && !details;
   const lastSent = useRef(chat.sent);
   useLayoutEffect(() => {
     if (lastSent.current !== chat.sent) {
@@ -321,6 +346,9 @@ export function Conversation({
       ? (first?.type === "user" && first.text.trim().slice(0, 100)) ||
         (items.length ? "Conversation" : "New conversation")
       : undefined;
+  const titleLines = chat.permissions.length
+    ? "line-clamp-1"
+    : "line-clamp-1 [@media(min-height:720px)]:line-clamp-2";
   if (chat.history && canSave)
     return <HistoryPanel history={chat.history} error={chat.historyError} close={close} />;
   if (saving !== undefined && canSave)
@@ -345,19 +373,20 @@ export function Conversation({
     );
   return (
     <>
-      <div className="panel-heading flex flex-wrap items-center gap-x-1.5" ref={heading}>
+      <div
+        className="panel-heading flex flex-wrap items-center gap-x-1.5"
+        ref={heading}
+        data-condensed={condensed}
+      >
         <AgentGlyph badge={agentBadge(prefs.agentAppearance, "chat")} fallback={MessageSquare} />
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1" hidden={condensed && !!first}>
           {title && !first && (
-            <bdi
-              data-conversation-title=""
-              className={`text-[13px] line-clamp-1 ${chat.permissions.length ? "" : "[@media(min-height:720px)]:line-clamp-2"}`}
-              title={title}
-            >
+            <bdi data-conversation-title="" className={`text-[13px] ${titleLines}`} title={title}>
               {title}
             </bdi>
           )}
           <div
+            hidden={condensed}
             className={`flex items-baseline gap-x-1.5 ${onboarding ? "flex-wrap" : ""} ${title ? "subtle text-xs font-normal" : ""}`}
           >
             <span className="shrink-0">Codex</span>
@@ -372,6 +401,21 @@ export function Conversation({
             </span>
           </div>
         </div>
+        {collapsible && (
+          <button
+            type="button"
+            className="flex min-h-[30px] items-center gap-1 px-1 text-xs"
+            aria-label={`Chat details · ${name(folder)}${waiting ? ` · ${waiting} waiting` : ""}`}
+            aria-expanded={details}
+            title={`Chat details · ${folder}`}
+            onClick={() => setDetails(!details)}
+          >
+            {details ? "Less" : "Details"}
+            {waiting > 0 && (
+              <span className="rounded bg-(--tint) px-1 text-(--attention)">{waiting}</span>
+            )}
+          </button>
+        )}
         <Icon
           label="Chat history"
           icon={History}
@@ -401,22 +445,23 @@ export function Conversation({
               node.focus();
             }}
           >
-            <bdi
-              data-conversation-title=""
-              className={`min-w-0 wrap-anywhere line-clamp-1 ${chat.permissions.length ? "" : "[@media(min-height:720px)]:line-clamp-2"}`}
-            >
+            <bdi data-conversation-title="" className={`min-w-0 wrap-anywhere ${titleLines}`}>
               {title}
             </bdi>
             <ArrowUp className="subtle ml-auto shrink-0" size={14} aria-hidden="true" />
           </button>
         )}
         {title && first && !above && (
-          <bdi data-conversation-title="" className="w-full truncate leading-6" title={title}>
+          <bdi
+            data-conversation-title=""
+            className={`w-full min-h-6 wrap-anywhere ${titleLines}`}
+            title={title}
+          >
             {title}
           </bdi>
         )}
       </div>
-      <div className="chat-meta">
+      <div className="chat-meta" hidden={condensed}>
         {chat.historyError && (
           <p className="warning mx-4" role="status">
             {chat.historyError}
@@ -553,7 +598,7 @@ export function Conversation({
           >
             <Entry item={item} save={canSave ? saveTask : undefined} />
             {item.interrupted && (
-              <p className="subtle flex items-center gap-2 text-xs">
+              <p className="flex items-center gap-2 text-xs font-medium text-(--attention)">
                 <CircleStop size={14} aria-hidden="true" />
                 Response stopped
               </p>
@@ -588,7 +633,7 @@ export function Conversation({
           <ArrowDown size={14} aria-hidden="true" /> Jump to latest
         </button>
       )}
-      <div className="chat-options" key={attached || ""}>
+      <div className="chat-options" key={attached || ""} data-condensed={condensed}>
         {saved && (
           <div className="mx-4 flex flex-wrap items-center gap-2 text-xs">
             <p role="status" className="subtle mr-auto">
@@ -607,13 +652,13 @@ export function Conversation({
             <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
           </div>
         )}
-        {page && (
+        {page && !condensed && (
           <p className="mx-4 mt-1 text-xs subtle" role="status">
             Sends selected text, or page text if nothing is selected. Includes the title, site and
             path.
           </p>
         )}
-        {!onboarding && notice}
+        {!onboarding && !condensed && notice}
         {chat.memoryDeleted && (
           <div className="mx-4 mt-3 flex items-center gap-2 text-xs subtle" role="status">
             This chat may have seen deleted entries.
@@ -637,7 +682,7 @@ export function Conversation({
           </button>
         )}
         {chat.models.length > 0 ? (
-          <ModelControls models={chat.models} prefs={prefs} ready={ready} />
+          <ModelControls models={chat.models} prefs={prefs} ready={ready} condensed={condensed} />
         ) : (
           (status === "ready" || working) &&
           (prefs.chatModel || prefs.chatEffort) && (
@@ -658,7 +703,7 @@ export function Conversation({
               disabled={!ready}
               onChange={(e) => skip(!e.target.checked)}
             />
-            Memory · {chat.memoryCount}
+            Memory{!condensed && ` · ${chat.memoryCount}`}
           </label>
         )}
       </div>
@@ -670,6 +715,11 @@ export function Conversation({
                 <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />
               )}
               <span className="min-w-0 flex-1 py-1">
+                {condensed && (
+                  <span className="block font-medium" role="status">
+                    Sends selection or page text
+                  </span>
+                )}
                 <bdi className="block truncate font-medium" title={page.title}>
                   {page.title}
                 </bdi>
@@ -811,6 +861,7 @@ function HistoryPanel({
   close: () => void;
 }) {
   const { selected, enabled, rows } = history;
+  const current = selected && rows.find((row) => row.id === selected.id);
   const [confirm, setConfirm] = useState<string>();
   const target = selected?.id ?? "all";
   // A different regular window can replace the list while this panel is open.
@@ -861,7 +912,20 @@ function HistoryPanel({
             send("chat", selected ? "history" : "back");
           }}
         />
-        {selected ? "Saved conversation" : "Chat history"}
+        {current ? (
+          <div className="min-w-0">
+            <bdi className="block truncate" title={current.title}>
+              {current.title}
+            </bdi>
+            <span className="subtle block truncate text-xs font-normal">
+              {new Date(current.at).toLocaleString()}
+            </span>
+          </div>
+        ) : selected ? (
+          "Saved conversation"
+        ) : (
+          "Chat history"
+        )}
         <span className="ml-auto">
           <Icon label="Close chat" icon={X} click={close} />
         </span>
@@ -988,10 +1052,12 @@ function ModelControls({
   models,
   prefs,
   ready,
+  condensed,
 }: {
   models: ChatState["models"];
   prefs: Preferences;
   ready: boolean;
+  condensed: boolean;
 }) {
   const { model, effort, efforts } = chatSelection(models, prefs);
   const hint = "Applies to the next message. Codex default keeps this conversation’s setting.";
@@ -1013,7 +1079,7 @@ function ModelControls({
             send("prefs", "chat", { chatModel, chatEffort: next.effort });
           }}
         >
-          <option value="">Codex default</option>
+          <option value="">{condensed ? "Model" : "Codex default"}</option>
           {models.map((m) => (
             <option key={m.model} value={m.model}>
               {m.displayName}
@@ -1030,7 +1096,7 @@ function ModelControls({
           value={effort ?? ""}
           onChange={(e) => send("prefs", "chat", { chatModel: model, chatEffort: e.target.value })}
         >
-          <option value="">Codex default</option>
+          <option value="">{condensed ? "Effort" : "Codex default"}</option>
           {efforts.map((value) => (
             <option key={value} value={value}>
               {value}
@@ -1094,7 +1160,7 @@ function Entry({
   }
   if (item.type === "user")
     return (
-      <div className="chat-user flex flex-col items-end">
+      <article aria-label="You" className="chat-user flex flex-col items-end">
         <p className="min-w-0 max-w-9/10 whitespace-pre-wrap rounded-(--panel-radius) bg-(--tint) px-3 py-2">
           {item.page && (
             <span className="block subtle truncate text-xs" title={item.page}>
@@ -1106,25 +1172,26 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle min-h-[30px] px-2 text-xs"
+            className="subtle flex items-center gap-1.5 min-h-[30px] px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
             aria-description={item.text.length > 100 ? `${item.text.slice(0, 100)}…` : item.text}
             data-save-task=""
             onClick={(e) => save(item.text, e.currentTarget)}
           >
+            <BookmarkPlus size={14} aria-hidden="true" />
             Save as task
           </button>
         )}
-      </div>
+      </article>
     );
   return (
-    <div className="whitespace-pre-wrap">
+    <article aria-label="Codex" className="whitespace-pre-wrap">
       {item.text
         .split(/(?:\r?\n){0,2}```[^\n]*\n([\s\S]*?)(?:```(?:\r?\n){0,2}|$)/g)
         // biome-ignore lint/suspicious/noArrayIndexKey: Code fences stream in order and may repeat.
         .map((part, i) => (i % 2 ? <pre key={i}>{part}</pre> : part))}
-    </div>
+    </article>
   );
 }
 

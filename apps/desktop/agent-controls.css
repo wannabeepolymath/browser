@@ -212,7 +212,7 @@ svg[data-agent-colour] {
   flex-shrink: 0;
 }
 .chat-log[data-starter="true"] {
-  align-content: safe center;
+  align-content: safe end;
 }
 @container (min-width: 368px) {
   .chat-models label {
@@ -250,7 +250,7 @@ svg[data-agent-colour] {
     & .chat-user > p {
       padding-block: 5px;
     }
-    & .chat-log > :is(div, p):not(.chat-user, :last-child) {
+    & .chat-log > :is(article, div, p):not(.chat-user, :last-child) {
       margin-block-end: 5px;
     }
     & .chat-models {
@@ -287,6 +287,72 @@ svg[data-agent-colour] {
   }
   .chat-dock .chat-models {
     margin-top: 4px;
+  }
+}
+
+/* Keep the draft and the page it shares in view together on short screens. */
+:where(.chat-dock) .panel-heading[data-condensed="true"] {
+  flex-wrap: nowrap;
+  padding-inline: 8px;
+  gap: 3px;
+  & > svg {
+    display: none;
+  }
+  & > :is(button:has([data-conversation-title]), [data-conversation-title]) {
+    min-width: 0;
+    order: -1;
+    flex: 1;
+    gap: 3px;
+  }
+  & [data-conversation-title] {
+    -webkit-line-clamp: 1;
+  }
+  & ~ .chat-log {
+    min-height: max(30px, 1lh + 10px);
+    padding: 4px 10px;
+  }
+  & ~ .chat-compose.field {
+    margin: 4px 8px;
+    padding: 3px;
+  }
+  & ~ .chat-attachment {
+    margin: 3px 8px 0;
+    line-height: 1.2;
+  }
+}
+.chat-dock .chat-meta[hidden] {
+  display: none;
+}
+.chat-dock .chat-options[data-condensed="true"]:not(:empty) {
+  flex-direction: row;
+  align-items: center;
+  margin-inline: 8px;
+  min-height: 32px;
+  gap: 6px;
+  & > label {
+    margin: 0;
+    gap: 4px;
+  }
+  & .chat-models {
+    flex: 1;
+    margin: 0;
+    gap: 4px;
+  }
+  & .chat-models label span {
+    position: absolute;
+    clip-path: inset(50%);
+  }
+  & select {
+    margin: 0;
+    padding-inline: 4px;
+  }
+}
+@container chat (height <= 340px) {
+  .panel-heading[data-condensed="true"] ~ .chat-compose textarea {
+    min-height: 1lh;
+    max-height: 1lh;
+    margin-block: max(0px, (30px - 1lh) / 2);
+    padding-block: 0;
   }
 }
 
