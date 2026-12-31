@@ -42,6 +42,10 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
       .locator(".look-sample > span:last-child")
       .evaluate((node) => getComputedStyle(node).backgroundColor);
   assert.equal(await button("Paper").getAttribute("aria-pressed"), "true");
+  assert.equal(await look.locator(".look-presets span").innerText(), "Paper");
+  const guidance = look.locator(".look-presets + small");
+  assert.ok(await guidance.evaluate((el) => el.nextElementSibling.matches(".look-grid")));
+  assert.doesNotMatch(await guidance.innerText(), /only to this workspace/);
   await expand("Saved themes and sharing");
   assert.equal(await galleryPaper(), "rgb(249, 250, 251)");
   await expand("Saved themes and sharing");
@@ -140,6 +144,13 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await choose("Tab position", "Left");
   await expand("Layout and controls");
   await look.getByRole("button", { name: /Workspace · Personal/ }).click();
+  assert.match(await guidance.innerText(), /only to this workspace/);
+  for (const group of ["Saved themes and sharing", "Wallpaper and Dock icon"]) {
+    await expand(group);
+    const summary = look.locator("summary").filter({ hasText: group });
+    assert.match(await summary.locator("..").innerText(), /all workspaces/);
+    await expand(group);
+  }
   await choose("Workspace icon", "Leaf");
   await choose("Workspace mode", "dark");
   await button("Glass").click();
@@ -339,6 +350,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await expand("Day and night");
   const schedule = look.getByLabel("Schedule themes", { exact: true });
   await schedule.check();
+  await guidance.filter({ hasText: "turns off the day and night schedule" }).waitFor();
   await look.getByLabel("Play wallpaper animation").check();
   const moving = () =>
     getComputedStyle(document.querySelector(".shell")).backgroundImage.includes("/motion");

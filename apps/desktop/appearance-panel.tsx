@@ -418,6 +418,7 @@ function ThemeLibrary({
           Saved themes and sharing
           <ChevronRight size={16} aria-hidden="true" />
         </summary>
+        <small>Saving, replacing or removing a theme changes the library for all workspaces.</small>
         <label className="row">
           Theme name
           <input
@@ -624,8 +625,8 @@ function ThemeLibrary({
           <ChevronRight size={16} aria-hidden="true" />
         </summary>
         <small>
-          PNG, JPEG, GIF or WebP up to 12 MB and 40 megapixels. Animations can have up to 600 frames
-          and 300 megapixels in total.
+          Wallpaper and Dock icon changes apply to all workspaces. PNG, JPEG, GIF or WebP up to 12
+          MB and 40 megapixels. Animations can have up to 600 frames and 300 megapixels in total.
         </small>
         <div className="row">
           <button type="button" disabled={busy} onClick={() => file("wallpaper")}>
@@ -832,8 +833,26 @@ export function AppearancePanel({ state: s }: { state: State }) {
       )}
       <div className="look-presets">
         <h3>Themes</h3>
-        {customized && <span>Custom · Based on {t.preset}</span>}
+        <span>
+          {customized ? "Custom · Based on " : ""}
+          {t.preset}
+        </span>
       </div>
+      <small className="block mb-3">
+        {s.private && "Private windows keep their dark palette. "}
+        {local ? (
+          "Theme and layout changes apply only to this workspace. "
+        ) : (
+          <>
+            {w.theme && "This workspace uses its own theme. "}
+            {schedule
+              ? "Choosing a browser preset turns off the day and night schedule. "
+              : "Changes apply immediately. "}
+          </>
+        )}
+        {t.preset !== "Midnight" && "Midnight also switches to dark mode. "}
+        {adjusted && chosen ? "Accent adjusted to " + accent + " for readable text." : ""}
+      </small>
       <fieldset className="look-grid" aria-label="Themes">
         {presets.map((name) => {
           const selected = !customized && t.preset === name;
@@ -854,18 +873,6 @@ export function AppearancePanel({ state: s }: { state: State }) {
           );
         })}
       </fieldset>
-      <small className="block mb-3">
-        {s.private
-          ? "Private windows always use the dark private palette."
-          : !local && w.theme
-            ? "This workspace has its own theme."
-            : schedule && !local
-              ? "Day and night is on. Choosing a preset turns off the schedule."
-              : local
-                ? "Changes apply to this workspace only."
-                : "Changes apply immediately. Midnight also switches to dark mode."}{" "}
-        {adjusted && chosen ? "Accent adjusted to " + accent + " for readable text." : ""}
-      </small>
       <ThemeEditor value={t} change={editTheme} />
       <LayoutControls
         layout={arrangement}
