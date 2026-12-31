@@ -13,6 +13,7 @@ import {
   FileImage,
   FileText,
   Folder,
+  FolderInput,
   FolderOpen,
   Globe2,
   Import,
@@ -591,6 +592,9 @@ function passwordRequest(request: PasswordRequest): Promise<PasswordReply> {
 
 function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"]>) {
   const [entries, setEntries] = useState<PasswordEntry[]>();
+  const [listError, setListError] = useState("");
+  const passwordSearch = useRef<HTMLInputElement>(null);
+  const retryList = useRef<HTMLButtonElement>(null);
   const [notes, setNotes] = useState<NoteTitle[]>();
   const [note, editNote] = useState<{ id?: string; title: string; body: string }>();
   const [deleting, confirmDelete] = useState("");
@@ -651,9 +655,10 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
     }
   }
   const load = useCallback(async () => {
+    setListError("");
     const result = await passwordRequest({ op: "list" });
     if ("entries" in result) setEntries(result.entries);
-    if ("error" in result) report(passwordErrors[result.error]);
+    if ("error" in result) setListError(passwordErrors[result.error]);
   }, []);
   useEffect(() => {
     void load();
@@ -732,9 +737,36 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
           onChange={(e) => run({ op: "fill-touch-id", enabled: e.target.checked })}
         />
       </label>
+      <div role="status">
+        {listError ? (
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="warning">{listError}</span>
+            <button
+              ref={retryList}
+              type="button"
+              className="secondary"
+              disabled={busy}
+              onClick={async () => {
+                wait(true);
+                await load();
+                wait(false);
+                requestAnimationFrame(() => {
+                  if (document.activeElement === document.body)
+                    (retryList.current ?? passwordSearch.current)?.focus();
+                });
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          !entries && <p className="subtle mb-2">Loading saved passwords…</p>
+        )}
+      </div>
       <fieldset disabled={busy || !entries}>
         <div className="flex flex-wrap gap-2">
           <input
+            ref={passwordSearch}
             className="field min-w-40 flex-1"
             type="search"
             aria-label="Search sites or usernames"
@@ -1612,10 +1644,10 @@ function SettingsIndex({ state: s }: { state: State }) {
   // once its heading has actually scrolled out of view.
   useLayoutEffect(() => {
     const scroller = nav.current?.nextElementSibling;
-    const group = scroller?.querySelector(`[data-setting="${current}"]`);
-    if (!scroller || !group) return;
+    const heading = scroller?.querySelector(`[data-setting="${current}"] h2`);
+    if (!scroller || !heading) return;
     const measure = () =>
-      setCanReturn(group.getBoundingClientRect().top < scroller.getBoundingClientRect().top - 1);
+      setCanReturn(heading.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(scroller);
@@ -2135,7 +2167,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               type="button"
               aria-label={`Delete ${name}`}
               title={`Delete ${name}`}
-              className="link inline-flex items-center gap-1.5 text-[13px]"
+              className="warning inline-flex items-center gap-1.5 text-[13px]"
               onKeyDown={preventRepeatedEnter}
               onClick={(e) => {
                 trigger.current = e.currentTarget;
@@ -2212,8 +2244,11 @@ function BookmarkFolder({
   const [query, filter] = useState<string>();
   const [active, setActive] = useState(-1);
   // Only the open field materializes options, including folders hidden by library search.
+  const term = query?.toLowerCase();
   const options =
-    query === undefined ? [] : folders.filter((f) => folderName(f).toLowerCase().includes(query));
+    term === undefined ? [] : folders.filter((f) => folderName(f).toLowerCase().includes(term));
+  const create = !!query && !options.length && !folders.includes(query) && query !== displayed;
+  if (create) options.push(query);
   const open = options.length > 0;
   const selected = options[active];
   useLayoutEffect(() => {
@@ -2238,8 +2273,9 @@ function BookmarkFolder({
   }
   return (
     <div className="bookmark-folder flex items-center gap-2">
-      <label htmlFor={id} className="subtle shrink-0 text-[13px]">
-        Move to
+      <label htmlFor={id} className="subtle shrink-0" title="Move to folder">
+        <FolderInput size={15} aria-hidden="true" />
+        <span className="sr-only">Move to</span>
       </label>
       <div className="relative min-w-0 flex-1">
         <input
@@ -2258,7 +2294,7 @@ function BookmarkFolder({
           autoComplete="off"
           maxLength={80}
           onChange={(e) => {
-            filter(e.currentTarget.value.trim().toLowerCase());
+            filter(e.currentTarget.value.trim());
             setActive(-1);
           }}
           onKeyDown={(e) => {
@@ -2269,7 +2305,7 @@ function BookmarkFolder({
             } else if (e.key === "Enter") {
               e.preventDefault();
               if (e.repeat) return;
-              if (selected !== undefined) choose(selected);
+              if (selected !== undefined) choose(selected, !create);
               else if (e.currentTarget.value !== displayed)
                 choose(e.currentTarget.value.trim(), false);
               else choose(entry.folder);
@@ -2335,9 +2371,10 @@ function BookmarkFolder({
                 id={`${id}-${index}`}
                 aria-selected={active === index}
                 tabIndex={-1}
-                onClick={() => choose(folder)}
+                onClick={() => choose(folder, !create)}
               >
                 {folder ? <Folder size={14} /> : <Bookmark size={14} />}
+                {create && <span className="font-medium">Create</span>}
                 <bdi className="whitespace-break-spaces">{folderName(folder)}</bdi>
               </button>
             ))}
@@ -2630,7 +2667,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
               </>
             ) : (
               saved.length > 0 &&
-              "Choose a folder or type a new name to create one. Clear for the bookmarks bar. Enter or clicking away saves. Esc cancels."
+              "Pick or type a folder. Clear for the bookmarks bar. Enter or click away to save. Esc cancels."
             )}
           </p>
           {folders.map((folder) => {

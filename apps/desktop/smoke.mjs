@@ -4410,6 +4410,7 @@ try {
   await cmd("bookmarks");
   const destination = page.getByLabel("Folder for Local library", { exact: true });
   await destination.fill("Discard");
+  await page.getByRole("option", { name: "Create Discard", exact: true }).waitFor();
   await destination.press("Escape");
   assert.equal(await destination.inputValue(), "");
   assert.ok(await destination.evaluate((el) => el === document.activeElement));
@@ -4713,6 +4714,42 @@ try {
   const privateChrome = app.windows().find((p) => p.url() === "browzer://chrome/" && p !== page);
   assert.ok(privateChrome);
   await privateChrome.getByText("Private window", { exact: true }).waitFor({ timeout: 5000 });
+  const privateWindow = await app.browserWindow(privateChrome);
+  const originalSize = await privateWindow.evaluate((w) => w.getContentSize());
+  await privateWindow.evaluate((w) => w.setContentSize(760, 490));
+  await privateChrome.evaluate(() => {
+    window.browzer.send("adjustLayout", null, { tabs: "Right" });
+    window.browzer.send("display", { appearance: { scale: 135 } });
+  });
+  await privateChrome.waitForFunction(() => {
+    const shell = document.querySelector('.shell[data-side="Right"]');
+    return (
+      innerWidth === 760 &&
+      shell?.style.getPropertyValue("--ui-scale") === "1.35" &&
+      shell.querySelector('header[data-stacked="true"]')
+    );
+  });
+  assert.ok(
+    await privateChrome.locator("header").evaluate((header) => {
+      const box = header.getBoundingClientRect();
+      const field = header.querySelector(".address").getBoundingClientRect();
+      const buttons = [...header.querySelectorAll(":scope > button")];
+      const first = buttons[0].getBoundingClientRect();
+      return (
+        first.left >= 75 &&
+        buttons.every((b) => Math.abs(b.getBoundingClientRect().top - first.top) < 2) &&
+        field.bottom <= box.bottom &&
+        Math.abs(field.left - box.left - (box.right - field.right)) < 2 &&
+        document.querySelector(".rail").getBoundingClientRect().width <= innerWidth * 0.36 + 1
+      );
+    }),
+    "Private navigation clears the window controls and keeps its address inside the toolbar",
+  );
+  await privateChrome.evaluate(() => {
+    window.browzer.send("display", { appearance: { scale: 100 } });
+    window.browzer.send("adjustLayout", null, { tabs: "Left" });
+  });
+  await privateWindow.evaluate((w, size) => w.setContentSize(...size), originalSize);
   const newTab = () => app.windows().find((p) => !existing.has(p) && p.url() === "browzer://new/");
   for (let i = 0; i < 100 && !newTab(); i++) await delay(50);
   assert.ok(newTab());

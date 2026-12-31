@@ -166,6 +166,10 @@ svg[data-agent-colour] {
 .chat-log > .chat-user:has(button) {
   margin-block-end: 2px;
 }
+.chat-dock:not([data-agent-density="roomy"]) .chat-user > [data-save-task] {
+  /* Keep the label and at least 25 physical pixels even at reduced zoom. */
+  min-height: max(24px, calc(25px / var(--ui-scale, 1)));
+}
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;
 }
@@ -212,7 +216,18 @@ svg[data-agent-colour] {
   flex-shrink: 0;
 }
 .chat-log[data-starter="true"] {
-  align-content: safe end;
+  align-content: safe center;
+}
+@container chat (height > 540px) {
+  .chat-log[data-starter="true"] {
+    & strong {
+      font-size: 18px;
+      letter-spacing: -0.02em;
+    }
+    & button {
+      min-height: 40px;
+    }
+  }
 }
 @container (min-width: 368px) {
   .chat-models label {

@@ -18,7 +18,8 @@
   min-height: 0;
 }
 .shell[data-compact="false"] > .rail {
-  width: min(var(--rail-width), 36vw);
+  /* Zoom scales vw inside the rail. Keep the page's share of the window. */
+  width: min(var(--rail-width), calc(36vw / max(1, var(--ui-scale, 1))));
 }
 .shell .rail :is(.tab-title, .tab-select, .sidebar-action, .workspaces, .agent-link) {
   font-size: var(--rail-text);
@@ -37,6 +38,15 @@
 }
 .shell:is([data-side="Right"], [data-no-rail="true"]) > .body > header {
   padding-left: 80px;
+  &[data-stacked="true"] {
+    padding-left: 10px;
+    /* Only the first row shares space with the unscaled window buttons. */
+    &::before {
+      content: "";
+      flex: none;
+      width: calc(80px / var(--ui-scale, 1) - 12px);
+    }
+  }
 }
 .shell .rail > .address {
   flex: none;

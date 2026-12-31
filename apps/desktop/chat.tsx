@@ -308,7 +308,7 @@ export function Conversation({
           focus.current = true;
         }}
       >
-        <Graphic size={14} className="subtle" />
+        <Graphic size={14} className="text-(--accent)" />
         {text}
         <ChevronRight size={14} className="subtle ml-auto shrink-0" aria-hidden="true" />
       </button>

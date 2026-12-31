@@ -171,6 +171,17 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   assert.equal(await category.inputValue(), "appearance");
   const sectionTop = page.getByRole("button", { name: "Go to top of Appearance", exact: true });
   assert.equal(await sectionTop.isVisible(), false);
+  // Scroll past the section divider while the full heading is still visible.
+  await look.locator(".look-title h2").evaluate((title) => {
+    const content = title.closest(".settings-content");
+    const scale = content.getBoundingClientRect().height / content.offsetHeight;
+    const distance = title.getBoundingClientRect().top - content.getBoundingClientRect().top;
+    content.scrollTop += (distance - 3) / scale;
+  });
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+  assert.equal(await sectionTop.isVisible(), false);
   await page.locator(".settings-content").evaluate((el) => {
     el.scrollTop += 180;
   });
