@@ -348,6 +348,15 @@
 .look .look-presets h3 {
   margin: 0;
 }
+.look-presets i {
+  display: inline-block;
+  width: 32px;
+  height: 16px;
+  border: 1px solid;
+  border-radius: 5px;
+  vertical-align: middle;
+  margin-inline-end: 7px;
+}
 .look-presets span {
   font-size: 13px;
   color: var(--accent);

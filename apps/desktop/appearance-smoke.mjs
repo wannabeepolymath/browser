@@ -62,6 +62,8 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await look.getByLabel("Accent HEX").blur();
   await button("Add color").click();
   await look.getByLabel("Stop 3 HEX").waitFor();
+  await look.locator(".look-presets i").waitFor();
+  assert.equal(await button("Paper").getAttribute("aria-pressed"), "false");
   await capture("colors");
   await button("RGB").click();
   assert.equal(await look.getByLabel("Accent blue").inputValue(), "102");
@@ -91,6 +93,20 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await page.locator(".rail").waitFor({ state: "detached" });
   await page.locator('.shell[data-no-rail="true"] header .address input').click();
   await page.waitForFunction(() => document.activeElement?.matches(".rail .address input"));
+  await page.waitForFunction(() => {
+    const input = document.activeElement;
+    const slot = document.querySelector("header .address[aria-hidden=true]");
+    if (!slot || !input.matches(".rail .address input")) return false;
+    const field = input.getBoundingClientRect();
+    const bar = slot.getBoundingClientRect();
+    return (
+      Math.abs(field.x - bar.x) < 2 &&
+      Math.abs(field.width - bar.width) < 2 &&
+      document.elementFromPoint(field.x + field.width / 2, field.y + field.height / 2) === input &&
+      input.selectionStart === 0 &&
+      input.selectionEnd === input.value.length
+    );
+  });
   await page.keyboard.press("Escape");
   await page.locator('.shell[data-no-rail="true"] header .address input').waitFor();
   await look.getByLabel("Auto-hide sidebar").click();
@@ -217,7 +233,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     );
   });
   await sectionTop.waitFor();
-  assert.equal((await sectionTop.innerText()).trim(), "Section top");
+  assert.equal((await sectionTop.innerText()).trim(), "Go to top");
   await sectionTop.press("Enter");
   await sectionTop.waitFor({ state: "hidden" });
   assert.ok(
@@ -406,6 +422,21 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await page.waitForFunction(() => !!window.currentLook?.schedule);
   await guidance.filter({ hasText: "turns off the day and night schedule" }).waitFor();
   assert.equal(await schedule.isChecked(), true);
+  // Whichever period is active, check the preview with both underlying browser modes.
+  await expand("Saved themes and sharing");
+  for (const [mode, paper] of [
+    ["dark", "rgb(20, 23, 30)"],
+    ["light", "rgb(249, 250, 251)"],
+  ]) {
+    await choose("Appearance", mode);
+    await page.waitForFunction(
+      ([node, mode]) => node.value === mode,
+      [await look.getByLabel("Appearance", { exact: true }).elementHandle(), mode],
+    );
+    assert.equal(await galleryPaper(), paper);
+    assert.ok(await schedule.isChecked());
+  }
+  await expand("Saved themes and sharing");
   const animation = look.getByLabel("Play wallpaper animation");
   assert.equal(await animation.isChecked(), false);
   await animation.click();
@@ -536,6 +567,12 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   assert.equal((await boxes()).length, 1);
   await resize(1400, 850);
   await page.locator(".panes").waitFor();
+  // The split returns before ResizeObserver has unstacked the narrow toolbar
+  // and sent the new inset to the native views. Compare the restored layout.
+  await page.locator('header[data-stacked="false"]').waitFor();
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
   await aligned();
   await send("close", third);
   await page.waitForFunction(() => window.lastState.split?.ids.length === 2);

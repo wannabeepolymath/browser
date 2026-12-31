@@ -251,8 +251,14 @@ function ThemeEditor({ value: t, change }: { value: Theme; change: (v: Theme) =>
   );
 }
 
-function Preview({ value: t, dark }: { value: Theme; dark: boolean }) {
-  const p = palette(t, dark || t.preset === "Midnight");
+function isDark(mode: Pack["mode"]) {
+  return (
+    mode === "dark" || (mode === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+  );
+}
+
+function Preview({ value: t, dark, look }: { value: Theme; dark: boolean; look?: Look }) {
+  const p = palette(t, dark, look);
   return (
     <span
       aria-hidden="true"
@@ -270,7 +276,13 @@ function Preview({ value: t, dark }: { value: Theme; dark: boolean }) {
   );
 }
 
-function Generate({ choose, dark }: { choose: (t: Theme) => void; dark: boolean }) {
+function Generate({
+  choose,
+  preview,
+}: {
+  choose: (t: Theme) => void;
+  preview: (t: Theme) => React.ReactNode;
+}) {
   const [brief, setBrief] = useState("");
   const [connected, connect] = useState(false);
   const [pending, start] = useState<number>();
@@ -351,7 +363,7 @@ function Generate({ choose, dark }: { choose: (t: Theme) => void; dark: boolean 
         )}
         {suggestion && (
           <button type="button" onClick={() => choose(suggestion)}>
-            <Preview value={suggestion} dark={dark} />
+            {preview(suggestion)}
             Apply generated theme
           </button>
         )}
@@ -365,7 +377,7 @@ function ThemeLibrary({
   state: s,
   look: a,
   current,
-  dark,
+  preview,
   apply,
   editTheme,
   change,
@@ -373,7 +385,7 @@ function ThemeLibrary({
   state: State;
   look: Look;
   current: Theme;
-  dark: boolean;
+  preview: (t: Theme) => React.ReactNode;
   apply: (t: Theme) => void;
   editTheme: (t: Theme) => void;
   change: (part: Look, mode?: Pack["mode"]) => void;
@@ -382,6 +394,16 @@ function ThemeLibrary({
   const [reply, show] = useState<ThemeReply>({});
   const [busy, setBusy] = useState(false);
   const [action, setAction] = useState<ThemeRequest[0]>();
+  const received =
+    reply.pack &&
+    resolveLook(
+      {
+        theme: reply.pack.mode,
+        appearance: reply.pack.appearance,
+        layout: s.prefs.layout,
+      },
+      "",
+    );
   const automatic = !!s.themeSync && s.themeSync !== "off";
   const message = (...actions: ThemeRequest[0][]) =>
     action &&
@@ -467,7 +489,7 @@ function ThemeLibrary({
         <div className="look-grid">
           {designs.map((v) => (
             <button key={v.name} type="button" onClick={() => apply(v.theme)}>
-              <Preview value={v.theme} dark={dark} />
+              {preview(v.theme)}
               <span>{v.name}</span>
             </button>
           ))}
@@ -500,7 +522,7 @@ function ThemeLibrary({
         <div className="look-grid">
           {reply.gallery?.map((v, i) => (
             <button type="button" key={v.name + String(i)} onClick={() => apply(v.theme)}>
-              <Preview value={v.theme} dark={dark} />
+              {preview(v.theme)}
               <span>{v.name}</span>
               {v.repository && <small>{v.repository}</small>}
             </button>
@@ -578,14 +600,15 @@ function ThemeLibrary({
           </div>
         )}
         {message("connect", "upload", "download", "disconnect", "disableSync", "enableSync")}
-        {reply.pack && s.themeFolder && !automatic && (
+        {reply.pack && received && s.themeFolder && !automatic && (
           <div className="look-received">
             <Preview
-              value={reply.pack.appearance.theme ?? preset("Browzer")}
-              dark={reply.pack.mode === "dark"}
+              value={received.chosen ?? preset("Browzer")}
+              dark={isDark(received.scheme)}
+              look={reply.pack.appearance}
             />
             <p>
-              {reply.pack.appearance.theme?.preset ?? "Browzer"} · {reply.pack.mode} ·{" "}
+              {received.chosen?.preset ?? "Browzer"} · {received.scheme} ·{" "}
               {reply.pack.appearance.saved?.length ?? 0} saved themes. Applying replaces this
               device’s browser defaults and saved themes.
             </p>
@@ -682,9 +705,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
   const { chosen, arrangement, scheme } = resolveLook(p, local ? id : "");
   const t = chosen ?? preset("Browzer");
   const customized = JSON.stringify(t) !== JSON.stringify(preset(t.preset));
-  const dark =
-    scheme === "dark" ||
-    (scheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  const dark = isDark(scheme);
   function record(part: Look, mode?: Pack["mode"], delta?: WorkspaceLook) {
     // The live preview receives every value, but one slider drag is one Undo.
     if (sliderDrag.current?.recorded) return;
@@ -721,12 +742,21 @@ export function AppearancePanel({ state: s }: { state: State }) {
     record({}, undefined, delta);
     send("adjustWorkspace", id, delta);
   };
+  const switchesToDark = (theme: Theme) => theme.preset === "Midnight" && t.preset !== "Midnight";
+  // Browser selections clear the schedule. Workspace selections inherit the active period.
+  const preview = (theme: Theme) => (
+    <Preview
+      value={theme}
+      dark={switchesToDark(theme) || (local ? dark : isDark(p.theme))}
+      look={a}
+    />
+  );
   const apply = (theme: Theme) => {
-    const midnight = theme.preset === "Midnight" && t.preset !== "Midnight";
+    const midnight = switchesToDark(theme);
     if (local) update({ theme, ...(midnight && { mode: "dark" }) });
     else change({ theme, schedule: undefined }, midnight ? "dark" : undefined);
   };
-  const { adjusted, accent } = palette(t, dark, a);
+  const { adjusted, accent, gradient } = palette(t, dark, a);
   const schedule = a.schedule;
   const editTheme = (theme: Theme) => {
     if (local || !schedule) return apply(theme);
@@ -846,6 +876,9 @@ export function AppearancePanel({ state: s }: { state: State }) {
       <div className="look-presets">
         <h3>Themes</h3>
         <span>
+          {customized && (
+            <i aria-hidden="true" style={{ background: gradient, borderColor: accent }} />
+          )}
           {customized ? "Custom · Based on " : ""}
           {t.preset}
         </span>
@@ -876,7 +909,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
               aria-pressed={selected}
               onClick={() => apply(original)}
             >
-              <Preview value={original} dark={dark} />
+              {preview(original)}
               <span>
                 {name}
                 {selected && <Check size={14} />}
@@ -1012,7 +1045,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
           <ThemeLibrary
             state={s}
             current={t}
-            dark={dark}
+            preview={preview}
             look={a}
             change={change}
             apply={apply}
@@ -1024,7 +1057,7 @@ export function AppearancePanel({ state: s }: { state: State }) {
               Generate with Codex
               <ChevronRight size={16} aria-hidden="true" />
             </summary>
-            {generator && <Generate choose={apply} dark={dark} />}
+            {generator && <Generate choose={apply} preview={preview} />}
           </details>
           <details hidden={local}>
             <summary>
