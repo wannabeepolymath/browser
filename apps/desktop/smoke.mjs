@@ -95,6 +95,10 @@ async function exercisePasswords(page, captures) {
   await page.evaluate(() => window.browzer.send("command", "settings"));
   const section = page.getByRole("region", { name: "Passwords" });
   const button = (name) => section.getByRole("button", { name, exact: true }).first();
+  const focused = async (name) => {
+    await button(name).and(section.locator(":focus")).waitFor();
+    assert.equal(await page.locator(".settings-links [aria-current]").innerText(), "Passwords");
+  };
   const secret = page.getByText("synthetic-horse", { exact: true });
   async function capture(name) {
     await section.evaluate((el) => el.scrollIntoView({ block: "center" }));
@@ -164,6 +168,7 @@ async function exercisePasswords(page, captures) {
     await section.getByText("lee@example.test").waitFor();
     await section.getByText(/Check that each row has an HTTPS address/).waitFor();
     await capture(`${theme}-import`);
+    await focused("Import from CSV…");
     const search = section.getByLabel("Search sites or usernames");
     assert.equal(await search.getAttribute("placeholder"), "Search passwords");
     await search.fill("ADA");
@@ -176,7 +181,7 @@ async function exercisePasswords(page, captures) {
     await app.evaluate(() => {
       process.env.BROWZER_PASSWORD_AUTH = "no";
     });
-    await button("Show").click();
+    await button("Show password").click();
     await section.getByText(/Touch ID is required/).waitFor();
     await section
       .getByRole("alert")
@@ -184,18 +189,25 @@ async function exercisePasswords(page, captures) {
       .locator("svg")
       .waitFor();
     assert.equal(await secret.count(), 0);
+    await section.getByRole("alert").filter({ hasText: "Try again" }).waitFor();
+    assert.equal(await button("Show password").getAttribute("aria-expanded"), "false");
     await capture(`${theme}-denied`);
     await app.evaluate(() => {
       process.env.BROWZER_PASSWORD_AUTH = "yes";
     });
-    await button("Show").click();
+    await button("Show password").click();
     await secret.waitFor();
+    await section.getByText(/^Hides in \d+s$/).waitFor();
+    assert.equal(await button("Hide password").getAttribute("aria-expanded"), "true");
     await capture(`${theme}-reveal`);
-    await button("Hide").click();
+    await focused("Hide password");
+    await button("Hide password").click();
     await secret.waitFor({ state: "detached" });
+    await focused("Show password");
   }
   await button("Export all passwords…").click();
   await section.getByText("Passwords exported.").waitFor();
+  await focused("Export all passwords…");
   assert.equal(statSync(output).mode & 0o777, 0o600);
   const text = readFileSync(output, "utf8");
   assert.ok(rows.every((row) => text.replaceAll('"', "").includes(row)));
@@ -216,7 +228,7 @@ async function exercisePasswords(page, captures) {
   await section.getByLabel("New password").fill("synthetic-new");
   await button("Save").click();
   await section.getByText("Password updated.").waitFor();
-  await button("Show").click();
+  await button("Show password").click();
   await section.getByText("synthetic-new").waitFor();
   await button("Delete").click();
   assert.ok(await button("Confirm delete").evaluate((el) => el.classList.contains("warning")));
@@ -1545,6 +1557,20 @@ try {
       .join("-");
     await date.fill(localDay);
     await rows.first().waitFor();
+    assert.ok(
+      await rows.first().evaluate((row) => {
+        const title = row.querySelector("strong");
+        const time = row.querySelector("time").getBoundingClientRect();
+        const remove = row.querySelector(".icon").getBoundingClientRect();
+        return (
+          title.title.includes(title.textContent) &&
+          title.title.includes(row.querySelector(".link").title) &&
+          time.right <= remove.left &&
+          remove.left - time.right < 20 &&
+          remove.width >= 30
+        );
+      }),
+    );
     assert.equal(await search.inputValue(), "Library guide");
     await page.getByRole("button", { name: "Clear date filter" }).click();
     assert.equal(await date.inputValue(), "");
@@ -1567,6 +1593,16 @@ try {
       assert.ok(await search.evaluate(exposed));
       assert.ok(await page.locator(".history-visits h2").last().evaluate(exposed));
       await page.screenshot({ path: join(historyShots, `${colorScheme}.png`) });
+      await older.focus();
+      const before = await top();
+      for (let i = 0; i < 40 && (await top()) === before; i++) {
+        await page.keyboard.press("Shift+Tab");
+        assert.ok(
+          await page.locator("[data-visit] button:focus").evaluate(exposed),
+          "A sticky heading must not cover the focused History control",
+        );
+      }
+      assert.ok((await top()) < before, "Reverse tabbing crossed the sticky heading");
     }
     await search.focus();
     await page.keyboard.press("Tab");
@@ -1649,6 +1685,17 @@ try {
     const bookmarks = page.locator("[data-bookmark]");
     const remove = page.getByRole("button", { name: "Remove Review", exact: true });
     await remove.nth(1).waitFor();
+    const filter = page.getByLabel("Search bookmarks");
+    await filter.fill("Review");
+    const projects = page.getByRole("button", { name: "Projects", exact: true });
+    await projects.press("Enter");
+    await page.getByRole("heading", { name: "Projects", exact: true }).waitFor();
+    await page.getByRole("button", { name: "Back to bookmarks" }).press("Enter");
+    assert.ok(await projects.evaluate((el) => el === document.activeElement));
+    await projects.press("Tab");
+    assert.ok(await filter.evaluate((el) => el === document.activeElement));
+    assert.equal(await filter.inputValue(), "Review");
+    await filter.clear();
     for (const row of await bookmarks.all()) {
       const url = await row.getAttribute("data-bookmark");
       assert.equal(await row.locator(".folder-choices").getAttribute("aria-description"), url);
@@ -2753,9 +2800,14 @@ try {
             await topic.evaluate((el) => {
               const line = Number.parseFloat(getComputedStyle(el).lineHeight);
               const title = el.closest("[title]")?.title;
-              return title === el.textContent && el.clientHeight <= Math.max(24, line) + 1;
+              return (
+                title === el.textContent &&
+                el.clientHeight <= 2 * line + 1 &&
+                el.scrollHeight <= el.clientHeight + 1 &&
+                el.scrollWidth <= el.clientWidth + 1
+              );
             }),
-            "The narrow conversation title keeps its full tooltip in one row",
+            "The full conversation title fits in at most two lines in a tall narrow window",
           );
         }
         if (name === "sent") {
@@ -2858,7 +2910,19 @@ try {
       return log.scrollHeight > log.clientHeight;
     });
     const transcript = dock.locator(".chat-log");
-    await heading.getByRole("button", { name: /^Jump to start of conversation/ }).press("Enter");
+    const jumpToStart = heading.getByRole("button", { name: /^Jump to start of conversation/ });
+    await jumpToStart.waitFor();
+    assert.ok(
+      await jumpToStart
+        .locator("[data-conversation-title]")
+        .evaluate(
+          (el) =>
+            el.closest("[title]")?.title === el.textContent &&
+            el.clientHeight <= Math.max(24, Number.parseFloat(getComputedStyle(el).lineHeight)) + 1,
+        ),
+      "The short window keeps its title and tooltip in one row",
+    );
+    await jumpToStart.press("Enter");
     const latest = button("Jump to latest");
     await latest.waitFor();
     assert.ok(
@@ -3046,6 +3110,7 @@ try {
     assert.equal(await copies.count(), count - 1);
     assert.equal(await dock.locator("[data-chat]:focus").getAttribute("data-chat"), neighbor);
     await button("Back to chat").click();
+    await button("Chat history").and(dock.locator(":focus")).waitFor();
     const reply = dock
       .getByText("Still here.", { exact: true })
       .and(dock.locator(":not(.sr-only)"));
@@ -3471,6 +3536,8 @@ try {
       } else {
         await visit("http://missing.invalid/");
         await incognito.getByText("ERR_NAME_NOT_RESOLVED").waitFor();
+        await incognito.getByRole("heading", { name: "Couldn’t find this site" }).waitFor();
+        await incognito.getByRole("button", { name: "Edit address", exact: true }).waitFor();
         assert.equal(await allow.count(), 0);
       }
     }
@@ -3990,6 +4057,8 @@ try {
   await address.focus();
   await display.waitFor({ state: "detached" });
   assert.equal(await address.inputValue(), url);
+  assert.equal(await page.locator(".address[data-editing=true] .current-page").count(), 1);
+  assert.equal(await page.locator(".address .security").innerText(), "Not secure");
   const suggestion = page.locator(".results button").filter({ hasText: "Local library" }).first();
   await suggestion.locator(".site-icon").waitFor();
   await suggestion.getByText(new URL(url).host, { exact: true }).waitFor();
@@ -4341,6 +4410,11 @@ try {
     link.download = "slow.txt";
     link.click();
   });
+  for (const name of ["Pause", "Cancel"]) {
+    const action = page.getByRole("button", { name, exact: true });
+    assert.equal(await action.innerText(), name);
+    assert.equal(await action.getAttribute("aria-description"), "slow.txt");
+  }
   await page.getByLabel("Pause", { exact: true }).click();
   await page.getByLabel("Resume", { exact: true }).click();
   await page.getByLabel("Pause", { exact: true }).waitFor();
@@ -4371,10 +4445,31 @@ try {
   );
   const pageTop = () => page.locator("main").evaluate((el) => el.getBoundingClientRect().top);
   const beforeFind = await pageTop();
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const input = document.querySelector(".find-bar input");
+      if (!input) return;
+      observer.disconnect();
+      input.dataset.focusedOnMount = String(document.activeElement === input);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
   await cmd("find");
-  await page.getByLabel("Find in page").fill("reading");
+  const findInput = page.getByLabel("Find in page");
+  await findInput.fill("reading");
+  assert.equal(await findInput.getAttribute("data-focused-on-mount"), "true");
   assert.equal(await Promise.race([matches, delay(3500).then(() => -1)]), 1);
   await page.getByText("1 of 1", { exact: true }).waitFor();
+  await findInput.evaluate((el) => el.setSelectionRange(1, 4));
+  await cmd("find");
+  await page.waitForFunction(() => {
+    const el = document.querySelector(".find-bar input");
+    return (
+      el === document.activeElement &&
+      el.selectionStart === 0 &&
+      el.selectionEnd === el.value.length
+    );
+  });
   const toolbar = await page.locator("header").boundingBox();
   const finder = await page.getByRole("search", { name: "Page matches" }).boundingBox();
   if ((await page.locator("header").evaluate((el) => el.offsetWidth)) >= 1100) {
@@ -4482,12 +4577,23 @@ try {
     );
   };
   await moveTo("  Research  ", "Research");
+  const folderMenu = page.getByRole("listbox", { name: "Bookmark folders" });
+  await destination.fill("Res");
+  await folderMenu.getByRole("option", { name: "Create Res", exact: true }).waitFor();
+  await folderMenu.getByRole("option", { name: "Research", exact: true }).waitFor();
+  await destination.press("ArrowDown");
+  await destination.press("Enter");
+  assert.equal(await destination.inputValue(), "Research");
+  await destination.fill("Rese");
+  await destination.fill("Research");
+  await folderMenu.waitFor();
+  assert.equal(await folderMenu.getByRole("option", { name: "Create Research" }).count(), 0);
+  await destination.press("Escape");
   const chooseFolder = page.getByRole("button", {
     name: "Choose destination for Local library",
     exact: true,
   });
   await chooseFolder.click();
-  const folderMenu = page.getByRole("listbox", { name: "Bookmark folders" });
   await folderMenu.getByRole("option", { name: "Bookmarks bar", exact: true }).click();
   await folderMenu.waitFor({ state: "detached" });
   await page
@@ -4743,6 +4849,11 @@ try {
   assert.match(await allTabs.locator("option").first().innerText(), /Pinned/);
   await allTabs.selectOption({ index: 0 });
   await page.locator('.horizontal .tab[data-pinned="true"][data-active="true"]').first().waitFor();
+  const pin = page.locator('.horizontal .tab[data-pinned="true"] .tab-select').first();
+  const pinPadding = () => pin.evaluate((el) => getComputedStyle(el).paddingRight);
+  const restingPadding = await pinPadding();
+  await pin.focus();
+  assert.equal(await pinPadding(), restingPadding, "Pinned tabs never need room for Close");
   await allTabs.selectOption(settingsId);
   await page.locator(`.horizontal .tab[data-tab="${settingsId}"][data-active="true"]`).waitFor();
   await page.waitForFunction(() => {

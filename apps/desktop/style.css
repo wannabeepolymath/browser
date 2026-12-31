@@ -535,21 +535,28 @@ header,
   scroll-padding-inline: 3px;
 }
 .horizontal .tabs > * {
-  width: calc((100% + 6px) / var(--slots, 1) - 6px);
+  --slot-width: calc((100% + 6px) / var(--slots, 1) - 6px);
+  width: var(--slot-width);
   scroll-snap-align: start;
 }
 .horizontal .tab {
   height: 31px;
   max-width: 260px;
-}
-.horizontal .tab {
   position: relative;
+}
+.horizontal .tabs[data-fits] .tab[data-pinned="true"] {
+  width: max-content;
+  min-width: 96px;
+  max-width: min(260px, var(--slot-width));
+}
+.horizontal .tabs[data-fits] .tab[data-pinned="false"] {
+  flex-grow: 1;
 }
 .horizontal .tab:not(:has(.tab-audio)) .close {
   position: absolute;
   right: 3px;
 }
-.horizontal .tab:not(:has(.tab-audio)):is(:hover, :focus-within) .tab-select {
+.horizontal .tab[data-pinned="false"]:not(:has(.tab-audio)):is(:hover, :focus-within) .tab-select {
   padding-right: 24px;
 }
 [data-compact="true"] aside .tab-audio,
@@ -654,6 +661,19 @@ header[data-stacked="true"] .address {
 header .address {
   container-type: inline-size;
 }
+header .address[data-editing="true"] .address-actions:not(:empty) {
+  border-inline-start: 1px solid var(--edge);
+  padding-inline-start: 5px;
+}
+.address-actions .current-page {
+  display: none;
+}
+@container (min-width: 840px) {
+  .address-actions .current-page {
+    display: inline;
+    padding-inline: 4px;
+  }
+}
 .project-action span,
 .blocking-caption {
   display: none;
@@ -721,6 +741,25 @@ header .address {
 }
 .address-text input:focus-visible {
   outline: none;
+}
+.rail .address:has(.sidebar-editor) {
+  background: var(--field);
+  box-shadow: inset 0 0 0 0.5px var(--edge);
+}
+.address-text input.sidebar-editor {
+  position: fixed;
+  z-index: 5;
+  left: var(--edit-x);
+  top: var(--edit-y);
+  width: var(--edit-width);
+  height: 32px;
+  padding-inline: 12px;
+  font-size: 14px;
+  border-radius: var(--tab-radius);
+  background: var(--paper);
+  box-shadow:
+    inset 0 0 0 1.5px var(--accent),
+    0 0 0 3px var(--tint);
 }
 [popovertarget="blocking"] {
   anchor-name: --shield;
@@ -842,12 +881,6 @@ header .address {
 }
 .shell[data-side="Right"] .body > .results {
   margin-inline: auto 10px;
-}
-/* Sidebar editing leaves little room for the URL. Keep its full preview and
-   the matching destinations together, at the edge nearest the field. */
-.shell:has(> .rail > .address) .body > .results {
-  width: min(600px, 100% - 20px);
-  border-color: var(--accent);
 }
 :where(.body) > .results button {
   display: grid;
@@ -2661,6 +2694,31 @@ main:has(.agent-panel) {
   margin-top: 24px;
   font-size: 16px;
 }
+.settings-content .login-entry > div:first-child {
+  flex-basis: min(155px, 100%);
+}
+.settings-content .login-entry {
+  gap: 8px;
+}
+.settings-content .login-entry .login-reveal {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 19%, transparent);
+}
+.settings-content .login-entry .login-reveal:is(:hover, [aria-expanded="true"]) {
+  background: color-mix(in srgb, var(--accent) 16%, var(--paper));
+}
+.login-value {
+  padding: 8px 12px;
+  border-radius: var(--control-radius);
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
 .password-alert {
   padding: 8px 10px;
   border-radius: var(--control-radius);
@@ -3065,8 +3123,19 @@ main:has(.agent-panel) {
 .library-page[data-bookmarks="true"] {
   max-width: 884px;
   & > .page-heading {
+    justify-content: flex-start;
     margin-bottom: 8px;
   }
+}
+.library-switch {
+  min-height: 36px;
+  padding-inline: 8px;
+  color: var(--accent);
+  font-weight: 500;
+  justify-self: end;
+}
+.library-switch:hover {
+  background-color: var(--hover);
 }
 .library-page .folder-filter {
   width: min(180px, 27%);
@@ -3191,7 +3260,14 @@ main:has(.agent-panel) {
 }
 .library-page .row time {
   flex: none;
-  width: 6.5em;
+  text-align: end;
+}
+.library-page .history-visits .row .icon {
+  width: 34px;
+  height: 34px;
+}
+.history-visits .row:last-child {
+  border-bottom: 1px solid var(--hover);
 }
 .library-page mark {
   color: inherit;
@@ -3293,6 +3369,26 @@ main:has(.agent-panel) {
   padding: 13px 0;
   font-variant-numeric: tabular-nums;
 }
+.transfer-actions > :where(button) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 10px;
+  font-size: 13px;
+}
+.cancel-download:is(:hover, :focus-visible) {
+  color: light-dark(#9a3929, #ffa795);
+}
+@container (max-width: 460px) {
+  .library-page .transfer {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px 12px;
+  }
+  .transfer-actions {
+    grid-column: 2;
+  }
+}
 .transfer progress {
   height: 6px;
   margin-top: 8px;
@@ -3346,6 +3442,20 @@ main:has(.agent-panel) {
   max-width: 42%;
   margin-left: 0;
 }
+/* Keep the remove icon stationary while the row exposes its full action. */
+@media (hover: hover) and (pointer: fine) {
+  .library-page .row:not(:hover, :focus-within) .project-unlink span {
+    visibility: hidden;
+  }
+}
+.library-page .row button.project-open {
+  color: var(--accent);
+  font-weight: 550;
+}
+.library-page .row .project-open:not(:hover) {
+  background: var(--tint);
+}
+.library-page .row .project-remove .lucide-trash-2,
 .library-page .project-remove:is(:hover, :focus-visible) {
   color: light-dark(#9a3929, #ffa795);
 }
@@ -3354,7 +3464,7 @@ main:has(.agent-panel) {
   outline-offset: 3px;
 }
 button.project-create:disabled {
-  opacity: 1;
+  opacity: 0.66;
   background: var(--field);
   color: var(--muted);
   box-shadow: inset 0 0 0 1px var(--edge);
@@ -3372,10 +3482,14 @@ button.project-create:disabled {
   background: transparent;
   border-color: transparent;
 }
-.project-title:focus-within input {
-  flex: 1;
+.library-page .project-title:focus-within {
+  flex-wrap: wrap;
 }
-.project-title:focus-within :where(svg) {
+.project-title:focus-within input {
+  flex: 1 1 150px;
+}
+.project-title:focus-within .rename-caption,
+.project-title:not(:focus-within) .rename-hint {
   display: none;
 }
 @container (max-width: 510px) {
@@ -3392,7 +3506,7 @@ button.project-create:disabled {
     gap: 0 8px;
   }
   .history-visits .row time {
-    width: auto;
+    grid-area: 1 / 1;
     max-width: none;
     text-align: start;
     padding-left: 26px;
@@ -3433,6 +3547,26 @@ button.primary:enabled:active {
 }
 .permission button > :where(svg) {
   pointer-events: none;
+}
+.permission .dismiss-hint {
+  display: none;
+  pointer-events: none;
+}
+@container (min-width: 840px) {
+  .permission .dismiss-hint {
+    display: inline;
+  }
+  .permission .icon:has(.dismiss-hint) {
+    display: inline-flex;
+    width: auto;
+    gap: 4px;
+    padding-inline: 8px;
+  }
+  .permission > #permission-question,
+  .permission .primary,
+  .permission .secondary {
+    font-size: 14px;
+  }
 }
 .permission :is(.primary, .secondary) {
   font-weight: 550;

@@ -1,6 +1,7 @@
 import {
   Activity,
   ArrowDownToLine,
+  ArrowLeft,
   ArrowRight,
   ArrowUpToLine,
   Bookmark,
@@ -10,6 +11,8 @@ import {
   Clock3,
   CornerDownLeft,
   Download,
+  Eye,
+  EyeOff,
   FileArchive,
   FileImage,
   FileText,
@@ -21,6 +24,7 @@ import {
   LockKeyholeOpen,
   type LucideIcon,
   Palette,
+  PanelsTopLeft,
   Pause,
   Pencil,
   Play,
@@ -99,7 +103,14 @@ function Link({ entry, query = "" }: { entry: Entry; query?: string }) {
       {...pageLink(entry.url)}
     >
       <SiteIcon url={entry.url} />
-      <strong className="block truncate">{highlight(entry.title, query)}</strong>
+      <strong
+        className="block truncate"
+        title={
+          entry.title && entry.title !== entry.url ? `${entry.title}\n${entry.url}` : undefined
+        }
+      >
+        {highlight(entry.title, query)}
+      </strong>
       <span className="block truncate subtle">{highlight(entry.url, query)}</span>
     </button>
   );
@@ -246,13 +257,13 @@ function History({ q, day, revision }: { q: string; day: string | undefined; rev
                 className="row"
                 data-visit={v.rowid}
               >
+                <Link entry={v} query={q} />
                 <time className="subtle" title={new Date(v.time).toLocaleString()}>
                   {(sameMinute(i - 1, v.time) || sameMinute(i + 1, v.time)
                     ? preciseTime
                     : timeFormat
                   ).format(v.time)}
                 </time>
-                <Link entry={v} query={q} />
                 <Icon
                   label={`Remove visit to ${v.title}`}
                   description={`${v.url} · ${new Date(v.time).toLocaleString()}`}
@@ -588,7 +599,7 @@ export const passwordErrors = {
   note_limit: "You can save up to 500 notes. Delete a note to add another.",
   note_missing: "This note is no longer saved.",
   invalid_request: "Open Settings in a regular window.",
-  auth_required: "Touch ID is required. It was cancelled or isn’t available right now.",
+  auth_required: "Touch ID is required. Try again and confirm with Touch ID.",
   auth_unavailable:
     "Touch ID isn't available right now (for example with the lid closed). Browzer needs it to show, change or export passwords.",
   not_found: "This login is no longer saved.",
@@ -678,7 +689,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
       if ("error" in result) report(passwordErrors[result.error]);
     });
   }, [load, loadNotes]);
-  async function run(action: PasswordRequest) {
+  async function run(action: PasswordRequest, trigger?: HTMLButtonElement) {
     wait(true);
     report("");
     select(undefined);
@@ -729,7 +740,10 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             : "Password updated.",
       );
     if ("imported" in result || "ok" in result) await load();
-    wait(false);
+    if (!trigger) return wait(false);
+    // Re-enable the fieldset before restoring focus, unless the user moved on.
+    flushSync(() => wait(false));
+    if (document.activeElement === document.body) trigger.focus({ preventScroll: true });
   }
   const term = q.trim().toLowerCase();
   const matches = entries?.filter(
@@ -807,7 +821,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             id="import-passwords"
             className="secondary"
             type="button"
-            onClick={() => run({ op: "import" })}
+            onClick={(event) => run({ op: "import" }, event.currentTarget)}
           >
             Import from CSV…
           </button>
@@ -815,7 +829,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             className="secondary"
             type="button"
             disabled={!entries?.length}
-            onClick={() => run({ op: "export" })}
+            onClick={(event) => run({ op: "export" }, event.currentTarget)}
           >
             Export all passwords…
           </button>
@@ -829,7 +843,11 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
           <p className="subtle mt-3">{term ? "No matching logins." : "No saved passwords."}</p>
         )}
         {matches?.map(({ id, origin, username, hasCode }) => (
-          <div key={id} className="row flex-wrap">
+          <fieldset
+            key={id}
+            className="row login-entry flex-wrap"
+            aria-label={`${new URL(origin).host} · ${username || "No username"}`}
+          >
             <div className="min-w-0 flex-1">
               <strong className="block truncate" title={origin}>
                 {new URL(origin).host}
@@ -904,12 +922,18 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
                 <button type="button" onClick={() => select({ op: "update", id })}>
                   Edit password
                 </button>
-                <button type="button" onClick={() => select({ op: "remove", id })}>
-                  Delete
+                <button
+                  type="button"
+                  className="icon warning"
+                  aria-label="Delete"
+                  title="Delete login…"
+                  onClick={() => select({ op: "remove", id })}
+                >
+                  <Trash2 size={16} aria-hidden="true" />
                 </button>
               </>
             )}
-          </div>
+          </fieldset>
         ))}
         <section aria-label="Secure notes" tabIndex={-1}>
           <h2 className="flex items-center justify-between">
@@ -1049,47 +1073,57 @@ function RevealPassword({
     const result = await passwordRequest({ op: otp ? "code" : "reveal", id });
     if (hide.current !== close) return;
     if ("error" in result) report(passwordErrors[result.error]);
-    if ("remaining" in result) {
-      show(result.code);
-      const end = Date.now() + result.remaining;
+    if ("remaining" in result || "password" in result) {
+      const duration = "remaining" in result ? result.remaining : 30000;
+      // Honor sleep without letting a wall-clock adjustment extend a reveal.
+      const end = Date.now() + duration;
+      const elapsedEnd = performance.now() + duration;
+      show("remaining" in result ? result.code : result.password);
       const tick = () => {
-        const left = end - Date.now();
+        const left = Math.ceil(Math.min(end - Date.now(), elapsedEnd - performance.now()));
         if (left <= 0) return close();
         count(Math.ceil(left / 1000));
         timer = window.setTimeout(tick, left % 1000 || 1000);
       };
       tick();
     }
-    if ("password" in result) {
-      show(result.password);
-      timer = window.setTimeout(close, 30000);
-    }
   }
-  return password === undefined ? (
+  const visible = password !== undefined;
+  const Icon = visible ? EyeOff : Eye;
+  return (
     <>
-      <button type="button" onClick={reveal}>
-        {otp ? "Show code" : "Show"}
+      <button
+        type="button"
+        className="login-reveal"
+        aria-expanded={visible}
+        title={visible ? undefined : "Requires Touch ID"}
+        onClick={visible ? () => hide.current?.() : reveal}
+      >
+        <Icon size={15} aria-hidden="true" />
+        {visible ? "Hide" : "Show"} {otp ? "code" : "password"}
       </button>
-      {error && (
+      {visible && (
+        <div className="login-value order-last flex w-full flex-wrap items-center gap-3">
+          <code className="min-w-0 flex-auto text-base whitespace-pre-wrap break-all">
+            {password}
+          </code>
+          <span className="subtle tabular-nums">
+            {otp ? `${seconds}s left` : `Hides in ${seconds}s`}
+          </span>
+          {otp && (
+            <button type="button" onClick={() => copy(password)}>
+              {error || "Copy"}
+            </button>
+          )}
+        </div>
+      )}
+      {!visible && error && (
         <p className="password-alert order-last flex w-full items-start gap-2" role="alert">
           <TriangleAlert size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
           <span>{error}</span>
         </p>
       )}
     </>
-  ) : (
-    <div className={otp ? "order-last flex w-full items-center gap-3" : "contents"}>
-      <code className="max-w-48 text-base whitespace-pre-wrap break-all">{password}</code>
-      {otp && <span className="subtle tabular-nums">{seconds}s left</span>}
-      {otp && (
-        <button type="button" onClick={() => copy(password)}>
-          {error || "Copy"}
-        </button>
-      )}
-      <button type="button" onClick={() => hide.current?.()}>
-        Hide
-      </button>
-    </div>
   );
 }
 
@@ -1833,7 +1867,7 @@ function SettingsIndex({ state: s }: { state: State }) {
           onClick={() => jump(current)}
         >
           <ArrowUpToLine size={15} aria-hidden="true" />
-          <span>Section top</span>
+          <span>Go to top</span>
         </button>
       )}
     </nav>
@@ -2077,6 +2111,52 @@ function DownloadIcon({ file }: { file: Transfer }) {
   else if (/\.(png|jpe?g|webp|gif|heic|svg)$/i.test(file.name)) Graphic = FileImage;
   return <Graphic size={18} className="download-icon" aria-hidden="true" />;
 }
+function DownloadActions({ file }: { file: Transfer }) {
+  const paused = file.state === "paused";
+  if (!paused && file.state !== "progressing" && file.state !== "completed") return null;
+  const toggle = paused ? "Resume" : "Pause";
+  return (
+    <div className="transfer-actions flex flex-wrap items-center gap-2">
+      {file.state === "completed" ? (
+        <button
+          type="button"
+          className="secondary"
+          aria-label="Show in Finder"
+          aria-description={file.name}
+          onClick={() => send("download", file.id, "show")}
+        >
+          <FolderOpen size={15} aria-hidden="true" /> Show in Finder
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="secondary"
+            aria-label={toggle}
+            aria-description={file.name}
+            onClick={() => send("download", file.id, paused ? "resume" : "pause")}
+          >
+            {paused ? (
+              <Play size={14} aria-hidden="true" />
+            ) : (
+              <Pause size={14} aria-hidden="true" />
+            )}
+            {toggle}
+          </button>
+          <button
+            type="button"
+            className="subtle cancel-download"
+            aria-label="Cancel"
+            aria-description={file.name}
+            onClick={() => send("download", file.id, "cancel")}
+          >
+            Cancel
+          </button>
+        </>
+      )}
+    </div>
+  );
+}
 function bytes(n: number) {
   return n < 1024
     ? `${n} B`
@@ -2112,20 +2192,22 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
     const result = await window.browzer.saved("run", id).catch(() => "Couldn’t run saved task.");
     show(result === true ? undefined : { id, message: result });
   }
-  function removeAction(id: string, key: string, title: string) {
+  function removeAction(id: string, key: string, title: string, url?: string) {
     return (
       <button
         type="button"
-        className="link inline-flex items-center gap-1.5 text-[13px]"
+        className="link project-unlink inline-flex items-center justify-end gap-1.5 text-[13px]"
         aria-label={`Remove ${title} from project`}
-        title={`Remove ${title} from project`}
+        aria-description={url}
+        title={`Remove ${title} from project${url ? "\n" + url : ""}`}
         onKeyDown={preventRepeatedEnter}
         onClick={(e) => {
           remember(e.currentTarget, id);
           send("project", ["remove", id, key]);
         }}
       >
-        <CircleX size={14} aria-hidden="true" /> Remove from project
+        <span>Remove from project</span>{" "}
+        <CircleX className="shrink-0" size={16} aria-hidden="true" />
       </button>
     );
   }
@@ -2168,9 +2250,11 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                 }}
               />
               {deleting !== id && (
-                <span className="subtle flex shrink-0 items-center gap-1 text-[13px]">
-                  <Pencil aria-hidden="true" size={15} />
-                  Rename
+                <span className="subtle text-[13px]" aria-hidden="true">
+                  <span className="rename-caption flex items-center gap-1">
+                    <Pencil size={15} /> Rename
+                  </span>
+                  <span className="rename-hint">Enter to save · Esc to cancel</span>
                 </span>
               )}
             </label>
@@ -2186,7 +2270,10 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
                   preventRepeatedEnter(e);
                 }}
               >
-                <span>Delete this project? Bookmarks and saved tasks will stay.</span>
+                <span>
+                  Delete this project? Bookmarks and saved tasks will stay.
+                  {pages.length > 0 && <span> Links saved only here will be lost.</span>}
+                </span>
                 <button ref={cancel} type="button" onClick={cancelDelete}>
                   Cancel
                 </button>
@@ -2203,7 +2290,12 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               </fieldset>
             ) : (
               pages.length > 0 && (
-                <button type="button" onClick={() => send("openProject", id)}>
+                <button
+                  type="button"
+                  className="project-open inline-flex items-center gap-1.5"
+                  onClick={() => send("openProject", id)}
+                >
+                  <PanelsTopLeft size={16} aria-hidden="true" />
                   {tasks.length
                     ? `Open ${pages.length} ${pages.length === 1 ? "page" : "pages"} in new workspace`
                     : "Open all in new workspace"}
@@ -2215,7 +2307,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
               type="button"
               aria-label={`Delete ${name}`}
               title={`Delete ${name}`}
-              className="project-remove subtle inline-flex items-center gap-1.5 text-[13px]"
+              className="link project-remove subtle inline-flex items-center gap-1.5 text-[13px]"
               onKeyDown={preventRepeatedEnter}
               onClick={(e) => {
                 trigger.current = e.currentTarget;
@@ -2232,7 +2324,7 @@ function Projects({ state: { projects, projectTasks } }: { state: State }) {
           {pages.map((entry) => (
             <div className="row" key={entry.url}>
               <Link entry={entry} />
-              {removeAction(id, entry.url, entry.title)}
+              {removeAction(id, entry.url, entry.title, entry.url)}
             </div>
           ))}
           {tasks.map((taskId) => {
@@ -2295,24 +2387,24 @@ function BookmarkFolder({
   const term = query?.toLowerCase();
   const options =
     term === undefined ? [] : folders.filter((f) => folderName(f).toLowerCase().includes(term));
-  const create = !!query && !options.length && !folders.includes(query) && query !== displayed;
+  const create = !!query && !folders.includes(query) && query !== displayed;
   if (create) options.push(query);
   const open = options.length > 0;
   const selected = options[active];
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!options.length) return;
     // Keep the list in the scrolling pane. An adjacent native page covers top-layer popovers.
-    const menu = list.current;
+    const menu = list.current?.parentElement;
     const pane = menu?.closest(".pane");
     if (!menu) return;
     if (pane)
       menu.style.maxHeight = `min(36vh, 240px, ${pane.clientHeight / menu.currentCSSZoom - 48}px)`;
     menu.scrollIntoView({ block: "nearest" });
-  }, [open]);
+  }, [options.length]);
   useLayoutEffect(() => {
     if (active >= 0) list.current?.children[active]?.scrollIntoView({ block: "nearest" });
   }, [active]);
-  function choose(folder: string, existing = true) {
+  function choose(folder: string, existing = !create || folder !== query) {
     if (!input.current) return;
     input.current.value = displayed;
     filter(undefined);
@@ -2349,7 +2441,7 @@ function BookmarkFolder({
             } else if (e.key === "Enter") {
               e.preventDefault();
               if (e.repeat) return;
-              if (selected !== undefined) choose(selected, !create);
+              if (selected !== undefined) choose(selected);
               else if (e.currentTarget.value !== displayed)
                 choose(e.currentTarget.value.trim(), false);
               else choose(entry.folder);
@@ -2398,30 +2490,34 @@ function BookmarkFolder({
           <ChevronDown size={15} />
         </button>
         {open && (
-          <div
-            ref={list}
-            id={`${id}-options`}
-            role="listbox"
-            aria-label="Bookmark folders"
-            className="folder-options"
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            {options.map((folder, index) => (
-              <button
-                type="button"
-                role="option"
-                className="link"
-                key={folder}
-                id={`${id}-${index}`}
-                aria-selected={active === index}
-                tabIndex={-1}
-                onClick={() => choose(folder, !create)}
-              >
-                {folder ? <Folder size={14} /> : <Bookmark size={14} />}
-                {create && <span className="font-medium">Create</span>}
-                <bdi className="whitespace-break-spaces">{folderName(folder)}</bdi>
-              </button>
-            ))}
+          <div className="folder-options">
+            <div
+              ref={list}
+              id={`${id}-options`}
+              role="listbox"
+              aria-label="Bookmark folders"
+              onMouseDown={(e) => e.preventDefault()}
+            >
+              {options.map((folder, index) => (
+                <button
+                  type="button"
+                  role="option"
+                  className="link"
+                  key={folder}
+                  id={`${id}-${index}`}
+                  aria-selected={active === index}
+                  tabIndex={-1}
+                  onClick={() => choose(folder)}
+                >
+                  {folder ? <Folder size={14} /> : <Bookmark size={14} />}
+                  {create && folder === query && <span className="font-medium">Create</span>}
+                  <bdi className="whitespace-break-spaces">{folderName(folder)}</bdi>
+                </button>
+              ))}
+            </div>
+            <div className="subtle border-t px-2 py-1.5 text-xs">
+              Clear for the bookmarks bar. Enter or click away to save. Esc cancels.
+            </div>
           </div>
         )}
       </div>
@@ -2525,8 +2621,11 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
           <p className="max-w-md wrap-anywhere">
             {t.error === "ERR_NAME_NOT_RESOLVED" ? (
               <>
-                Check the spelling of <bdi>{URL.parse(t.url)?.host}</bdi> and your internet
-                connection.
+                Check the spelling of{" "}
+                <strong>
+                  <bdi>{URL.parse(t.url)?.host}</bdi>
+                </strong>
+                . If the address is correct, check your internet connection.
               </>
             ) : t.error === "ERR_INTERNET_DISCONNECTED" ? (
               "Reconnect to the internet, then reload this tab."
@@ -2543,11 +2642,22 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             <p>{failure.advice}</p>
           </>
         )}
-        {t.error && <small className="subtle font-mono select-text">{t.error}</small>}
         {failure.reload && (
-          <button className="primary" type="button" onClick={() => run("reload")}>
-            {failure.reload}
-          </button>
+          <div className="flex flex-wrap justify-center gap-3">
+            {!t.crashed && t.error === "ERR_NAME_NOT_RESOLVED" && (
+              <button className="secondary" type="button" onClick={() => run("address")}>
+                Edit address
+              </button>
+            )}
+            <button className="primary" type="button" onClick={() => run("reload")}>
+              {failure.reload}
+            </button>
+          </div>
+        )}
+        {t.error && (
+          <small className="subtle wrap-anywhere select-text">
+            Error code · <code>{t.error}</code>
+          </small>
         )}
       </div>
     );
@@ -2667,15 +2777,21 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   return (
     <article ref={list} className="library-page" data-history={history} data-bookmarks={bookmarks}>
       <div className="page-heading">
-        <h1>
-          {projects ? (
-            <>
-              <span className="subtle font-normal">Bookmarks / </span>Projects
-            </>
-          ) : (
-            pages[t.url]
-          )}
-        </h1>
+        <h1 aria-live="polite">{projects ? "Projects" : pages[t.url]}</h1>
+        {bookmarks && s.projects && (
+          <button
+            type="button"
+            className="library-switch inline-flex items-center gap-1.5"
+            title={
+              projects ? "Return to your bookmark list" : "Open saved pages and tasks by project"
+            }
+            onClick={() => showProjects(!projects)}
+          >
+            {projects && <ArrowLeft size={15} aria-hidden="true" />}
+            {projects ? "Back to bookmarks" : "Projects"}
+            {!projects && <ArrowRight size={15} aria-hidden="true" />}
+          </button>
+        )}
         {history && !s.private && (
           <div className="history-filter">
             <input
@@ -2727,16 +2843,6 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
             ))}
           </select>
         )}
-        {bookmarks && s.projects && (
-          <button
-            type="button"
-            className="secondary inline-flex items-center gap-2"
-            onClick={() => showProjects(!projects)}
-          >
-            {projects ? <Bookmark size={15} /> : <Folder size={15} />}
-            {projects ? "Bookmarks" : "Projects"}
-          </button>
-        )}
       </div>
       {history &&
         (s.private ? (
@@ -2762,8 +2868,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                 <bdi className="whitespace-break-spaces">{folderName(moved.folder)}</bdi>.
               </>
             ) : (
-              visible.length > 0 &&
-              "Pick or type a folder. Clear for the bookmarks bar. Enter or click away to save. Esc cancels."
+              visible.length > 0 && "Move a bookmark by choosing a folder or typing a new one."
             )}
           </p>
           {visible.map(({ folder, items }) => (
@@ -2904,23 +3009,7 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                   />
                 )}
               </div>
-              {d.state === "completed" && (
-                <Icon
-                  label="Show in Finder"
-                  icon={FolderOpen}
-                  click={() => send("download", d.id, "show")}
-                />
-              )}
-              {["progressing", "paused"].includes(d.state) && (
-                <>
-                  <Icon
-                    label={d.state === "paused" ? "Resume" : "Pause"}
-                    icon={d.state === "paused" ? Play : Pause}
-                    click={() => send("download", d.id, d.state === "paused" ? "resume" : "pause")}
-                  />
-                  <Icon label="Cancel" icon={X} click={() => send("download", d.id, "cancel")} />
-                </>
-              )}
+              <DownloadActions file={d} />
             </fieldset>
           ))}
         </>

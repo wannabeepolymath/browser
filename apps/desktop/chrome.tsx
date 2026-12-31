@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  Ban,
   Bookmark,
   BookOpen,
   Camera,
@@ -218,6 +219,7 @@ function Strip({
     const fit = () => {
       // Reserve an integral number of slots, including the divider when present.
       const capacity = Math.floor(strip.clientWidth / 150);
+      strip.toggleAttribute("data-fits", strip.children.length <= capacity);
       strip.style.setProperty(
         "--slots",
         String(Math.max(1, Math.min(strip.children.length, capacity))),
@@ -848,6 +850,7 @@ function PromptTray({
                 : fullWidth
                   ? "Choice will be saved."
                   : "Block or Allow saves your choice."}
+              <span className="dismiss-hint"> Dismiss declines once.</span>
             </span>
           </>
         )}
@@ -859,7 +862,7 @@ function PromptTray({
         className="secondary"
         onClick={() => send("answer", prompt.id, "block")}
       >
-        {!prompt.external && <ShieldMinus size={15} aria-hidden="true" />}
+        {!prompt.external && <Ban size={15} aria-hidden="true" />}
         {prompt.external ? "Cancel" : "Block"}
       </button>
       <button
@@ -869,7 +872,7 @@ function PromptTray({
         aria-describedby="permission-question"
         onClick={() => send("answer", prompt.id, "allow")}
       >
-        {!prompt.external && <ShieldCheck size={15} aria-hidden="true" />}
+        {!prompt.external && <Check size={16} aria-hidden="true" />}
         {prompt.external ? "Open" : "Allow"}
       </button>
       <button
@@ -882,6 +885,7 @@ function PromptTray({
         onClick={() => send("answer", prompt.id, "dismiss")}
       >
         <X size={16} aria-hidden="true" />
+        {!prompt.external && <span className="dismiss-hint">Dismiss</span>}
       </button>
     </div>
   );
@@ -1274,8 +1278,10 @@ function Browser() {
   const [needle, find] = useState("");
   const [index, highlight] = useState(-1);
   const address = useRef<HTMLInputElement>(null);
+  const editorSlot = useRef<HTMLDivElement>(null);
   const addressResults = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
+  const selectFind = useRef(false);
   const content = useRef<HTMLElement>(null);
   const toolbar = useRef<HTMLElement>(null);
   const [splitWidth, setSplitWidth] = useState(0);
@@ -1337,10 +1343,10 @@ function Browser() {
           managing.current = false;
           write(signal === "address" && url !== home ? (url ?? "") : "");
           highlight(signal === "palette" ? 0 : -1);
-          if (signal === "palette") return;
+          selectFind.current = signal === "find";
+          if (signal === "palette" || signal === "find" || signal === "workspace") return;
           requestAnimationFrame(() => {
-            const input =
-              signal === "find" ? field.current : signal === "workspace" ? null : address.current;
+            const input = address.current;
             input?.focus();
             input?.select();
           });
@@ -1402,13 +1408,32 @@ function Browser() {
     run("agents");
   }
   const ready = Boolean(s);
+  // Select on the opening commit, including repeated Find commands. Waiting
+  // for the next frame can overwrite a selection the user has already made.
+  useLayoutEffect(() => {
+    if (!selectFind.current) return;
+    selectFind.current = false;
+    field.current?.focus();
+    field.current?.select();
+  });
   // Keep results in the layout so native page bounds still start below them.
   // Toolbar buttons and the sidebar can move the field without resizing the window.
   useLayoutEffect(() => {
+    const input = address.current;
+    const slot = editorSlot.current;
     const list = addressResults.current;
+    if (!slot && !list) return;
+    const box = (slot ?? input?.closest("header .address"))?.getBoundingClientRect();
+    // Keep the same focused input, selection and IME session when editing
+    // from the sidebar. The toolbar reserves space above the native page.
+    if (slot && input && box) {
+      const scale = input.currentCSSZoom;
+      input.style.setProperty("--edit-x", `${box.left / scale}px`);
+      input.style.setProperty("--edit-y", `${box.top / scale}px`);
+      input.style.setProperty("--edit-width", `${box.width / scale}px`);
+    }
     const body = list?.parentElement;
     if (!list || !body) return;
-    const box = address.current?.closest("header .address")?.getBoundingClientRect();
     if (!box) {
       list.style.removeProperty("width");
       list.style.removeProperty("margin-inline-start");
@@ -1540,6 +1565,7 @@ function Browser() {
   const compactPanel = (((stage && panel) || chat) && narrow) || tightPreview;
   const compact = !horizontal && (s.collapsed || compactPanel);
   const sideAddress = rail.address === "Sidebar" && !horizontal && !compact && !hideRail;
+  const editingSidebar = sideAddress && mode === "address";
   const narrowToolbar = toolbarWidth < (rail.tabs === "Right" || hideRail ? 690 : 610);
   const fullPrompt = narrowToolbar && (hideToolbar || sideAddress);
   const sectionIcons = { History: Clock3, Bookmarks: Bookmark, Downloads: Download };
@@ -1690,6 +1716,7 @@ function Browser() {
   const editor = (
     <input
       ref={address}
+      className={editingSidebar ? "sidebar-editor" : undefined}
       type="text"
       role="combobox"
       aria-autocomplete="list"
@@ -1855,10 +1882,20 @@ function Browser() {
     </nav>
   );
   const plus = <Icon label="New tab" icon={Plus} click={() => run("new")} />;
+  const editingHere = mode === "address" && !editingSidebar;
   const addressBar = (
-    <div className="address">
-      <AddressSecurity tab={tab} />
+    <div className="address" data-editing={editingHere}>
+      {editingHere && (tab.url.startsWith("https:") || internal(tab.url)) ? (
+        <Search size={14} aria-hidden="true" />
+      ) : (
+        <AddressSecurity tab={tab} />
+      )}
       <div className="address-text">
+        {editingSidebar && (
+          <bdi className="truncate" title={tab.url}>
+            {tab.url === home ? "New tab" : URL.parse(tab.url)?.host || tabTitle(tab)}
+          </bdi>
+        )}
         {mode !== "address" && watched && (
           <span ref={label} id="watch-label" className="address-display truncate">
             <span className="watch-marker">Agent tab</span>
@@ -1878,6 +1915,9 @@ function Browser() {
           : editor}
       </div>
       <div className="address-actions">
+        {editingHere && web(tab.url) && (
+          <span className="current-page subtle text-xs">This page</span>
+        )}
         {s.reader && (
           <Icon
             label={s.reader === "active" ? "Exit Reader" : "Reader"}
@@ -2288,7 +2328,7 @@ function Browser() {
         <header
           ref={toolbar}
           className="drag"
-          data-stacked={!sideAddress && !hideToolbar && narrowToolbar}
+          data-stacked={(!sideAddress || editingSidebar) && !hideToolbar && narrowToolbar}
         >
           {(hideRail ||
             hideToolbar ||
@@ -2303,7 +2343,13 @@ function Browser() {
           {!hideToolbar && toolButtons.slice(0, pivot)}
           {s.private && <span className="private">Private</span>}
           {!sideAddress && !hideToolbar && addressBar}
-          {sideAddress && !hideToolbar && <div className="flex-1" />}
+          {sideAddress &&
+            !hideToolbar &&
+            (editingSidebar ? (
+              <div ref={editorSlot} className="address" aria-hidden="true" />
+            ) : (
+              <div className="flex-1" />
+            ))}
           {visible &&
             (hideRail || hiddenTasks || horizontal || (waiting > 0 && (compact || stage))) && (
               <button
