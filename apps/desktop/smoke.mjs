@@ -2715,6 +2715,9 @@ try {
     await cmd("next");
     await attach.click();
     await remove.waitFor();
+    const preview = dock.getByText(`${new URL(url).host}/books`, { exact: true });
+    await preview.waitFor();
+    assert.equal(await preview.getAttribute("title"), `${new URL(url).host}/books`);
     await widths("attached");
     const reads = () => owner.evaluate((wc) => wc.reads);
     assert.equal(await reads(), 0);
@@ -2725,6 +2728,7 @@ try {
     await input.press("Enter");
     await dock.getByText("Page received.", { exact: true }).first().waitFor();
     await dock.getByText(`Page attached: Local library — ${new URL(url).host}`).waitFor();
+    assert.equal(await preview.count(), 0);
     assert.equal(await remove.count(), 0);
     assert.equal(await input.inputValue(), "");
     assert.equal(await dock.getByText("Local reading list", { exact: false }).count(), 0);
@@ -4551,6 +4555,11 @@ try {
   );
   assert.equal(await visible(), false);
   await privateChrome.locator(".start-links").getByRole("button", { name: "Settings" }).click();
+  await privateChrome.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  for (const id of ["passwords", "memory", "import", "connections"]) {
+    assert.equal(await privateChrome.locator(`[data-setting="${id}"]`).count(), 0, id);
+  }
+  assert.equal(await privateChrome.getByLabel("My filter rules").count(), 0);
   for (const term of ["On startup", "startup", "restore"]) {
     await privateChrome.getByRole("searchbox", { name: "Search settings" }).fill(term);
     await privateChrome.getByText("No matching settings.", { exact: true }).waitFor();

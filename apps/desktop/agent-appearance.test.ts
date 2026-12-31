@@ -279,10 +279,36 @@ test("chat keeps review and model controls available after the notice is dismiss
     expect(signedOut).toContain('data-align-end="false"');
     expect(signedOut).toContain("codex login");
     expect(signedOut).toContain("Copy command");
+    const setup: ChatState = {
+      ...chat,
+      folder: "",
+      status: "signedOut",
+      agents: [...chat.agents, { agent: "claude", status: "supported", auth: "unknown" }],
+    };
+    for (const state of [setup, { ...setup, folder: "/work" }]) {
+      const html = view(state);
+      const log = html.match(/<section class="chat-log.*?<\/section>/s)?.[0];
+      expect(log).toContain('tabindex="0"');
+      expect(log).toMatch(/Copy command.*misleading instructions/s);
+      expect(html.match(/Dismiss notice/g)?.length).toBe(
+        view(chat).match(/Dismiss notice/g)?.length,
+      );
+    }
+    expect(view(setup)).toMatch(/Copy command.*misleading instructions.*Claude Code.*<\/section>/s);
+    expect(view(chat).split("</section>")[0]).not.toContain("misleading instructions");
+    const dismissed = view(setup, { ...defaults, chatNoticeDismissed: true });
+    expect(dismissed).not.toContain("Dismiss notice");
+    expect(dismissed).toContain("Copy command");
     expect(view({ ...chat, agents: [] })).not.toContain("Copy command");
     expect(view(chat)).not.toContain("Copy command");
     expect(view(chat)).toContain("Open a webpage");
-    const page = { key: "p", title: "Library", host: "example.test", icon: undefined };
+    const page = {
+      key: "p",
+      title: "Library",
+      host: "example.test",
+      path: "/books",
+      icon: undefined,
+    };
     const starters = view({ ...chat, page });
     expect(starters).not.toContain("Open a webpage");
     expect(starters).toContain("title, site and path");

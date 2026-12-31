@@ -296,7 +296,7 @@ function Strip({
               <LoaderCircle className="motion-safe:animate-spin" size={15} />
             ) : t.url === "browzer://agents/" && activity ? (
               <AgentIcon status={activity} />
-            ) : t.icon ? (
+            ) : t.icon && !(collapsed && compactName?.position) ? (
               <img alt="" src={t.icon} width="16" height="16" />
             ) : (collapsed || subtitle) && compactName?.position ? (
               <SiteIcon url={t.url} position={compactName.position} />

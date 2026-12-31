@@ -674,6 +674,20 @@ test("model choices follow the current list and survive a preferences round trip
   ]);
 });
 
+test("drafts distinguish same-title pages by path without reading content or showing URL parameters", async () => {
+  const a = await started();
+  const key = a.key();
+  expect(a.state().page).toMatchObject({ title: "Book", host: "example.org", path: "/book" });
+  a.host.syncPage({
+    ...a.tab,
+    id: crypto.randomUUID(),
+    url: "https://example.org/book/2?view=details#top",
+  });
+  expect(a.key()).not.toBe(key);
+  expect(a.state().page).toMatchObject({ title: "Book", host: "example.org", path: "/book/2" });
+  expect(a.calls).toEqual(["discover", agent.file]);
+});
+
 test("only a tagged send reads the page, only its label counts in history", async () => {
   const a = await started();
   expect(a.calls).toEqual(["discover", agent.file]);

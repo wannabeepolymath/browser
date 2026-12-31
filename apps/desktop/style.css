@@ -2467,6 +2467,13 @@ main:has(.agent-panel) {
   outline: 1px dashed var(--muted);
   outline-offset: 2px;
 }
+.settings-content [aria-label="Passwords"] :is(.secondary, .field):disabled {
+  opacity: 1;
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
 .settings-content small,
 .settings-content p.subtle {
   font-size: 13px;

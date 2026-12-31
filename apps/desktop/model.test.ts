@@ -630,6 +630,18 @@ test("compact fallback icons follow picker order for repeated sites with differe
   expect(compactTabNames([a]).get("a")?.position).toBeUndefined();
 });
 
+test("compact tabs distinguish identical site icons while preserving distinct ones", () => {
+  const books = { id: "a", title: "Books", url: "https://library.test/books", icon: "book" };
+  const notes = { id: "b", title: "Notes", url: "https://library.test/notes", icon: "note" };
+  const saved = { ...books, id: "c", title: "Saved", url: "https://www.library.test/saved" };
+  const other = { ...books, id: "d", url: "https://shop.test/books" };
+  const positions = (tabs: (typeof books)[]) =>
+    [...compactTabNames(tabs).values()].map((entry) => entry.position);
+  expect(positions([saved, notes, books, other])).toEqual([1, undefined, 3, undefined]);
+  expect(positions([notes, books, other])).toEqual([undefined, undefined, undefined]);
+  expect(positions([books, saved, notes])).toEqual([1, 2, undefined]);
+});
+
 test("duplicate tab subtitles distinguish hosts, paths and otherwise identical pages", () => {
   const tabs = [
     { id: "a", title: "Inbox", url: "https://mail.test/inbox?token=private" },

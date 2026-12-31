@@ -56,7 +56,7 @@ export type ChatState = {
   historyError?: string;
   savingHistory?: boolean;
   status: "private" | "idle" | Live | "signedOut" | "closed";
-  page?: { key: string; title: string; host: string; icon: string | undefined };
+  page?: { key: string; title: string; host: string; path: string; icon: string | undefined };
   reading: boolean;
   memoryCount: number;
   memoryDeleted: boolean;
@@ -130,13 +130,19 @@ export class ChatHost {
       delete this.state.page;
       this.tab = undefined;
     } else {
-      const host = new URL(tab.url).host;
+      const { host, pathname: path } = new URL(tab.url);
       const title = tab.title === tab.url ? host : tab.title;
       const key = this.tab === tab && old ? old.key : newId();
-      if (old?.key === key && old.title === title && old.icon === tab.icon && old.host === host)
+      if (
+        old?.key === key &&
+        old.title === title &&
+        old.icon === tab.icon &&
+        old.host === host &&
+        old.path === path
+      )
         return;
       this.tab = tab;
-      this.state.page = { key, title, host, icon: tab.icon };
+      this.state.page = { key, title, host, path, icon: tab.icon };
     }
     this.publish();
   }

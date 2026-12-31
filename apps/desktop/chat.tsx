@@ -10,7 +10,6 @@ import {
   FolderOpen,
   History,
   Info,
-  ListPlus,
   MessageSquare,
   Paperclip,
   RotateCw,
@@ -133,6 +132,8 @@ export function Conversation({
             }
           : null;
   const { status, folder, nextFolder, items, tools } = chat;
+  const onboarding =
+    (!!setup || !folder) && !items.length && !chat.permissions.length && status !== "starting";
   const differentFolder = nextFolder && nextFolder !== folder;
   const working = status === "running" || status === "stopping";
   const canSave = !working && !chat.reading && !chat.permissions.length;
@@ -162,6 +163,15 @@ export function Conversation({
   const follow = useRef(true);
   const [earlier, readingEarlier] = useState(false);
   const focus = useRef(true);
+  // A setup step can replace a scrolled conversation, including after sign-out.
+  const step = onboarding ? (setup?.status ?? "folder") : undefined;
+  useLayoutEffect(() => {
+    if (step && log.current) {
+      log.current.scrollTop = 0;
+      follow.current = true;
+      readingEarlier(false);
+    }
+  }, [step]);
   useLayoutEffect(() => {
     const node = log.current;
     if (node && wasInPanel.current) {
@@ -176,7 +186,7 @@ export function Conversation({
       focus.current = false;
     }
     wasInPanel.current = panel;
-    if (node && follow.current) node.scrollTop = node.scrollHeight;
+    if (node && follow.current && !onboarding) node.scrollTop = node.scrollHeight;
   });
   const name = (path: string) => path.split("/").at(-1) || "/";
   function saveTask(text: string, button: HTMLButtonElement) {
@@ -239,6 +249,17 @@ export function Conversation({
   const hint = folder ? "Start a conversation" : "Choose a folder to chat";
   const action = chat.reading || working || status === "starting" ? label : hint;
   const dismiss = () => send("prefs", { ...prefs, chatNoticeDismissed: true });
+  const notice = !prefs.chatNoticeDismissed && (
+    <div
+      className={`chat-notice subtle flex items-start gap-2 text-xs leading-normal ${onboarding ? "" : "mx-4 mt-2"}`}
+    >
+      <p>
+        Browzer reviews browser actions. Codex handles file and terminal access. Pages can contain
+        misleading instructions.
+      </p>
+      <Icon label="Dismiss notice" icon={X} click={dismiss} />
+    </div>
+  );
   const last = items.findLast((i) => i.type === "assistant");
   const first = items.find((i) => i.type === "user");
   const title =
@@ -283,9 +304,9 @@ export function Conversation({
             </bdi>
           )}
           <div
-            className={`flex items-baseline gap-1.5 ${title ? "subtle text-xs font-normal" : ""}`}
+            className={`flex items-baseline gap-x-1.5 ${onboarding ? "flex-wrap" : ""} ${title ? "subtle text-xs font-normal" : ""}`}
           >
-            Codex
+            <span className="shrink-0">Codex</span>
             <span
               className="subtle truncate text-xs font-normal"
               title={codex?.version ?? undefined}
@@ -372,10 +393,11 @@ export function Conversation({
       <section
         className="chat-log flex-1 select-text overflow-auto px-4 py-3 space-y-2.5 leading-normal border-t border-(--edge)"
         aria-label="Conversation"
-        tabIndex={items.length ? 0 : -1}
+        tabIndex={items.length || onboarding ? 0 : -1}
         data-align-end={!setup && (status === "ready" || working) && !chat.permissions.length}
         ref={log}
         onScroll={({ currentTarget: n }) => {
+          if (onboarding) return;
           follow.current = n.scrollHeight - n.scrollTop - n.clientHeight < 2;
           readingEarlier(!follow.current);
         }}
@@ -408,6 +430,7 @@ export function Conversation({
             </button>
           </div>
         )}
+        {onboarding && notice}
         {claude && !folder && (
           <div className="chat-other">
             <strong>Claude Code {claude.version}</strong>
@@ -496,17 +519,7 @@ export function Conversation({
           <Icon label="Dismiss" icon={X} click={() => setSaved(false)} />
         </div>
       )}
-      {!prefs.chatNoticeDismissed && (
-        <div
-          className={`chat-notice mx-4 mt-2 subtle flex items-start gap-2 text-xs leading-normal ${setup && !folder ? "mb-4" : ""}`}
-        >
-          <p>
-            Browzer reviews browser actions. Codex handles file and terminal access. Pages can
-            contain misleading instructions.
-          </p>
-          <Icon label="Dismiss notice" icon={X} click={dismiss} />
-        </div>
-      )}
+      {!onboarding && notice}
       {(page || changed) && (
         <div className="mx-4 mt-2 flex items-center gap-2 rounded-(--control-radius) bg-(--tint) pl-2 text-xs">
           {page ? (
@@ -514,11 +527,14 @@ export function Conversation({
               {page.icon && (
                 <img src={page.icon} alt="" width="14" height="14" className="shrink-0" />
               )}
-              <span className="truncate" title={page.title}>
-                {page.title}
-              </span>
-              <span className="subtle ml-auto max-w-1/2 truncate" title={page.host}>
-                {page.host}
+              <span className="min-w-0 flex-1 py-1">
+                <bdi className="block truncate font-medium" title={page.title}>
+                  {page.title}
+                </bdi>
+                <bdi dir="ltr" className="block subtle truncate" title={page.host + page.path}>
+                  {page.host}
+                  {page.path}
+                </bdi>
               </span>
             </>
           ) : (
@@ -1001,13 +1017,14 @@ function Entry({
         {save && (
           <button
             type="button"
-            className="subtle flex min-h-[30px] items-center gap-1 px-2 text-xs"
+            className="subtle min-h-[30px] px-2 text-xs"
             title="Save as task"
             aria-label="Save as task"
+            aria-description={item.text.length > 100 ? `${item.text.slice(0, 100)}…` : item.text}
             data-save-task=""
             onClick={(e) => save(item.text, e.currentTarget)}
           >
-            <ListPlus size={14} aria-hidden="true" /> Save as task
+            Save as task
           </button>
         )}
       </div>

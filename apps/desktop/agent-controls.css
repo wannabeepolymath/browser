@@ -183,6 +183,11 @@ svg[data-agent-colour] {
 .chat-log[data-align-end="true"] > * {
   flex-shrink: 0;
 }
+/* Give short exchanges some space below the reply. Yield it all before scrolling. */
+.chat-log[data-align-end="true"]:has(> .chat-user)::after {
+  content: "";
+  flex: 0 1 clamp(0px, 25% - 72px, 64px);
+}
 .chat-log > details:has(+ details) {
   margin-block-end: 4px;
 }
