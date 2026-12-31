@@ -2472,16 +2472,18 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
   if (t.url === home)
     return (
       <div className="center start-page" ref={start}>
-        {s.private ? (
-          <ShieldCheck size={42} className="text-(--accent)" aria-hidden="true" />
-        ) : (
-          <div className="mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </div>
-        )}
-        <h1>{s.private ? "Private window" : "Browzer"}</h1>
+        <div className="start-title">
+          {s.private ? (
+            <ShieldCheck size={42} className="text-(--accent)" aria-hidden="true" />
+          ) : (
+            <div className="mark" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </div>
+          )}
+          <h1>{s.private ? "Private window" : "Browzer"}</h1>
+        </div>
         {s.private && (
           <p className="subtle max-w-sm text-center">
             History isn’t saved. Bookmarks last until you close this window. Files you download stay

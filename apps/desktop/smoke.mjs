@@ -2711,6 +2711,17 @@ try {
         assert.equal(await separator.getAttribute("aria-valuenow"), String(size));
         assert.equal((await dock.boundingBox()).width, size);
         assert.equal(await aligned(), available - size);
+        if (width === 760) {
+          const topic = heading.locator("[data-conversation-title]");
+          assert.ok(
+            await topic.evaluate((el) => {
+              const line = Number.parseFloat(getComputedStyle(el).lineHeight);
+              const title = el.closest("[title]")?.title;
+              return title === el.textContent && el.clientHeight <= Math.max(24, line) + 1;
+            }),
+            "The narrow conversation title keeps its full tooltip in one row",
+          );
+        }
         if (name === "sent") {
           if (width === 760) {
             const picker = page.getByRole("combobox", { name: "All tabs" });
@@ -2730,6 +2741,15 @@ try {
               labels,
               options.map((o, i) => `${o.slice(3)} · Tab ${i + 1}`),
             );
+            const current = page.locator(".tab-context bdi");
+            const first = page.locator(".tab-select").first();
+            await first.focus();
+            await first.hover();
+            await input.hover();
+            assert.ok(await first.evaluate((el) => el === document.activeElement));
+            assert.equal(await current.innerText(), labels[0]);
+            await input.focus();
+            assert.equal(await current.innerText(), labels[1]);
           }
           const actions = dock.locator("[data-save-task]");
           assert.equal(await actions.count(), 3);

@@ -1811,13 +1811,17 @@ function Browser() {
     </div>
   );
   const sidebarBar = !hideRail && tall && !compact && !horizontal && bar.length <= 2;
+  const inlineBookmarks =
+    horizontal && !tall && chat && narrowToolbar && !hideToolbar && bar.length <= 2;
   const showTitle = compact && !hideRail && !hideToolbar && !stage;
   // Keep the picker in the rail when a separate title row would take space from panes.
   const titlePicker =
     showTitle && !pair && !s.peek && !bar.length && compactPanel && tall && list.ordered.length > 1;
-  function identify(target: EventTarget) {
-    if (!showTitle || (!bar.length && !titlePicker) || !(target instanceof Element)) return;
-    const row = target.closest<HTMLElement>("[data-tab], [data-watch]");
+  function identify(target: EventTarget | null) {
+    const row =
+      showTitle && (bar.length || titlePicker) && target instanceof Element
+        ? target.closest<HTMLElement>("[data-tab], [data-watch]")
+        : null;
     setRailTarget(row?.dataset.tab || row?.dataset.watch || "");
   }
   const agentTarget =
@@ -1829,7 +1833,11 @@ function Browser() {
   const bookmarkBar = bar.length > 0 && (
     <nav aria-label="Bookmarks bar" className="bar">
       {showTitle && railTitle && (
-        <span className="compact-title" title={railTitle}>
+        <span
+          className="compact-title"
+          title={railTitle}
+          data-preview={!!(browserTarget || agentTarget)}
+        >
           {agentTarget ? <Activity size={14} /> : <PanelsTopLeft size={14} />}
           <bdi className="truncate">{railTitle}</bdi>
         </span>
@@ -2231,7 +2239,10 @@ function Browser() {
             aria-label="Sidebar"
             className="sidebar-lists"
             onPointerOver={(event) => identify(event.target)}
-            onPointerLeave={() => setRailTarget("")}
+            onPointerLeave={(event) => {
+              const focused = document.activeElement;
+              identify(event.currentTarget.contains(focused) ? focused : null);
+            }}
             onFocus={(event) => identify(event.target)}
             onBlur={() => setRailTarget("")}
           >
@@ -2330,6 +2341,7 @@ function Browser() {
             <Icon label="Stop all agents" icon={CircleStop} click={() => run("stopAgents")} />
           )}
           <Icon label="Browser menu" icon={Ellipsis} click={() => run("menu")} />
+          {inlineBookmarks && bookmarkBar}
           {prompt && !editing && (
             <PromptTray
               key={`${prompt.id}-${fullPrompt}`}
@@ -2387,7 +2399,7 @@ function Browser() {
             </bdi>
           </div>
         )}
-        {!hideToolbar && !sidebarBar && bookmarkBar}
+        {!hideToolbar && !sidebarBar && !inlineBookmarks && bookmarkBar}
         {mode === "project" && s.projects && web(front.url) && (
           <div className="tray justify-end">
             <ProjectPicker

@@ -236,6 +236,9 @@ svg[data-agent-colour] {
 /* Use less padding between turns in narrow side panels. Keep all action
    targets and the user's explicit roomy spacing intact. */
 @container chat (width < 368px) {
+  .panel-heading [data-conversation-title] {
+    -webkit-line-clamp: 1;
+  }
   .chat-dock:not([data-agent-density="roomy"]) {
     & .panel-heading {
       padding-block: 4px;

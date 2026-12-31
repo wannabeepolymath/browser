@@ -170,8 +170,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await category.selectOption("appearance");
   assert.equal(await category.inputValue(), "appearance");
   const sectionTop = page.getByRole("button", { name: "Go to top of Appearance", exact: true });
-  await sectionTop.waitFor();
-  assert.equal((await sectionTop.innerText()).trim(), "Go to top");
+  assert.equal(await sectionTop.isVisible(), false);
   await page.locator(".settings-content").evaluate((el) => {
     el.scrollTop += 180;
   });
@@ -182,7 +181,10 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
       content.getBoundingClientRect().top
     );
   });
+  await sectionTop.waitFor();
+  assert.equal((await sectionTop.innerText()).trim(), "Section top");
   await sectionTop.press("Enter");
+  await sectionTop.waitFor({ state: "hidden" });
   assert.ok(
     await page.locator(".settings-content").evaluate((container) => {
       const previous = container.querySelector('[data-setting="browsing"] h2');
