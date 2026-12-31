@@ -249,7 +249,16 @@ export function Conversation({
       const { top, taskIndex } = returnTo.current;
       node.scrollTop = top;
       const task = node.querySelectorAll<HTMLButtonElement>("[data-save-task]")[taskIndex];
-      (task ?? heading.current?.querySelector("button"))?.focus({ preventScroll: true });
+      const history = heading.current?.querySelector<HTMLButtonElement>(
+        'button[aria-label="Chat history"]:enabled',
+      );
+      (
+        task ??
+        history ??
+        heading.current?.querySelector<HTMLButtonElement>("button:enabled")
+      )?.focus({
+        preventScroll: true,
+      });
       focus.current = false;
     } else if (ready && focus.current && !panel) {
       field.current?.focus({ preventScroll: true });
@@ -398,7 +407,7 @@ export function Conversation({
         <div className="min-w-0 flex-1" hidden={condensed && !!first}>
           {title && !first && (
             <bdi data-conversation-title="" className={`text-[13px] ${titleLines}`} title={title}>
-              {title}
+              {condensed && !items.length ? "Chat" : title}
             </bdi>
           )}
           <div
@@ -583,9 +592,9 @@ export function Conversation({
           )}
           {onboarding && notice}
           {claude && !folder && (
-            <div className="chat-other">
-              <strong>Claude Code {claude.version}</strong>
-              <p className="subtle">Detected — chat support is not available yet</p>
+            <div className="chat-other subtle flex flex-wrap items-baseline gap-x-2">
+              <span>Claude Code {claude.version}</span>
+              <span>Detected — chat support is not available yet</span>
             </div>
           )}
           {starter && (
@@ -768,6 +777,7 @@ export function Conversation({
       )}
       <div
         hidden={!!setup && (onboarding || !folder)}
+        data-first-draft={ready && !items.length}
         className="chat-compose field mx-4 mt-2 mb-4 flex items-end gap-1.5"
       >
         <button

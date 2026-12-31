@@ -237,6 +237,13 @@ svg[data-agent-colour] {
   /* Keep suggestions near the composer. Overflow starts at the sharing explanation. */
   align-content: safe end;
 }
+/* Share extra height around the prompts and input as a group. Keep the
+   input anchored while a prompt becomes a draft, until the first send. */
+@container chat (height > 600px) {
+  .chat-dock .chat-compose[data-first-draft="true"] {
+    margin-bottom: calc(1rem + (100cqh - 600px) / 2);
+  }
+}
 .chat-sharing summary {
   color: var(--accent);
   min-height: 24px;
@@ -288,10 +295,12 @@ svg[data-agent-colour] {
 }
 /* Use less padding between turns in narrow side panels. Keep all action
    targets and the user's explicit roomy spacing intact. */
-@container chat (width < 368px) {
+@container chat (width < 368px) and (height < 640px) {
   .panel-heading [data-conversation-title] {
     -webkit-line-clamp: 1;
   }
+}
+@container chat (width < 368px) {
   .chat-dock:not([data-agent-density="roomy"]) {
     & .panel-heading {
       padding-block: 4px;

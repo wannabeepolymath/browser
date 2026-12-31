@@ -379,6 +379,8 @@ test("chat keeps review and model controls available after the notice is dismiss
     }
     const starters = view({ ...chat, page });
     const shortPrompts = view({ ...chat, page }, defaults, true);
+    expect(shortPrompts).toContain('title="New conversation">Chat</bdi>');
+    expect(view({ ...chat, items: [message] }, defaults, true)).toContain(message.text);
     expect(shortPrompts).toMatch(
       /What’s shared\?.*page text if nothing is selected.*Summarise this page/s,
     );
