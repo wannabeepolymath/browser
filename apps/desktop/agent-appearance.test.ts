@@ -249,8 +249,10 @@ test("chat keeps review and model controls available after the notice is dismiss
       );
     }
     const message = { type: "user" as const, at: 1, text: "Check the reading list." };
-    const title = (state: ChatState) =>
-      view(state).match(/<bdi[^>]*data-conversation-title=""[^>]*>([^<]+)<\/bdi>/)?.[1];
+    const title = (state: ChatState, short = false) =>
+      view(state, defaults, short).match(
+        /<bdi[^>]*data-conversation-title=""[^>]*>([^<]+)<\/bdi>/,
+      )?.[1];
     expect(title(chat)).toBe("New conversation");
     const readingReply = { type: "assistant" as const, text: "I found three books.", at: 2 };
     const selected = { id: "reading", items: [message, readingReply] };
@@ -270,10 +272,13 @@ test("chat keeps review and model controls available after the notice is dismiss
     expect(view(single)).toContain("Codex chat");
     expect(view(single)).not.toContain(">Attach page<");
     expect(view(single)).toContain(`>${message.text}</p>`);
-    expect(title({ ...chat, items: [message, { ...message, text: "Again" }] })).toBe(message.text);
+    const multiple = { ...chat, items: [message, readingReply, { ...message, text: "Again" }] };
+    expect(title(multiple)).toBeUndefined();
+    expect(view(multiple)).toContain(`>${message.text}</p>`);
+    expect(title(multiple, true)).toBe(message.text);
     expect(title({ ...chat, items: [{ ...message, type: "assistant" }] })).toBe("Conversation");
     expect(
-      title({ ...chat, items: [{ ...message, text: "a".repeat(200) }, message] }),
+      title({ ...chat, items: [{ ...message, text: "a".repeat(200) }, message] }, true),
     ).toHaveLength(100);
     expect(title({ ...chat, folder: "", items: [] })).toBeUndefined();
     const choosingFolder = view({ ...chat, folder: "", nextFolder: "", status: "closed" });

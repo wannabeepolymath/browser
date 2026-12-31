@@ -53,6 +53,7 @@ import {
   home,
   internal,
   loadFailure,
+  maxFilterRuleBytes,
   pages,
   sleepMinutes,
   type Tab,
@@ -981,7 +982,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
             <form key={note.id} onSubmit={saveNote} autoComplete="off" spellCheck={false}>
               <fieldset className="grid gap-2 mb-3">
                 <label className="grid gap-1">
-                  Note title
+                  <span>Note title</span>
                   <input
                     ref={titleField}
                     className="field w-full"
@@ -991,7 +992,7 @@ function PasswordSection({ enabled, available }: NonNullable<State["fillTouchID"
                   />
                 </label>
                 <label className="grid gap-1">
-                  Note body
+                  <span>Note body</span>
                   <textarea
                     className="field w-full resize-y"
                     rows={8}
@@ -1354,6 +1355,8 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
   const [submitted, submit] = useState(false);
   const changed = draft !== undefined && draft !== text;
   const failed = submitted && changed && !!result;
+  // A list or storage failure leaves the draft unsaved but doesn't invalidate its contents.
+  const tooLarge = failed && new Blob([draft]).size > maxFilterRuleBytes;
   useEffect(() => {
     if (draft === text) edit(undefined);
   }, [draft, text]);
@@ -1364,7 +1367,7 @@ function FilterRules({ text, result }: NonNullable<State["filterRules"]>) {
         ref={field}
         id={id}
         aria-describedby={`${id}-hint ${id}-result`}
-        aria-invalid={failed || undefined}
+        aria-invalid={tooLarge || undefined}
         className="field mt-1 block w-full resize-y font-mono text-sm"
         rows={4}
         placeholder="Paste one rule per line"

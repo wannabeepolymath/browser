@@ -478,10 +478,11 @@ export function Conversation({
             <ArrowUp className="subtle ml-auto shrink-0" size={14} aria-hidden="true" />
           </button>
         )}
-        {title && first && !above && first !== items[lastPrompt] && (
+        {/* Keep the jump row's dimensions at the start of a scrollable transcript. */}
+        {title && first && !above && (condensed || earlier) && (
           <bdi
             data-conversation-title=""
-            className={`w-full min-h-6 wrap-anywhere ${titleLines}`}
+            className={`w-full min-h-6 wrap-anywhere ${condensed ? "" : "pr-[calc(14px+0.5rem)]"} ${titleLines}`}
             title={title}
           >
             {title}

@@ -72,6 +72,7 @@ export function canContinueHttp(t: Tab, id: string, url: string) {
 export function canExempt(t: Tab, id: string, hostname: string) {
   return t.id === id && !t.error && web(t.url) && new URL(t.url).hostname === hostname;
 }
+export const maxFilterRuleBytes = 256 * 1024;
 export function blockingStatus(
   enabled: boolean,
   { blocked, exempt }: { blocked: number; exempt: boolean },

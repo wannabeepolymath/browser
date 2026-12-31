@@ -30,7 +30,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   await cmd("settings");
   await jump();
   await capture("start");
-  await choose("Appearance", "light");
+  await choose("Browser color mode", "light");
   await button("Paper").click();
   await page.waitForFunction(
     () => document.querySelector(".shell").style.getPropertyValue("--paper") === "#fffaf0",
@@ -362,7 +362,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   );
   writeFileSync(shared, remoteData);
   await page.locator('.shell[data-theme="dark"]').waitFor({ timeout: 15000 });
-  await choose("Appearance", "light");
+  await choose("Browser color mode", "light");
   const until = Date.now() + 16000;
   while (JSON.parse(readFileSync(shared, "utf8")).mode !== "light" && Date.now() < until)
     await new Promise((done) => setTimeout(done, 200));
@@ -390,7 +390,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
       });
   });
   await button("Choose wallpaper…").click();
-  await choose("Appearance", "light");
+  await choose("Browser color mode", "light");
   await app.evaluate(({ dialog }) => dialog.finish());
   await button("Remove wallpaper").waitFor();
   await page.locator('.shell[data-theme="light"]').waitFor();
@@ -440,10 +440,10 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     ["dark", "rgb(20, 23, 30)"],
     ["light", "rgb(249, 250, 251)"],
   ]) {
-    await choose("Appearance", mode);
+    await choose("Browser color mode", mode);
     await page.waitForFunction(
       ([node, mode]) => node.value === mode,
-      [await look.getByLabel("Appearance", { exact: true }).elementHandle(), mode],
+      [await look.getByLabel("Browser color mode", { exact: true }).elementHandle(), mode],
     );
     assert.equal(await galleryPaper(), paper);
     assert.ok(await schedule.isChecked());

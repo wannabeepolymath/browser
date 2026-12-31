@@ -8,6 +8,8 @@ import {
   parseFilters,
   Request,
 } from "@ghostery/adblocker";
+// @ts-expect-error Node native type stripping requires the explicit TypeScript extension.
+import { maxFilterRuleBytes } from "./model.ts";
 
 export type Blocker = FiltersEngine | "unavailable";
 
@@ -81,7 +83,7 @@ export function applyFilterRules(
   text: string,
   commit: (engine: FiltersEngine) => void,
 ): string {
-  const excess = Buffer.byteLength(text) - 256 * 1024;
+  const excess = Buffer.byteLength(text) - maxFilterRuleBytes;
   if (excess > 0)
     return `Use 256 KB or less. Remove ${excess.toLocaleString()} byte${excess === 1 ? "" : "s"}. Your rules haven’t changed.`;
   if (bundled === "unavailable") return "Couldn’t load the blocking lists. Try again later.";

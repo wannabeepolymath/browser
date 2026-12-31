@@ -2743,7 +2743,8 @@ try {
     assert.ok(await input.evaluate((el) => el === document.activeElement));
     assert.equal(await remove.count(), 0);
     assert.equal(await prompts.count(), 0);
-    await input.fill("Check the project for local changes and list the open tabs.");
+    const openingPrompt = "Check the project for local changes and list the open tabs.";
+    await input.fill(openingPrompt);
     assert.equal(await prompts.count(), 0);
     await input.press("Enter");
     const allow = button("Allow");
@@ -2825,19 +2826,39 @@ try {
         assert.equal(await aligned(), available - size);
         if (width === 760) {
           const topic = heading.locator("[data-conversation-title]");
-          assert.ok(
-            await topic.evaluate((el) => {
-              const line = Number.parseFloat(getComputedStyle(el).lineHeight);
-              const title = el.closest("[title]")?.title;
-              return (
-                title === el.textContent &&
-                el.clientHeight <= 2 * line + 1 &&
-                el.scrollHeight <= el.clientHeight + 1 &&
-                el.scrollWidth <= el.clientWidth + 1
-              );
-            }),
-            "The full conversation title fits in at most two lines in a tall narrow window",
-          );
+          if (
+            await dock.locator(".chat-log").evaluate((el) => el.scrollHeight <= el.clientHeight + 1)
+          ) {
+            assert.equal(await topic.count(), 0);
+            const prompt = opening.getByText(openingPrompt, { exact: true });
+            assert.ok(await prompt.isVisible());
+            assert.ok(
+              await prompt.evaluate((el) => {
+                const transcript = el.closest(".chat-log").getBoundingClientRect();
+                const rect = el.getBoundingClientRect();
+                return (
+                  rect.top >= transcript.top &&
+                  rect.bottom <= transcript.bottom &&
+                  el.scrollWidth <= el.clientWidth + 1
+                );
+              }),
+              "The opening prompt is visible in full without a duplicate header",
+            );
+          } else {
+            assert.ok(
+              await topic.evaluate((el) => {
+                const line = Number.parseFloat(getComputedStyle(el).lineHeight);
+                const title = el.closest("[title]")?.title;
+                return (
+                  title === el.textContent &&
+                  el.clientHeight <= 2 * line + 1 &&
+                  el.scrollHeight <= el.clientHeight + 1 &&
+                  el.scrollWidth <= el.clientWidth + 1
+                );
+              }),
+              "The full conversation title fits in at most two lines in a tall narrow window",
+            );
+          }
         }
         if (name === "sent") {
           if (width === 760) {
