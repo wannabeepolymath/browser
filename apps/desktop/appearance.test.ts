@@ -160,6 +160,15 @@ test("display edits are scoped, validated and support clearing individual overri
     action.safeParse(["adjustLayout", null, { groups: ["Tab list", "Tab list"] }]).success,
   ).toBe(false);
   expect(action.safeParse(["adjustLayout", null, { width: 10 }]).success).toBe(false);
+  const space = crypto.randomUUID();
+  for (const edit of [{ icon: "Globe" }, { mode: "light" }, { theme: preset("Glass") }]) {
+    expect(action.parse(["adjustWorkspace", space, edit])[2]).toEqual(edit);
+  }
+  const clear = action.parse(["adjustWorkspace", space, { mode: undefined }]);
+  expect(clear[0] === "adjustWorkspace" && Object.hasOwn(clear[2], "mode")).toBe(true);
+  expect(action.safeParse(["adjustWorkspace", null, { mode: "dark" }]).success).toBe(false);
+  expect(action.safeParse(["adjustWorkspace", space, { icon: "other" }]).success).toBe(false);
+  expect(action.safeParse(["adjustWorkspace", space, { scale: 105 }]).success).toBe(false);
 });
 test("generated themes accept only complete visual settings, including fenced JSON", () => {
   const item = preset("Glass");

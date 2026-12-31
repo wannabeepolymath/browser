@@ -151,6 +151,27 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
     assert.match(await summary.locator("..").innerText(), /all workspaces/);
     await expand(group);
   }
+  // Both changes precede the next browser snapshot. The second must preserve the first.
+  const icon = look.getByRole("combobox", { name: "Workspace icon" });
+  const mode = look.getByRole("combobox", { name: "Workspace mode" });
+  await page.evaluate(
+    ([icon, mode]) => {
+      icon.value = "Globe";
+      icon.dispatchEvent(new Event("change", { bubbles: true }));
+      mode.value = "light";
+      mode.dispatchEvent(new Event("change", { bubbles: true }));
+    },
+    [await icon.elementHandle(), await mode.elementHandle()],
+  );
+  await page.waitForFunction(() =>
+    Object.values(window.currentLook.workspaces ?? {}).some((look) => look.mode === "light"),
+  );
+  assert.equal(
+    await page.evaluate(
+      () => Object.values(window.currentLook.workspaces).find((look) => look.mode === "light").icon,
+    ),
+    "Globe",
+  );
   await choose("Workspace icon", "Leaf");
   await choose("Workspace mode", "dark");
   await button("Glass").click();
