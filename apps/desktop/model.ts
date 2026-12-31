@@ -360,15 +360,19 @@ export function compactTabNames(
   return names;
 }
 export function loadFailure(t: Pick<Tab, "error" | "crashed">) {
-  if (!t.crashed && t.error === "ERR_UNSAFE_PORT")
+  if (t.crashed) return { heading: "This tab stopped responding", reload: "Reload" };
+  if (t.error === "ERR_UNSAFE_PORT")
     return {
       heading: "Browzer blocked this port for safety",
       advice: "Check the address and port number.",
     };
-  return {
-    heading: t.crashed ? "This tab stopped responding" : "Couldn’t open this page",
-    reload: "Reload",
-  };
+  if (t.error === "ERR_NAME_NOT_RESOLVED")
+    return { heading: "Couldn’t find this site", reload: "Reload" };
+  if (t.error === "ERR_INTERNET_DISCONNECTED")
+    return { heading: "You’re offline", reload: "Reload" };
+  if (t.error === "ERR_TIMED_OUT" || t.error === "ERR_CONNECTION_TIMED_OUT")
+    return { heading: "This page took too long to respond", reload: "Reload" };
+  return { heading: "Couldn’t open this page", reload: "Reload" };
 }
 export function paletteHint(
   group: "Tabs" | "Commands" | "Bookmarks" | "History" | "Recently Closed",

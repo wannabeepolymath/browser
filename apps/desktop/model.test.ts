@@ -702,6 +702,21 @@ test("compact tabs handle missing, loading and repeated URL titles", () => {
   ]);
 });
 
+test("ordinary failures explain how loading stopped and still allow reload", () => {
+  for (const [error, heading] of [
+    ["ERR_NAME_NOT_RESOLVED", "Couldn’t find this site"],
+    ["ERR_INTERNET_DISCONNECTED", "You’re offline"],
+    ["ERR_TIMED_OUT", "This page took too long to respond"],
+    ["ERR_CONNECTION_TIMED_OUT", "This page took too long to respond"],
+    ["ERR_FAILED", "Couldn’t open this page"],
+  ] as const) {
+    expect(loadFailure({ error })).toEqual({ heading, reload: "Reload" });
+  }
+  expect(loadFailure({ crashed: true, error: "ERR_TIMED_OUT" }).heading).toBe(
+    "This tab stopped responding",
+  );
+});
+
 test("only an unsafe port replaces Reload with address guidance", () => {
   expect(loadFailure({ error: "ERR_UNSAFE_PORT" })).toEqual({
     heading: "Browzer blocked this port for safety",
