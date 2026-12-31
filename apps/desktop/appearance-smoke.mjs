@@ -171,6 +171,7 @@ export async function exerciseAppearance({ app, page, cmd, send, url, output }) 
   assert.equal(await category.inputValue(), "appearance");
   const sectionTop = page.getByRole("button", { name: "Go to top of Appearance", exact: true });
   await sectionTop.waitFor();
+  assert.equal((await sectionTop.innerText()).trim(), "Go to top");
   await page.locator(".settings-content").evaluate((el) => {
     el.scrollTop += 180;
   });

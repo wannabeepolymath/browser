@@ -1725,7 +1725,7 @@ function SettingsIndex({ state: s }: { state: State }) {
           onClick={() => jump(current)}
         >
           <ArrowUpToLine size={15} aria-hidden="true" />
-          <span>Section top</span>
+          <span>Go to top</span>
         </button>
       )}
     </nav>
@@ -2174,7 +2174,7 @@ function BookmarkFolder({
 }: {
   entry: State["bookmarks"][number];
   folders: string[];
-  move: (folder: string, existing?: boolean) => void;
+  move: (folder: string, existing: boolean, follow: boolean) => void;
 }) {
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
@@ -2201,11 +2201,12 @@ function BookmarkFolder({
   useLayoutEffect(() => {
     if (active >= 0) list.current?.children[active]?.scrollIntoView({ block: "nearest" });
   }, [active]);
-  function choose(folder: string) {
+  function choose(folder: string, existing = true) {
     if (!input.current) return;
     input.current.value = displayed;
-    input.current.blur();
-    if (folder !== entry.folder) move(folder, !!folder);
+    filter(undefined);
+    setActive(-1);
+    if (folder !== entry.folder) move(folder, existing && !!folder, true);
   }
   return (
     <div className="bookmark-folder flex items-center gap-2">
@@ -2224,7 +2225,7 @@ function BookmarkFolder({
           aria-activedescendant={selected !== undefined ? `${id}-${active}` : undefined}
           className="field w-full min-w-0"
           placeholder="Bookmarks bar"
-          aria-description="Press Down to choose a folder or type a new name to create one. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels."
+          aria-description={`${entry.url}. Press Down to choose a folder or type a new name to create one. Clear for the bookmarks bar. Enter or leaving the field saves. Escape cancels.`}
           defaultValue={displayed}
           autoComplete="off"
           maxLength={80}
@@ -2238,8 +2239,12 @@ function BookmarkFolder({
               e.stopPropagation();
               choose(entry.folder);
             } else if (e.key === "Enter") {
+              e.preventDefault();
+              if (e.repeat) return;
               if (selected !== undefined) choose(selected);
-              else e.currentTarget.blur();
+              else if (e.currentTarget.value !== displayed)
+                choose(e.currentTarget.value.trim(), false);
+              else choose(entry.folder);
             } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               const down = e.key === "ArrowDown";
@@ -2257,13 +2262,21 @@ function BookmarkFolder({
             if (e.currentTarget.value === displayed) return;
             const folder = e.currentTarget.value.trim();
             e.currentTarget.value = folder;
-            if (folder !== entry.folder) move(folder);
+            if (folder !== entry.folder) {
+              const row = e.currentTarget.closest("[data-bookmark]");
+              move(
+                folder,
+                false,
+                e.relatedTarget instanceof Node && !!row?.contains(e.relatedTarget),
+              );
+            }
           }}
         />
         <button
           type="button"
           className="folder-choices link absolute inset-y-0 right-0 grid w-8 place-items-center"
           aria-label={`Choose destination for ${entry.title}`}
+          aria-description={entry.url}
           title="Choose a folder"
           aria-expanded={open}
           tabIndex={-1}
@@ -2330,7 +2343,19 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
     (links[Math.min(index, links.length - 1)] ?? root.querySelector("input"))?.focus();
   }, [removing, s.bookmarks]);
   const [move, setMove] = useState<{ url: string; folder: string }>();
+  const followMove = useRef(false);
   const moved = move && s.bookmarks.find((b) => b.url === move.url && b.folder === move.folder);
+  useLayoutEffect(() => {
+    if (!moved || !followMove.current) return;
+    followMove.current = false;
+    // Moving between folder sections remounts the row. Respect focus moved elsewhere during IPC.
+    const root = list.current;
+    if (!root || document.activeElement !== document.body) return;
+    const row = Array.from(root.querySelectorAll<HTMLElement>("[data-bookmark]")).find(
+      (item) => item.dataset.bookmark === moved.url,
+    );
+    (row?.querySelector<HTMLButtonElement>(".link") ?? root.querySelector("input"))?.focus();
+  }, [moved]);
   useEffect(() => {
     if (!move) return;
     const timer = setTimeout(() => setMove(undefined), 5000);
@@ -2596,7 +2621,8 @@ export function Library({ state: s, tab: t }: { state: State; tab: Tab }) {
                       <BookmarkFolder
                         entry={b}
                         folders={folders}
-                        move={(folder, existing) => {
+                        move={(folder, existing, follow) => {
+                          followMove.current = follow;
                           setMove({ url: b.url, folder });
                           if (existing) send("folder", b.url, folder, "existing");
                           else send("folder", b.url, folder);

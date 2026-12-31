@@ -167,6 +167,7 @@ function Strip({
   space,
   split,
   collapsed,
+  horizontal,
   compactNames,
   list,
   undo,
@@ -177,6 +178,7 @@ function Strip({
   list: ReturnType<typeof tabList>;
   undo: State["undoClear"];
   collapsed: boolean;
+  horizontal: boolean;
   compactNames: ReturnType<typeof compactTabNames>;
   activity: string | undefined;
 }) {
@@ -185,6 +187,7 @@ function Strip({
     send("move", e.dataTransfer.getData("application/browzer-tab"), id);
   }
   const { ordered, stale } = list;
+  const pinRows = !horizontal && !collapsed && ordered.filter((t) => t.pinned).length <= 2;
   const nav = useRef<HTMLElement>(null);
   const closing = useRef<{ space: string; id: string; neighbour: string | undefined } | null>(null);
   const order = ordered.map((t) => t.id).join(",");
@@ -230,7 +233,9 @@ function Strip({
     return items.map((t) => {
       const compactName = compactNames.get(t.id);
       const subtitle = compactName?.subtitle;
-      const title = (collapsed || subtitle ? compactName?.label : undefined) ?? tabTitle(t);
+      const pinRow = t.pinned && pinRows;
+      const iconOnly = collapsed || (t.pinned && !horizontal && !pinRow);
+      const title = (iconOnly || subtitle ? compactName?.label : undefined) ?? tabTitle(t);
       const label = t.asleep ? `${title} · Asleep` : title;
       const status = [
         t.crashed || t.error ? "Page unavailable" : t.loading && "Loading",
@@ -248,6 +253,7 @@ function Strip({
           aria-label={title}
           data-tab={t.id}
           data-pinned={t.pinned}
+          data-pin-row={pinRow || undefined}
           key={t.id}
           data-active={t.id === space.active}
           draggable
@@ -296,15 +302,15 @@ function Strip({
               <LoaderCircle className="motion-safe:animate-spin" size={15} />
             ) : t.url === "browzer://agents/" && activity ? (
               <AgentIcon status={activity} />
-            ) : t.icon && !(collapsed && compactName?.position) ? (
+            ) : t.icon && !(iconOnly && compactName?.position) ? (
               <img alt="" src={t.icon} width="16" height="16" />
-            ) : (collapsed || subtitle) && compactName?.position ? (
+            ) : (iconOnly || subtitle) && compactName?.position ? (
               <SiteIcon url={t.url} position={compactName.position} />
             ) : (
               <TabIcon url={t.url} />
             )}
             {!collapsed &&
-              (subtitle && !t.pinned ? (
+              (subtitle && (!t.pinned || pinRow) ? (
                 <span className="tab-identity min-w-0">
                   <bdi>{compactName.heading}</bdi>
                   <bdi className="subtle">{subtitle}</bdi>
@@ -2053,6 +2059,7 @@ function Browser() {
       undo={undo}
       space={space}
       collapsed={compact}
+      horizontal={horizontal}
       compactNames={compactNames}
       activity={horizontal || compact ? activity : undefined}
     />

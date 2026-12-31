@@ -1622,6 +1622,11 @@ try {
     const bookmarks = page.locator("[data-bookmark]");
     const remove = page.getByRole("button", { name: "Remove Review", exact: true });
     await remove.nth(1).waitFor();
+    for (const row of await bookmarks.all()) {
+      const url = await row.getAttribute("data-bookmark");
+      assert.equal(await row.locator(".folder-choices").getAttribute("aria-description"), url);
+      assert.ok((await row.getByRole("combobox").getAttribute("aria-description")).startsWith(url));
+    }
     const dialog = page.getByRole("dialog", { name: "Remove bookmark?" });
     await remove.first().press("Enter");
     await dialog.getByText("https://library.test/review", { exact: true }).waitFor();
@@ -4387,6 +4392,7 @@ try {
   await destination.fill("Discard");
   await destination.press("Escape");
   assert.equal(await destination.inputValue(), "");
+  assert.ok(await destination.evaluate((el) => el === document.activeElement));
   const moveTo = async (folder, label) => {
     await destination.fill(folder);
     await destination.press("Enter");
@@ -4395,6 +4401,12 @@ try {
       .filter({ hasText: `Moved Local library to ${label}.` })
       .waitFor();
     assert.equal(await destination.inputValue(), folder.trim());
+    assert.ok(
+      await destination.evaluate(
+        (el) =>
+          el.closest("[data-bookmark]").querySelector(":scope > .link") === document.activeElement,
+      ),
+    );
   };
   await moveTo("  Research  ", "Research");
   const chooseFolder = page.getByRole("button", {
@@ -4452,6 +4464,10 @@ try {
   await cmd("mute");
   await page.locator('[aria-label="Pinned"]').waitFor();
   await page.locator('[aria-label="Muted"]').waitFor();
+  const pinned = page.locator('.rail .tab[data-pinned="true"]');
+  assert.ok(await pinned.locator(".tab-select .truncate").isVisible());
+  const mute = await pinned.locator(".tab-audio").boundingBox();
+  assert.ok(mute && mute.width >= 24 && mute.height >= 24);
   await cmd("duplicate");
   await tabCount(2);
   await cmd("close");
